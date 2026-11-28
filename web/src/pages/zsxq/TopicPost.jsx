@@ -1,11 +1,10 @@
 import React from 'react'
-import {CheckCircleFilled, CheckCircleOutlined, DownloadOutlined, FileTextOutlined, PaperClipOutlined} from '@ant-design/icons'
+import {CheckCircleFilled, CheckCircleOutlined, DownloadOutlined, PaperClipOutlined} from '@ant-design/icons'
 import {Button, Image, Switch, Tag, Tooltip} from 'antd'
-import {HttpClient, PermUtils} from '@jiangood/open-admin'
+import {HttpClient} from '@jiangood/open-admin'
 import {fileDownloadUrl, fmtSize, fmtTime, imageSrc, topicImages} from './media'
 import {parseZsxqText} from './richText'
 import {sanitizeArticleHtml} from './articleContent'
-import SaveNoteModal from './SaveNoteModal'
 
 /** 摘要超过该长度时默认折叠，避免单条帖子占满整屏 */
 const CLAMP_THRESHOLD = 600
@@ -17,7 +16,6 @@ export default class TopicPost extends React.Component {
         ownerCommentOnly: false,
         commentsExpanded: false,
         previewIndex: -1,
-        noteModalOpen: false,
     }
 
     toggleExpanded = () => this.setState(prev => ({expanded: !prev.expanded}))
@@ -68,7 +66,7 @@ export default class TopicPost extends React.Component {
             showSourceLink = true,
             collapseCommentsWithoutOwner = false,
         } = this.props
-        const {expanded, ownerCommentOnly, commentsExpanded, previewIndex, noteModalOpen} = this.state
+        const {expanded, ownerCommentOnly, commentsExpanded, previewIndex} = this.state
         const markedIsOwner = distinguishOwner && isOwner
         const articleHtml = sanitizeArticleHtml(item.articleContent, item.articleTitle)
         const hasArticleContent = !!articleHtml.trim()
@@ -166,12 +164,6 @@ export default class TopicPost extends React.Component {
             </div> : null}
 
             <div className='zsxq-post-actions'>
-                <Tooltip title='笔记'>
-                    <Button className='zsxq-post-note' type='text' size='small'
-                            icon={<FileTextOutlined/>} perm='note:edit'
-                            aria-label='笔记'
-                            onClick={() => this.setState({noteModalOpen: true})}/>
-                </Tooltip>
                 {this.renderReadToggle()}
             </div>
 
@@ -202,9 +194,6 @@ export default class TopicPost extends React.Component {
                     ))}
                 </ul>
             </div> : null}
-
-            <SaveNoteModal open={noteModalOpen} topic={item}
-                           onCancel={() => this.setState({noteModalOpen: false})}/>
         </article>
     }
 }

@@ -468,26 +468,13 @@
     .zsxq-post-images .zsxq-post-image { width: calc(50% - 4px); height: 140px; }
 }
 
-/* 帖子正文下方操作：笔记（弱化）+ 已读标记 */
+/* 帖子正文下方操作：已读标记 */
 .zsxq-post-actions {
     display: flex;
     align-items: center;
     justify-content: flex-end;
     gap: 2px;
     margin-top: 10px;
-}
-
-.zsxq-post-actions .zsxq-post-note.ant-btn-text {
-    height: auto;
-    padding: 0 4px;
-    color: var(--oa-color-text-secondary, #8c8c8c);
-    font-size: 12px;
-    line-height: 1.6;
-}
-
-.zsxq-post-actions .zsxq-post-note.ant-btn-text:hover {
-    color: var(--oa-color-text, #1f1f1f);
-    background: transparent;
 }
 
 /* 标记已读按钮：卡片第二行与底部操作行共用 */
