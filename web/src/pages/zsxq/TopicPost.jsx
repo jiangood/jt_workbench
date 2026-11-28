@@ -166,9 +166,12 @@ export default class TopicPost extends React.Component {
             </div> : null}
 
             <div className='zsxq-post-actions'>
-                <Button className='zsxq-post-note' type='text' size='small'
-                        icon={<FileTextOutlined/>} perm='note:edit'
-                        onClick={() => this.setState({noteModalOpen: true})}>笔记</Button>
+                <Tooltip title='笔记'>
+                    <Button className='zsxq-post-note' type='text' size='small'
+                            icon={<FileTextOutlined/>} perm='note:edit'
+                            aria-label='笔记'
+                            onClick={() => this.setState({noteModalOpen: true})}/>
+                </Tooltip>
                 {this.renderReadToggle()}
             </div>
 
