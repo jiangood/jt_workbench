@@ -490,7 +490,13 @@
     background: transparent;
 }
 
-.zsxq-post-actions .zsxq-post-mark-btn.ant-btn-text {
+/* 标记已读按钮：卡片第二行与底部操作行共用 */
+/* 卡片第二行：靠右侧，方便点击 */
+.zsxq-post-meta .zsxq-post-mark-btn {
+    margin-left: auto;
+}
+
+.zsxq-post-mark-btn.ant-btn-text {
     width: 24px;
     min-width: 24px;
     height: 24px;
@@ -499,13 +505,13 @@
     font-size: 16px;
 }
 
-.zsxq-post-actions .zsxq-post-mark-btn.ant-btn-text:hover {
+.zsxq-post-mark-btn.ant-btn-text:hover {
     color: var(--oa-color-text-secondary, #8c8c8c);
     background: var(--oa-color-fill-secondary, #f5f5f5);
 }
 
-.zsxq-post-actions .zsxq-post-mark-btn.is-read.ant-btn-text,
-.zsxq-post-actions .zsxq-post-mark-btn.is-read.ant-btn-text:hover {
+.zsxq-post-mark-btn.is-read.ant-btn-text,
+.zsxq-post-mark-btn.is-read.ant-btn-text:hover {
     color: #52c41a;
     background: rgba(82, 196, 26, 0.1);
 }

@@ -36,6 +36,19 @@ export default class TopicPost extends React.Component {
         if (onReadChange) onReadChange(item.id, !!next)
     }
 
+    /** 标记已读/未读按钮；卡片第二行与底部操作行共用，状态同源联动 */
+    renderReadToggle = () => {
+        const {item} = this.props
+        const label = item.read ? '标为未读' : '标记已读'
+        return <Tooltip title={label}>
+            <Button type='text' size='small'
+                    className={`zsxq-post-mark-btn${item.read ? ' is-read' : ''}`}
+                    aria-label={label}
+                    icon={item.read ? <CheckCircleFilled/> : <CheckCircleOutlined/>}
+                    onClick={this.toggleRead}/>
+        </Tooltip>
+    }
+
     renderTextParts = (parts) => parts.map((part, index) => part.href
         ? <a key={index} className='zsxq-rich-link' href={part.href} target='_blank' rel='noreferrer'>
             {part.value}
@@ -92,6 +105,7 @@ export default class TopicPost extends React.Component {
                 {Number(item.likesCount) > 0 ? <span>赞 {item.likesCount}</span> : null}
                 {Number(item.commentCount) > 0 ? <span>评论 {item.commentCount}</span> : null}
                 {item.lastCommentTime ? <span>最近回复 {fmtTime(item.lastCommentTime)}</span> : null}
+                {this.renderReadToggle()}
             </div>
 
             {hasArticleContent ? <>
@@ -155,13 +169,7 @@ export default class TopicPost extends React.Component {
                 <Button className='zsxq-post-note' type='text' size='small'
                         icon={<FileTextOutlined/>} perm='note:edit'
                         onClick={() => this.setState({noteModalOpen: true})}>笔记</Button>
-                <Tooltip title={item.read ? '标为未读' : '标记已读'}>
-                    <Button type='text' size='small'
-                            className={`zsxq-post-mark-btn${item.read ? ' is-read' : ''}`}
-                            aria-label={item.read ? '标为未读' : '标记已读'}
-                            icon={item.read ? <CheckCircleFilled/> : <CheckCircleOutlined/>}
-                            onClick={this.toggleRead}/>
-                </Tooltip>
+                {this.renderReadToggle()}
             </div>
 
             {comments.length ? <div className='zsxq-post-comments'>
