@@ -9,7 +9,7 @@ import {
 } from '@ant-design/icons'
 import {Button, Image, Switch, Tag, Tooltip} from 'antd'
 import {HttpClient} from '@jiangood/open-admin'
-import {fileDownloadUrl, fmtSize, fmtTime, imageSrc, topicImages} from './media'
+import {fileDownloadUrl, fmtSize, fmtTime, imageSrc, topicImages, topicSourceUrl} from './media'
 import {parseZsxqText} from './richText'
 import {sanitizeArticleHtml} from './articleContent'
 
@@ -122,11 +122,8 @@ export default class TopicPost extends React.Component {
         const textParts = parseZsxqText(item.digest || '')
         const text = textParts.map(part => part.value).join('')
         const longText = text.length > CLAMP_THRESHOLD
-        // 专栏文章：优先用同步到的原文地址；没有时回退到星球话题详情页
-        const sourceUrl = item.articleUrl
-            || (item.columnId && item.topicId
-                ? `https://wx.zsxq.com/dweb2/index/topic_detail/${encodeURIComponent(item.topicId)}`
-                : '')
+        // 原文地址：专栏长文优先同步到的 articleUrl；其余帖子回退到星球话题详情页
+        const sourceUrl = topicSourceUrl(item)
 
         return <article className={`zsxq-post${markedIsOwner ? ' is-owner' : ''}${item.read ? ' is-read' : ''}`}>
             <div className='zsxq-post-head'>
@@ -141,7 +138,7 @@ export default class TopicPost extends React.Component {
             <div className='zsxq-post-meta'>
                 {meta}
                 {showSourceLink && sourceUrl ? <a className='zsxq-post-source' href={sourceUrl} target='_blank'
-                                                  rel='noreferrer'>查看原文</a> : null}
+                                                  rel='noreferrer' title='点击查看原文'>原文链接</a> : null}
                 {Number(item.likesCount) > 0 ? <span>赞 {item.likesCount}</span> : null}
                 {Number(item.commentCount) > 0 ? <span>评论 {item.commentCount}</span> : null}
                 {item.lastCommentTime ? <span>最近回复 {fmtTime(item.lastCommentTime)}</span> : null}
