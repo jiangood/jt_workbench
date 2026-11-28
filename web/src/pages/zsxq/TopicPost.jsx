@@ -1,5 +1,12 @@
 import React from 'react'
-import {CheckCircleFilled, CheckCircleOutlined, DownloadOutlined, PaperClipOutlined} from '@ant-design/icons'
+import {
+    CheckCircleFilled,
+    CheckCircleOutlined,
+    DownloadOutlined,
+    PaperClipOutlined,
+    StarFilled,
+    StarOutlined,
+} from '@ant-design/icons'
 import {Button, Image, Switch, Tag, Tooltip} from 'antd'
 import {HttpClient} from '@jiangood/open-admin'
 import {fileDownloadUrl, fmtSize, fmtTime, imageSrc, topicImages} from './media'
@@ -16,6 +23,7 @@ export default class TopicPost extends React.Component {
         ownerCommentOnly: false,
         commentsExpanded: false,
         previewIndex: -1,
+        favoriteLoading: false,
     }
 
     toggleExpanded = () => this.setState(prev => ({expanded: !prev.expanded}))
@@ -32,6 +40,40 @@ export default class TopicPost extends React.Component {
         const rs = await HttpClient.post('admin/zsxq/read', {id: item.id, read: nextRead})
         const next = rs?.data?.read ?? nextRead
         if (onReadChange) onReadChange(item.id, !!next)
+    }
+
+    /** 收藏/取消收藏：先调用星球真实接口，成功后再更新列表状态 */
+    toggleFavorite = async () => {
+        const {item, onFavoriteChange} = this.props
+        if (this.state.favoriteLoading) return
+        const nextFavorite = !item.favorite
+        this.setState({favoriteLoading: true})
+        try {
+            const rs = await HttpClient.post('admin/zsxq/favorite', {
+                id: item.id,
+                favorite: nextFavorite,
+            })
+            const next = rs?.data?.favorite ?? nextFavorite
+            if (onFavoriteChange) onFavoriteChange(item.id, !!next)
+        } finally {
+            this.setState({favoriteLoading: false})
+        }
+    }
+
+    /** 收藏按钮：卡片第二行与底部操作行共用，状态同源联动 */
+    renderFavoriteToggle = () => {
+        const {item} = this.props
+        const {favoriteLoading} = this.state
+        const active = !!item.favorite
+        const label = active ? '取消收藏' : '收藏到知识星球'
+        return <Tooltip title={label}>
+            <Button type='text' size='small'
+                    className={`zsxq-post-mark-btn zsxq-post-favorite${active ? ' is-favorite' : ''}`}
+                    aria-label={label}
+                    loading={favoriteLoading}
+                    icon={active ? <StarFilled/> : <StarOutlined/>}
+                    onClick={this.toggleFavorite}/>
+        </Tooltip>
     }
 
     /** 标记已读/未读按钮；卡片第二行与底部操作行共用，状态同源联动 */
@@ -103,6 +145,7 @@ export default class TopicPost extends React.Component {
                 {Number(item.likesCount) > 0 ? <span>赞 {item.likesCount}</span> : null}
                 {Number(item.commentCount) > 0 ? <span>评论 {item.commentCount}</span> : null}
                 {item.lastCommentTime ? <span>最近回复 {fmtTime(item.lastCommentTime)}</span> : null}
+                {this.renderFavoriteToggle()}
                 {this.renderReadToggle()}
             </div>
 
@@ -164,6 +207,7 @@ export default class TopicPost extends React.Component {
             </div> : null}
 
             <div className='zsxq-post-actions'>
+                {this.renderFavoriteToggle()}
                 {this.renderReadToggle()}
             </div>
 

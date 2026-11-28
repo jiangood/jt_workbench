@@ -23,7 +23,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Consumer;
 
 /**
- * 知识星球只读接口的最小 HTTP 客户端（项目内源码，不再依赖 zsxq-sdk）。
+ * 知识星球接口的最小 HTTP 客户端（项目内源码，不再依赖 zsxq-sdk）：只读查询 + 收藏/取消收藏写接口。
  *
  * <p><b>鉴权方式已统一为「下载部分」的 App 风格</b>（应用户要求，原网页端 Cookie + SHA1 签名方案已移除）：</p>
  * <ul>
@@ -115,7 +115,17 @@ public class ZsxqApiClient {
 
     /** GET 请求；{@code query} 可为 null。响应体解析为 {@code resp_data} 对应的类型。 */
     public <T> T get(String path, Map<String, Object> query, Class<T> respType) {
-        return execute(path + queryString(query), respType);
+        return execute("GET", path + queryString(query), null, respType);
+    }
+
+    /** JSON POST 请求（写接口）；响应体解析为 {@code resp_data} 对应的类型。 */
+    public <T> T post(String path, Object body, Class<T> respType) {
+        return execute("POST", path, body, respType);
+    }
+
+    /** DELETE 请求（写接口）；响应体解析为 {@code resp_data} 对应的类型。 */
+    public <T> T delete(String path, Class<T> respType) {
+        return execute("DELETE", path, null, respType);
     }
 
     /**
@@ -274,12 +284,12 @@ public class ZsxqApiClient {
      * 发送请求；1059（非官方工具随机拦截）与 40001（限流）在客户端原地重试，
      * 每次重试都会重新生成 request-id，避免复用被拦下的请求指纹。
      */
-    private <T> T execute(String requestPath, Class<T> respType) {
+    private <T> T execute(String method, String requestPath, Object body, Class<T> respType) {
         int transportAttempt = 0;
         int riskAttempt = 0;
         while (true) {
             try {
-                HttpResponse<byte[]> response = http.send(buildGet(requestPath),
+                HttpResponse<byte[]> response = http.send(buildRequest(method, requestPath, body),
                         HttpResponse.BodyHandlers.ofByteArray());
                 if (response.statusCode() >= 500 && transportAttempt < transportRetryCount) {
                     transportAttempt++;
@@ -326,6 +336,21 @@ public class ZsxqApiClient {
      * 不发送网页 Cookie，不做 SHA1 签名（无 {@code x-timestamp / x-signature}）。
      */
     HttpRequest buildGet(String requestPath) {
+        return buildRequest("GET", requestPath, null);
+    }
+
+    /** 测试用：构造收藏等写请求，校验路径、方法与 JSON 请求头。 */
+    HttpRequest buildPost(String requestPath, Object body) {
+        return buildRequest("POST", requestPath, body);
+    }
+
+    /** 测试用：构造取消收藏等 DELETE 请求。 */
+    HttpRequest buildDelete(String requestPath) {
+        return buildRequest("DELETE", requestPath, null);
+    }
+
+    /** 统一构造请求：鉴权、请求头与请求体；重试时会重新生成 request-id。 */
+    private HttpRequest buildRequest(String method, String requestPath, Object body) {
         String url = BASE_URL + requestPath;
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url))
                 .timeout(timeout)
@@ -334,7 +359,23 @@ public class ZsxqApiClient {
                 .header("Accept-Encoding", ACCEPT_ENCODING)
                 .header("User-Agent", APP_USER_AGENT);
         applyUnifiedAuth(builder);
-        return builder.GET().build();
+        if ("POST".equals(method)) {
+            builder.header("Content-Type", "application/json");
+            builder.POST(HttpRequest.BodyPublishers.ofString(writeJson(body), StandardCharsets.UTF_8));
+        } else if ("DELETE".equals(method)) {
+            builder.DELETE();
+        } else {
+            builder.GET();
+        }
+        return builder.build();
+    }
+
+    private String writeJson(Object body) {
+        try {
+            return body == null ? "{}" : mapper.writeValueAsString(body);
+        } catch (Exception e) {
+            throw new ZsxqApiException(0, "知识星球请求体序列化失败：" + e.getMessage());
+        }
     }
 
     /**

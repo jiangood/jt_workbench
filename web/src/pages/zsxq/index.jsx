@@ -89,7 +89,11 @@ export default class ZsxqReaderPage extends React.Component {
             const kw = this.state.keyword?.trim()
             if (kw) params.keyword = kw
             if (this.state.ownerOnly) params.ownerOnly = true
-            if (this.state.read) params.read = this.state.read
+            if (this.state.read === 'FAVORITE') {
+                params.favoriteOnly = true
+            } else if (this.state.read) {
+                params.read = this.state.read
+            }
             const [sortProp, sortDir] = (this.state.sort || `${SORT_PROP}|DESC`).split('|')
             params.sort = sortProp || SORT_PROP
             params.direction = sortDir || 'DESC'
@@ -190,6 +194,26 @@ export default class ZsxqReaderPage extends React.Component {
         })
     }
 
+    onFavoriteChange = (id, favorite) => {
+        this.setState(prev => {
+            const nextFavorite = !!favorite
+            const items = prev.items || []
+            const oldItem = items.find(it => it.id === id)
+            const oldFavorite = !!oldItem?.favorite
+            const stats = prev.stats || {}
+            let favorites = Number(stats.favorites) || 0
+            if (oldFavorite !== nextFavorite) {
+                favorites = Math.max(0, favorites + (nextFavorite ? 1 : -1))
+            }
+            // 在「收藏」页签取消收藏时，条目应从当前列表移除
+            const remove = prev.read === 'FAVORITE' && !nextFavorite
+            const nextItems = remove
+                ? items.filter(it => it.id !== id)
+                : items.map(it => it.id === id ? {...it, favorite: nextFavorite} : it)
+            return {...prev, items: nextItems, stats: {...stats, favorites}}
+        })
+    }
+
     renderPost(item) {
         const group = this.state.groups.find(g => String(g.id) === String(item.groupId))
         const author = item.author
@@ -199,7 +223,8 @@ export default class ZsxqReaderPage extends React.Component {
 
         return <TopicPost key={item.id} item={item} comments={comments} files={files} isOwner={isOwner}
                           collapseCommentsWithoutOwner={this.state.ownerOnly}
-                          onReadChange={this.onReadChange}/>
+                          onReadChange={this.onReadChange}
+                          onFavoriteChange={this.onFavoriteChange}/>
     }
 
     renderList() {
@@ -251,6 +276,7 @@ export default class ZsxqReaderPage extends React.Component {
                             options={[
                                 {label: `未读 ${stats?.read?.unread ?? 0}`, value: 'UNREAD'},
                                 {label: `已读 ${stats?.read?.read ?? 0}`, value: 'READ'},
+                                {label: `收藏 ${stats?.favorites ?? 0}`, value: 'FAVORITE'},
                                 {label: `全部 ${stats?.read?.all ?? 0}`, value: 'ALL'},
                             ]}
                             onChange={(v) => this.setState({read: v}, () => this.reloadList(false))}

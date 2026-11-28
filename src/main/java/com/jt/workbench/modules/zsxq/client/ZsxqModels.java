@@ -129,6 +129,8 @@ public final class ZsxqModels {
         public Integer readingCount;
         public Boolean digested;
         public Boolean sticky;
+        /** 当前登录用户对该话题的状态（点赞/收藏等）；列表接口会返回。 */
+        public UserSpecific userSpecific;
 
         public String getTopicId() {
             return topicId;
@@ -194,6 +196,10 @@ public final class ZsxqModels {
             return sticky;
         }
 
+        public UserSpecific getUserSpecific() {
+            return userSpecific;
+        }
+
         @Override
         public String toString() {
             return "Topic{topicId=" + topicId + ", type=" + type + ", createTime=" + createTime
@@ -201,6 +207,26 @@ public final class ZsxqModels {
                     + ", likesCount=" + likesCount + ", commentsCount=" + commentsCount
                     + ", readingCount=" + readingCount + ", digested=" + digested + ", sticky=" + sticky
                     + ", owner=" + owner + ", article=" + article + ", talk=" + talk + "}";
+        }
+    }
+
+    /** 当前登录用户对话题的状态（列表接口返回的 {@code user_specific}）。 */
+    public static class UserSpecific {
+        public Boolean liked;
+        public Boolean subscribed;
+
+        public Boolean getLiked() {
+            return liked;
+        }
+
+        /** 是否已收藏到知识星球。 */
+        public Boolean getSubscribed() {
+            return subscribed;
+        }
+
+        @Override
+        public String toString() {
+            return "UserSpecific{liked=" + liked + ", subscribed=" + subscribed + "}";
         }
     }
 

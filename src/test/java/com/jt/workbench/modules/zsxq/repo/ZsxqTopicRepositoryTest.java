@@ -47,7 +47,7 @@ class ZsxqTopicRepositoryTest {
         entityManager.clear();
 
         Page<ZsxqTopic> result = repository.search(
-                "clob search", null, false, null, PageRequest.of(0, 10));
+                "clob search", null, false, null, false, PageRequest.of(0, 10));
 
         assertEquals(1, result.getTotalElements());
         assertTrue(result.getContent().stream().anyMatch(item -> "topic-1".equals(item.getId())));
@@ -79,16 +79,16 @@ class ZsxqTopicRepositoryTest {
         entityManager.persistAndFlush(plain);
         entityManager.clear();
 
-        Page<ZsxqTopic> readResult = repository.search(null, null, false, "READ", PageRequest.of(0, 10));
+        Page<ZsxqTopic> readResult = repository.search(null, null, false, "READ", false, PageRequest.of(0, 10));
         assertEquals(1, readResult.getTotalElements());
         assertEquals("topic-read", readResult.getContent().get(0).getId());
 
-        Page<ZsxqTopic> unreadResult = repository.search(null, null, false, "UNREAD", PageRequest.of(0, 10));
+        Page<ZsxqTopic> unreadResult = repository.search(null, null, false, "UNREAD", false, PageRequest.of(0, 10));
         assertEquals(2, unreadResult.getTotalElements());
         assertTrue(unreadResult.getContent().stream().anyMatch(item -> "topic-unread".equals(item.getId())));
         assertTrue(unreadResult.getContent().stream().anyMatch(item -> "topic-plain".equals(item.getId())));
 
-        Page<ZsxqTopic> allResult = repository.search(null, null, false, null, PageRequest.of(0, 10));
+        Page<ZsxqTopic> allResult = repository.search(null, null, false, null, false, PageRequest.of(0, 10));
         assertEquals(3, allResult.getTotalElements());
     }
 
@@ -119,9 +119,42 @@ class ZsxqTopicRepositoryTest {
         entityManager.clear();
 
         PageRequest single = PageRequest.of(0, 1);
-        assertEquals(2, repository.search("筛选统计", null, false, null, single).getTotalElements());
-        assertEquals(1, repository.search("筛选统计", null, false, "READ", single).getTotalElements());
-        assertEquals(1, repository.search("筛选统计", null, false, "UNREAD", single).getTotalElements());
+        assertEquals(2, repository.search("筛选统计", null, false, null, false, single).getTotalElements());
+        assertEquals(1, repository.search("筛选统计", null, false, "READ", false, single).getTotalElements());
+        assertEquals(1, repository.search("筛选统计", null, false, "UNREAD", false, single).getTotalElements());
+    }
+
+    @Test
+    void searchFiltersByFavoriteIncludingColumnArticles() {
+        ZsxqTopic favorite = new ZsxqTopic();
+        favorite.setId("topic-favorite");
+        favorite.setTopicId("21");
+        favorite.setGroupId("g1");
+        favorite.setDigest("收藏内容");
+        favorite.setFavorite(true);
+        entityManager.persistAndFlush(favorite);
+
+        ZsxqTopic columnFavorite = new ZsxqTopic();
+        columnFavorite.setId("topic-column-favorite");
+        columnFavorite.setTopicId("22");
+        columnFavorite.setGroupId("g1");
+        columnFavorite.setColumnId("column-1");
+        columnFavorite.setArticleTitle("专栏收藏内容");
+        columnFavorite.setFavorite(true);
+        entityManager.persistAndFlush(columnFavorite);
+
+        ZsxqTopic normal = new ZsxqTopic();
+        normal.setId("topic-normal");
+        normal.setTopicId("23");
+        normal.setGroupId("g1");
+        normal.setDigest("普通内容");
+        entityManager.persistAndFlush(normal);
+        entityManager.clear();
+
+        Page<ZsxqTopic> result = repository.search(null, null, false, null, true, PageRequest.of(0, 10));
+        assertEquals(2, result.getTotalElements());
+        assertTrue(result.getContent().stream().anyMatch(item -> "topic-favorite".equals(item.getId())));
+        assertTrue(result.getContent().stream().anyMatch(item -> "topic-column-favorite".equals(item.getId())));
     }
 
     @Configuration(proxyBeanMethods = false)

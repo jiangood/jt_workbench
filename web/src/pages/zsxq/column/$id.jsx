@@ -156,13 +156,20 @@ export default class ZsxqColumnReaderPage extends React.Component {
         }))
     }
 
+    onFavoriteChange = (id, favorite) => {
+        this.setState(prev => ({
+            items: (prev.items || []).map(it => it.id === id ? {...it, favorite: !!favorite} : it),
+        }))
+    }
+
     renderPost(item) {
         const {commentsByTopicId, filesByTopicId} = this.state
         const comments = commentsByTopicId[String(item.topicId)] || []
         const files = filesByTopicId[String(item.topicId)] || []
         return <TopicPost key={item.id} item={item} comments={comments} files={files}
                           distinguishOwner={false} showSourceLink={false}
-                          onReadChange={this.onReadChange}/>
+                          onReadChange={this.onReadChange}
+                          onFavoriteChange={this.onFavoriteChange}/>
     }
 
     renderList() {

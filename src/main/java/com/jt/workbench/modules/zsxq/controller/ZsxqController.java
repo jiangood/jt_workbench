@@ -1,5 +1,6 @@
 package com.jt.workbench.modules.zsxq.controller;
 
+import com.jt.workbench.modules.zsxq.client.ZsxqApiException;
 import com.jt.workbench.modules.zsxq.entity.ZsxqColumn;
 import com.jt.workbench.modules.zsxq.entity.ZsxqFile;
 import com.jt.workbench.modules.zsxq.entity.ZsxqGroup;
@@ -7,6 +8,7 @@ import com.jt.workbench.modules.zsxq.entity.ZsxqTopic;
 import com.jt.workbench.modules.zsxq.repo.ZsxqColumnRepository;
 import com.jt.workbench.modules.zsxq.repo.ZsxqGroupRepository;
 import com.jt.workbench.modules.zsxq.repo.ZsxqTopicRepository;
+import com.jt.workbench.modules.zsxq.service.ZsxqFavoriteService;
 import com.jt.workbench.modules.zsxq.service.ZsxqFileService;
 import com.jt.workbench.modules.zsxq.service.ZsxqImageService;
 import com.jt.workbench.modules.job.service.ZsxqSyncService;
@@ -41,7 +43,7 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 知识星球：只读查询（数据由定时任务同步）+ 管理功能（删除/启用星球）。
+ * 知识星球：只读查询（数据由定时任务同步）+ 收藏/取消收藏 + 管理功能（删除/启用星球）。
  */
 @RestController
 @RequestMapping("admin/zsxq")
@@ -59,6 +61,9 @@ public class ZsxqController {
 
     @Autowired
     private ZsxqImageService imageService;
+
+    @Autowired
+    private ZsxqFavoriteService favoriteService;
 
     @Autowired
     private ZsxqFileService fileService;
@@ -81,10 +86,12 @@ public class ZsxqController {
                            @RequestParam(required = false) String columnId,
                            @RequestParam(required = false) Boolean ownerOnly,
                            @RequestParam(required = false) String read,
+                           @RequestParam(required = false) Boolean favoriteOnly,
                            @RequestParam(required = false) String sort,
                            @RequestParam(required = false) String direction) {
         Page<ZsxqTopic> page = topicRepository.search(blankToNull(keyword), blankToNull(columnId),
-                Boolean.TRUE.equals(ownerOnly), normalizeReadFilter(read), effectivePageable(pageable, sort, direction));
+                Boolean.TRUE.equals(ownerOnly), normalizeReadFilter(read), Boolean.TRUE.equals(favoriteOnly),
+                effectivePageable(pageable, sort, direction));
         return new AjaxResult().ok().data(page);
     }
 
@@ -154,6 +161,38 @@ public class ZsxqController {
         topic.setRead(read);
         topicRepository.save(topic);
         return new AjaxResult().ok().data(Map.of("id", topic.getId(), "read", read));
+    }
+
+    /** 收藏/取消收藏请求：id 为本地话题主键，favorite=true 收藏，false 取消收藏 */
+    public record FavoriteReq(String id, Boolean favorite) {
+    }
+
+    /**
+     * 收藏/取消收藏：调用知识星球真实收藏接口，成功后更新本地收藏状态。
+     *
+     * <p>星球接口失败时不改本地状态，避免界面显示“已收藏”但官方没有收藏。</p>
+     */
+    @HasPermission("zsxq:read")
+    @PostMapping("favorite")
+    public AjaxResult favorite(@RequestBody FavoriteReq req) {
+        String id = req == null ? null : blankToNull(req.id());
+        if (id == null) return AjaxResult.err("参数错误");
+        ZsxqTopic topic = topicRepository.findById(id).orElse(null);
+        if (topic == null) return AjaxResult.err("帖子不存在");
+        boolean favorite = req.favorite() == null || Boolean.TRUE.equals(req.favorite());
+        try {
+            favoriteService.setFavorite(topic, favorite);
+        } catch (ZsxqApiException e) {
+            log.warn("知识星球收藏操作失败 topicId={} favorite={} code={} error={}",
+                    topic.getTopicId(), favorite, e.getCode(), e.getMessage());
+            return AjaxResult.err((favorite ? "收藏失败：" : "取消收藏失败：") + e.getMessage());
+        } catch (Exception e) {
+            log.error("知识星球收藏操作异常 topicId={} favorite={} error={}", topic.getTopicId(), favorite, e.getMessage(), e);
+            return AjaxResult.err((favorite ? "收藏失败：" : "取消收藏失败：") + e.getMessage());
+        }
+        topic.setFavorite(favorite);
+        topicRepository.save(topic);
+        return new AjaxResult().ok().data(Map.of("id", topic.getId(), "favorite", favorite));
     }
 
     /**
@@ -275,44 +314,51 @@ public class ZsxqController {
     }
 
     /**
-     * 统计：帖子总数（不含专栏文章）/ 星球数 / 专栏数 / 已读分布。
+     * 统计：帖子总数（不含专栏文章）/ 星球数 / 专栏数 / 已读分布 / 收藏数。
      *
      * <p>关键字、专栏、只看星主与列表筛选保持一致，已读分布跟随筛选变化；
-     * 已读/未读筛选本身不参与统计，否则切换页签时计数会互相抵消。</p>
+     * 已读/未读筛选本身不参与统计，否则切换页签时计数会互相抵消。
+     * 收藏数包含专栏文章，与「收藏」页签的列表口径一致。</p>
      */
     @HasPermission("zsxq:read")
     @GetMapping("stats")
     public AjaxResult stats(@RequestParam(required = false) String keyword,
                             @RequestParam(required = false) String columnId,
                             @RequestParam(required = false) Boolean ownerOnly) {
-        Map<String, Long> read = readCounts(blankToNull(keyword), blankToNull(columnId),
+        Map<String, Long> read = topicCounts(blankToNull(keyword), blankToNull(columnId),
                 Boolean.TRUE.equals(ownerOnly));
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("topics", read.get("all"));
         map.put("groups", groupRepository.count());
         map.put("columns", columnRepository.countByVisibleTrue());
         map.put("read", read);
+        map.put("favorites", read.get("favorites"));
         return new AjaxResult().ok().data(map);
     }
 
-    /** 按当前筛选条件统计已读分布，用于筛选按钮计数；统计逻辑复用列表查询。 */
-    private Map<String, Long> readCounts(String keyword, String columnId, boolean ownerOnly) {
+    /** 按当前筛选条件统计已读分布与收藏数，用于筛选按钮计数；统计逻辑复用列表查询。 */
+    private Map<String, Long> topicCounts(String keyword, String columnId, boolean ownerOnly) {
         long all;
         long read;
+        long favorites;
         try {
-            all = topicRepository.search(keyword, columnId, ownerOnly, null, PageRequest.of(0, 1))
+            all = topicRepository.search(keyword, columnId, ownerOnly, null, false, PageRequest.of(0, 1))
                     .getTotalElements();
-            read = topicRepository.search(keyword, columnId, ownerOnly, "READ", PageRequest.of(0, 1))
+            read = topicRepository.search(keyword, columnId, ownerOnly, "READ", false, PageRequest.of(0, 1))
+                    .getTotalElements();
+            favorites = topicRepository.search(keyword, columnId, ownerOnly, null, true, PageRequest.of(0, 1))
                     .getTotalElements();
         } catch (Exception e) {
-            log.debug("查询已读分布失败 error={}", e.getMessage());
+            log.debug("查询话题统计失败 error={}", e.getMessage());
             all = topicRepository.countMainTopics();
             read = 0L;
+            favorites = 0L;
         }
         Map<String, Long> counts = new LinkedHashMap<>();
         counts.put("all", all);
         counts.put("read", read);
         counts.put("unread", Math.max(0L, all - read));
+        counts.put("favorites", favorites);
         return counts;
     }
 

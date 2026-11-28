@@ -482,6 +482,7 @@ public class ZsxqSyncService {
      * 不用空值覆盖已有数据；来源确实匿名/无 owner 时保留为空，前端继续显示“匿名”。</p>
      */
     void fillAuthorIfMissing(String tid, Topic t, ZsxqTopic local) {
+        syncTopicUserStateIfPresent(tid, t);
         if (local == null) {
             local = topicRepository.findByTopicId(tid).orElse(null);
             if (local == null) return;
@@ -501,6 +502,29 @@ public class ZsxqSyncService {
                         + "author_id = CASE WHEN ? <> '' THEN ? ELSE author_id END "
                         + "WHERE topic_id = ?",
                 newAuthor, newAuthor, newAuthorId, newAuthorId, tid);
+    }
+
+    /**
+     * 同步话题的“当前用户状态”：收藏标记与话题 UID。
+     * 列表/详情接口返回 {@code user_specific} 时以星球为准，避免本地收藏按钮与官方状态脱节。
+     */
+    private void syncTopicUserStateIfPresent(String tid, Topic t) {
+        if (t == null) return;
+        String uid = safe(t.getTopicUid()).trim();
+        Boolean favorite = t.getUserSpecific() == null ? null : t.getUserSpecific().getSubscribed();
+        if (uid.isEmpty() && favorite == null) return;
+        try {
+            if (!uid.isEmpty() && favorite != null) {
+                jdbc.update("UPDATE zsxq_topic SET topic_uid = ?, favorite = ? WHERE topic_id = ?",
+                        uid, favorite, tid);
+            } else if (!uid.isEmpty()) {
+                jdbc.update("UPDATE zsxq_topic SET topic_uid = ? WHERE topic_id = ?", uid, tid);
+            } else {
+                jdbc.update("UPDATE zsxq_topic SET favorite = ? WHERE topic_id = ?", favorite, tid);
+            }
+        } catch (Exception e) {
+            log.debug("同步话题用户状态跳过 topicId={} error={}", tid, e.getMessage());
+        }
     }
 
     /** 附件清单尚未确认过时，用列表接口里的 {@code talk.files} 补齐；没有 talk 的列表索引留给回填作业。 */
@@ -1596,15 +1620,22 @@ public class ZsxqSyncService {
         String sourceTime = safe(t.getCreateTime());
         int comments = safeInt(t.getCommentsCount());
         int likes = safeInt(t.getLikesCount());
+        String topicUid = safe(t.getTopicUid()).trim();
+        Boolean favorite = t.getUserSpecific() == null ? null : t.getUserSpecific().getSubscribed();
 
-        jdbc.update("INSERT INTO zsxq_topic (id, topic_id, group_id, column_id, digest, comment_count, likes_count, "
-                        + "source_create_time, cover, images, image_synced_at, image_fail_count, article_title, "
-                        + "article_url, article_content, article_synced_at, article_fail_count, visible, create_time, update_time) "
-                        + "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, TRUE, ?, ? WHERE NOT EXISTS "
+        jdbc.update("INSERT INTO zsxq_topic (id, topic_id, topic_uid, favorite, group_id, column_id, digest, "
+                        + "comment_count, likes_count, source_create_time, cover, images, image_synced_at, "
+                        + "image_fail_count, article_title, article_url, article_content, article_synced_at, "
+                        + "article_fail_count, visible, create_time, update_time) "
+                        + "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, TRUE, ?, ? WHERE NOT EXISTS "
                         + "(SELECT 1 FROM zsxq_topic WHERE topic_id = ?)",
-                UUID.randomUUID().toString().replace("-", ""), tid, gid, column, digest, comments, likes,
-                sourceTime, cover, imagesJson, imageSyncedAt, imageFailCount, title, articleUrl, articleContent,
-                articleSyncedAt, LocalDateTime.now(), LocalDateTime.now(), tid);
+                UUID.randomUUID().toString().replace("-", ""), tid, topicUid, Boolean.TRUE.equals(favorite),
+                gid, column, digest, comments, likes, sourceTime, cover, imagesJson, imageSyncedAt,
+                imageFailCount, title, articleUrl, articleContent, articleSyncedAt,
+                LocalDateTime.now(), LocalDateTime.now(), tid);
+
+        // 已有帖子也刷新收藏状态与话题 UID（列表接口带回 user_specific 时以星球为准）
+        syncTopicUserStateIfPresent(tid, t);
 
         // 话题作者：来自话题内容的 owner（长文章可能只在话题顶层）；已有帖子也由此逐步补齐
         // 作者名和作者 ID 分别补齐；空值不覆盖已有数据，只有 user_id 时也保留 ID。

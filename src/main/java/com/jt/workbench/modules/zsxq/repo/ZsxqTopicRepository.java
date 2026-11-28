@@ -25,18 +25,20 @@ public interface ZsxqTopicRepository extends JpaRepository<ZsxqTopic, String> {
                    or lower(coalesce(t.articleTitle, '')) like lower(concat('%', :keyword, '%'))
                    or lower(cast(coalesce(t.articleContent, '') as string)) like lower(concat('%', :keyword, '%')))
               and (:columnId is null or t.columnId = :columnId)
-              and (:columnId is not null or t.columnId is null or t.columnId = '')
+              and (:columnId is not null or :favoriteOnly = true or t.columnId is null or t.columnId = '')
               and (:ownerOnly = false
                    or t.authorId = (select g.ownerId from ZsxqGroup g where g.id = t.groupId)
                    or t.author = (select g.owner from ZsxqGroup g where g.id = t.groupId))
               and (:readFilter is null
                    or (:readFilter = 'UNREAD' and (t.read is null or t.read = false))
                    or (:readFilter = 'READ' and t.read = true))
+              and (:favoriteOnly = false or t.favorite = true)
             """)
     Page<ZsxqTopic> search(@Param("keyword") String keyword,
                            @Param("columnId") String columnId,
                            @Param("ownerOnly") boolean ownerOnly,
                            @Param("readFilter") String readFilter,
+                           @Param("favoriteOnly") boolean favoriteOnly,
                            Pageable pageable);
 
     /** 星球话题（不含专栏文章）分页：首页卡片等只读展示用。 */

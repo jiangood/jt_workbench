@@ -483,6 +483,15 @@
     margin-left: auto;
 }
 
+/* 收藏按钮和已读按钮并排：收藏占最右，已读紧跟其后 */
+.zsxq-post-meta .zsxq-post-favorite {
+    margin-left: auto;
+}
+
+.zsxq-post-meta .zsxq-post-favorite + .zsxq-post-mark-btn {
+    margin-left: 0;
+}
+
 .zsxq-post-mark-btn.ant-btn-text {
     width: 24px;
     min-width: 24px;
@@ -501,6 +510,13 @@
 .zsxq-post-mark-btn.is-read.ant-btn-text:hover {
     color: #52c41a;
     background: rgba(82, 196, 26, 0.1);
+}
+
+/* 收藏按钮：已收藏时金色高亮 */
+.zsxq-post-favorite.is-favorite.ant-btn-text,
+.zsxq-post-favorite.is-favorite.ant-btn-text:hover {
+    color: #faad14;
+    background: rgba(250, 173, 20, 0.12);
 }
 
 .zsxq-post.is-read {

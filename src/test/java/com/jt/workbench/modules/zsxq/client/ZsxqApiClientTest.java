@@ -50,6 +50,24 @@ class ZsxqApiClientTest {
     }
 
     @Test
+    void favoriteWriteRequestsUseV2EndpointsAndJsonBody() {
+        ZsxqApiClient client = new ZsxqApiClient("zsxq_access_token=abc");
+        java.net.http.HttpRequest post = client.buildPost("/v2/favorites",
+                java.util.Map.of("req_data", java.util.Map.of("topic_id", "22258421152844422")));
+        assertEquals("POST", post.method());
+        assertEquals("https://api.zsxq.com/v2/favorites", post.uri().toString());
+        assertEquals("abc", post.headers().firstValue("authorization").orElse(""));
+        assertTrue(post.headers().firstValue("Content-Type").orElse("").startsWith("application/json"));
+        assertTrue(post.headers().firstValue("x-request-id").orElse("")
+                .matches("^[0-9a-f]{9}(-[0-9a-f]{4}){3}-[0-9a-f]{11}$"));
+
+        java.net.http.HttpRequest delete = client.buildDelete("/v2/favorites/22258421152844422");
+        assertEquals("DELETE", delete.method());
+        assertEquals("https://api.zsxq.com/v2/favorites/22258421152844422", delete.uri().toString());
+        assertEquals("abc", delete.headers().firstValue("authorization").orElse(""));
+    }
+
+    @Test
     void accessTokenIsExtractedFromCookie() {
         assertEquals("tok_123", ZsxqApiClient.accessTokenFromCookie(
                 "abtest_env=product; zsxq_access_token=tok_123; zsxqsessionid=xyz"));
