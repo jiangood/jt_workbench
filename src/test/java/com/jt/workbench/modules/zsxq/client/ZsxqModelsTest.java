@@ -175,6 +175,21 @@ class ZsxqModelsTest {
         assertEquals(null, topic.getQuestion().getQuestionee());
     }
 
+    /** 精华标识 `digested`：显式 true/false 解析；缺省为 null（不覆盖已落库状态）。 */
+    @Test
+    void digestedIsParsedWhenPresentAndNullWhenAbsent() {
+        ZsxqModels.Topic digested = mapper.treeToValue(mapper.readTree(
+                "{\"topic_id\":1,\"type\":\"talk\",\"digested\":true}"), ZsxqModels.Topic.class);
+        ZsxqModels.Topic notDigested = mapper.treeToValue(mapper.readTree(
+                "{\"topic_id\":1,\"type\":\"talk\",\"digested\":false}"), ZsxqModels.Topic.class);
+        ZsxqModels.Topic absent = mapper.treeToValue(mapper.readTree(
+                "{\"topic_id\":1,\"type\":\"talk\"}"), ZsxqModels.Topic.class);
+
+        assertEquals(Boolean.TRUE, digested.getDigested());
+        assertEquals(Boolean.FALSE, notDigested.getDigested());
+        assertEquals(null, absent.getDigested());
+    }
+
     /** 任务日志依赖 toString：ID 要完整、长正文截断、换行压平，避免刷屏。 */
     @Test
     void toStringIsReadableForJobLogs() {

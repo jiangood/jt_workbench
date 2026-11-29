@@ -157,6 +157,27 @@ class ZsxqTopicRepositoryTest {
         assertTrue(result.getContent().stream().anyMatch(item -> "topic-column-favorite".equals(item.getId())));
     }
 
+    /** 精华标识：实体映射 round-trip；默认 false。 */
+    @Test
+    void digestedRoundTrip() {
+        ZsxqTopic digested = new ZsxqTopic();
+        digested.setId("digested-1");
+        digested.setTopicId("d-t1");
+        digested.setGroupId("g1");
+        digested.setDigested(true);
+        entityManager.persistAndFlush(digested);
+
+        ZsxqTopic plain = new ZsxqTopic();
+        plain.setId("digested-2");
+        plain.setTopicId("d-t2");
+        plain.setGroupId("g1");
+        entityManager.persistAndFlush(plain);
+        entityManager.clear();
+
+        assertTrue(repository.findById("digested-1").orElseThrow().getDigested());
+        assertEquals(Boolean.FALSE, repository.findById("digested-2").orElseThrow().getDigested());
+    }
+
     /** 问答帖新增列：实体映射 round-trip。 */
     @Test
     void qaFieldsRoundTrip() {

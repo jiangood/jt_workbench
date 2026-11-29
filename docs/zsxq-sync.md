@@ -69,6 +69,12 @@
 - 同一时间戳导致游标没有前进时停止，避免下轮原地打转
 - 已在星球侧删除的帖子接口不再返回，无法抓取；评论接口报「主题已删除」会软删除（`visible=false`）保留历史内容
 
+### 精华标识（`digested`）
+
+- `ZsxqModels.Topic` 解析星球 `digested` 字段；同步时写入 `zsxq_topic.digested`（显式 true/false 以星球为准，已存在帖子被加精/取消加精后续同步可更新；来源缺省不覆盖已有状态；`ddl-auto: update` 自动补列）
+- 存量帖子在下次增量/回填/单独同步翻到时补齐精华状态
+- 前端 `TopicPost` 对精华帖展示「精华」badge（主信息流与专栏页共用该组件）
+
 ### 问答帖（type=q&a）
 
 - `ZsxqModels.Topic` 解析问答结构 `question`（提问人 `owner`、被提问人 `questionee`、提问内容 `text`、提问图片 `images`）/ `answer`（回答人 `owner`、回答内容 `text`、回答图片 `images`）/ `answered`；`questionee` 兼容 `question.questionee` 与话题顶层两种位置，未知字段忽略

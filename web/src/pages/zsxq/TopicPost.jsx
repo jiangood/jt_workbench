@@ -175,6 +175,7 @@ export default class TopicPost extends React.Component {
                 <div className='zsxq-post-author'>
                     <span>{item.author || '匿名'}</span>
                     {markedIsOwner ? <Tag color='magenta' bordered={false}>星主</Tag> : null}
+                    {item.digested ? <Tag color='gold' bordered={false} title='精华'>精华</Tag> : null}
                     {item.read ? <Tag bordered={false}>已读</Tag> : null}
                 </div>
                 <span className='zsxq-post-time'>{fmtTime(item.sourceCreateTime)}</span>

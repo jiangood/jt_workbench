@@ -572,6 +572,8 @@ public class ZsxqSyncService {
         fillFilesIfMissing(safe(local.getGroupId()), tid, t);
         // 话题类型与问答帖结构化字段（存量问答帖重新翻到时补齐）
         syncQaFields(tid, t);
+        // 精华标识：已存在帖子被加精/取消加精后，后续同步更新（来源缺省不清）
+        syncDigested(tid, t);
         boolean missingName = safe(local.getAuthor()).trim().isEmpty();
         boolean missingId = safe(local.getAuthorId()).trim().isEmpty();
         if (!missingName && !missingId) return;
@@ -1768,8 +1770,27 @@ public class ZsxqSyncService {
         // 问答帖（type=q&a）：话题类型、回答状态、提问人/被提问人/回答人与内容
         syncQaFields(tid, t);
 
+        // 精华标识：以星球为准；来源缺省时不清已有状态
+        syncDigested(tid, t);
+
         // 附件只存元数据；内容由回填作业或用户点击下载时再落到对象存储
         syncTopicFiles(gid, tid, talk);
+    }
+
+    /**
+     * 同步精华标识（星球 `digested`）。显式 true/false 以星球为准（加精/取消加精可更新）；
+     * 来源缺省（null）时不覆盖已有状态。失败只记录不中断同步。
+     */
+    void syncDigested(String tid, Topic t) {
+        if (t == null || tid == null || tid.isBlank()) return;
+        Boolean digested = t.getDigested();
+        if (digested == null) return;
+        try {
+            jdbc.update("UPDATE zsxq_topic SET digested = ?, update_time = ? WHERE topic_id = ?",
+                    digested, LocalDateTime.now(), tid);
+        } catch (Exception e) {
+            log.debug("同步精华标识跳过 topicId={} error={}", tid, e.getMessage());
+        }
     }
 
     /**
