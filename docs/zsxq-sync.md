@@ -23,7 +23,7 @@
 
 - 权限 `zsxq:manage`；请求体可选 `{"mode": "incremental" | "backfill"}`，默认 `incremental`（增量）
 - **异步执行**：基于框架 `SysTaskExecutor`（`sys_task_log`），请求立即返回 `{"logId": ..., "taskLogKey": ...}`；
-  进度 / 结果 / 取消见 `admin/sys/task`（`task:view`），任务日志自动绑定 `SysTaskExecutor.taskLogKey(logId)`
+  进度 / 结果 / 取消见 `admin/sys/task`（`task:view`，由框架提供，本项目前端不另开任务日志入口），任务日志自动绑定 `SysTaskExecutor.taskLogKey(logId)`
 - 与定时任务共享进程内锁与风控状态，不会并发执行；已有同步运行 / 未配置 Cookie / 风控冷却中本轮 `SKIPPED`
   （记入任务日志，`sys_task_log` 仍记为成功），仅真正执行失败（`FAILED`）记为任务失败
 - 知识星球管理页（`/zsxq/manage`）提供「手动同步」按钮（增量）

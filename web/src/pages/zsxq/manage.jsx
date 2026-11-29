@@ -28,10 +28,10 @@ export default class ZsxqManagePage extends React.Component {
         })
     }
 
-    /** 手动同步：异步触发一次增量同步（与定时任务共享并发锁），任务进度见任务日志 */
+    /** 手动同步：异步触发一次增量同步（与定时任务共享并发锁） */
     handleSync = async () => {
         await HttpClient.post('admin/zsxq/sync', {})
-        message.success('已触发手动同步，任务进度请在「任务日志」查看')
+        message.success('已触发手动同步')
     }
 
     /** 清空抓取数据（group 为空时清空全部）：删除话题/评论/专栏/图片并重置游标，保留星球与启用设置 */
