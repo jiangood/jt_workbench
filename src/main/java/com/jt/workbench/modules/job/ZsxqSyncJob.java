@@ -13,8 +13,9 @@ import org.slf4j.Logger;
 /**
  * 知识星球增量同步（每 30 分钟）。
  *
- * <p>只同步最新话题与到期专栏的增量；历史话题、专栏游标、图片及专栏文章完整正文回填
- * 由 {@link ZsxqBackfillJob} 独立执行。每次执行前先校验 Cookie，失效时本轮直接跳过。</p>
+ * <p>只同步最新话题与到期专栏的增量。每次执行前先校验 Cookie，失效时本轮直接跳过。
+ * 历史回填定时任务已移除；需要手动触发时（增量或历史回填）走 {@code POST admin/zsxq/sync}，
+ * 与本任务共享进程内锁互斥。</p>
  */
 @Component
 @DisallowConcurrentExecution

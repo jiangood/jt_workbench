@@ -33,9 +33,9 @@ import java.util.concurrent.locks.ReentrantLock;
 /**
  * 知识星球同步与历史回填。
  *
- * <p>{@link #syncAll} 负责每 30 分钟的头部增量；{@link #backfillAll} 负责每小时的历史回填，
- * 从游标连续翻到最早页，并补齐专栏、图片与专栏文章完整正文。两个入口共享风控状态与同步游标，
- * 通过进程内锁互斥，避免并发执行时覆盖本轮状态。</p>
+ * <p>{@link #syncAll} 负责每 30 分钟的头部增量（也可手动触发）；{@link #backfillAll} 负责历史回填，
+ * 从游标连续翻到最早页，并补齐专栏、图片与专栏文章完整正文。历史回填定时任务已移除，
+ * 仅可通过手动同步触发。两个入口共享风控状态与同步游标，通过进程内锁互斥，避免并发执行时覆盖本轮状态。</p>
  *
  * <p>Cookie 失效或校验异常时本轮直接结束并返回提示，不再发起后续抓取，避免过期 Cookie 持续刷失败日志。</p>
  *
@@ -133,7 +133,7 @@ public class ZsxqSyncService {
     private String lastApiDesc = "";
 
     /**
-     * 增量同步入口（每 30 分钟）。
+     * 增量同步入口（定时每 30 分钟，也可通过手动同步触发）。
      *
      * <p>认证只使用系统参数里粘贴的浏览器 Cookie。</p>
      */
@@ -146,7 +146,7 @@ public class ZsxqSyncService {
         }
     }
 
-    /** 历史回填入口（每小时触发）：连续翻页直到追平，不受单轮请求预算限制。 */
+    /** 历史回填入口（手动触发）：连续翻页直到追平，不受单轮请求预算限制。 */
     public JobResult backfillAll(Logger logger, java.util.function.Consumer<String> progress) {
         try {
             return execute("历史回填", true, logger, progress);
@@ -159,10 +159,10 @@ public class ZsxqSyncService {
     private JobResult execute(String taskName, boolean backfill, Logger logger,
                               java.util.function.Consumer<String> progress) throws InterruptedException {
         if (backfill) {
-            // 与增量作业可能同时触发（整点）：回填等待增量结束，避免抢锁导致本轮回填被跳过
+            // 与增量作业可能同时触发：回填等待增量结束，避免抢锁导致本轮回填被跳过
             runLock.lockInterruptibly();
         } else if (!runLock.tryLock()) {
-            return JobResult.skip("知识星球同步跳过（历史回填正在执行）");
+            return JobResult.skip("知识星球同步跳过（另一轮同步正在执行）");
         }
         try {
             String cookie = safe(configService.getString("zsxq.cookie")).trim();
@@ -410,7 +410,7 @@ public class ZsxqSyncService {
                 if (existingOnPage > 0 || list.size() < TOPICS_PER_PAGE) break;
             }
 
-            // 首次增量同步只负责初始化历史游标，实际回填交给独立回填作业
+            // 首次增量同步只负责初始化历史游标，实际历史回填交给手动触发的 {@link #backfillAll}
             if (cursor(gid).isEmpty() && !headOldest.isEmpty()) saveCursor(gid, headOldest);
             groupsDone++;
         }

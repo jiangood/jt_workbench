@@ -13,6 +13,7 @@ import com.jt.workbench.modules.zsxq.service.ZsxqFileService;
 import com.jt.workbench.modules.zsxq.service.ZsxqImageService;
 import com.jt.workbench.modules.job.service.ZsxqSyncService;
 import io.github.jiangood.openadmin.framework.perm.HasPermission;
+import io.github.jiangood.openadmin.modules.job.JobResult;
 import io.github.jiangood.openadmin.util.dto.AjaxResult;
 import io.github.jiangood.openadmin.util.dto.IdReq;
 import lombok.extern.slf4j.Slf4j;
@@ -43,7 +44,7 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 知识星球：只读查询（数据由定时任务同步）+ 收藏/取消收藏 + 管理功能（删除/启用星球）。
+ * 知识星球：只读查询（数据由定时任务同步 + 手动同步）+ 收藏/取消收藏 + 管理功能（删除/启用星球/手动同步）。
  */
 @RestController
 @RequestMapping("admin/zsxq")
@@ -426,6 +427,23 @@ public class ZsxqController {
         String id = req == null ? null : blankToNull(req.getId());
         if (id != null && !groupRepository.existsById(id)) return new AjaxResult();
         return new AjaxResult().ok().data(syncService.clearScrapedData(id));
+    }
+
+    /**
+     * 手动同步：触发一次同步（默认增量；{@code mode=backfill} 触发历史回填）。
+     *
+     * <p>与定时任务共享进程内锁与风控状态，已有同步运行时返回 SKIPPED；
+     * 同步期间请求阻塞，返回本轮 {@link JobResult}。</p>
+     */
+    @HasPermission("zsxq:manage")
+    @PostMapping("sync")
+    public AjaxResult sync(@RequestBody(required = false) Map<String, Object> body) {
+        boolean backfill = body != null
+                && "backfill".equalsIgnoreCase(String.valueOf(body.get("mode")));
+        JobResult result = backfill
+                ? syncService.backfillAll(log, msg -> {})
+                : syncService.syncAll(log, msg -> {});
+        return new AjaxResult().ok().data(result);
     }
 
     /** IN 占位符串：(?,?,...) */

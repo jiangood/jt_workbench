@@ -1,4 +1,4 @@
-import {ClearOutlined, DeleteOutlined, ReloadOutlined} from '@ant-design/icons'
+import {ClearOutlined, DeleteOutlined, ReloadOutlined, SyncOutlined} from '@ant-design/icons'
 import {message, Modal, Switch} from 'antd'
 import React from 'react'
 import {HttpClient, Page, PermActions, ProTable} from '@jiangood/open-admin'
@@ -26,6 +26,21 @@ export default class ZsxqManagePage extends React.Component {
                 this.tableRef.current?.reload?.()
             },
         })
+    }
+
+    /** 手动同步：触发一次增量同步（与定时任务共享并发锁），完成后刷新列表 */
+    handleSync = async () => {
+        const rs = await HttpClient.post('admin/zsxq/sync')
+        const data = rs.data || {}
+        const text = data.message || '同步完成'
+        if (data.status === 'SKIPPED') {
+            message.info(text)
+        } else if (data.status === 'FAILED' || data.status === 'EXCEPTION' || data.status === 'CANCELLED') {
+            message.error(text)
+        } else {
+            message.success(text)
+        }
+        this.tableRef.current?.reload?.()
     }
 
     /** 清空抓取数据（group 为空时清空全部）：删除话题/评论/专栏/图片并重置游标，保留星球与启用设置 */
@@ -86,6 +101,8 @@ export default class ZsxqManagePage extends React.Component {
                     columns={columns}
                     toolBarRightRender={() => (
                         <PermActions actions={[
+                            {label: '手动同步', type: 'default', icon: <SyncOutlined/>, perm: 'zsxq:manage',
+                             onClick: () => this.handleSync()},
                             {label: '刷新', type: 'default', icon: <ReloadOutlined/>, perm: 'zsxq:read',
                              onClick: () => this.tableRef.current?.reload?.()},
                             {label: '清空全部数据', type: 'default', icon: <ClearOutlined/>, perm: 'zsxq:manage',
