@@ -30,7 +30,7 @@ export default class ZsxqManagePage extends React.Component {
 
     /** 手动同步：触发一次增量同步（与定时任务共享并发锁），完成后刷新列表 */
     handleSync = async () => {
-        const rs = await HttpClient.post('admin/zsxq/sync')
+        const rs = await HttpClient.post('admin/zsxq/sync', {})
         const data = rs.data || {}
         const text = data.message || '同步完成'
         if (data.status === 'SKIPPED') {
