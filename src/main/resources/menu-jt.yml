@@ -49,6 +49,7 @@ menus:
     perms:
       - {name: 读取, code: zsxq:read}
       - {name: 管理, code: zsxq:manage}
+      - {name: 任务日志, code: task:view}
   jt-zsxq-column:
     name: 知识星球专栏
     icon: ReadOutlined

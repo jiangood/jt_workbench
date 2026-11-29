@@ -14,6 +14,9 @@ import com.jt.workbench.modules.zsxq.service.ZsxqImageService;
 import com.jt.workbench.modules.job.service.ZsxqSyncService;
 import io.github.jiangood.openadmin.framework.perm.HasPermission;
 import io.github.jiangood.openadmin.modules.job.JobResult;
+import io.github.jiangood.openadmin.modules.job.JobStatus;
+import io.github.jiangood.openadmin.modules.logviewer.util.TaskLog;
+import io.github.jiangood.openadmin.modules.task.service.SysTaskExecutor;
 import io.github.jiangood.openadmin.util.dto.AjaxResult;
 import io.github.jiangood.openadmin.util.dto.IdReq;
 import lombok.extern.slf4j.Slf4j;
@@ -71,6 +74,9 @@ public class ZsxqController {
 
     @Autowired
     private ZsxqSyncService syncService;
+
+    @Autowired
+    private SysTaskExecutor sysTaskExecutor;
 
     @Autowired
     private JdbcTemplate jdbc;
@@ -430,20 +436,33 @@ public class ZsxqController {
     }
 
     /**
-     * 手动同步：触发一次同步（默认增量；{@code mode=backfill} 触发历史回填）。
+     * 手动同步：异步触发一次同步（默认增量；{@code mode=backfill} 触发历史回填）。
      *
-     * <p>与定时任务共享进程内锁与风控状态，已有同步运行时返回 SKIPPED；
-     * 同步期间请求阻塞，返回本轮 {@link JobResult}。</p>
+     * <p>复用框架 {@link SysTaskExecutor}：立即返回 {@code logId}，任务进度、结果与取消见
+     * {@code admin/sys/task}（{@code sys_task_log}，权限 {@code task:view}），任务日志自动绑定。
+     * 与定时任务共享进程内锁与风控状态，不会并发；已有同步运行 / 未配置 Cookie / 风控冷却中
+     * 本轮返回 {@code SKIPPED}，记入任务日志，{@code sys_task_log} 仍记为成功；
+     * 仅真正执行失败（{@code FAILED}）记为任务失败。</p>
      */
     @HasPermission("zsxq:manage")
     @PostMapping("sync")
     public AjaxResult sync(@RequestBody(required = false) Map<String, Object> body) {
         boolean backfill = body != null
                 && "backfill".equalsIgnoreCase(String.valueOf(body.get("mode")));
-        JobResult result = backfill
-                ? syncService.backfillAll(log, msg -> {})
-                : syncService.syncAll(log, msg -> {});
-        return new AjaxResult().ok().data(result);
+        String type = backfill ? "zsxq-backfill" : "zsxq-sync";
+        String title = backfill ? "知识星球手动历史回填" : "知识星球手动同步";
+        String logId = sysTaskExecutor.submit(null, type, title, "zsxq:manage", () -> {
+            JobResult result = backfill
+                    ? syncService.backfillAll(TaskLog.logger(), msg -> {})
+                    : syncService.syncAll(TaskLog.logger(), msg -> {});
+            TaskLog.info("[知识星球] 手动同步结果：{} {}", result.status(), result.message());
+            if (result.status() == JobStatus.FAILED) {
+                throw new IllegalStateException(result.message());
+            }
+        });
+        return new AjaxResult().ok().data(Map.of(
+                "logId", logId,
+                "taskLogKey", SysTaskExecutor.taskLogKey(logId)));
     }
 
     /** IN 占位符串：(?,?,...) */
