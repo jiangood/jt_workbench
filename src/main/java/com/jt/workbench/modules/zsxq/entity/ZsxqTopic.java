@@ -98,4 +98,30 @@ public class ZsxqTopic extends BaseEntity {
     private String sourceCreateTime;
 
     private Integer likesCount;
+
+    /** 话题类型（星球原始 `type`：talk / q&a / article 等）；问答帖为 `q&a` */
+    private String type;
+
+    /** 问答帖（type=q&a）：是否已回答；非问答帖为 null */
+    private Boolean answered;
+
+    /** 问答帖（type=q&a）：被提问人 */
+    private String questionee;
+
+    /** 问答帖（type=q&a）：被提问人 ID */
+    private String questioneeId;
+
+    /** 问答帖（type=q&a）：提问内容 */
+    @Lob
+    private String questionText;
+
+    /** 问答帖（type=q&a）：回答人 */
+    private String answerOwner;
+
+    /** 问答帖（type=q&a）：回答人 ID */
+    private String answerOwnerId;
+
+    /** 问答帖（type=q&a）：回答内容 */
+    @Lob
+    private String answerText;
 }

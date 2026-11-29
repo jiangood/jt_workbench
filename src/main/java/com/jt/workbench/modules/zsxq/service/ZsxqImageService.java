@@ -2,6 +2,7 @@ package com.jt.workbench.modules.zsxq.service;
 
 import com.jt.workbench.modules.zsxq.client.ZsxqModels.Image;
 import com.jt.workbench.modules.zsxq.client.ZsxqModels.TalkContent;
+import com.jt.workbench.modules.zsxq.client.ZsxqModels.Topic;
 import io.github.jiangood.openadmin.framework.spi.FileOperator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -58,7 +59,28 @@ public class ZsxqImageService {
      * 下载失败的图片会跳过，不阻塞其他图片与帖子入库。
      */
     public List<String> storeAll(String topicId, TalkContent talk) {
-        List<String> urls = imageUrls(talk);
+        return storeAllUrls(topicId, imageUrls(talk));
+    }
+
+    /**
+     * 把整条话题的全部图片写入对象存储：普通话题取 `talk.images`；
+     * 问答帖（type=q&a）还要收集 `question.images`（提问图片）与 `answer.images`（回答图片），避免问答图片丢失。
+     */
+    public List<String> storeAll(String topicId, Topic topic) {
+        return storeAllUrls(topicId, imageUrls(topic));
+    }
+
+    /** 帖子源图片数量（用于判断是否全部入库成功） */
+    public int sourceImageCount(TalkContent talk) {
+        return imageUrls(talk).size();
+    }
+
+    /** 整条话题的源图片数量（含问答帖提问/回答图片）。 */
+    public int sourceImageCount(Topic topic) {
+        return imageUrls(topic).size();
+    }
+
+    private List<String> storeAllUrls(String topicId, List<String> urls) {
         List<String> keys = new ArrayList<>(urls.size());
         for (String url : urls) {
             try {
@@ -69,11 +91,6 @@ public class ZsxqImageService {
             }
         }
         return keys;
-    }
-
-    /** 帖子源图片数量（用于判断是否全部入库成功） */
-    public int sourceImageCount(TalkContent talk) {
-        return imageUrls(talk).size();
     }
 
     /**
@@ -162,16 +179,31 @@ public class ZsxqImageService {
 
     private static List<String> imageUrls(TalkContent talk) {
         Set<String> urls = new LinkedHashSet<>();
-        if (talk != null && talk.getImages() != null) {
-            for (Image image : talk.getImages()) {
-                if (image == null) continue;
-                String url = firstUrl(image);
-                // 只处理官方图床，避免异常数据把任意 URL 带进下载逻辑
-                if (!url.isEmpty() && url.startsWith(ZSXQ_IMAGE_PREFIX)) urls.add(url);
-                if (urls.size() >= MAX_IMAGES_PER_TOPIC) break;
-            }
+        if (talk != null) collectUrls(talk.getImages(), urls);
+        return new ArrayList<>(urls);
+    }
+
+    /** 整条话题的图片：talk.images + 问答帖 question.images + answer.images（按出现顺序去重，保留先出现者）。 */
+    private static List<String> imageUrls(Topic topic) {
+        Set<String> urls = new LinkedHashSet<>();
+        if (topic != null) {
+            TalkContent talk = topic.getTalk();
+            if (talk != null) collectUrls(talk.getImages(), urls);
+            if (topic.getQuestion() != null) collectUrls(topic.getQuestion().getImages(), urls);
+            if (topic.getAnswer() != null) collectUrls(topic.getAnswer().getImages(), urls);
         }
         return new ArrayList<>(urls);
+    }
+
+    private static void collectUrls(List<Image> images, Set<String> urls) {
+        if (images == null) return;
+        for (Image image : images) {
+            if (urls.size() >= MAX_IMAGES_PER_TOPIC) return;
+            if (image == null) continue;
+            String url = firstUrl(image);
+            // 只处理官方图床，避免异常数据把任意 URL 带进下载逻辑
+            if (!url.isEmpty() && url.startsWith(ZSXQ_IMAGE_PREFIX)) urls.add(url);
+        }
     }
 
     private static String firstUrl(Image image) {

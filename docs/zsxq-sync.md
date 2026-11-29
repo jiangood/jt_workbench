@@ -59,6 +59,15 @@
 - 同一时间戳导致游标没有前进时停止，避免下轮原地打转
 - 已在星球侧删除的帖子接口不再返回，无法抓取；评论接口报「主题已删除」会软删除（`visible=false`）保留历史内容
 
+### 问答帖（type=q&a）
+
+- `ZsxqModels.Topic` 解析问答结构 `question`（提问人 `owner`、被提问人 `questionee`、提问内容 `text`、提问图片 `images`）/ `answer`（回答人 `owner`、回答内容 `text`、回答图片 `images`）/ `answered`；`questionee` 兼容 `question.questionee` 与话题顶层两种位置，未知字段忽略
+- 话题类型落库 `zsxq_topic.type`；问答帖额外落库 `answered`、`questionee`/`questionee_id`、`question_text`、`answer_owner`/`answer_owner_id`、`answer_text`；空值不覆盖已有数据，`answered` 以星球为准；存量问答帖在历史回填/图片回填翻到话题详情时补齐
+- 提问人取 `question.owner`（回退 `talk.owner`/话题顶层 `owner`）；问答帖摘要 `digest` 取提问内容 + 回答内容，避免空摘要
+- 问答帖提问/回答图片与 `talk.images` 一起下载到对象存储（`ZsxqImageService.storeAll/sourceImageCount`），计入 `images`；封面回退到提问/回答首图
+- 升级后对已入库帖子**一次性**重置图片回填标记（`zsxq_job_state:qa_image_backfill_reset`），重新回填问答图片，历史图片对象按 key 幂等复用
+- 前端 `TopicPost` 对 `type=q&a` 渲染问答区块：问答标识、提问人、被提问人、回答状态（已回答/等待回答）、回答人、提问/回答内容，正文图片沿用统一图片区展示
+
 ### 专栏
 
 - 专栏列表全量同步（不设上限），专栏话题同样“头部 + 回填”

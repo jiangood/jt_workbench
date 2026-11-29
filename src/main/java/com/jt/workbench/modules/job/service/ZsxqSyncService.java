@@ -489,6 +489,8 @@ public class ZsxqSyncService {
         }
         // 老帖如果在列表里重新出现，顺带补齐附件清单，避免再为它单独请求话题详情
         fillFilesIfMissing(safe(local.getGroupId()), tid, t);
+        // 话题类型与问答帖结构化字段（存量问答帖重新翻到时补齐）
+        syncQaFields(tid, t);
         boolean missingName = safe(local.getAuthor()).trim().isEmpty();
         boolean missingId = safe(local.getAuthorId()).trim().isEmpty();
         if (!missingName && !missingId) return;
@@ -683,12 +685,11 @@ public class ZsxqSyncService {
             pause(topicPauseMs);
             try {
                 Topic topic = getTopic(client, tid);
-                TalkContent talk = topic == null ? null : topic.getTalk();
                 syncTopicFilesFromTopic(tid, topic);
                 // 图片回填本来就会取话题详情；顺带补齐历史匿名/缺作者 ID 的脏数据
                 if (topic != null) fillAuthorIfMissing(tid, topic, null);
-                List<String> keys = imageService.storeAll(tid, talk);
-                boolean complete = keys.size() >= imageService.sourceImageCount(talk);
+                List<String> keys = imageService.storeAll(tid, topic);
+                boolean complete = keys.size() >= imageService.sourceImageCount(topic);
                 saveTopicImages(tid, keys, complete);
                 stored += keys.size();
                 if (complete) done++; else failed++;
@@ -1553,26 +1554,52 @@ public class ZsxqSyncService {
      * 话题摘要：普通话题取 talk.text；长文章取标题 + 摘要/正文；
      * 都没有时返回空串（由专栏文章回填任务后续处理）。
      */
-    private static String topicDigest(Topic t) {
+    static String topicDigest(Topic t) {
         if (t == null) return "";
         TalkContent talk = t.getTalk();
         String text = talk == null ? "" : safe(talk.getText());
         if (!text.isBlank()) return truncate(text, ZsxqTopic.DIGEST_MAX_LENGTH);
+
+        // 问答帖（type=q&a）没有 talk/article：摘要取提问内容 + 回答内容，避免空摘要
+        if (isQa(t)) {
+            String qa = qaDigest(t);
+            if (!qa.isBlank()) return truncate(qa, ZsxqTopic.DIGEST_MAX_LENGTH);
+        }
 
         Article article = articleOf(t);
         String title = articleTitle(t);
         String body = article == null ? "" : safe(article.getSummary()).trim();
         if (body.isEmpty() && article != null) body = stripHtml(article.getContent());
         if (body.isEmpty()) body = stripHtml(t.getContent());
-        if (title.isEmpty() && body.isEmpty()) return "";
-        if (title.isEmpty()) return truncate(body, ZsxqTopic.DIGEST_MAX_LENGTH);
-        if (body.isEmpty()) return truncate(title, ZsxqTopic.DIGEST_MAX_LENGTH);
-        return truncate(title + "\n" + body, ZsxqTopic.DIGEST_MAX_LENGTH);
+        if (!title.isEmpty() || !body.isEmpty()) {
+            if (title.isEmpty()) return truncate(body, ZsxqTopic.DIGEST_MAX_LENGTH);
+            if (body.isEmpty()) return truncate(title, ZsxqTopic.DIGEST_MAX_LENGTH);
+            return truncate(title + "\n" + body, ZsxqTopic.DIGEST_MAX_LENGTH);
+        }
+        return "";
     }
 
-    /** 作者名优先取 talk.owner，其次取话题顶层 owner；空值继续回退，不把匿名当成已补齐。 */
+    /** 问答帖摘要：提问内容 +（已回答时）回答内容。 */
+    private static String qaDigest(Topic t) {
+        if (!isQa(t)) return "";
+        StringBuilder sb = new StringBuilder();
+        if (t.getQuestion() != null) sb.append(safe(t.getQuestion().getText()).trim());
+        if (t.getAnswer() != null) {
+            String answerText = safe(t.getAnswer().getText()).trim();
+            if (!answerText.isEmpty()) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(answerText);
+            }
+        }
+        return sb.toString().trim();
+    }
+
+    /** 作者名：问答帖优先 question.owner（提问人），其次 talk.owner，再取话题顶层 owner；空值继续回退，不把匿名当成已补齐。 */
     static String topicAuthor(Topic t) {
         if (t == null) return "";
+        User questionOwner = t.getQuestion() != null ? t.getQuestion().getOwner() : null;
+        String questionName = questionOwner != null ? safe(questionOwner.getName()).trim() : "";
+        if (!questionName.isEmpty()) return questionName;
         User talkOwner = t.getTalk() != null ? t.getTalk().getOwner() : null;
         String name = talkOwner != null ? safe(talkOwner.getName()).trim() : "";
         if (!name.isEmpty()) return name;
@@ -1580,14 +1607,22 @@ public class ZsxqSyncService {
         return topOwner == null ? "" : safe(topOwner.getName()).trim();
     }
 
-    /** 作者 ID 优先取 talk.owner，其次取话题顶层 owner；不要求作者名非空。 */
+    /** 作者 ID：问答帖优先 question.owner（提问人），其次 talk.owner，再取话题顶层 owner；不要求作者名非空。 */
     static String topicAuthorId(Topic t) {
         if (t == null) return "";
+        User questionOwner = t.getQuestion() != null ? t.getQuestion().getOwner() : null;
+        String questionId = questionOwner != null ? normalizeId(questionOwner.getUserId()) : "";
+        if (!questionId.isEmpty()) return questionId;
         User talkOwner = t.getTalk() != null ? t.getTalk().getOwner() : null;
         String id = talkOwner != null ? normalizeId(talkOwner.getUserId()) : "";
         if (!id.isEmpty()) return id;
         User topOwner = t.getOwner();
         return topOwner == null ? "" : normalizeId(topOwner.getUserId());
+    }
+
+    /** 是否为问答帖（type=q&a，不区分大小写）。 */
+    static boolean isQa(Topic t) {
+        return t != null && t.isQa();
     }
 
     /** 长文章正文是 HTML：粗转纯文本并压缩空白，避免摘要里出现标签。 */
@@ -1609,11 +1644,11 @@ public class ZsxqSyncService {
         Long articleSyncedAt = articleContent.isBlank() ? null : System.currentTimeMillis();
         TalkContent talk = t.getTalk();
 
-        // 正文图片直接落对象存储，正文/封面不再依赖会过期的星球临时链接
-        List<String> imageKeys = imageService.storeAll(tid, talk);
-        boolean imagesComplete = imageKeys.size() >= imageService.sourceImageCount(talk);
+        // 正文图片直接落对象存储，正文/封面不再依赖会过期的星球临时链接；问答帖还要收集提问/回答图片
+        List<String> imageKeys = imageService.storeAll(tid, t);
+        boolean imagesComplete = imageKeys.size() >= imageService.sourceImageCount(t);
         String imagesJson = imageService.toJson(imageKeys);
-        String cover = imageKeys.isEmpty() ? firstImage(talk) : imageKeys.get(0);
+        String cover = imageKeys.isEmpty() ? firstImage(t) : imageKeys.get(0);
         Long imageSyncedAt = imagesComplete ? System.currentTimeMillis() : null;
         int imageFailCount = imagesComplete ? 0 : 1;
 
@@ -1649,8 +1684,71 @@ public class ZsxqSyncService {
                     author, author, authorId, authorId, tid);
         }
 
+        // 问答帖（type=q&a）：话题类型、回答状态、提问人/被提问人/回答人与内容
+        syncQaFields(tid, t);
+
         // 附件只存元数据；内容由回填作业或用户点击下载时再落到对象存储
         syncTopicFiles(gid, tid, talk);
+    }
+
+    /**
+     * 同步话题类型与问答帖结构化字段。空值不覆盖已有数据；回答状态/问答帖类型以星球为准。
+     * 存量问答帖在历史回填/图片回填时翻到话题详情即可补齐。
+     */
+    private void syncQaFields(String tid, Topic t) {
+        if (t == null || tid == null || tid.isBlank()) return;
+        boolean qa = isQa(t);
+        String type = safe(t.getType()).trim();
+        // 仅用星球返回的 answered；问答帖来源缺省时不清已有状态，非问答帖清空
+        Boolean answered = qa ? t.getAnswered() : null;
+
+        String questionee = "";
+        String questioneeId = "";
+        String questionText = "";
+        String answerOwner = "";
+        String answerOwnerId = "";
+        String answerText = "";
+        QaQuestion question = t.getQuestion();
+        QaAnswer answer = t.getAnswer();
+        if (qa && question != null) {
+            questionText = safe(question.getText()).trim();
+        }
+        if (qa) {
+            // 被提问人：优先 question.questionee，回退话题顶层 questionee
+            User questioneeUser = question != null ? question.getQuestionee() : null;
+            if (questioneeUser == null) questioneeUser = t.getQuestionee();
+            if (questioneeUser != null) {
+                questionee = safe(questioneeUser.getName()).trim();
+                questioneeId = normalizeId(questioneeUser.getUserId());
+            }
+        }
+        if (qa && answer != null) {
+            answerText = safe(answer.getText()).trim();
+            User answerOwnerUser = answer.getOwner();
+            if (answerOwnerUser != null) {
+                answerOwner = safe(answerOwnerUser.getName()).trim();
+                answerOwnerId = normalizeId(answerOwnerUser.getUserId());
+            }
+        }
+        try {
+            jdbc.update("UPDATE zsxq_topic SET "
+                            + "type = CASE WHEN ? <> '' THEN ? ELSE type END, "
+                            + "answered = CASE WHEN ? THEN ? WHEN ? THEN NULL ELSE answered END, "
+                            + "questionee = CASE WHEN ? <> '' THEN ? ELSE questionee END, "
+                            + "questionee_id = CASE WHEN ? <> '' THEN ? ELSE questionee_id END, "
+                            + "question_text = CASE WHEN ? <> '' THEN ? ELSE question_text END, "
+                            + "answer_owner = CASE WHEN ? <> '' THEN ? ELSE answer_owner END, "
+                            + "answer_owner_id = CASE WHEN ? <> '' THEN ? ELSE answer_owner_id END, "
+                            + "answer_text = CASE WHEN ? <> '' THEN ? ELSE answer_text END, "
+                            + "update_time = ? WHERE topic_id = ?",
+                    type, type, qa && answered != null, answered, !qa,
+                    questionee, questionee, questioneeId, questioneeId,
+                    questionText, questionText, answerOwner, answerOwner,
+                    answerOwnerId, answerOwnerId, answerText, answerText,
+                    LocalDateTime.now(), tid);
+        } catch (Exception e) {
+            log.debug("同步问答帖字段跳过 topicId={} error={}", tid, e.getMessage());
+        }
     }
 
     private String cursor(String gid) {
@@ -1695,9 +1793,25 @@ public class ZsxqSyncService {
         return v.length() > max ? v.substring(0, max) : v;
     }
 
-    private static String firstImage(TalkContent talk) {
-        if (talk == null || talk.getImages() == null || talk.getImages().isEmpty()) return "";
-        Image image = talk.getImages().get(0);
+    /** 封面回退：talk 首图，问答帖再看提问/回答首图。 */
+    private static String firstImage(Topic t) {
+        if (t == null) return "";
+        String url = firstImageOf(t.getTalk() == null ? null : t.getTalk().getImages());
+        if (!url.isEmpty()) return url;
+        if (t.getQuestion() != null) {
+            url = firstImageOf(t.getQuestion().getImages());
+            if (!url.isEmpty()) return url;
+        }
+        if (t.getAnswer() != null) {
+            url = firstImageOf(t.getAnswer().getImages());
+            if (!url.isEmpty()) return url;
+        }
+        return "";
+    }
+
+    private static String firstImageOf(List<Image> images) {
+        if (images == null || images.isEmpty()) return "";
+        Image image = images.get(0);
         if (image == null) return "";
         if (image.getLarge() != null && !safe(image.getLarge().getUrl()).isEmpty()) return image.getLarge().getUrl();
         if (image.getOriginal() != null && !safe(image.getOriginal().getUrl()).isEmpty()) return image.getOriginal().getUrl();

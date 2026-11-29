@@ -123,6 +123,58 @@ class ZsxqModelsTest {
         assertTrue(topic.getUserSpecific().getSubscribed());
     }
 
+    /** 问答帖（type=q&a）：提问/被提问人/回答状态/回答内容与图片都要解析出来。 */
+    @Test
+    void questionAnswerTopicIsParsed() {
+        String json = """
+                {"topics":[{
+                  "topic_id":22258421152844422,"type":"q&a","create_time":"2026-11-28T10:00:00.000+0800",
+                  "answered":true,
+                  "question":{
+                    "owner":{"user_id":88484111558422,"name":"提问人A"},
+                    "questionee":{"user_id":88484111558423,"name":"被提问人B"},
+                    "text":"这是提问内容",
+                    "images":[{"original":{"url":"https://images.zsxq.com/q.jpg","width":1,"height":2}}]
+                  },
+                  "answer":{
+                    "owner":{"user_id":88484111558423,"name":"被提问人B"},
+                    "text":"这是回答内容",
+                    "images":[{"original":{"url":"https://images.zsxq.com/a.jpg","width":1,"height":2}}]
+                  }
+                }]}
+                """;
+
+        ZsxqModels.Topic topic = mapper.treeToValue(mapper.readTree(json), ZsxqModels.TopicPage.class).topics.get(0);
+
+        assertTrue(topic.isQa());
+        assertEquals(ZsxqModels.TYPE_QA, topic.getType());
+        assertTrue(topic.getAnswered());
+        assertEquals("提问人A", topic.getQuestion().getOwner().getName());
+        assertEquals("88484111558422", topic.getQuestion().getOwner().getUserId());
+        assertEquals("被提问人B", topic.getQuestion().getQuestionee().getName());
+        assertEquals("88484111558423", topic.getQuestion().getQuestionee().getUserId());
+        assertEquals("这是提问内容", topic.getQuestion().getText());
+        assertEquals("https://images.zsxq.com/q.jpg", topic.getQuestion().getImages().get(0).primaryUrl());
+        assertEquals("被提问人B", topic.getAnswer().getOwner().getName());
+        assertEquals("这是回答内容", topic.getAnswer().getText());
+        assertEquals("https://images.zsxq.com/a.jpg", topic.getAnswer().getImages().get(0).primaryUrl());
+    }
+
+    /** 问答帖未回答：answered=false，answer 可缺省。 */
+    @Test
+    void unansweredQuestionTopicIsParsed() {
+        String json = """
+                {"topics":[{"topic_id":1,"type":"q&a","answered":false,
+                  "question":{"owner":{"user_id":2,"name":"提问人"},"text":"还没回答"}}]}
+                """;
+        ZsxqModels.Topic topic = mapper.treeToValue(mapper.readTree(json), ZsxqModels.TopicPage.class).topics.get(0);
+
+        assertTrue(topic.isQa());
+        assertEquals(false, topic.getAnswered());
+        assertEquals(null, topic.getAnswer());
+        assertEquals(null, topic.getQuestion().getQuestionee());
+    }
+
     /** 任务日志依赖 toString：ID 要完整、长正文截断、换行压平，避免刷屏。 */
     @Test
     void toStringIsReadableForJobLogs() {

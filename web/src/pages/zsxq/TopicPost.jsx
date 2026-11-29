@@ -113,6 +113,11 @@ export default class TopicPost extends React.Component {
         const articleHtml = sanitizeArticleHtml(item.articleContent, item.articleTitle)
         const hasArticleContent = !!articleHtml.trim()
         const images = hasArticleContent ? [] : topicImages(item)
+        // 问答帖（type=q&a）：渲染提问/回答区块，不重复展示 digest 摘要
+        const isQa = item.type === 'q&a'
+        const questionText = item.questionText || ''
+        const answerText = item.answerText || ''
+        const answered = !!item.answered
         const ownerComments = distinguishOwner ? comments.filter(c => c.owner) : []
         const shownComments = distinguishOwner && ownerCommentOnly ? ownerComments : comments
         const shouldCollapseComments = distinguishOwner && collapseCommentsWithoutOwner
@@ -146,17 +151,38 @@ export default class TopicPost extends React.Component {
                 {this.renderReadToggle()}
             </div>
 
+            {isQa ? <div className='zsxq-qa'>
+                <div className='zsxq-qa-question'>
+                    <div className='zsxq-qa-head'>
+                        <Tag color='blue' bordered={false}>问答</Tag>
+                        <span className='zsxq-qa-label'>提问人 {item.author || '匿名'}</span>
+                        {item.questionee ? <span className='zsxq-qa-label'>被提问人 {item.questionee}</span> : null}
+                        <Tag color={answered ? 'green' : 'gold'} bordered={false}>
+                            {answered ? '已回答' : '等待回答'}
+                        </Tag>
+                    </div>
+                    {questionText ? <div className='zsxq-qa-text'>{this.renderRichText(questionText)}</div> : null}
+                </div>
+                {answered && (item.answerOwner || answerText) ? <div className='zsxq-qa-answer'>
+                    <div className='zsxq-qa-head'>
+                        <Tag color='green' bordered={false}>回答</Tag>
+                        {item.answerOwner ? <span className='zsxq-qa-label'>回答人 {item.answerOwner}</span> : null}
+                    </div>
+                    {answerText ? <div className='zsxq-qa-text'>{this.renderRichText(answerText)}</div> : null}
+                </div> : null}
+            </div> : null}
+
             {hasArticleContent ? <>
                 {item.articleTitle ? <h2 className='zsxq-article-title'>{item.articleTitle}</h2> : null}
                 <div className='zsxq-article-content' dangerouslySetInnerHTML={{__html: articleHtml}}/>
-            </> : text ? <>
+            </> : (!isQa && text) ? <>
                 <div className={`zsxq-post-text${longText && !expanded ? ' is-clamped' : ''}`}>{this.renderTextParts(textParts)}</div>
                 {longText ? <button type='button' className='zsxq-post-toggle' onClick={this.toggleExpanded}>
                     {expanded ? '收起' : '展开全文'}
                 </button> : null}
-            </> : images.length ? null : <div className='zsxq-post-text'>
+            </> : images.length ? null : (isQa ? null : <div className='zsxq-post-text'>
                 {item.columnId ? (showSourceLink && sourceUrl ? '（正文待同步，可先查看原文）' : '（正文待同步）') : '（无内容）'}
-            </div>}
+            </div>)}
 
             {images.length ? <div className='zsxq-post-images'>
                 {images.map((img, idx) => {

@@ -526,3 +526,44 @@
 .zsxq-post.is-read:hover {
     opacity: 1;
 }
+
+/* 问答帖（type=q&a）：提问 / 回答区块 */
+.zsxq-qa {
+    margin: 8px 0 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.zsxq-qa-question,
+.zsxq-qa-answer {
+    border: 1px solid var(--oa-color-border-secondary, #f0f0f0);
+    border-radius: 8px;
+    padding: 10px 12px;
+    background: var(--oa-color-fill-quaternary, #fafafa);
+}
+
+.zsxq-qa-answer {
+    border-color: rgba(82, 196, 26, 0.35);
+    background: rgba(82, 196, 26, 0.06);
+    margin-left: 16px;
+}
+
+.zsxq-qa-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 6px;
+    font-size: 12px;
+}
+
+.zsxq-qa-label {
+    color: var(--oa-color-text-secondary, #8c8c8c);
+}
+
+.zsxq-qa-text {
+    white-space: pre-wrap;
+    word-break: break-word;
+    line-height: 1.6;
+}

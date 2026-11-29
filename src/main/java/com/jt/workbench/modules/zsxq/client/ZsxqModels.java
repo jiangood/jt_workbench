@@ -11,6 +11,9 @@ import java.util.List;
  */
 public final class ZsxqModels {
 
+    /** 问答帖话题类型（知识星球 API `type` 字段值）。 */
+    public static final String TYPE_QA = "q&a";
+
     /** 日志里的正文/描述最多保留的字符数，避免把整篇帖子打进任务日志。 */
     private static final int LOG_TEXT_LIMIT = 120;
 
@@ -129,6 +132,14 @@ public final class ZsxqModels {
         public Integer readingCount;
         public Boolean digested;
         public Boolean sticky;
+        /** 问答帖（type=q&a）提问信息；非问答帖为空。 */
+        public QaQuestion question;
+        /** 问答帖（type=q&a）回答信息；未回答或非问答帖为空。 */
+        public QaAnswer answer;
+        /** 问答帖是否已回答；非问答帖为空。 */
+        public Boolean answered;
+        /** 问答帖被提问人；部分接口放在话题顶层（question.questionee 优先）。 */
+        public User questionee;
         /** 当前登录用户对该话题的状态（点赞/收藏等）；列表接口会返回。 */
         public UserSpecific userSpecific;
 
@@ -196,6 +207,31 @@ public final class ZsxqModels {
             return sticky;
         }
 
+        /** 问答帖（type=q&a）提问信息。 */
+        public QaQuestion getQuestion() {
+            return question;
+        }
+
+        /** 问答帖（type=q&a）回答信息。 */
+        public QaAnswer getAnswer() {
+            return answer;
+        }
+
+        /** 问答帖是否已回答。 */
+        public Boolean getAnswered() {
+            return answered;
+        }
+
+        /** 问答帖被提问人（话题顶层；question.questionee 优先）。 */
+        public User getQuestionee() {
+            return questionee;
+        }
+
+        /** 是否为问答帖（type=q&a，不区分大小写）。 */
+        public boolean isQa() {
+            return TYPE_QA.equalsIgnoreCase(type == null ? "" : type.trim());
+        }
+
         public UserSpecific getUserSpecific() {
             return userSpecific;
         }
@@ -206,7 +242,90 @@ public final class ZsxqModels {
                     + ", title=" + brief(title)
                     + ", likesCount=" + likesCount + ", commentsCount=" + commentsCount
                     + ", readingCount=" + readingCount + ", digested=" + digested + ", sticky=" + sticky
-                    + ", owner=" + owner + ", article=" + article + ", talk=" + talk + "}";
+                    + ", answered=" + answered
+                    + ", owner=" + owner + ", article=" + article + ", talk=" + talk
+                    + (isQa() ? ", question=" + question + ", answer=" + answer : "") + "}";
+        }
+    }
+
+    /**
+     * 问答帖（type=q&a）提问。
+     *
+     * <p>字段以知识星球真实 API 为准；未知字段忽略，缺省容忍。
+     * 被提问人 {@code questionee} 可能缺失（任何人可见/自己可见等场景）。</p>
+     */
+    public static class QaQuestion {
+        /** 提问人。 */
+        public User owner;
+        /** 被提问人；无指定对象时为空。 */
+        public User questionee;
+        /** 提问内容（与普通话题相同的文本/富文本格式）。 */
+        public String text;
+        /** 提问图片。 */
+        public List<Image> images;
+        /** 提问时间（ISO 字符串，保留源值）。 */
+        public String createTime;
+
+        public User getOwner() {
+            return owner;
+        }
+
+        public User getQuestionee() {
+            return questionee;
+        }
+
+        public String getText() {
+            return text;
+        }
+
+        public List<Image> getImages() {
+            return images;
+        }
+
+        public String getCreateTime() {
+            return createTime;
+        }
+
+        @Override
+        public String toString() {
+            return "QaQuestion{owner=" + owner + ", questionee=" + questionee
+                    + ", images=" + (images == null ? 0 : images.size())
+                    + ", text=" + brief(text) + "}";
+        }
+    }
+
+    /** 问答帖（type=q&a）回答。 */
+    public static class QaAnswer {
+        /** 回答人（通常是被提问人或星主）。 */
+        public User owner;
+        /** 回答内容。 */
+        public String text;
+        /** 回答图片。 */
+        public List<Image> images;
+        /** 回答时间（ISO 字符串，保留源值）。 */
+        public String createTime;
+
+        public User getOwner() {
+            return owner;
+        }
+
+        public String getText() {
+            return text;
+        }
+
+        public List<Image> getImages() {
+            return images;
+        }
+
+        public String getCreateTime() {
+            return createTime;
+        }
+
+        @Override
+        public String toString() {
+            return "QaAnswer{owner=" + owner
+                    + ", images=" + (images == null ? 0 : images.size())
+                    + ", text=" + brief(text) + "}";
         }
     }
 

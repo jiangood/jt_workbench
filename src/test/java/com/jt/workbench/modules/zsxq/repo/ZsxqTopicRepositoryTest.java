@@ -157,6 +157,35 @@ class ZsxqTopicRepositoryTest {
         assertTrue(result.getContent().stream().anyMatch(item -> "topic-column-favorite".equals(item.getId())));
     }
 
+    /** 问答帖新增列：实体映射 round-trip。 */
+    @Test
+    void qaFieldsRoundTrip() {
+        ZsxqTopic topic = new ZsxqTopic();
+        topic.setId("qa-1");
+        topic.setTopicId("qa-t1");
+        topic.setGroupId("g1");
+        topic.setType("q&a");
+        topic.setAnswered(true);
+        topic.setQuestionee("被提问人");
+        topic.setQuestioneeId("9");
+        topic.setQuestionText("提问内容");
+        topic.setAnswerOwner("回答人");
+        topic.setAnswerOwnerId("3");
+        topic.setAnswerText("回答内容");
+        entityManager.persistAndFlush(topic);
+        entityManager.clear();
+
+        ZsxqTopic loaded = repository.findById("qa-1").orElseThrow();
+        assertEquals("q&a", loaded.getType());
+        assertTrue(loaded.getAnswered());
+        assertEquals("被提问人", loaded.getQuestionee());
+        assertEquals("9", loaded.getQuestioneeId());
+        assertEquals("提问内容", loaded.getQuestionText());
+        assertEquals("回答人", loaded.getAnswerOwner());
+        assertEquals("3", loaded.getAnswerOwnerId());
+        assertEquals("回答内容", loaded.getAnswerText());
+    }
+
     @Configuration(proxyBeanMethods = false)
     @EnableJpaRepositories(basePackageClasses = ZsxqTopicRepository.class)
     @EntityScan(basePackageClasses = ZsxqTopic.class)
