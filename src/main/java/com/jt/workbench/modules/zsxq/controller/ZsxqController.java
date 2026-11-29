@@ -465,6 +465,21 @@ public class ZsxqController {
                 "taskLogKey", SysTaskExecutor.taskLogKey(logId)));
     }
 
+    /**
+     * 单独同步一个话题：重新拉取话题详情并更新正文、评论、图片、附件等。
+     *
+     * <p>权限 {@code zsxq:manage}；同步执行返回本轮 {@link JobResult}；
+     * 与定时/手动整体同步共享进程内锁与风控状态，已有同步运行时返回 SKIPPED。</p>
+     */
+    @HasPermission("zsxq:manage")
+    @PostMapping("sync-topic")
+    public AjaxResult syncTopic(@RequestBody(required = false) Map<String, Object> body) {
+        Object id = body == null ? null
+                : (body.get("topicId") != null ? body.get("topicId") : body.get("id"));
+        String topicId = id == null ? null : blankToNull(String.valueOf(id));
+        return new AjaxResult().ok().data(syncService.syncOneTopic(topicId, log, msg -> {}));
+    }
+
     /** IN 占位符串：(?,?,...) */
     private static String inList(int n) {
         return "(?" + ",?".repeat(n - 1) + ")";

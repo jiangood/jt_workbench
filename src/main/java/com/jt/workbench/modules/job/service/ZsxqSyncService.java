@@ -146,6 +146,87 @@ public class ZsxqSyncService {
         }
     }
 
+    /**
+     * 单独同步一个话题：重新拉取话题详情，更新正文/标题/摘要、专栏正文、作者、附件、图片、评论与当前用户状态。
+     *
+     * <p>与其它同步共享进程内锁、风控状态与 Cookie；已有同步运行时返回 SKIPPED，不会并发；
+     * 未配置 Cookie / 风控冷却中返回 SKIPPED；话题在星球侧已删除时软删除（visible=false）；
+     * 尚未入库的话题按详情插入。</p>
+     */
+    public JobResult syncOneTopic(String topicId, Logger logger, java.util.function.Consumer<String> progress) {
+        String tid = safe(topicId).trim();
+        if (tid.isEmpty()) return JobResult.fail("缺少话题 ID");
+        if (!runLock.tryLock()) return JobResult.skip("知识星球同步跳过（另一轮同步正在执行）");
+        try {
+            String cookie = safe(configService.getString("zsxq.cookie")).trim();
+            if (cookie.isEmpty()) return JobResult.skip("未配置知识星球 Cookie，跳过");
+            ensureTables();
+            resetCooldownOnCookieChange(cookie);
+            resetArticleFailuresOnExtractorChange();
+            String cooling = cooldownMessage();
+            if (cooling != null) return JobResult.skip(cooling);
+            beginRun();
+            ZsxqApiClient client = buildClient(cookie);
+            progress.accept("同步话题 " + tid);
+            try {
+                return syncOneTopicInternal(client, tid, logger);
+            } catch (RiskControlException e) {
+                return JobResult.fail(enterRiskCooldown(logger, e));
+            } catch (Exception e) {
+                if (isRiskControl(e)) return JobResult.fail(enterRiskCooldown(logger, new RiskControlException(e)));
+                logger.warn("话题单独同步失败 topicId={} error={}", tid, e.getMessage());
+                return JobResult.fail("话题同步失败：" + e.getMessage());
+            }
+        } finally {
+            runLock.unlock();
+        }
+    }
+
+    private JobResult syncOneTopicInternal(ZsxqApiClient client, String tid, Logger logger) throws Exception {
+        ZsxqTopic local = topicRepository.findByTopicId(tid).orElse(null);
+        Topic topic;
+        try {
+            topic = getTopic(client, tid);
+        } catch (Exception e) {
+            if (isRiskControl(e)) throw new RiskControlException(e);
+            if (isTopicGone(e)) {
+                markTopicDeleted(tid);
+                return JobResult.ok("话题已在星球侧删除，已标记隐藏 topicId=" + tid);
+            }
+            return JobResult.fail("话题拉取失败：" + e.getMessage());
+        }
+        if (topic == null) return JobResult.fail("话题不存在或已删除 topicId=" + tid);
+
+        String gid = local != null ? safe(local.getGroupId()) : "";
+        String columnId = local != null ? safe(local.getColumnId()) : "";
+        // 尚未入库的话题：按详情插入（已带正文/图片/附件/作者/用户状态）
+        if (local == null) upsertTopic(gid, tid, topic, columnId.isBlank() ? null : columnId);
+
+        try {
+            updateTopicContent(client, tid, topic);
+        } catch (Exception e) {
+            if (isRiskControl(e)) throw new RiskControlException(e);
+            throw e;
+        }
+        refreshTopicContentIfEmpty(tid, topic);
+        fillAuthorIfMissing(tid, topic, null);
+        syncTopicFiles(gid, tid, topic.getTalk());
+
+        TalkContent talk = topic.getTalk();
+        List<String> imageKeys = imageService.storeAll(tid, talk);
+        boolean imagesComplete = imageKeys.size() >= imageService.sourceImageCount(talk);
+        saveTopicImages(tid, imageKeys, imagesComplete);
+
+        int comments = fetchComments(client, gid, tid, logger);
+        jdbc.update("UPDATE zsxq_topic SET comment_count = ?, update_time = ? WHERE topic_id = ?",
+                safeInt(topic.getCommentsCount()), LocalDateTime.now(), tid);
+
+        setState(STATE_RISK_STRIKES, 0);
+        log.info("[知识星球] 单独同步话题完成 topicId={} comments={} images={}", tid, comments, imageKeys.size());
+        return JobResult.ok("话题已同步 topicId=" + tid + "，评论 " + comments + " 条，图片 " + imageKeys.size() + " 张"
+                + "（本轮接口 " + requestsUsed + " 次）");
+    }
+
     /** 历史回填入口（手动触发）：连续翻页直到追平，不受单轮请求预算限制。 */
     public JobResult backfillAll(Logger logger, java.util.function.Consumer<String> progress) {
         try {

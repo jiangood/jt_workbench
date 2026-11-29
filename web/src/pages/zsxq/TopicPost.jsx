@@ -6,9 +6,10 @@ import {
     PaperClipOutlined,
     StarFilled,
     StarOutlined,
+    SyncOutlined,
 } from '@ant-design/icons'
-import {Button, Image, Switch, Tag, Tooltip} from 'antd'
-import {HttpClient} from '@jiangood/open-admin'
+import {Button, Image, message, Switch, Tag, Tooltip} from 'antd'
+import {HttpClient, PermUtils} from '@jiangood/open-admin'
 import {fileDownloadUrl, fmtSize, fmtTime, imageSrc, topicImages, topicSourceUrl} from './media'
 import {parseZsxqText} from './richText'
 import {sanitizeArticleHtml} from './articleContent'
@@ -24,6 +25,7 @@ export default class TopicPost extends React.Component {
         commentsExpanded: false,
         previewIndex: -1,
         favoriteLoading: false,
+        syncLoading: false,
     }
 
     toggleExpanded = () => this.setState(prev => ({expanded: !prev.expanded}))
@@ -89,6 +91,44 @@ export default class TopicPost extends React.Component {
         </Tooltip>
     }
 
+    /** 单独同步此话题：重新拉取详情/评论/图片/附件；需 zsxq:manage；成功后通知父级刷新 */
+    syncTopic = async () => {
+        const {item, onSynced} = this.props
+        if (this.state.syncLoading) return
+        const topicId = item.topicId || item.id
+        if (!topicId) return
+        this.setState({syncLoading: true})
+        try {
+            const rs = await HttpClient.post('admin/zsxq/sync-topic', {topicId: String(topicId)})
+            const data = rs?.data || {}
+            const text = data.message || '已同步'
+            if (data.status === 'SKIPPED') {
+                message.info(text)
+            } else if (data.status === 'FAILED' || data.status === 'EXCEPTION' || data.status === 'CANCELLED') {
+                message.error(text)
+            } else {
+                message.success(text)
+            }
+            onSynced?.(item.id)
+        } finally {
+            this.setState({syncLoading: false})
+        }
+    }
+
+    /** 同步此话题按钮（仅 zsxq:manage） */
+    renderSyncToggle = () => {
+        if (!PermUtils.isPermitted('zsxq:manage')) return null
+        const {syncLoading} = this.state
+        return <Tooltip title='同步此话题'>
+            <Button type='text' size='small'
+                    className='zsxq-post-mark-btn'
+                    aria-label='同步此话题'
+                    icon={<SyncOutlined/>}
+                    loading={syncLoading}
+                    onClick={this.syncTopic}/>
+        </Tooltip>
+    }
+
     renderTextParts = (parts) => parts.map((part, index) => part.href
         ? <a key={index} className='zsxq-rich-link' href={part.href} target='_blank' rel='noreferrer'>
             {part.value}
@@ -149,6 +189,7 @@ export default class TopicPost extends React.Component {
                 {item.lastCommentTime ? <span>最近回复 {fmtTime(item.lastCommentTime)}</span> : null}
                 {this.renderFavoriteToggle()}
                 {this.renderReadToggle()}
+                {this.renderSyncToggle()}
             </div>
 
             {isQa ? <div className='zsxq-qa'>

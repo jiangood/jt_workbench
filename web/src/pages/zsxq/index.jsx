@@ -224,7 +224,8 @@ export default class ZsxqReaderPage extends React.Component {
         return <TopicPost key={item.id} item={item} comments={comments} files={files} isOwner={isOwner}
                           collapseCommentsWithoutOwner={this.state.ownerOnly}
                           onReadChange={this.onReadChange}
-                          onFavoriteChange={this.onFavoriteChange}/>
+                          onFavoriteChange={this.onFavoriteChange}
+                          onSynced={() => this.reloadList(false)}/>
     }
 
     renderList() {

@@ -28,6 +28,16 @@
   （记入任务日志，`sys_task_log` 仍记为成功），仅真正执行失败（`FAILED`）记为任务失败
 - 知识星球管理页（`/zsxq/manage`）提供「手动同步」按钮（增量）
 
+### 单独同步一个话题（`POST /admin/zsxq/sync-topic`）
+
+- 权限 `zsxq:manage`；请求体 `{"topicId": "..."}`（或 `{"id": ...}`；话题 id `topic_id`）
+- 同步执行返回本轮 `JobResult`（`status` / `message`），重新拉取 `/v2/topics/{id}/info` 并更新
+  正文/标题/摘要、专栏正文、作者、附件清单、图片、评论计数与当前用户状态（收藏/UID/问答帖字段）；
+  评论按 `comment_id` 幂等去重补抓
+- 与定时任务 / 手动整体同步共享进程内锁与风控状态，不会并发；已有同步运行 / 未配置 Cookie / 风控冷却中返回 `SKIPPED`
+- 话题在星球侧已删除时软删除（`visible=false`）；尚未入库的话题按详情插入
+- 阅读页与专栏页话题卡片（`TopicPost`）提供「同步此话题」`SyncOutlined` 图标（仅 `zsxq:manage`），成功后刷新列表
+
 ### 历史回填（手动触发）
 
 1. 同样先校验 Cookie，并检查共享风控冷却状态

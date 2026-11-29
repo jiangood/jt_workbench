@@ -169,7 +169,8 @@ export default class ZsxqColumnReaderPage extends React.Component {
         return <TopicPost key={item.id} item={item} comments={comments} files={files}
                           distinguishOwner={false} showSourceLink={false}
                           onReadChange={this.onReadChange}
-                          onFavoriteChange={this.onFavoriteChange}/>
+                          onFavoriteChange={this.onFavoriteChange}
+                          onSynced={() => this.reloadList(false)}/>
     }
 
     renderList() {
