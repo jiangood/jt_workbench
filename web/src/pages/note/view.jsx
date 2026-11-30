@@ -1,8 +1,9 @@
-import {ArrowLeftOutlined, DownloadOutlined, EditOutlined, PaperClipOutlined} from '@ant-design/icons'
-import {Button, Card, Empty, Space, Spin, Tag, Typography, message} from 'antd'
+import {ArrowLeftOutlined, DownloadOutlined, EditOutlined, LockOutlined, PaperClipOutlined, UnlockOutlined} from '@ant-design/icons'
+import {Button, Card, Empty, Input, Space, Spin, Tag, Typography, message} from 'antd'
 import React from 'react'
 import {HttpClient, Page, PageUtils, UrlUtils, history} from '@jiangood/open-admin'
 import {isEmptyHtml, safeExternalUrl, sanitizeNoteHtml} from './html'
+import {forgetPassword, getRememberedPassword, rememberPassword} from './unlock-store'
 import './note.css'
 
 export const pageMeta = {title: '笔记详情'}
@@ -41,13 +42,16 @@ export function fmtSize(bytes) {
     return `${value >= 10 || i === 0 ? Math.round(value) : value.toFixed(1)} ${units[i]}`
 }
 
-/** 笔记详情：只读展示富文本正文与附件，编辑入口返回富文本编辑页 */
+/** 笔记详情：只读展示富文本正文与附件，编辑入口返回富文本编辑页；加密笔记需先解锁 */
 export default class NoteViewPage extends React.Component {
 
     state = {
         id: null,
         loading: true,
         note: null,
+        unlocked: false,
+        password: '',
+        unlocking: false,
         isMobile: typeof window !== 'undefined' && typeof window.matchMedia === 'function'
             ? window.matchMedia('(max-width: 768px)').matches
             : false,
@@ -76,15 +80,56 @@ export default class NoteViewPage extends React.Component {
         this.mobileMediaQuery?.removeEventListener('change', this.handleMobileChange)
     }
 
-    loadDetail = (id) => {
+    loadDetail = async (id) => {
         this.setState({loading: true})
-        HttpClient.get(`admin/note/info/${id}`).then(rs => {
-            if (rs.data) {
-                this.setState({note: rs.data})
-            } else {
+        try {
+            const rs = await HttpClient.get(`admin/note/info/${id}`)
+            const data = rs.data
+            if (!data) {
                 message.error('笔记不存在或已删除')
+                return
             }
-        }).finally(() => this.setState({loading: false}))
+            if (data.encrypted) {
+                const remembered = getRememberedPassword(id)
+                if (remembered) {
+                    try {
+                        const ur = await HttpClient.post('admin/note/unlock', {id, password: remembered},
+                            {autoShowErrorMessage: false})
+                        if (ur.data) {
+                            this.setState({note: ur.data, unlocked: true})
+                            return
+                        }
+                    } catch {
+                        forgetPassword(id)
+                    }
+                }
+                this.setState({note: data, unlocked: false})
+            } else {
+                this.setState({note: data, unlocked: true})
+            }
+        } catch {
+            // HttpClient 已提示错误
+        } finally {
+            this.setState({loading: false})
+        }
+    }
+
+    handleUnlock = () => {
+        const {id, password, unlocking} = this.state
+        if (unlocking) return
+        if (!password) {
+            message.warning('请输入笔记密码')
+            return
+        }
+        this.setState({unlocking: true})
+        HttpClient.post('admin/note/unlock', {id, password}).then(rs => {
+            if (!rs.data) {
+                message.error('笔记不存在或已删除')
+                return
+            }
+            rememberPassword(id, password)
+            this.setState({note: rs.data, unlocked: true, password: ''})
+        }).finally(() => this.setState({unlocking: false}))
     }
 
     handleBack = () => {
@@ -94,6 +139,27 @@ export default class NoteViewPage extends React.Component {
     handleEdit = () => {
         const {id} = this.state
         if (id) history.push(`/note/edit?id=${encodeURIComponent(id)}`)
+    }
+
+    renderLocked() {
+        const {password, unlocking} = this.state
+        return <div className='note-unlock'>
+            <LockOutlined className='note-unlock-icon'/>
+            <div className='note-unlock-title'>这是一篇加密笔记</div>
+            <Typography.Text type='secondary'>输入密码后查看与编辑，密码仅用于本次解锁，不会保存。</Typography.Text>
+            <Space.Compact className='note-unlock-form'>
+                <Input.Password
+                    value={password}
+                    onChange={e => this.setState({password: e.target.value})}
+                    onPressEnter={this.handleUnlock}
+                    placeholder='请输入笔记密码'
+                    autoComplete='off'
+                    autoFocus
+                />
+                <Button type='primary' icon={<UnlockOutlined/>} loading={unlocking}
+                        onClick={this.handleUnlock}>解锁</Button>
+            </Space.Compact>
+        </div>
     }
 
     renderAttachments(note) {
@@ -125,11 +191,13 @@ export default class NoteViewPage extends React.Component {
     }
 
     render() {
-        const {id, loading, note, isMobile} = this.state
-        const html = note ? sanitizeNoteHtml(note.contentHtml || '') : ''
+        const {id, loading, note, unlocked, isMobile} = this.state
+        const html = note && unlocked ? sanitizeNoteHtml(note.contentHtml || '') : ''
         const hasContent = html && !isEmptyHtml(html)
         const folderName = note?.folderName || (note?.folderId ? '已删除目录' : '未分类')
-        const sourceUrl = safeExternalUrl(note?.sourceUrl)
+        const sourceUrl = note && unlocked ? safeExternalUrl(note.sourceUrl) : ''
+        const locked = !!note && !!note.encrypted && !unlocked
+        const canEdit = !!note && !locked
 
         return <Page padding={false}>
             <div className='note-view-page'>
@@ -139,16 +207,17 @@ export default class NoteViewPage extends React.Component {
                         <Space>
                             <Button type='text' icon={<ArrowLeftOutlined/>} onClick={this.handleBack} aria-label='返回笔记列表'/>
                             <span>笔记详情</span>
+                            {locked ? <Tag icon={<LockOutlined/>} bordered={false} color='gold'>加密</Tag> : null}
                         </Space>
                     )}
-                    extra={isMobile ? null : (
+                    extra={isMobile || !canEdit ? null : (
                         <Button type='primary' icon={<EditOutlined/>} perm='note:edit' onClick={this.handleEdit}>编辑</Button>
                     )}
                 >
                     <Spin spinning={loading}>
                         {!note && !loading
                             ? <Empty description={id ? '笔记不存在或已删除' : '缺少笔记参数'}/>
-                            : note ? <>
+                            : note ? (locked ? this.renderLocked() : <>
                                 <h1 className='note-view-title'>{note.title || '无标题'}</h1>
                                 <div className='note-view-meta'>
                                     <Tag bordered={false}>{folderName}</Tag>
@@ -160,10 +229,10 @@ export default class NoteViewPage extends React.Component {
                                     ? <div className='note-rich-content' dangerouslySetInnerHTML={{__html: html}}/>
                                     : <Typography.Paragraph type='secondary'>（无正文）</Typography.Paragraph>}
                                 {this.renderAttachments(note)}
-                            </> : null}
+                            </>) : null}
                     </Spin>
                 </Card>
-                {isMobile && note ? (
+                {isMobile && canEdit ? (
                     <div className='note-view-actions'>
                         <Button icon={<ArrowLeftOutlined/>} onClick={this.handleBack}>返回</Button>
                         <Button type='primary' icon={<EditOutlined/>} perm='note:edit' onClick={this.handleEdit}>编辑</Button>

@@ -1,4 +1,4 @@
-import {DeleteOutlined, EditOutlined, FolderAddOutlined, LinkOutlined, PaperClipOutlined, PlusOutlined, SearchOutlined, SettingOutlined} from '@ant-design/icons'
+import {DeleteOutlined, EditOutlined, FolderAddOutlined, LinkOutlined, LockOutlined, PaperClipOutlined, PlusOutlined, SearchOutlined, SettingOutlined} from '@ant-design/icons'
 import {Button, Form, Input, Modal, Select, Segmented, Space, Tooltip, Tree, Typography} from 'antd'
 import React from 'react'
 import {FormModal, HttpClient, Page, PermActions, ProTable, history} from '@jiangood/open-admin'
@@ -200,12 +200,14 @@ export default class NotePage extends React.Component {
                             render: (v, record) => {
                                 const sourceUrl = safeExternalUrl(record.sourceUrl)
                                 return <span className='note-title-cell'>
-                                    <a className='note-title-link' onClick={() => this.openViewNote(record)}>{v}</a>
-                                    {Number(record.attachmentCount) > 0
+                                    <a className='note-title-link' onClick={() => this.openViewNote(record)}>
+                                        {record.encrypted ? <><LockOutlined className='note-title-lock'/> 加密笔记</> : v}
+                                    </a>
+                                    {!record.encrypted && Number(record.attachmentCount) > 0
                                         ? <PaperClipOutlined className='note-title-attachment'
                                                              aria-label={`${record.attachmentCount} 个附件`}/>
                                         : null}
-                                    {sourceUrl ? <Tooltip title='查看原文'>
+                                    {!record.encrypted && sourceUrl ? <Tooltip title='查看原文'>
                                         <a className='note-title-source' href={sourceUrl} target='_blank'
                                            rel='noreferrer' aria-label='查看原文'>
                                             <LinkOutlined/>
@@ -220,7 +222,9 @@ export default class NotePage extends React.Component {
                         },
                         {
                             title: '内容', dataIndex: 'contentSummary', ellipsis: true, className: 'note-cell-content',
-                            render: (v) => v || '-',
+                            render: (v, record) => record.encrypted
+                                ? <Typography.Text type='secondary'>已加密，需密码查看</Typography.Text>
+                                : (v || '-'),
                         },
                         {
                             title: '更新时间', dataIndex: 'updateTime', width: 160, className: 'note-cell-updated',

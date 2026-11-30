@@ -209,10 +209,12 @@ public class DashboardController {
                 PageRequest.of(0, 4, Sort.by(Sort.Direction.DESC, "updateTime"))).getContent();
         List<Map<String, Object>> latest = new ArrayList<>();
         for (Note n : list) {
+            boolean encrypted = Boolean.TRUE.equals(n.getEncrypted());
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", n.getId());
-            m.put("title", n.getTitle());
-            m.put("preview", preview(n.getContent(), 90));
+            m.put("title", encrypted ? "🔒 加密笔记" : n.getTitle());
+            m.put("preview", encrypted ? "需输入密码后查看" : preview(n.getContent(), 90));
+            m.put("encrypted", encrypted);
             m.put("updateTime", n.getUpdateTime() == null ? null : String.valueOf(n.getUpdateTime()));
             latest.add(m);
         }

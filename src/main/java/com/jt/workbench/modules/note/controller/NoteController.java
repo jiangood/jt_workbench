@@ -1,6 +1,7 @@
 package com.jt.workbench.modules.note.controller;
 
 import com.jt.workbench.modules.note.dto.NoteListItem;
+import com.jt.workbench.modules.note.dto.NoteUnlockReq;
 import com.jt.workbench.modules.note.entity.Note;
 import com.jt.workbench.modules.note.entity.NoteFolder;
 import com.jt.workbench.modules.note.repo.NoteFolderRepository;
@@ -51,13 +52,21 @@ public class NoteController {
         return new AjaxResult().ok().data(items);
     }
 
-    /** 详情 */
+    /** 详情：加密笔记只返回元数据，正文需调用 unlock 解锁 */
     @HasPermission("note:read")
     @GetMapping("info/{id}")
     public AjaxResult info(@PathVariable String id) {
-        Note item = noteRepository.findById(id).orElse(null);
+        Note item = noteService.info(id);
         if (item == null) return new AjaxResult();
-        noteService.enrich(item);
+        return new AjaxResult().ok().data(item);
+    }
+
+    /** 用密码解锁加密笔记，返回明文内容（仅用于本次响应，不落库） */
+    @HasPermission("note:read")
+    @PostMapping("unlock")
+    public AjaxResult unlock(@RequestBody NoteUnlockReq req) {
+        Note item = req == null ? null : noteService.unlock(req.id(), req.password());
+        if (item == null) return new AjaxResult();
         return new AjaxResult().ok().data(item);
     }
 

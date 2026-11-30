@@ -44,6 +44,21 @@ public class Note extends BaseEntity {
     @Column(length = 1024)
     private String sourceUrl;
 
+    /** 是否加密笔记：加密后标题/正文/附件/原文链接只存在于 encryptedData 中 */
+    private Boolean encrypted = Boolean.FALSE;
+
+    /** 加密载荷（AES-GCM，密码派生密钥），密码本身不落库 */
+    @Lob
+    private String encryptedData;
+
+    /** 提交用：解锁或校验当前密码（不落库） */
+    @Transient
+    private String password;
+
+    /** 提交用：设置或修改加密密码，留空表示沿用原密码（不落库） */
+    @Transient
+    private String newPassword;
+
     /** 详情展示用：目录名称（不落库） */
     @Transient
     private String folderName;

@@ -412,6 +412,48 @@
     font-size: 12px;
 }
 
+.note-title-lock {
+    color: var(--oa-color-warning, #faad14);
+    font-size: 13px;
+}
+
+/* ---------- 加密笔记解锁 ---------- */
+
+.note-unlock {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    max-width: 420px;
+    margin: 40px auto;
+    padding: 8px 0 16px;
+    text-align: center;
+}
+
+.note-unlock-icon {
+    color: var(--oa-color-warning, #faad14);
+    font-size: 40px;
+}
+
+.note-unlock-title {
+    font-size: 18px;
+    font-weight: 600;
+}
+
+.note-unlock-hint {
+    color: var(--oa-color-text-secondary, #8c8c8c);
+    font-size: 12px;
+}
+
+.note-unlock-form {
+    width: 100%;
+    max-width: 340px;
+
+    .ant-btn {
+        flex: none;
+    }
+}
+
 .note-title-cell {
     display: flex;
     align-items: center;
