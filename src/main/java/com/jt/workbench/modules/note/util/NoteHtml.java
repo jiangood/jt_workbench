@@ -41,6 +41,20 @@ public final class NoteHtml {
         return text;
     }
 
+    /**
+     * 列表摘要：折叠换行与多余空白后截断，避免分页接口传输整篇正文。
+     *
+     * @param plain 纯文本正文
+     * @param max   摘要最大字符数（超出部分以省略号结尾）
+     */
+    public static String summary(String plain, int max) {
+        if (plain == null || plain.isBlank() || max <= 0) return "";
+        String text = SPACES.matcher(plain.replace("\r\n", "\n").replace('\r', '\n')
+                .replace('\n', ' ')).replaceAll(" ").trim();
+        if (text.length() <= max) return text;
+        return text.substring(0, max) + "…";
+    }
+
     /** 纯文本 -> 简单 HTML（兼容没有富文本正文的历史笔记） */
     public static String plainTextToHtml(String plain) {
         if (plain == null || plain.isEmpty()) return "";

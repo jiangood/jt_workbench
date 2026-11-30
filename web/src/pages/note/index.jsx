@@ -2,7 +2,7 @@ import {DeleteOutlined, EditOutlined, FolderAddOutlined, LinkOutlined, PaperClip
 import {Button, Form, Input, Modal, Select, Segmented, Space, Tooltip, Tree, Typography} from 'antd'
 import React from 'react'
 import {FormModal, HttpClient, Page, PermActions, ProTable, history} from '@jiangood/open-admin'
-import {htmlToPlainText, safeExternalUrl} from './html'
+import {safeExternalUrl} from './html'
 import './note.css'
 
 const MOBILE_QUERY = '(max-width: 768px)'
@@ -219,8 +219,8 @@ export default class NotePage extends React.Component {
                             render: (v) => <Typography.Text type='secondary'>{this.folderName(v)}</Typography.Text>,
                         },
                         {
-                            title: '内容', dataIndex: 'content', ellipsis: true, className: 'note-cell-content',
-                            render: (v) => htmlToPlainText(v || '').slice(0, 80),
+                            title: '内容', dataIndex: 'contentSummary', ellipsis: true, className: 'note-cell-content',
+                            render: (v) => v || '-',
                         },
                         {
                             title: '更新时间', dataIndex: 'updateTime', width: 160, className: 'note-cell-updated',

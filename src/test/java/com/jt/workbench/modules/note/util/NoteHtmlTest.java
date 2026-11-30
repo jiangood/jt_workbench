@@ -29,4 +29,11 @@ class NoteHtmlTest {
         String html = "<p>" + "字".repeat(NoteHtml.PLAIN_TEXT_MAX_LENGTH + 100) + "</p>";
         assertTrue(NoteHtml.toPlainText(html).length() <= NoteHtml.PLAIN_TEXT_MAX_LENGTH);
     }
+
+    @Test
+    void summaryCollapsesWhitespaceAndTruncates() {
+        assertEquals("第一段 第二段", NoteHtml.summary("第一段\n\n  第二段", 80));
+        assertEquals("一二三…", NoteHtml.summary("一二三\n四五六", 3));
+        assertEquals("", NoteHtml.summary(null, 80));
+    }
 }

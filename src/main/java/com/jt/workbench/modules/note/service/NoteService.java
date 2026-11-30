@@ -26,6 +26,9 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class NoteService {
 
+    /** 列表内容摘要长度（与前端表格展示长度一致，避免分页接口传输整篇正文） */
+    private static final int SUMMARY_MAX_LENGTH = 80;
+
     private final NoteRepository noteRepository;
     private final NoteFolderRepository noteFolderRepository;
     private final SysFileService sysFileService;
@@ -93,7 +96,8 @@ public class NoteService {
     }
 
     public NoteListItem toListItem(Note note) {
-        return new NoteListItem(note.getId(), note.getTitle(), note.getFolderId(), note.getContent(),
+        return new NoteListItem(note.getId(), note.getTitle(), note.getFolderId(),
+                NoteHtml.summary(note.getContent(), SUMMARY_MAX_LENGTH),
                 note.getReadState(), note.getCategory(), note.getUpdateTime(),
                 splitObjectNames(note.getAttachments()).size(), note.getSourceUrl());
     }
