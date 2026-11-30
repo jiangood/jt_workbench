@@ -44,10 +44,10 @@ public class Note extends BaseEntity {
     @Column(length = 1024)
     private String sourceUrl;
 
-    /** 是否加密笔记：加密后标题/正文/附件/原文链接只存在于 encryptedData 中 */
+    /** 是否加密笔记：加密后正文（content/contentHtml）只存在于 encryptedData 中 */
     private Boolean encrypted = Boolean.FALSE;
 
-    /** 加密载荷（AES-GCM，密码派生密钥），密码本身不落库 */
+    /** 正文加密载荷（AES-GCM，密码派生密钥），密码本身不落库 */
     @Lob
     private String encryptedData;
 

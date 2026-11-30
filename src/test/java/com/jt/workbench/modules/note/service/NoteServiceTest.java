@@ -33,12 +33,13 @@ class NoteServiceTest {
     private final NoteService service = new NoteService(noteRepository, noteFolderRepository, sysFileService, MAPPER);
 
     @Test
-    void createEncryptedNoteStoresOnlyCiphertext() {
+    void createEncryptedNoteOnlyEncryptsContent() {
         when(noteRepository.save(any(Note.class))).thenAnswer(call -> call.getArgument(0));
 
         Note input = new Note();
-        input.setTitle("敏感标题");
-        input.setContentHtml("<p>正文内容</p>");
+        input.setTitle("公开标题");
+        input.setContentHtml("<p>敏感正文</p>");
+        input.setSourceUrl("https://example.com/a");
         input.setEncrypted(true);
         input.setPassword(PASSWORD);
 
@@ -46,17 +47,16 @@ class NoteServiceTest {
 
         assertTrue(saved.getEncrypted());
         assertNotNull(saved.getEncryptedData());
-        assertNull(saved.getTitle());
+        assertEquals("公开标题", saved.getTitle());
+        assertEquals("https://example.com/a", saved.getSourceUrl());
         assertNull(saved.getContent());
         assertNull(saved.getContentHtml());
-        assertNull(saved.getAttachments());
         assertNull(saved.getPassword());
-        assertFalse(saved.getEncryptedData().contains("敏感标题"));
+        assertFalse(saved.getEncryptedData().contains("敏感正文"));
 
         NoteSecret secret = decrypt(saved.getEncryptedData(), PASSWORD);
-        assertEquals("敏感标题", secret.title());
-        assertEquals("<p>正文内容</p>", secret.contentHtml());
-        assertEquals("正文内容", secret.content());
+        assertEquals("<p>敏感正文</p>", secret.contentHtml());
+        assertEquals("敏感正文", secret.content());
     }
 
     @Test
@@ -87,8 +87,9 @@ class NoteServiceTest {
         correct.setPassword(PASSWORD);
 
         Note saved = service.update(correct);
-        assertNull(saved.getTitle());
-        assertEquals("新标题", decrypt(saved.getEncryptedData(), PASSWORD).title());
+        assertEquals("新标题", saved.getTitle());
+        assertNull(saved.getContentHtml());
+        assertEquals("<p>新正文</p>", decrypt(saved.getEncryptedData(), PASSWORD).contentHtml());
     }
 
     @Test
@@ -106,7 +107,7 @@ class NoteServiceTest {
         input.setNewPassword("new-password");
 
         Note saved = service.update(input);
-        assertEquals("标题", decrypt(saved.getEncryptedData(), "new-password").title());
+        assertEquals("<p>正文</p>", decrypt(saved.getEncryptedData(), "new-password").contentHtml());
         assertThrows(BusinessException.class,
                 () -> NoteCrypto.decrypt(saved.getEncryptedData(), PASSWORD));
     }
@@ -132,19 +133,20 @@ class NoteServiceTest {
     }
 
     @Test
-    void infoMasksEncryptedContentAndUnlockRestoresIt() {
-        Note old = encryptedNote("敏感标题", "敏感正文");
+    void infoHidesContentAndUnlockRestoresIt() {
+        Note old = encryptedNote("公开标题", "敏感正文");
         when(noteRepository.findById(old.getId()))
-                .thenAnswer(call -> Optional.of(encryptedNote("敏感标题", "敏感正文")));
+                .thenAnswer(call -> Optional.of(encryptedNote("公开标题", "敏感正文")));
 
         Note info = service.info(old.getId());
         assertTrue(info.getEncrypted());
-        assertNull(info.getTitle());
+        assertEquals("公开标题", info.getTitle());
+        assertNull(info.getContent());
         assertNull(info.getContentHtml());
         assertNull(info.getEncryptedData());
 
         Note unlocked = service.unlock(old.getId(), PASSWORD);
-        assertEquals("敏感标题", unlocked.getTitle());
+        assertEquals("公开标题", unlocked.getTitle());
         assertEquals("<p>敏感正文</p>", unlocked.getContentHtml());
         assertThrows(BusinessException.class, () -> service.unlock(old.getId(), "wrong-password"));
     }
@@ -152,8 +154,9 @@ class NoteServiceTest {
     private static Note encryptedNote(String title, String plain) {
         Note note = new Note();
         note.setId("note-1");
+        note.setTitle(title);
         note.setEncrypted(true);
-        NoteSecret secret = new NoteSecret(title, plain, "<p>" + plain + "</p>", null, null);
+        NoteSecret secret = new NoteSecret(plain, "<p>" + plain + "</p>");
         try {
             note.setEncryptedData(NoteCrypto.encrypt(MAPPER.writeValueAsString(secret), PASSWORD));
         } catch (Exception e) {

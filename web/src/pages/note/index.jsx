@@ -200,14 +200,15 @@ export default class NotePage extends React.Component {
                             render: (v, record) => {
                                 const sourceUrl = safeExternalUrl(record.sourceUrl)
                                 return <span className='note-title-cell'>
-                                    <a className='note-title-link' onClick={() => this.openViewNote(record)}>
-                                        {record.encrypted ? <><LockOutlined className='note-title-lock'/> 加密笔记</> : v}
-                                    </a>
-                                    {!record.encrypted && Number(record.attachmentCount) > 0
+                                    <a className='note-title-link' onClick={() => this.openViewNote(record)}>{v}</a>
+                                    {record.encrypted ? <Tooltip title='正文已加密'>
+                                        <LockOutlined className='note-title-lock' aria-label='正文已加密'/>
+                                    </Tooltip> : null}
+                                    {Number(record.attachmentCount) > 0
                                         ? <PaperClipOutlined className='note-title-attachment'
                                                              aria-label={`${record.attachmentCount} 个附件`}/>
                                         : null}
-                                    {!record.encrypted && sourceUrl ? <Tooltip title='查看原文'>
+                                    {sourceUrl ? <Tooltip title='查看原文'>
                                         <a className='note-title-source' href={sourceUrl} target='_blank'
                                            rel='noreferrer' aria-label='查看原文'>
                                             <LinkOutlined/>

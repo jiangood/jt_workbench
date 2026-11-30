@@ -44,6 +44,7 @@ export default class NoteEditPage extends React.Component {
         originalEncrypted: false,
         encrypted: false,
         unlockPassword: '',
+        lockedTitle: '',
         folders: [],
         isMobile: typeof window !== 'undefined' && typeof window.matchMedia === 'function'
             ? window.matchMedia('(max-width: 768px)').matches
@@ -109,7 +110,7 @@ export default class NoteEditPage extends React.Component {
                         this.password = ''
                     }
                 }
-                this.setState({locked: true, originalEncrypted: true, encrypted: true})
+                this.setState({locked: true, originalEncrypted: true, encrypted: true, lockedTitle: data.title || ''})
             } else {
                 this.fillForm(data)
             }
@@ -210,11 +211,13 @@ export default class NoteEditPage extends React.Component {
     }
 
     renderLocked() {
-        const {unlocking, unlockPassword} = this.state
+        const {unlocking, unlockPassword, lockedTitle} = this.state
         return <div className='note-unlock'>
             <LockOutlined className='note-unlock-icon'/>
-            <div className='note-unlock-title'>这是一篇加密笔记</div>
-            <span className='note-unlock-hint'>输入密码后才能编辑，密码仅用于本次解锁，不会保存。</span>
+            <div className='note-unlock-title'>
+                {lockedTitle ? `「${lockedTitle}」正文已加密` : '正文已加密'}
+            </div>
+            <span className='note-unlock-hint'>输入密码后才能编辑正文，密码仅用于本次解锁，不会保存。</span>
             <Space.Compact className='note-unlock-form'>
                 <Input.Password
                     value={unlockPassword}
@@ -323,7 +326,7 @@ export default class NoteEditPage extends React.Component {
                                     <FieldUploadFile maxCount={20} listType='text' isPublic={false}/>
                                 </Form.Item>
                                 <Form.Item label='加密' name='encrypted' valuePropName='checked'
-                                           extra='开启后标题、正文、附件清单与原文链接均加密存储，查看和编辑需输入密码。'>
+                                           extra='开启后仅加密正文（纯文本与富文本）；标题、目录、附件与原文链接保持明文，查看和编辑正文需输入密码。'>
                                     <Switch checkedChildren='加密' unCheckedChildren='不加密'/>
                                 </Form.Item>
                                 {encrypted ? this.renderPasswordFields() : null}

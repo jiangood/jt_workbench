@@ -25,9 +25,10 @@ import java.util.Set;
 /**
  * 笔记保存：维护纯文本正文，并在同一事务内确认/丢弃富文本与附件引用的临时文件。
  *
- * <p>敏感笔记使用密码加密（AES-GCM，密钥由 PBKDF2 派生）：标题、正文、附件清单与原文链接
- * 整体加密后存入 {@code encryptedData}，对应明文列置空，因此数据库中不留明文；
- * 查看、编辑、修改密码或取消加密时都必须提供密码。</p>
+ * <p>敏感笔记使用密码加密（AES-GCM，密钥由 PBKDF2 派生）：纯文本正文与富文本正文
+ * 两个字段整体加密后存入 {@code encryptedData}，对应明文列置空，数据库中不留正文；
+ * 查看正文、编辑正文、修改密码或取消加密时都必须提供密码。标题等元数据保持明文，
+ * 便于列表展示与按标题搜索。</p>
  */
 @Service
 @RequiredArgsConstructor
@@ -115,7 +116,7 @@ public class NoteService {
         Note old = id == null ? null : noteRepository.findById(id).orElse(null);
         if (old == null) return;
         // 标记正文图片与附件待清理，物理文件由临时文件清理作业删除；
-        // 加密笔记无法获知附件清单，交由孤儿文件扫描兜底清理
+        // 加密笔记的正文图片清单不可见，交由孤儿文件扫描兜底清理
         sysFileService.discardTempFiles(old);
         noteRepository.delete(old);
     }
@@ -129,10 +130,9 @@ public class NoteService {
         if (note == null) return null;
         // 在游离副本上脱敏，避免解密/抹除操作触碰持久化实体
         Note view = detachedCopy(note);
+        enrich(view);
         if (isEncrypted(view)) {
             mask(view);
-        } else {
-            enrich(view);
         }
         return clearSecrets(view);
     }
@@ -176,14 +176,14 @@ public class NoteService {
     public NoteListItem toListItem(Note note) {
         boolean encrypted = isEncrypted(note);
         return new NoteListItem(note.getId(),
-                encrypted ? null : note.getTitle(),
+                note.getTitle(),
                 note.getFolderId(),
                 encrypted ? "" : NoteHtml.summary(note.getContent(), SUMMARY_MAX_LENGTH),
                 note.getReadState(),
                 note.getCategory(),
                 note.getUpdateTime(),
-                encrypted ? 0 : splitObjectNames(note.getAttachments()).size(),
-                encrypted ? null : note.getSourceUrl(),
+                splitObjectNames(note.getAttachments()).size(),
+                note.getSourceUrl(),
                 encrypted);
     }
 
@@ -191,15 +191,11 @@ public class NoteService {
         return note != null && Boolean.TRUE.equals(note.getEncrypted());
     }
 
-    /** 加密笔记的只读视图：抹掉全部敏感字段与密文本身，仅保留元数据 */
+    /** 加密笔记的只读视图：只抹掉加密的正文与密文本身，标题等元数据照常展示 */
     private void mask(Note note) {
-        note.setTitle(null);
         note.setContent(null);
         note.setContentHtml(null);
-        note.setAttachments(null);
-        note.setSourceUrl(null);
         note.setEncryptedData(null);
-        note.setAttachmentFiles(List.of());
     }
 
     /** 复制为游离实体，供解密/脱敏等只读响应使用，避免误写数据库 */
@@ -238,10 +234,9 @@ public class NoteService {
         note.setSourceUrl(normalizeSourceUrl(note.getSourceUrl()));
     }
 
-    /** 明文 → 加密载荷，并清空明文列 */
+    /** 正文 → 加密载荷，并清空正文两个明文列 */
     private Note lockNote(Note note, String password) {
-        NoteSecret secret = new NoteSecret(note.getTitle(), note.getContent(), note.getContentHtml(),
-                note.getAttachments(), note.getSourceUrl());
+        NoteSecret secret = new NoteSecret(note.getContent(), note.getContentHtml());
         String json;
         try {
             json = objectMapper.writeValueAsString(secret);
@@ -250,11 +245,8 @@ public class NoteService {
         }
         note.setEncryptedData(NoteCrypto.encrypt(json, password));
         note.setEncrypted(Boolean.TRUE);
-        note.setTitle(null);
         note.setContent(null);
         note.setContentHtml(null);
-        note.setAttachments(null);
-        note.setSourceUrl(null);
         return note;
     }
 
@@ -268,11 +260,8 @@ public class NoteService {
     }
 
     private static void applySecret(Note note, NoteSecret secret) {
-        note.setTitle(secret.title());
         note.setContent(secret.content());
         note.setContentHtml(secret.contentHtml());
-        note.setAttachments(secret.attachments());
-        note.setSourceUrl(secret.sourceUrl());
     }
 
     /** 密码等提交字段不回显 */

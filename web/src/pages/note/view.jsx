@@ -145,8 +145,8 @@ export default class NoteViewPage extends React.Component {
         const {password, unlocking} = this.state
         return <div className='note-unlock'>
             <LockOutlined className='note-unlock-icon'/>
-            <div className='note-unlock-title'>这是一篇加密笔记</div>
-            <Typography.Text type='secondary'>输入密码后查看与编辑，密码仅用于本次解锁，不会保存。</Typography.Text>
+            <div className='note-unlock-title'>正文已加密</div>
+            <Typography.Text type='secondary'>输入密码后查看正文，密码仅用于本次解锁，不会保存。</Typography.Text>
             <Space.Compact className='note-unlock-form'>
                 <Input.Password
                     value={password}
@@ -195,9 +195,8 @@ export default class NoteViewPage extends React.Component {
         const html = note && unlocked ? sanitizeNoteHtml(note.contentHtml || '') : ''
         const hasContent = html && !isEmptyHtml(html)
         const folderName = note?.folderName || (note?.folderId ? '已删除目录' : '未分类')
-        const sourceUrl = note && unlocked ? safeExternalUrl(note.sourceUrl) : ''
+        const sourceUrl = safeExternalUrl(note?.sourceUrl)
         const locked = !!note && !!note.encrypted && !unlocked
-        const canEdit = !!note && !locked
 
         return <Page padding={false}>
             <div className='note-view-page'>
@@ -207,17 +206,17 @@ export default class NoteViewPage extends React.Component {
                         <Space>
                             <Button type='text' icon={<ArrowLeftOutlined/>} onClick={this.handleBack} aria-label='返回笔记列表'/>
                             <span>笔记详情</span>
-                            {locked ? <Tag icon={<LockOutlined/>} bordered={false} color='gold'>加密</Tag> : null}
+                            {note?.encrypted ? <Tag icon={<LockOutlined/>} bordered={false} color='gold'>加密</Tag> : null}
                         </Space>
                     )}
-                    extra={isMobile || !canEdit ? null : (
+                    extra={isMobile || !note ? null : (
                         <Button type='primary' icon={<EditOutlined/>} perm='note:edit' onClick={this.handleEdit}>编辑</Button>
                     )}
                 >
                     <Spin spinning={loading}>
                         {!note && !loading
                             ? <Empty description={id ? '笔记不存在或已删除' : '缺少笔记参数'}/>
-                            : note ? (locked ? this.renderLocked() : <>
+                            : note ? <>
                                 <h1 className='note-view-title'>{note.title || '无标题'}</h1>
                                 <div className='note-view-meta'>
                                     <Tag bordered={false}>{folderName}</Tag>
@@ -225,14 +224,16 @@ export default class NoteViewPage extends React.Component {
                                     {sourceUrl ? <a href={sourceUrl} target='_blank'
                                                     rel='noreferrer'>查看原文</a> : null}
                                 </div>
-                                {hasContent
-                                    ? <div className='note-rich-content' dangerouslySetInnerHTML={{__html: html}}/>
-                                    : <Typography.Paragraph type='secondary'>（无正文）</Typography.Paragraph>}
+                                {locked
+                                    ? this.renderLocked()
+                                    : (hasContent
+                                        ? <div className='note-rich-content' dangerouslySetInnerHTML={{__html: html}}/>
+                                        : <Typography.Paragraph type='secondary'>（无正文）</Typography.Paragraph>)}
                                 {this.renderAttachments(note)}
-                            </>) : null}
+                            </> : null}
                     </Spin>
                 </Card>
-                {isMobile && canEdit ? (
+                {isMobile && note ? (
                     <div className='note-view-actions'>
                         <Button icon={<ArrowLeftOutlined/>} onClick={this.handleBack}>返回</Button>
                         <Button type='primary' icon={<EditOutlined/>} perm='note:edit' onClick={this.handleEdit}>编辑</Button>
