@@ -26,7 +26,7 @@ public final class NoteHtml {
     private NoteHtml() {
     }
 
-    /** HTML -> 单段纯文本（保留换行的语义，方便列表预览截断） */
+    /** HTML -> 单段纯文本（保留换行的语义，方便列表预览截断）；结果写入 note.content 索引列 */
     public static String toPlainText(String html) {
         if (html == null || html.isBlank()) return "";
         String text = SCRIPT_STYLE.matcher(html).replaceAll(" ");

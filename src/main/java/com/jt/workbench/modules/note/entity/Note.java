@@ -14,11 +14,21 @@ public class Note extends BaseEntity {
 
     private String title;
 
-    /** 纯文本正文：由富文本派生，用于列表预览与关键字搜索 */
+    /**
+     * 正文的纯文本索引列（不是独立可编辑的正文，前端没有对应输入框）。
+     *
+     * <p>由 {@link #contentHtml} 在保存时经 {@code NoteHtml.toPlainText} 派生，只用于列表摘要
+     * 与关键字搜索，避免每次查询都解析 HTML。加密笔记必须与 contentHtml 一起进密文：
+     * 否则这里会残留可直接阅读的正文全文。</p>
+     */
     @Column(columnDefinition = "TEXT")
     private String content;
 
-    /** 富文本正文（HTML）；其中引用的图片会由框架标记为笔记关联文件 */
+    /**
+     * 富文本正文（HTML），正文的唯一编辑入口（编辑页「正文」字段）。
+     *
+     * <p>其中引用的图片会由框架标记为笔记关联文件；保存时派生 {@link #content} 作为索引列。</p>
+     */
     @Lob
     @FileField(html = true)
     private String contentHtml;

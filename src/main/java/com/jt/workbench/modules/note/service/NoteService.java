@@ -221,7 +221,12 @@ public class NoteService {
         return copy;
     }
 
-    /** 富文本为主；兼容历史纯文本笔记，保存后纯文本字段始终由富文本派生 */
+    /**
+     * 正文归一化：{@code contentHtml} 是唯一可编辑的正文来源，{@code content} 始终由它派生。
+     *
+     * <p>历史数据可能只有纯文本（content），此时反向转成简单 HTML 兜底；保存后两者保持一致，
+     * 不会出现「同一篇笔记两套正文」。加密时两者一起进密文。</p>
+     */
     private void normalize(Note note) {
         String html = note.getContentHtml();
         if ((html == null || html.isBlank()) && note.getContent() != null && !note.getContent().isBlank()) {
@@ -234,7 +239,7 @@ public class NoteService {
         note.setSourceUrl(normalizeSourceUrl(note.getSourceUrl()));
     }
 
-    /** 正文 → 加密载荷，并清空正文两个明文列 */
+    /** 正文 → 加密载荷，并清空正文两个明文列（content 是派生索引，同样含正文全文，必须一起加密） */
     private Note lockNote(Note note, String password) {
         NoteSecret secret = new NoteSecret(note.getContent(), note.getContentHtml());
         String json;
