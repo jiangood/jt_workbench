@@ -218,14 +218,14 @@ export default class NotePage extends React.Component {
                             },
                         },
                         {
-                            title: '目录', dataIndex: 'folderId', width: 140, className: 'note-cell-folder',
-                            render: (v) => <Typography.Text type='secondary'>{this.folderName(v)}</Typography.Text>,
-                        },
-                        {
                             title: '内容', dataIndex: 'contentSummary', ellipsis: true, className: 'note-cell-content',
                             render: (v, record) => record.encrypted
                                 ? <Typography.Text type='secondary'>已加密，需密码查看</Typography.Text>
                                 : (v || '-'),
+                        },
+                        {
+                            title: '目录', dataIndex: 'folderId', width: 140, className: 'note-cell-folder',
+                            render: (v) => <Typography.Text type='secondary'>{this.folderName(v)}</Typography.Text>,
                         },
                         {
                             title: '更新时间', dataIndex: 'updateTime', width: 160, className: 'note-cell-updated',

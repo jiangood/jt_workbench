@@ -312,14 +312,14 @@ export default class NoteEditPage extends React.Component {
                                 <Form.Item label='标题' name='title' rules={[{required: true, message: '请输入标题'}]}>
                                     <Input placeholder='请输入标题'/>
                                 </Form.Item>
+                                <Form.Item label='正文' name='contentHtml'>
+                                    <FieldEditor height={isMobile ? 360 : 480} isPublic={false}/>
+                                </Form.Item>
                                 <Form.Item label='目录' name='folderId'>
                                     <Select allowClear placeholder='未分类' options={folderOptions}/>
                                 </Form.Item>
                                 <Form.Item label='原文链接' name='sourceUrl' rules={[{validator: validateSourceUrl}]}>
                                     <Input placeholder='可粘贴 https://... 或域名' maxLength={1024} allowClear/>
-                                </Form.Item>
-                                <Form.Item label='正文' name='contentHtml'>
-                                    <FieldEditor height={isMobile ? 360 : 480} isPublic={false}/>
                                 </Form.Item>
                                 <Form.Item label='附件' name='attachments'
                                            extra='支持 PDF、Word、压缩包等；正文图片会跟随笔记一起保存。'>
