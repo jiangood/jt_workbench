@@ -113,6 +113,54 @@ class NoteServiceTest {
     }
 
     @Test
+    void updatePlainNoteCanEnableEncryptionWithFormPassword() {
+        Note old = new Note();
+        old.setId("note-2");
+        old.setTitle("旧标题");
+        old.setContentHtml("<p>旧正文</p>");
+        old.setContent("旧正文");
+        old.setEncrypted(false);
+        when(noteRepository.findById(old.getId())).thenReturn(Optional.of(old));
+        when(noteRepository.save(any(Note.class))).thenAnswer(call -> call.getArgument(0));
+
+        Note input = new Note();
+        input.setId(old.getId());
+        input.setTitle("旧标题");
+        input.setContentHtml("<p>旧正文</p>");
+        input.setEncrypted(true);
+        input.setPassword(PASSWORD);
+
+        Note saved = service.update(input);
+
+        assertTrue(saved.getEncrypted());
+        assertNotNull(saved.getEncryptedData());
+        assertNull(saved.getContentHtml());
+        assertEquals("<p>旧正文</p>", decrypt(saved.getEncryptedData(), PASSWORD).contentHtml());
+        // 回归：不能把 null 密码转成字面量 "null" 存进密文
+        assertThrows(BusinessException.class,
+                () -> NoteCrypto.decrypt(saved.getEncryptedData(), "null"));
+    }
+
+    @Test
+    void updatePlainNoteEnablingEncryptionRequiresPassword() {
+        Note old = new Note();
+        old.setId("note-3");
+        old.setTitle("标题");
+        old.setContentHtml("<p>正文</p>");
+        old.setEncrypted(false);
+        when(noteRepository.findById(old.getId())).thenReturn(Optional.of(old));
+        when(noteRepository.save(any(Note.class))).thenAnswer(call -> call.getArgument(0));
+
+        Note input = new Note();
+        input.setId(old.getId());
+        input.setTitle("标题");
+        input.setContentHtml("<p>正文</p>");
+        input.setEncrypted(true);
+
+        assertThrows(BusinessException.class, () -> service.update(input));
+    }
+
+    @Test
     void removingEncryptionStoresPlainTextWithPassword() {
         Note old = encryptedNote("标题", "正文");
         when(noteRepository.findById(old.getId())).thenReturn(Optional.of(old));

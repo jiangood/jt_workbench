@@ -34,6 +34,12 @@ class NoteCryptoTest {
     }
 
     @Test
+    void emptyPasswordIsRejected() {
+        assertThrows(BusinessException.class, () -> NoteCrypto.encrypt(PLAIN, null));
+        assertThrows(BusinessException.class, () -> NoteCrypto.encrypt(PLAIN, ""));
+    }
+
+    @Test
     void tamperedOrMalformedCiphertextIsRejected() {
         String stored = NoteCrypto.encrypt(PLAIN, PASSWORD);
         String tampered = stored.substring(0, stored.length() - 2) + "AA";

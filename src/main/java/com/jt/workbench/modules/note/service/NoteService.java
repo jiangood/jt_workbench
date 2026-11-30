@@ -97,7 +97,11 @@ public class NoteService {
         old.setEncrypted(targetEncrypted);
 
         if (targetEncrypted) {
-            String targetPassword = isBlank(input.getNewPassword()) ? password : requirePassword(input.getNewPassword());
+            // 统一语义：未传 newPassword 时以表单 password 为目标密码；
+            // 已加密笔记的 password 即解锁用的旧密码，重新加密等价于密码不变
+            String targetPassword = isBlank(input.getNewPassword())
+                    ? requirePassword(input.getPassword())
+                    : requirePassword(input.getNewPassword());
             Note saved = noteRepository.save(old);
             sysFileService.confirmTempFiles(saved);
             saved = noteRepository.save(lockNote(saved, targetPassword));

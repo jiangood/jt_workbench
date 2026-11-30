@@ -41,6 +41,10 @@ public final class NoteCrypto {
 
     /** 加密明文，返回可直接写入数据库的密文串 */
     public static String encrypt(String plain, String password) {
+        // 防止 null 被 String.valueOf 静默转成字面量 "null" 当作密码
+        if (password == null || password.isEmpty()) {
+            throw new BusinessException("加密密码不能为空");
+        }
         try {
             byte[] salt = randomBytes(SALT_LENGTH);
             byte[] iv = randomBytes(IV_LENGTH);
