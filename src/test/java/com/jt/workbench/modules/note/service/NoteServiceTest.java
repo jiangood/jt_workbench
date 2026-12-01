@@ -38,7 +38,7 @@ class NoteServiceTest {
 
         Note input = new Note();
         input.setTitle("公开标题");
-        input.setContentHtml("<p>敏感正文</p>");
+        input.setContent("敏感正文");
         input.setSourceUrl("https://example.com/a");
         input.setEncrypted(true);
         input.setPassword(PASSWORD);
@@ -50,12 +50,10 @@ class NoteServiceTest {
         assertEquals("公开标题", saved.getTitle());
         assertEquals("https://example.com/a", saved.getSourceUrl());
         assertNull(saved.getContent());
-        assertNull(saved.getContentHtml());
         assertNull(saved.getPassword());
         assertFalse(saved.getEncryptedData().contains("敏感正文"));
 
         NoteSecret secret = decrypt(saved.getEncryptedData(), PASSWORD);
-        assertEquals("<p>敏感正文</p>", secret.contentHtml());
         assertEquals("敏感正文", secret.content());
     }
 
@@ -82,14 +80,14 @@ class NoteServiceTest {
         Note correct = new Note();
         correct.setId(old.getId());
         correct.setTitle("新标题");
-        correct.setContentHtml("<p>新正文</p>");
+        correct.setContent("新正文");
         correct.setEncrypted(true);
         correct.setPassword(PASSWORD);
 
         Note saved = service.update(correct);
         assertEquals("新标题", saved.getTitle());
-        assertNull(saved.getContentHtml());
-        assertEquals("<p>新正文</p>", decrypt(saved.getEncryptedData(), PASSWORD).contentHtml());
+        assertNull(saved.getContent());
+        assertEquals("新正文", decrypt(saved.getEncryptedData(), PASSWORD).content());
     }
 
     @Test
@@ -101,13 +99,13 @@ class NoteServiceTest {
         Note input = new Note();
         input.setId(old.getId());
         input.setTitle("标题");
-        input.setContentHtml("<p>正文</p>");
+        input.setContent("正文");
         input.setEncrypted(true);
         input.setPassword(PASSWORD);
         input.setNewPassword("new-password");
 
         Note saved = service.update(input);
-        assertEquals("<p>正文</p>", decrypt(saved.getEncryptedData(), "new-password").contentHtml());
+        assertEquals("正文", decrypt(saved.getEncryptedData(), "new-password").content());
         assertThrows(BusinessException.class,
                 () -> NoteCrypto.decrypt(saved.getEncryptedData(), PASSWORD));
     }
@@ -117,7 +115,6 @@ class NoteServiceTest {
         Note old = new Note();
         old.setId("note-2");
         old.setTitle("旧标题");
-        old.setContentHtml("<p>旧正文</p>");
         old.setContent("旧正文");
         old.setEncrypted(false);
         when(noteRepository.findById(old.getId())).thenReturn(Optional.of(old));
@@ -126,7 +123,7 @@ class NoteServiceTest {
         Note input = new Note();
         input.setId(old.getId());
         input.setTitle("旧标题");
-        input.setContentHtml("<p>旧正文</p>");
+        input.setContent("旧正文");
         input.setEncrypted(true);
         input.setPassword(PASSWORD);
 
@@ -134,8 +131,8 @@ class NoteServiceTest {
 
         assertTrue(saved.getEncrypted());
         assertNotNull(saved.getEncryptedData());
-        assertNull(saved.getContentHtml());
-        assertEquals("<p>旧正文</p>", decrypt(saved.getEncryptedData(), PASSWORD).contentHtml());
+        assertNull(saved.getContent());
+        assertEquals("旧正文", decrypt(saved.getEncryptedData(), PASSWORD).content());
         // 回归：不能把 null 密码转成字面量 "null" 存进密文
         assertThrows(BusinessException.class,
                 () -> NoteCrypto.decrypt(saved.getEncryptedData(), "null"));
@@ -146,7 +143,7 @@ class NoteServiceTest {
         Note old = new Note();
         old.setId("note-3");
         old.setTitle("标题");
-        old.setContentHtml("<p>正文</p>");
+        old.setContent("正文");
         old.setEncrypted(false);
         when(noteRepository.findById(old.getId())).thenReturn(Optional.of(old));
         when(noteRepository.save(any(Note.class))).thenAnswer(call -> call.getArgument(0));
@@ -154,7 +151,7 @@ class NoteServiceTest {
         Note input = new Note();
         input.setId(old.getId());
         input.setTitle("标题");
-        input.setContentHtml("<p>正文</p>");
+        input.setContent("正文");
         input.setEncrypted(true);
 
         assertThrows(BusinessException.class, () -> service.update(input));
@@ -169,7 +166,7 @@ class NoteServiceTest {
         Note input = new Note();
         input.setId(old.getId());
         input.setTitle("标题");
-        input.setContentHtml("<p>正文</p>");
+        input.setContent("正文");
         input.setEncrypted(false);
         input.setPassword(PASSWORD);
 
@@ -177,7 +174,7 @@ class NoteServiceTest {
         assertFalse(saved.getEncrypted());
         assertNull(saved.getEncryptedData());
         assertEquals("标题", saved.getTitle());
-        assertEquals("<p>正文</p>", saved.getContentHtml());
+        assertEquals("正文", saved.getContent());
     }
 
     @Test
@@ -190,12 +187,11 @@ class NoteServiceTest {
         assertTrue(info.getEncrypted());
         assertEquals("公开标题", info.getTitle());
         assertNull(info.getContent());
-        assertNull(info.getContentHtml());
         assertNull(info.getEncryptedData());
 
         Note unlocked = service.unlock(old.getId(), PASSWORD);
         assertEquals("公开标题", unlocked.getTitle());
-        assertEquals("<p>敏感正文</p>", unlocked.getContentHtml());
+        assertEquals("敏感正文", unlocked.getContent());
         assertThrows(BusinessException.class, () -> service.unlock(old.getId(), "wrong-password"));
     }
 
@@ -204,7 +200,7 @@ class NoteServiceTest {
         note.setId("note-1");
         note.setTitle(title);
         note.setEncrypted(true);
-        NoteSecret secret = new NoteSecret(plain, "<p>" + plain + "</p>");
+        NoteSecret secret = new NoteSecret(plain);
         try {
             note.setEncryptedData(NoteCrypto.encrypt(MAPPER.writeValueAsString(secret), PASSWORD));
         } catch (Exception e) {

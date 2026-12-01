@@ -2,7 +2,8 @@ import {ArrowLeftOutlined, DownloadOutlined, EditOutlined, LockOutlined, PaperCl
 import {Button, Card, Empty, Input, Space, Spin, Tag, Typography, message} from 'antd'
 import React from 'react'
 import {HttpClient, Page, PageUtils, UrlUtils, history} from '@jiangood/open-admin'
-import {isEmptyHtml, safeExternalUrl, sanitizeNoteHtml} from './html'
+import {safeExternalUrl} from './html'
+import {renderMarkdown} from './markdown'
 import {forgetPassword, getRememberedPassword, rememberPassword} from './unlock-store'
 import './note.css'
 
@@ -42,7 +43,7 @@ export function fmtSize(bytes) {
     return `${value >= 10 || i === 0 ? Math.round(value) : value.toFixed(1)} ${units[i]}`
 }
 
-/** 笔记详情：只读展示富文本正文与附件，编辑入口返回富文本编辑页；加密笔记需先解锁 */
+/** 笔记详情：只读展示 Markdown 正文与附件，编辑入口返回 Markdown 编辑页；加密笔记需先解锁 */
 export default class NoteViewPage extends React.Component {
 
     state = {
@@ -192,8 +193,9 @@ export default class NoteViewPage extends React.Component {
 
     render() {
         const {id, loading, note, unlocked, isMobile} = this.state
-        const html = note && unlocked ? sanitizeNoteHtml(note.contentHtml || '') : ''
-        const hasContent = html && !isEmptyHtml(html)
+        const markdown = note && unlocked ? String(note.content || '') : ''
+        const html = markdown.trim() ? renderMarkdown(markdown) : ''
+        const hasContent = !!html
         const folderName = note?.folderName || (note?.folderId ? '已删除目录' : '未分类')
         const sourceUrl = safeExternalUrl(note?.sourceUrl)
         const locked = !!note && !!note.encrypted && !unlocked
@@ -227,7 +229,7 @@ export default class NoteViewPage extends React.Component {
                                 {locked
                                     ? this.renderLocked()
                                     : (hasContent
-                                        ? <div className='note-rich-content' dangerouslySetInnerHTML={{__html: html}}/>
+                                        ? <div className='note-markdown-content' dangerouslySetInnerHTML={{__html: html}}/>
                                         : <Typography.Paragraph type='secondary'>（无正文）</Typography.Paragraph>)}
                                 {this.renderAttachments(note)}
                             </> : null}

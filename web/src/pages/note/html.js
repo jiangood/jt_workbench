@@ -1,32 +1,6 @@
 import DOMPurify from 'dompurify'
 import {UrlUtils} from '@jiangood/open-admin'
 
-/** 富文本 -> 可读纯文本（列表预览、标题兜底） */
-export function htmlToPlainText(raw) {
-    if (!raw) return ''
-    const doc = new DOMParser().parseFromString(String(raw), 'text/html')
-    return (doc.body.textContent || '').replace(/\s+/g, ' ').trim()
-}
-
-/** 历史纯文本笔记 -> 简单 HTML（保留换行） */
-export function plainTextToHtml(text) {
-    return String(text || '')
-        .replace(/\r\n/g, '\n')
-        .replace(/\r/g, '\n')
-        .split('\n')
-        .map(line => `<p>${line ? escapeHtml(line) : '<br/>'}</p>`)
-        .join('')
-}
-
-export function escapeHtml(text) {
-    return String(text ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;')
-}
-
 /** 原文链接只允许 http(s)，兼容协议相对地址 */
 export function safeExternalUrl(value) {
     const url = String(value ?? '').trim()
@@ -49,18 +23,30 @@ export function validateSourceUrl(_, value) {
 }
 
 /**
- * 笔记正文清洗：去掉脚本/内联样式，图片改走站内文件地址并补齐 context-path。
+ * 渲染结果清洗：去掉脚本/内联样式，图片改走站内文件地址并补齐 context-path。
  *
- * <p>笔记正文既可能来自富文本编辑器，也可能来自知识星球同步内容，展示前一律清洗。</p>
+ * <p>输入是 Markdown 渲染后的 HTML，展示前统一经 DOMPurify 清洗。</p>
  */
 export function sanitizeNoteHtml(raw) {
     const safe = DOMPurify.sanitize(String(raw || ''), {
         USE_PROFILES: {html: true},
-        FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'input', 'button'],
+        FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'button'],
         FORBID_ATTR: ['style'],
         ADD_ATTR: ['target', 'loading', 'referrerpolicy'],
     })
     const doc = new DOMParser().parseFromString(safe, 'text/html')
+
+    // 任务列表复选框：只保留不可交互的 checkbox，其他 input 一律移除
+    doc.querySelectorAll('input').forEach(input => {
+        if ((input.getAttribute('type') || '').toLowerCase() !== 'checkbox') {
+            input.remove()
+            return
+        }
+        input.setAttribute('disabled', '')
+        input.removeAttribute('name')
+        input.removeAttribute('value')
+        input.removeAttribute('autofocus')
+    })
 
     doc.querySelectorAll('img').forEach(img => {
         let src = (img.getAttribute('src') || '').trim()
@@ -89,9 +75,4 @@ export function sanitizeNoteHtml(raw) {
     })
 
     return doc.body.innerHTML
-}
-
-/** 内容是否只有空白/空标签 */
-export function isEmptyHtml(raw) {
-    return !htmlToPlainText(raw)
 }

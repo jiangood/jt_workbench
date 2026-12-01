@@ -15,23 +15,15 @@ public class Note extends BaseEntity {
     private String title;
 
     /**
-     * 正文的纯文本索引列（不是独立可编辑的正文，前端没有对应输入框）。
+     * 正文（Markdown 源文本），也是正文的唯一存储形态。
      *
-     * <p>由 {@link #contentHtml} 在保存时经 {@code NoteHtml.toPlainText} 派生，只用于列表摘要
-     * 与关键字搜索，避免每次查询都解析 HTML。加密笔记必须与 contentHtml 一起进密文：
-     * 否则这里会残留可直接阅读的正文全文。</p>
+     * <p>同时用于列表摘要与关键字搜索；列表只返回截断后的摘要。
+     * 正文中的图片引用（如 {@code ![](/file/...)}）会由框架标记为笔记关联文件。
+     * 加密笔记会把本字段整体移入 {@link #encryptedData}，数据库中不保留明文正文。</p>
      */
     @Column(columnDefinition = "TEXT")
-    private String content;
-
-    /**
-     * 富文本正文（HTML），正文的唯一编辑入口（编辑页「正文」字段）。
-     *
-     * <p>其中引用的图片会由框架标记为笔记关联文件；保存时派生 {@link #content} 作为索引列。</p>
-     */
-    @Lob
     @FileField(html = true)
-    private String contentHtml;
+    private String content;
 
     /** 附件：逗号分隔的 objectName 列表（框架 FieldUploadFile 约定） */
     @Lob
@@ -54,7 +46,7 @@ public class Note extends BaseEntity {
     @Column(length = 1024)
     private String sourceUrl;
 
-    /** 是否加密笔记：加密后正文（content/contentHtml）只存在于 encryptedData 中 */
+    /** 是否加密笔记：加密后正文（content）只存在于 encryptedData 中 */
     private Boolean encrypted = Boolean.FALSE;
 
     /** 正文加密载荷（AES-GCM，密码派生密钥），密码本身不落库 */

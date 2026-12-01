@@ -47,7 +47,7 @@ public class NoteController {
         } else {
             page = noteRepository.findAll(pageable);
         }
-        // 列表不携带富文本正文，避免分页接口被大段 HTML 拖慢
+        // 列表不携带正文，避免分页接口传输大段 Markdown
         Page<NoteListItem> items = page.map(noteService::toListItem);
         return new AjaxResult().ok().data(items);
     }

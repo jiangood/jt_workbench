@@ -1,8 +1,9 @@
 import {ArrowLeftOutlined, EyeOutlined, LockOutlined, UnlockOutlined} from '@ant-design/icons'
-import {Button, Card, Form, Input, Select, Space, Spin, Switch, message} from 'antd'
+import {Button, Card, Form, Input, Modal, Select, Space, Spin, Switch, message} from 'antd'
 import React from 'react'
-import {FieldEditor, FieldUploadFile, HttpClient, Page, PageUtils, history} from '@jiangood/open-admin'
-import {plainTextToHtml, validateSourceUrl} from './html'
+import {FieldUploadFile, HttpClient, Page, PageUtils, history} from '@jiangood/open-admin'
+import {validateSourceUrl} from './html'
+import {renderMarkdown} from './markdown'
 import {forgetPassword, getRememberedPassword, rememberPassword} from './unlock-store'
 import './note.css'
 
@@ -46,6 +47,7 @@ export default class NoteEditPage extends React.Component {
         unlockPassword: '',
         lockedTitle: '',
         folders: [],
+        previewOpen: false,
         isMobile: typeof window !== 'undefined' && typeof window.matchMedia === 'function'
             ? window.matchMedia('(max-width: 768px)').matches
             : false,
@@ -128,8 +130,7 @@ export default class NoteEditPage extends React.Component {
                 id: data.id,
                 title: data.title,
                 folderId: data.folderId || undefined,
-                // 历史笔记只有纯文本正文，编辑时转成简单 HTML 交给富文本编辑器
-                contentHtml: data.contentHtml || plainTextToHtml(data.content || ''),
+                content: data.content || '',
                 attachments: data.attachments || undefined,
                 sourceUrl: data.sourceUrl || undefined,
                 encrypted,
@@ -199,9 +200,12 @@ export default class NoteEditPage extends React.Component {
         history.push('/note')
     }
 
-    handleView = () => {
-        const {id} = this.state
-        if (id) history.push(`/note/view?id=${encodeURIComponent(id)}`)
+    openPreview = () => {
+        this.setState({previewOpen: true})
+    }
+
+    closePreview = () => {
+        this.setState({previewOpen: false})
     }
 
     handleValuesChange = (changed) => {
@@ -279,7 +283,7 @@ export default class NoteEditPage extends React.Component {
     }
 
     render() {
-        const {id, loading, saving, locked, encrypted, folders, isMobile} = this.state
+        const {id, loading, saving, locked, encrypted, folders, isMobile, previewOpen} = this.state
         const isEdit = !!id
         const folderOptions = folders.map(f => ({label: f.name, value: f.id}))
         const title = locked ? '加密笔记' : (isEdit ? '编辑笔记' : '新增笔记')
@@ -296,7 +300,7 @@ export default class NoteEditPage extends React.Component {
                     )}
                     extra={isMobile || locked ? null : (
                         <Space>
-                            {isEdit ? <Button icon={<EyeOutlined/>} onClick={this.handleView}>预览</Button> : null}
+                            <Button icon={<EyeOutlined/>} onClick={this.openPreview}>预览</Button>
                             <Button onClick={this.handleBack}>取消</Button>
                             <Button type='primary' loading={saving} onClick={this.handleSave}>保存</Button>
                         </Space>
@@ -312,8 +316,13 @@ export default class NoteEditPage extends React.Component {
                                 <Form.Item label='标题' name='title' rules={[{required: true, message: '请输入标题'}]}>
                                     <Input placeholder='请输入标题'/>
                                 </Form.Item>
-                                <Form.Item label='正文' name='contentHtml'>
-                                    <FieldEditor height={isMobile ? 360 : 480} isPublic={false}/>
+                                <Form.Item label='正文' name='content'
+                                           extra={<span className='note-md-hint'>支持 Markdown：标题、粗体、列表、引用、代码块、表格、链接与图片</span>}>
+                                    <Input.TextArea
+                                        className='note-md-textarea'
+                                        placeholder={'# 标题\n\n正文支持 Markdown 语法，例如：\n- 列表项\n**粗体** 与 `代码`'}
+                                        autoSize={{minRows: isMobile ? 12 : 18, maxRows: 30}}
+                                    />
                                 </Form.Item>
                                 <Form.Item label='目录' name='folderId'>
                                     <Select allowClear placeholder='未分类' options={folderOptions}/>
@@ -326,7 +335,7 @@ export default class NoteEditPage extends React.Component {
                                     <FieldUploadFile maxCount={20} listType='text' isPublic={false}/>
                                 </Form.Item>
                                 <Form.Item label='加密' name='encrypted' valuePropName='checked'
-                                           extra='开启后仅加密正文（纯文本与富文本）；标题、目录、附件与原文链接保持明文，查看和编辑正文需输入密码。'>
+                                           extra='开启后仅加密正文（Markdown）；标题、目录、附件与原文链接保持明文，查看和编辑正文需输入密码。'>
                                     <Switch checkedChildren='加密' unCheckedChildren='不加密'/>
                                 </Form.Item>
                                 {encrypted ? this.renderPasswordFields() : null}
@@ -336,12 +345,29 @@ export default class NoteEditPage extends React.Component {
                 </Card>
                 {isMobile && !locked && (
                     <div className='note-edit-actions'>
-                        {isEdit ? <Button icon={<EyeOutlined/>} onClick={this.handleView}>预览</Button> : null}
+                        <Button icon={<EyeOutlined/>} onClick={this.openPreview}>预览</Button>
                         <Button onClick={this.handleBack}>取消</Button>
                         <Button type='primary' loading={saving} onClick={this.handleSave}>保存</Button>
                     </div>
                 )}
             </div>
+            <Modal
+                title='Markdown 预览'
+                open={previewOpen}
+                onCancel={this.closePreview}
+                footer={null}
+                width={isMobile ? 'calc(100vw - 24px)' : 880}
+                rootClassName='note-md-preview-modal'
+                destroyOnHidden
+            >
+                {(() => {
+                    const markdown = this.formRef.current?.getFieldValue('content') || ''
+                    return markdown.trim()
+                        ? <div className='note-markdown-content'
+                               dangerouslySetInnerHTML={{__html: renderMarkdown(markdown)}}/>
+                        : <div className='note-md-preview-empty'>（无正文）</div>
+                })()}
+            </Modal>
         </Page>
     }
 }

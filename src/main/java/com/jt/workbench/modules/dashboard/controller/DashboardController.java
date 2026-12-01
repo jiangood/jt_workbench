@@ -2,6 +2,7 @@ package com.jt.workbench.modules.dashboard.controller;
 
 import com.jt.workbench.modules.note.entity.Note;
 import com.jt.workbench.modules.note.repo.NoteRepository;
+import com.jt.workbench.modules.note.util.NoteMarkdown;
 import com.jt.workbench.modules.reminder.entity.Reminder;
 import com.jt.workbench.modules.reminder.repo.ReminderRepository;
 import com.jt.workbench.modules.stock.entity.StockWatch;
@@ -213,7 +214,7 @@ public class DashboardController {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", n.getId());
             m.put("title", n.getTitle());
-            m.put("preview", encrypted ? "需输入密码后查看" : preview(n.getContent(), 90));
+            m.put("preview", encrypted ? "需输入密码后查看" : NoteMarkdown.summary(n.getContent(), 90));
             m.put("encrypted", encrypted);
             m.put("updateTime", n.getUpdateTime() == null ? null : String.valueOf(n.getUpdateTime()));
             latest.add(m);

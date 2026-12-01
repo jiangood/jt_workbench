@@ -344,6 +344,31 @@
     padding: 16px;
 }
 
+.note-md-textarea {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+    font-size: 13px;
+    line-height: 1.75;
+    overflow-wrap: anywhere;
+}
+
+.note-md-hint {
+    color: var(--oa-color-text-tertiary, #999);
+    font-size: 12px;
+}
+
+.note-md-preview-modal {
+    .ant-modal-body {
+        max-height: 70vh;
+        overflow: auto;
+    }
+}
+
+.note-md-preview-empty {
+    padding: 32px 0;
+    color: var(--oa-color-text-secondary, #8c8c8c);
+    text-align: center;
+}
+
 @media (max-width: 768px) {
     .note-edit-page {
         padding: 8px 8px calc(84px + env(safe-area-inset-bottom));
@@ -528,7 +553,7 @@
     }
 }
 
-.note-rich-content {
+.note-markdown-content {
     color: var(--oa-color-text, #1f1f1f);
     font-size: 15px;
     line-height: 1.85;

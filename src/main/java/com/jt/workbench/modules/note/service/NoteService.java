@@ -8,7 +8,7 @@ import com.jt.workbench.modules.note.entity.NoteFolder;
 import com.jt.workbench.modules.note.repo.NoteFolderRepository;
 import com.jt.workbench.modules.note.repo.NoteRepository;
 import com.jt.workbench.modules.note.util.NoteCrypto;
-import com.jt.workbench.modules.note.util.NoteHtml;
+import com.jt.workbench.modules.note.util.NoteMarkdown;
 import io.github.jiangood.openadmin.modules.system.entity.SysFile;
 import io.github.jiangood.openadmin.modules.system.service.SysFileService;
 import io.github.jiangood.openadmin.util.BusinessException;
@@ -23,12 +23,11 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 笔记保存：维护纯文本正文，并在同一事务内确认/丢弃富文本与附件引用的临时文件。
+ * 笔记保存：维护 Markdown 正文，并在同一事务内确认/丢弃正文图片与附件引用的临时文件。
  *
- * <p>敏感笔记使用密码加密（AES-GCM，密钥由 PBKDF2 派生）：纯文本正文与富文本正文
- * 两个字段整体加密后存入 {@code encryptedData}，对应明文列置空，数据库中不留正文；
- * 查看正文、编辑正文、修改密码或取消加密时都必须提供密码。标题等元数据保持明文，
- * 便于列表展示与按标题搜索。</p>
+ * <p>敏感笔记使用密码加密（AES-GCM，密钥由 PBKDF2 派生）：正文整体加密后存入
+ * {@code encryptedData}，对应明文列置空，数据库中不留正文；查看正文、编辑正文、
+ * 修改密码或取消加密时都必须提供密码。标题等元数据保持明文，便于列表展示与按标题搜索。</p>
  */
 @Service
 @RequiredArgsConstructor
@@ -85,7 +84,7 @@ public class NoteService {
         sysFileService.discardTempFiles(old);
         old.setTitle(input.getTitle());
         old.setFolderId(blankToNull(input.getFolderId()));
-        old.setContentHtml(input.getContentHtml());
+        old.setContent(input.getContent());
         old.setAttachments(cleanAttachments(input.getAttachments()));
         old.setSourceUrl(input.getSourceUrl());
         if (input.getReadState() != null) old.setReadState(input.getReadState());
@@ -182,7 +181,7 @@ public class NoteService {
         return new NoteListItem(note.getId(),
                 note.getTitle(),
                 note.getFolderId(),
-                encrypted ? "" : NoteHtml.summary(note.getContent(), SUMMARY_MAX_LENGTH),
+                encrypted ? "" : NoteMarkdown.summary(note.getContent(), SUMMARY_MAX_LENGTH),
                 note.getReadState(),
                 note.getCategory(),
                 note.getUpdateTime(),
@@ -198,7 +197,6 @@ public class NoteService {
     /** 加密笔记的只读视图：只抹掉加密的正文与密文本身，标题等元数据照常展示 */
     private void mask(Note note) {
         note.setContent(null);
-        note.setContentHtml(null);
         note.setEncryptedData(null);
     }
 
@@ -212,7 +210,6 @@ public class NoteService {
         copy.setUpdateTime(source.getUpdateTime());
         copy.setTitle(source.getTitle());
         copy.setContent(source.getContent());
-        copy.setContentHtml(source.getContentHtml());
         copy.setAttachments(source.getAttachments());
         copy.setFolderId(source.getFolderId());
         copy.setReadState(source.getReadState());
@@ -226,26 +223,17 @@ public class NoteService {
     }
 
     /**
-     * 正文归一化：{@code contentHtml} 是唯一可编辑的正文来源，{@code content} 始终由它派生。
-     *
-     * <p>历史数据可能只有纯文本（content），此时反向转成简单 HTML 兜底；保存后两者保持一致，
-     * 不会出现「同一篇笔记两套正文」。加密时两者一起进密文。</p>
+     * 正文归一化：{@code content} 是唯一正文来源（Markdown 源文本），不再派生其他正文列。
      */
     private void normalize(Note note) {
-        String html = note.getContentHtml();
-        if ((html == null || html.isBlank()) && note.getContent() != null && !note.getContent().isBlank()) {
-            html = NoteHtml.plainTextToHtml(note.getContent());
-        }
-        if (html != null && html.isBlank()) html = null;
-        note.setContentHtml(html);
-        note.setContent(NoteHtml.toPlainText(html));
+        note.setContent(blankToNull(note.getContent()));
         note.setAttachments(cleanAttachments(note.getAttachments()));
         note.setSourceUrl(normalizeSourceUrl(note.getSourceUrl()));
     }
 
-    /** 正文 → 加密载荷，并清空正文两个明文列（content 是派生索引，同样含正文全文，必须一起加密） */
+    /** 正文 → 加密载荷，并清空正文明文列 */
     private Note lockNote(Note note, String password) {
-        NoteSecret secret = new NoteSecret(note.getContent(), note.getContentHtml());
+        NoteSecret secret = new NoteSecret(note.getContent());
         String json;
         try {
             json = objectMapper.writeValueAsString(secret);
@@ -255,7 +243,6 @@ public class NoteService {
         note.setEncryptedData(NoteCrypto.encrypt(json, password));
         note.setEncrypted(Boolean.TRUE);
         note.setContent(null);
-        note.setContentHtml(null);
         return note;
     }
 
@@ -270,7 +257,6 @@ public class NoteService {
 
     private static void applySecret(Note note, NoteSecret secret) {
         note.setContent(secret.content());
-        note.setContentHtml(secret.contentHtml());
     }
 
     /** 密码等提交字段不回显 */

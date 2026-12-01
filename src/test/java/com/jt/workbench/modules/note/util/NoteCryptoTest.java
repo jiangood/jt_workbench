@@ -11,7 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class NoteCryptoTest {
 
     private static final String PASSWORD = "secret-123";
-    private static final String PLAIN = "{\"title\":\"敏感标题\",\"contentHtml\":\"<p>正文</p>\"}";
+    private static final String PLAIN = "{\"title\":\"敏感标题\",\"content\":\"正文\"}";
 
     @Test
     void encryptThenDecryptRestoresPlainText() {
