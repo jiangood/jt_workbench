@@ -1356,9 +1356,28 @@ public class ZsxqSyncService {
         Map<String, Object> query = new LinkedHashMap<>();
         query.put("sort", "asc");
         query.put("count", COMMENTS_PER_TOPIC);
+        // 置顶评论在 resp_data.sticky_comments 里单独返回，不带该参数会整条丢失
+        query.put("with_sticky", true);
         String path = "/v2/topics/" + tid + "/comments";
         CommentPage page = api("GET " + path, () -> client.get(path, query, CommentPage.class));
-        return page == null || page.comments == null ? List.of() : page.comments;
+        if (page == null) return List.of();
+        List<Comment> out = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.LinkedHashSet<>();
+        if (page.stickyComments != null) {
+            for (Comment c : page.stickyComments) {
+                String cid = toStr(c.getCommentId());
+                if (cid.isEmpty() || !seen.add(cid)) continue;
+                out.add(c);
+            }
+        }
+        if (page.comments != null) {
+            for (Comment c : page.comments) {
+                String cid = toStr(c.getCommentId());
+                if (cid.isEmpty() || !seen.add(cid)) continue;
+                out.add(c);
+            }
+        }
+        return out;
     }
 
     private List<Column> listColumns(ZsxqApiClient client, String gid) {
@@ -1400,16 +1419,13 @@ public class ZsxqSyncService {
             int n = 0;
             if (list != null) {
                 for (Comment c : list) {
-                    String cid = toStr(c.getCommentId());
-                    if (cid.isEmpty()) continue;
-                    String author = c.getOwner() != null ? safe(c.getOwner().getName()) : "";
-                    jdbc.update("INSERT INTO zsxq_comment (id, topic_id, comment_id, group_id, author, text, source_create_time, create_time, update_time) "
-                                    + "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS "
-                                    + "(SELECT 1 FROM zsxq_comment WHERE comment_id = ?)",
-                            UUID.randomUUID().toString().replace("-", ""), topicId, cid, groupId,
-                            author, safe(c.getText()), safe(c.getCreateTime()),
-                            LocalDateTime.now(), LocalDateTime.now(), cid);
-                    n++;
+                    n += saveComment(groupId, topicId, c, null);
+                    // 楼中楼回复内嵌在顶层评论的 replied_comments 里，不单独抓取会整段丢失
+                    if (c.getRepliedComments() != null) {
+                        for (Comment reply : c.getRepliedComments()) {
+                            n += saveComment(groupId, topicId, reply, toStr(c.getCommentId()));
+                        }
+                    }
                 }
             }
             pause(topicPauseMs);
@@ -1425,6 +1441,38 @@ public class ZsxqSyncService {
             logger.warn("评论抓取失败 topicId={} error={}", topicId, e.getMessage());
             return 0;
         }
+    }
+
+    /**
+     * 保存单条评论（顶层评论或楼中楼回复）：图片先落对象存储，再按 comment_id 幂等写入。
+     * 已存在的评论没有图片时补齐图片（历史评论的图片评论正文为空，靠这一步补回）。
+     */
+    private int saveComment(String groupId, String topicId, Comment c, String parentId) {
+        String cid = toStr(c.getCommentId());
+        if (cid.isEmpty()) return 0;
+        String author = c.getOwner() != null ? safe(c.getOwner().getName()) : "";
+        String replyTo = c.getRepliee() != null ? safe(c.getRepliee().getName()) : "";
+        String parent = parentId == null || parentId.isEmpty() ? safe(c.getParentCommentId()) : parentId;
+        List<String> imageKeys = imageService.storeImages("topicId=" + topicId + " commentId=" + cid, c.getImages());
+        String imagesJson = imageService.toJson(imageKeys);
+        int inserted = jdbc.update("INSERT INTO zsxq_comment (id, topic_id, comment_id, group_id, parent_comment_id, "
+                        + "author, reply_to, text, images, source_create_time, create_time, update_time) "
+                        + "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS "
+                        + "(SELECT 1 FROM zsxq_comment WHERE comment_id = ?)",
+                UUID.randomUUID().toString().replace("-", ""), topicId, cid, groupId, parent,
+                author, replyTo, safe(c.getText()), imagesJson, safe(c.getCreateTime()),
+                LocalDateTime.now(), LocalDateTime.now(), cid);
+        if (inserted == 0 && !imageKeys.isEmpty()) {
+            jdbc.update("UPDATE zsxq_comment SET images = ?, update_time = ? "
+                            + "WHERE comment_id = ? AND (images IS NULL OR images = '' OR images = '[]')",
+                    imagesJson, LocalDateTime.now(), cid);
+        }
+        if (inserted == 0 && !replyTo.isEmpty()) {
+            jdbc.update("UPDATE zsxq_comment SET reply_to = ?, update_time = ? "
+                            + "WHERE comment_id = ? AND (reply_to IS NULL OR reply_to = '')",
+                    replyTo, LocalDateTime.now(), cid);
+        }
+        return 1;
     }
 
     /** 评论接口报「主题已被删除」（15403 或删除类文案）时视为已删除，不计为评论抓取失败。 */
@@ -1456,7 +1504,8 @@ public class ZsxqSyncService {
     private void ensureTables() {
         jdbc.execute("CREATE TABLE IF NOT EXISTS zsxq_comment ("
                 + "id VARCHAR(32) PRIMARY KEY, topic_id VARCHAR(64), comment_id VARCHAR(64) NOT NULL, "
-                + "group_id VARCHAR(64), author VARCHAR(200), text CLOB, source_create_time VARCHAR(40), "
+                + "group_id VARCHAR(64), parent_comment_id VARCHAR(64), author VARCHAR(200), "
+                + "reply_to VARCHAR(200), text CLOB, images CLOB, source_create_time VARCHAR(40), "
                 + "create_time TIMESTAMP, update_time TIMESTAMP)");
         jdbc.execute("CREATE INDEX IF NOT EXISTS idx_zsxq_comment_topic ON zsxq_comment (topic_id)");
         jdbc.execute("CREATE TABLE IF NOT EXISTS zsxq_sync_state ("

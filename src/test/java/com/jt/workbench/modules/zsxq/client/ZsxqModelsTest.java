@@ -64,6 +64,42 @@ class ZsxqModelsTest {
         assertEquals(10, column.topicsCount());
     }
 
+    /** 评论：楼中楼回复（replied_comments）、评论图片与置顶评论（sticky_comments）都要解析。 */
+    @Test
+    void commentRepliesImagesAndStickyAreParsed() {
+        String json = """
+                {
+                  "comments": [{
+                    "comment_id": 11111111111111111,
+                    "text": "顶层评论",
+                    "owner": {"user_id": 88484111558422, "name": "a"},
+                    "images": [{"image_id": 22222222222222222,
+                                "large": {"url": "https://images.zsxq.com/a"}}],
+                    "replied_comments": [{
+                      "comment_id": 33333333333333333,
+                      "text": "楼中楼回复",
+                      "parent_comment_id": 11111111111111111,
+                      "repliee": {"user_id": 88484111558423, "name": "b"}
+                    }]
+                  }],
+                  "sticky_comments": [{
+                    "comment_id": 44444444444444444,
+                    "text": "置顶评论",
+                    "sticky": true
+                  }]
+                }
+                """;
+        ZsxqModels.CommentPage page = mapper.treeToValue(mapper.readTree(json), ZsxqModels.CommentPage.class);
+
+        ZsxqModels.Comment top = page.comments.get(0);
+        assertEquals("11111111111111111", top.getCommentId());
+        assertEquals("https://images.zsxq.com/a", top.getImages().get(0).primaryUrl());
+        assertEquals("33333333333333333", top.getRepliedComments().get(0).getCommentId());
+        assertEquals("88484111558423", top.getRepliedComments().get(0).getRepliee().getUserId());
+        assertEquals("44444444444444444", page.stickyComments.get(0).getCommentId());
+        assertTrue(page.stickyComments.get(0).getSticky());
+    }
+
     /** 长文章（专栏文章）：article 可能在 talk 内，也可能在话题顶层。 */
     @Test
     void articleMetadataIsParsed() {

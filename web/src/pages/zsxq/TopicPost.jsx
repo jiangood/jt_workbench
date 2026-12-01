@@ -160,6 +160,17 @@ export default class TopicPost extends React.Component {
         const answered = !!item.answered
         const ownerComments = distinguishOwner ? comments.filter(c => c.owner) : []
         const shownComments = distinguishOwner && ownerCommentOnly ? ownerComments : comments
+        // 楼中楼回复：parent 在本次结果里时挂到父评论下，父评论缺失（超出同步范围）时退化为顶层展示
+        const commentIds = new Set(comments.map(c => String(c.id || c.commentId || '')))
+        const topComments = shownComments.filter(c => !c.parent || !commentIds.has(String(c.parent)))
+        const repliesByParent = new Map()
+        shownComments.forEach(c => {
+            const parent = String(c.parent || '')
+            if (!parent || !commentIds.has(parent) || parent === String(c.id || '')) return
+            if (!repliesByParent.has(parent)) repliesByParent.set(parent, [])
+            repliesByParent.get(parent).push(c)
+        })
+        const commentTotal = comments.length || Number(item.commentCount) || 0
         const shouldCollapseComments = distinguishOwner && collapseCommentsWithoutOwner
             && comments.length > 0 && ownerComments.length === 0
         const commentsCollapsed = shouldCollapseComments && !commentsExpanded
@@ -186,7 +197,7 @@ export default class TopicPost extends React.Component {
                 {showSourceLink && sourceUrl ? <a className='zsxq-post-source' href={sourceUrl} target='_blank'
                                                   rel='noreferrer' title='点击查看原文'>原文链接</a> : null}
                 {Number(item.likesCount) > 0 ? <span>赞 {item.likesCount}</span> : null}
-                {Number(item.commentCount) > 0 ? <span>评论 {item.commentCount}</span> : null}
+                {commentTotal > 0 ? <span>评论 {commentTotal}</span> : null}
                 {item.lastCommentTime ? <span>最近回复 {fmtTime(item.lastCommentTime)}</span> : null}
                 {this.renderFavoriteToggle()}
                 {this.renderReadToggle()}
@@ -289,20 +300,44 @@ export default class TopicPost extends React.Component {
                     </label> : null}
                 </div>
                 <ul id={commentsListId} className='zsxq-comments-list' hidden={commentsCollapsed}>
-                    {shownComments.map((c, i) => (
-                        <li key={`${c.author}-${i}`} className={`zsxq-comment${distinguishOwner && c.owner ? ' is-owner' : ''}`}>
-                            <div className='zsxq-comment-head'>
-                                <span className='zsxq-comment-author'>
-                                    {c.author || '匿名'}
-                                    {distinguishOwner && c.owner ? <b className='zsxq-comment-owner'>星主</b> : null}
-                                </span>
-                                {c.time ? <span className='zsxq-comment-time'>{fmtTime(c.time)}</span> : null}
-                            </div>
-                            <div className='zsxq-comment-text'>{this.renderRichText(c.text || '')}</div>
-                        </li>
-                    ))}
+                    {topComments.map((c, i) => [
+                        this.renderComment(c, `${c.id || i}`, false),
+                        (repliesByParent.get(String(c.id || '')) || []).length ? <ul key={`replies-${c.id || i}`}
+                                                                                   className='zsxq-comment-replies'>
+                            {(repliesByParent.get(String(c.id || '')) || []).map((r, ri) =>
+                                this.renderComment(r, `reply-${c.id || i}-${ri}`, true))}
+                        </ul> : null,
+                    ])}
                 </ul>
             </div> : null}
         </article>
+    }
+
+    /** 单条评论（含楼中楼回复）：作者、回复对象、时间、正文与图片 */
+    renderComment = (c, key, reply) => {
+        const {distinguishOwner = true} = this.props
+        const images = Array.isArray(c.images) ? c.images.filter(Boolean) : []
+        return <li key={key}
+                   className={`zsxq-comment${reply ? ' is-reply' : ''}${distinguishOwner && c.owner ? ' is-owner' : ''}`}>
+            <div className='zsxq-comment-head'>
+                <span className='zsxq-comment-author'>
+                    {c.author || '匿名'}
+                    {distinguishOwner && c.owner ? <b className='zsxq-comment-owner'>星主</b> : null}
+                    {c.replyTo ? <span className='zsxq-comment-reply-to'>回复 {c.replyTo}</span> : null}
+                </span>
+                {c.time ? <span className='zsxq-comment-time'>{fmtTime(c.time)}</span> : null}
+            </div>
+            {c.text ? <div className='zsxq-comment-text'>{this.renderRichText(c.text)}</div> : null}
+            {images.length ? <div className='zsxq-comment-images'>
+                {images.map((img, idx) => <Image
+                    key={`${img}-${idx}`}
+                    src={imageSrc(img)}
+                    alt={`评论图片 ${idx + 1}`}
+                    loading='lazy'
+                    width={80}
+                    height={80}
+                    className='zsxq-comment-image'/>)}
+            </div> : null}
+        </li>
     }
 }

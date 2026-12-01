@@ -37,11 +37,42 @@ public class ZsxqColumnLengthMigration implements ApplicationRunner {
             ensureLength("zsxq_column", "name", 512);
             ensureLength("zsxq_column", "description", 2048);
             ensureLength("zsxq_column", "cover_url", 2048);
+            ensureCommentColumns();
             resetQaImageBackfillOnce();
             log.info("zsxq 表字段长度对齐完成");
         } catch (Exception e) {
             log.warn("zsxq 表字段长度对齐跳过：{}", e.getMessage());
         }
+    }
+
+    /**
+     * 评论表新增列：楼中楼父评论、被回复人、评论图片。
+     * 评论表由 {@code ZsxqSyncService#ensureTables} 以原生命令建表，已存在的库不会自动补列，这里补齐。
+     */
+    private void ensureCommentColumns() {
+        ensureColumn("zsxq_comment", "parent_comment_id", "VARCHAR(64)");
+        ensureColumn("zsxq_comment", "reply_to", "VARCHAR(200)");
+        ensureColumn("zsxq_comment", "images", "CLOB", "MEDIUMTEXT");
+    }
+
+    /** 补列：H2 用 IF NOT EXISTS，MySQL 不支持时直接尝试 ADD COLUMN；已存在则忽略。 */
+    private void ensureColumn(String table, String column, String h2Type) {
+        ensureColumn(table, column, h2Type, h2Type);
+    }
+
+    private void ensureColumn(String table, String column, String h2Type, String mysqlType) {
+        List<String> sqls = List.of(
+                "ALTER TABLE " + table + " ADD COLUMN IF NOT EXISTS " + column + " " + h2Type,
+                "ALTER TABLE " + table + " ADD COLUMN " + column + " " + mysqlType);
+        for (String sql : sqls) {
+            try {
+                jdbc.execute(sql);
+                return;
+            } catch (Exception e) {
+                log.debug("跳过失败补列语句 {}（err={}）", sql, e.getMessage());
+            }
+        }
+        // 已存在（两条语句都会失败）属于正常情况，不打断启动
     }
 
     /**

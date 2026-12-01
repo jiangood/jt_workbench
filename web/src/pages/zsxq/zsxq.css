@@ -443,6 +443,43 @@
     white-space: pre-wrap;
 }
 
+/* 楼中楼回复：缩进 + 左侧细线，和顶层评论区分 */
+.zsxq-comments-list .zsxq-comment-replies {
+    margin: 2px 0 0 18px;
+    padding: 0 0 0 10px;
+    border-left: 2px solid var(--oa-color-border, #f0f0f0);
+    list-style: none;
+}
+
+.zsxq-comment.is-reply {
+    padding: 5px 0;
+    border-bottom: 0;
+}
+
+.zsxq-comment.is-reply .zsxq-comment-author {
+    font-weight: 400;
+}
+
+.zsxq-comment-reply-to {
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--oa-color-text-secondary, #8c8c8c);
+}
+
+/* 图片评论：正文为空时只显示图片 */
+.zsxq-comment-images {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 6px;
+}
+
+.zsxq-comment-image {
+    object-fit: cover;
+    border-radius: 8px;
+    cursor: zoom-in;
+}
+
 .zsxq-feed-state {
     display: flex;
     align-items: center;

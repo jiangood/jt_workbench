@@ -80,6 +80,14 @@ public class ZsxqImageService {
         return imageUrls(topic).size();
     }
 
+    /**
+     * 把一组图片（评论图片等）写入对象存储，返回 key 列表（顺序与源图片一致）。
+     * 下载失败的图片会跳过，不阻塞其他内容入库。
+     */
+    public List<String> storeImages(String label, List<Image> images) {
+        return storeAllUrls(label, imageUrls(images));
+    }
+
     private List<String> storeAllUrls(String topicId, List<String> urls) {
         List<String> keys = new ArrayList<>(urls.size());
         for (String url : urls) {
@@ -192,6 +200,12 @@ public class ZsxqImageService {
             if (topic.getQuestion() != null) collectUrls(topic.getQuestion().getImages(), urls);
             if (topic.getAnswer() != null) collectUrls(topic.getAnswer().getImages(), urls);
         }
+        return new ArrayList<>(urls);
+    }
+
+    private static List<String> imageUrls(List<Image> images) {
+        Set<String> urls = new LinkedHashSet<>();
+        collectUrls(images, urls);
         return new ArrayList<>(urls);
     }
 

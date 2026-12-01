@@ -222,22 +222,27 @@ public class ZsxqController {
         return new AjaxResult().ok().data(result);
     }
 
-    /** 查询一个话题的评论（发布时间正序，最多 30 条），标记是否为星主发言。 */
+    /** 查询一个话题的评论（发布时间正序，含楼中楼回复，标记是否为星主发言）。 */
     private List<Map<String, Object>> commentRows(String topicId) {
         try {
             List<Map<String, Object>> rows = jdbc.queryForList(
-                    "SELECT c.author, c.text, c.source_create_time, c.create_time, "
+                    "SELECT c.comment_id, c.parent_comment_id, c.reply_to, c.author, c.text, c.images, "
+                            + "c.source_create_time, c.create_time, "
                             + "CASE WHEN g.owner IS NOT NULL AND g.owner <> '' AND c.author = g.owner "
                             + "THEN TRUE ELSE FALSE END AS owner_post "
                             + "FROM zsxq_comment c LEFT JOIN zsxq_group g ON g.id = c.group_id "
-                            + "WHERE c.topic_id = ? ORDER BY c.create_time ASC, c.id ASC LIMIT 30",
+                            + "WHERE c.topic_id = ? ORDER BY c.source_create_time ASC, c.create_time ASC, c.id ASC LIMIT 500",
                     topicId);
             List<Map<String, Object>> out = new ArrayList<>(rows.size());
             for (Map<String, Object> row : rows) {
                 String sourceTime = cell(row, "source_create_time");
                 Map<String, Object> item = new LinkedHashMap<>();
+                item.put("id", cell(row, "comment_id"));
+                item.put("parent", cell(row, "parent_comment_id"));
+                item.put("replyTo", cell(row, "reply_to"));
                 item.put("author", cell(row, "author"));
                 item.put("text", cell(row, "text"));
+                item.put("images", imageService.parseKeys(cell(row, "images")));
                 item.put("time", sourceTime.isEmpty() ? cell(row, "create_time") : sourceTime);
                 item.put("owner", truthy(row.containsKey("owner_post") ? row.get("owner_post") : row.get("OWNER_POST")));
                 out.add(item);

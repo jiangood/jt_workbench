@@ -584,6 +584,16 @@ public final class ZsxqModels {
         public String text;
         public String createTime;
         public Integer likesCount;
+        /** 是否置顶评论（评论列表接口的 with_sticky=true 会单独返回置顶评论）。 */
+        public Boolean sticky;
+        /** 被回复人：楼中楼回复记录此字段，顶层评论为空。 */
+        public User repliee;
+        /** 父评论 ID：楼中楼回复所属的顶层评论。 */
+        public String parentCommentId;
+        /** 评论图片（图片评论的正文 text 可能为空）。 */
+        public List<Image> images;
+        /** 楼中楼回复；评论列表接口把回复内嵌在顶层评论里。 */
+        public List<Comment> repliedComments;
 
         public String getCommentId() {
             return commentId;
@@ -605,10 +615,32 @@ public final class ZsxqModels {
             return likesCount;
         }
 
+        public Boolean getSticky() {
+            return sticky;
+        }
+
+        public User getRepliee() {
+            return repliee;
+        }
+
+        public String getParentCommentId() {
+            return parentCommentId;
+        }
+
+        public List<Image> getImages() {
+            return images;
+        }
+
+        public List<Comment> getRepliedComments() {
+            return repliedComments;
+        }
+
         @Override
         public String toString() {
             return "Comment{commentId=" + commentId + ", owner=" + owner + ", createTime=" + createTime
-                    + ", likesCount=" + likesCount + ", text=" + brief(text) + "}";
+                    + ", likesCount=" + likesCount + ", images=" + (images == null ? 0 : images.size())
+                    + ", replies=" + (repliedComments == null ? 0 : repliedComments.size())
+                    + ", text=" + brief(text) + "}";
         }
     }
 
@@ -634,10 +666,13 @@ public final class ZsxqModels {
 
     public static class CommentPage {
         public List<Comment> comments;
+        /** 置顶评论（with_sticky=true 时单独返回）。 */
+        public List<Comment> stickyComments;
 
         @Override
         public String toString() {
-            return "CommentPage{comments=" + (comments == null ? 0 : comments.size()) + "}";
+            return "CommentPage{comments=" + (comments == null ? 0 : comments.size())
+                    + ", sticky=" + (stickyComments == null ? 0 : stickyComments.size()) + "}";
         }
     }
 
