@@ -14,13 +14,6 @@ menus:
     perms:
       - {name: 读取, code: note:read}
       - {name: 编辑, code: note:edit}
-  jt-music:
-    name: 音乐
-    icon: CustomerServiceOutlined
-    path: /music
-    perms:
-      - {name: 读取, code: music:read}
-      - {name: 编辑, code: music:edit}
   jt-book:
     name: 书架
     icon: BookOutlined

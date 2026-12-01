@@ -25,7 +25,7 @@
 - 数据库：默认 H2 文件库（MySQL 兼容模式），可切换 MySQL；`ddl-auto: update`。时间统一 epoch 毫秒语义、布尔 `0/1`、JSON 以文本存储的既有约定按模块保持一致。
 - 对象存储：通过框架 `FileOperator(S3)` 访问 R2（S3 兼容）；部署后在 Web 管理界面配置，存量对象 key 保持不变。
 - 调度：Quartz `BaseJob`（框架定时任务页管理），作业实现位于 `src/main/java/com/jt/workbench/modules/job/`。
-- 分工红线：**服务端只做简单计算与展示**；浏览器承担展示类计算（DOMPurify / music-metadata / JSZip / lunar 等）。
+- 分工红线：**服务端只做简单计算与展示**；浏览器承担展示类计算（DOMPurify / JSZip / lunar 等）。
 - **上传一律支持分片**：大文件走框架 SysFile 分片上传；新增上传入口保持一致。
 - 前端与样式遵循现有页面/组件模式与框架约定；低频配置收进弹窗、删除类操作收进「更多」下拉，高频只读操作留页面。
 - **编码红线**：改文件一律使用 UTF-8；避免使用会破坏编码的 PowerShell 重定向/读写方式，优先用编辑工具或 Node 脚本。
