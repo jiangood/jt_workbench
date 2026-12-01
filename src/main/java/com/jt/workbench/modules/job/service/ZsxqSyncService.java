@@ -232,7 +232,17 @@ public class ZsxqSyncService {
     /** 历史回填入口（手动触发）：连续翻页直到追平，不受单轮请求预算限制。 */
     public JobResult backfillAll(Logger logger, java.util.function.Consumer<String> progress) {
         try {
-            return execute("历史回填", true, logger, progress);
+            return execute("历史回填", true, false, logger, progress);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new JobResult(JobStatus.CANCELLED, "已取消");
+        }
+    }
+
+    /** 历史评论回填入口（独立定时任务）：每轮为若干历史帖子补抓楼中楼回复与评论图片。 */
+    public JobResult backfillComments(Logger logger, java.util.function.Consumer<String> progress) {
+        try {
+            return execute("评论回填", false, true, logger, progress);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return new JobResult(JobStatus.CANCELLED, "已取消");
@@ -240,6 +250,15 @@ public class ZsxqSyncService {
     }
 
     private JobResult execute(String taskName, boolean backfill, Logger logger,
+                              java.util.function.Consumer<String> progress) throws InterruptedException {
+        return execute(taskName, backfill, false, logger, progress);
+    }
+
+    /**
+     * @param backfill     历史回填：等待增量结束（租锁），连续翻历史页
+     * @param commentsOnly 只做历史评论回填（独立任务）：与增量一样抢不到锁就跳过
+     */
+    private JobResult execute(String taskName, boolean backfill, boolean commentsOnly, Logger logger,
                               java.util.function.Consumer<String> progress) throws InterruptedException {
         if (backfill) {
             // 与增量作业可能同时触发：回填等待增量结束，避免抢锁导致本轮回填被跳过
@@ -273,7 +292,9 @@ public class ZsxqSyncService {
 
                 List<String> groupIds = resolveGroupIds(remoteGroups);
                 log.info("[知识星球] 本轮{}开始：{} 个星球", taskName, groupIds.size());
-                if (backfill) {
+                if (commentsOnly) {
+                    parts.add(backfillComments(client, logger, progress));
+                } else if (backfill) {
                     parts.add(backfillTopics(client, groupIds, logger, progress));
                     parts.add(backfillAuthors(client, logger, progress));
                     parts.add(backfillContent(client, logger, progress));
@@ -281,13 +302,11 @@ public class ZsxqSyncService {
                     setState(STATE_COLUMNS_LAST_OK, System.currentTimeMillis());
                     parts.add(backfillColumnArticles(client, logger, progress));
                     parts.add(backfillImages(client, logger, progress));
-                    parts.add(backfillComments(client, logger, progress));
                     parts.add(backfillFileMeta(client, logger, progress));
                     parts.add(backfillFiles(logger, progress));
                 } else {
                     parts.add(syncTopics(client, groupIds, logger, progress));
                     parts.add(syncColumnsIfDue(client, groupIds, logger, progress));
-                    parts.add(backfillComments(client, logger, progress));
                 }
 
                 // 本轮完整跑通（未触发风控）：清除连续风控计数
