@@ -16,8 +16,8 @@
 
     <properties>
         <java.version>21</java.version>
-        <!-- 预览版：框架快照通道（Maven 3.3.4-SNAPSHOT / npm 3.3.4-SNAPSHOT.<build>） -->
-        <open-admin.version>3.3.4-SNAPSHOT</open-admin.version>
+        <!-- 正式版：框架稳定通道（Maven / npm 同版本号 3.4.1） -->
+        <open-admin.version>3.4.1</open-admin.version>
     </properties>
 
     <dependencies>
@@ -76,18 +76,4 @@
             </plugin>
         </plugins>
     </build>
-    <!-- 依赖仓库 -->
-    <repositories>
-        <!-- 框架快照仓库（仅快照，正式依赖仍走镜像/Central） -->
-        <repository>
-            <id>central-snapshots</id>
-            <url>https://central.sonatype.com/repository/maven-snapshots/</url>
-            <releases>
-                <enabled>false</enabled>
-            </releases>
-            <snapshots>
-                <enabled>true</enabled>
-            </snapshots>
-        </repository>
-    </repositories>
 </project>
