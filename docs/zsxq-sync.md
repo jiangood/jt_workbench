@@ -116,6 +116,7 @@
 - 头部页里已存在的帖子，如果接口评论数比本地多，会补抓新评论（星主/成员的新回复也能同步；
   由系统参数 `zsxq.refresh-old-comments` 控制，默认开启）
 - 历史帖子评论在首次入库时抓取；之后只有进入头部页的帖子才会增量刷新
+- 升级前入库的帖子只存了顶层评论，`comment_synced_at` 为空时会按发帖时间从新到旧补抓一次（含楼中楼回复与评论图片），每轮条数见 `zsxq.comment-backfill-batch`
 
 ## 三、只看星主
 
@@ -181,6 +182,7 @@
 | `zsxq.page-pause-seconds` | 8 | 翻页间隔秒数（1～120，另加 0～2 秒抖动） |
 | `zsxq.topic-pause-seconds` | 3 | 话题/评论间隔秒数（1～60，另加 0～2 秒抖动） |
 | `zsxq.refresh-old-comments` | true | 是否补抓老帖新增评论/回复（会增加请求量，关闭可显著降载） |
+| `zsxq.comment-backfill-batch` | 20 | 每轮补抓历史帖子评论（含楼中楼回复与评论图片）的条数（0～200，0=关闭）；只处理 `comment_synced_at` 为空的历史帖子，补完后不再重复 |
 | `zsxq.image-backfill-batch` | 10 | 每轮历史回填处理的帖子数（0～500，0=关闭） |
 | `zsxq.file-backfill-batch` | 20 | 每轮预下载到对象存储的附件数（0～500，0=关闭；点击下载不受限） |
 | `zsxq.file-meta-backfill-batch` | 20000 | 每轮补齐附件清单的历史帖子数（无上限，0=关闭；默认 20000 足以一次覆盖全库） |

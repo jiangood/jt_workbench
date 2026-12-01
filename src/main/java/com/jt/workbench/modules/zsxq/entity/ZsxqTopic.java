@@ -24,6 +24,8 @@ public class ZsxqTopic extends BaseEntity {
     private String lastCommentTime;
 
     private Integer commentCount;
+    /** 评论（含楼中楼回复、评论图片）最近一次成功抓取时间（epoch 毫秒；null 表示待回填） */
+    private Long commentSyncedAt;
 
     /** 附件信息JSON */
     @Column(length = 4096)

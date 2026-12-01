@@ -60,6 +60,8 @@ public class ZsxqSyncService {
     /** 头部增量默认 2 页（40 条/星球），碰到已同步帖子即提前停止。 */
     private static final int HEAD_PAGES_DEFAULT = 2;
     private static final int IMAGE_BACKFILL_DEFAULT_BATCH = 10;
+    /** 评论回填：默认每轮补抓 20 条历史帖子的评论（含楼中楼回复与评论图片）。 */
+    private static final int COMMENT_BACKFILL_DEFAULT_BATCH = 20;
     private static final int IMAGE_BACKFILL_MAX_FAILS = 3;
     /** 附件下载回填：默认每轮 20 个文件；附件清单回填：默认每轮 10 个话题。 */
     private static final int FILE_BACKFILL_DEFAULT_BATCH = 20;
@@ -279,11 +281,13 @@ public class ZsxqSyncService {
                     setState(STATE_COLUMNS_LAST_OK, System.currentTimeMillis());
                     parts.add(backfillColumnArticles(client, logger, progress));
                     parts.add(backfillImages(client, logger, progress));
+                    parts.add(backfillComments(client, logger, progress));
                     parts.add(backfillFileMeta(client, logger, progress));
                     parts.add(backfillFiles(logger, progress));
                 } else {
                     parts.add(syncTopics(client, groupIds, logger, progress));
                     parts.add(syncColumnsIfDue(client, groupIds, logger, progress));
+                    parts.add(backfillComments(client, logger, progress));
                 }
 
                 // 本轮完整跑通（未触发风控）：清除连续风控计数
@@ -739,6 +743,35 @@ public class ZsxqSyncService {
         return (fullBackfill ? "专栏历史回填：" : "专栏同步：") + groupsDone + " 个星球的 "
                 + columnsDone + " 个专栏，新话题 " + topics + " 条，评论 " + comments
                 + " 条，跳过已存在 " + skipped + " 条";
+    }
+
+    /**
+     * 评论回填：升级前入库的帖子只保存了顶层评论，楼中楼回复与评论图片缺失。
+     * 这里按发帖时间从新到旧逐帖补抓，成功后写 {@code comment_synced_at}，同一帖子只回填一次。
+     * 每轮条数由系统参数 {@code zsxq.comment-backfill-batch} 控制（默认 20，0=关闭）。
+     */
+    private String backfillComments(ZsxqApiClient client, Logger logger,
+                                    java.util.function.Consumer<String> progress) {
+        int batch = intConfig("zsxq.comment-backfill-batch", COMMENT_BACKFILL_DEFAULT_BATCH, 0, 200);
+        if (batch == 0) return "评论回填跳过（已关闭）";
+        List<java.util.Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT topic_id, group_id FROM zsxq_topic WHERE (visible IS NULL OR visible = TRUE) "
+                        + "AND comment_synced_at IS NULL AND COALESCE(comment_count, 0) > 0 "
+                        + "ORDER BY COALESCE(source_create_time, '') DESC LIMIT " + batch);
+        if (rows.isEmpty()) return "评论回填跳过（没有待回填评论的帖子）";
+
+        int done = 0, comments = 0;
+        for (int i = 0; i < rows.size(); i++) {
+            java.util.Map<String, Object> row = rows.get(i);
+            // H2 返回大写列名，MySQL 可能返回小写，两种都兼容
+            String tid = toStr(row.containsKey("TOPIC_ID") ? row.get("TOPIC_ID") : row.get("topic_id"));
+            String gid = toStr(row.containsKey("GROUP_ID") ? row.get("GROUP_ID") : row.get("group_id"));
+            if (tid.isBlank()) continue;
+            progress.accept("回填评论 " + (i + 1) + "/" + rows.size());
+            comments += fetchComments(client, gid, tid, logger);
+            done++;
+        }
+        return "评论回填：" + done + " 个帖子，" + comments + " 条评论";
     }
 
     /**
@@ -1429,6 +1462,8 @@ public class ZsxqSyncService {
                 }
             }
             pause(topicPauseMs);
+            jdbc.update("UPDATE zsxq_topic SET comment_synced_at = ? WHERE topic_id = ?",
+                    System.currentTimeMillis(), topicId);
             return n;
         } catch (Exception e) {
             if (isRiskControl(e)) throw new RiskControlException(e);
