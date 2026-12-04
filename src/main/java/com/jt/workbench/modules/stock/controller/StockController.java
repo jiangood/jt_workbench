@@ -1,21 +1,26 @@
 package com.jt.workbench.modules.stock.controller;
 
+import com.jt.workbench.modules.stock.dto.StockExportRow;
 import com.jt.workbench.modules.stock.entity.StockWatch;
 import com.jt.workbench.modules.stock.repo.StockWatchRepository;
 import io.github.jiangood.openadmin.util.dto.AjaxResult;
 import io.github.jiangood.openadmin.framework.perm.HasPermission;
+import io.github.jiangood.openadmin.util.excel.ExcelTool;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.web.PageableDefault;
 import org.springframework.web.bind.annotation.*;
 
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.Charset;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -55,6 +60,24 @@ public class StockController {
     public AjaxResult list() {
         List<StockWatch> list = stockWatchRepository.findAll(Sort.by(Sort.Order.asc("code").nullsLast()));
         return new AjaxResult().ok().data(list);
+    }
+
+    /** 导出 Excel：只导出维护字段（不含实时价格、昨日涨跌等行情字段），支持按分组/关键字过滤。 */
+    @HasPermission("stock:read")
+    @GetMapping("export")
+    public void export(@RequestParam(required = false) String groupName,
+                       @RequestParam(required = false) String keyword,
+                       HttpServletResponse response) throws IOException {
+        String kw = keyword == null ? "" : keyword.trim().toLowerCase(Locale.ROOT);
+        List<StockExportRow> rows = stockWatchRepository.findAll(Sort.by(Sort.Order.asc("code").nullsLast())).stream()
+                .filter(s -> groupName == null || groupName.isBlank() || groupName.equals(s.getGroupName()))
+                .filter(s -> kw.isEmpty()
+                        || (s.getName() != null && s.getName().toLowerCase(Locale.ROOT).contains(kw))
+                        || (s.getCode() != null && s.getCode().toLowerCase(Locale.ROOT).contains(kw)))
+                .map(StockExportRow::of)
+                .collect(Collectors.toList());
+        String fileName = "鱼池-" + LocalDate.now() + ".xlsx";
+        ExcelTool.exportExcelToResponse(StockExportRow.class, rows, response, fileName);
     }
 
     @HasPermission("stock:read")

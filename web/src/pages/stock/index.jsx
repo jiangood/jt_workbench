@@ -1,5 +1,6 @@
 import {
     DeleteOutlined,
+    DownloadOutlined,
     EditOutlined,
     EllipsisOutlined,
     PlusOutlined,
@@ -21,7 +22,7 @@ import {
     Tag,
 } from 'antd'
 import React from 'react'
-import {FormModal, HttpClient, Page, PermActions, PermUtils, ProTable} from '@jiangood/open-admin'
+import {DownloadModal, FormModal, HttpClient, Page, PermActions, PermUtils, ProTable} from '@jiangood/open-admin'
 
 const CODE_PATTERN = /^(sh|sz|bj)\d{6}$/i
 
@@ -88,6 +89,7 @@ export default class StockPage extends React.Component {
     tableRef = React.createRef()
     searchFormRef = React.createRef()
     modalRef = React.createRef()
+    downloadRef = React.createRef()
     refreshTimer = null
     clockTimer = null
 
@@ -250,6 +252,17 @@ export default class StockPage extends React.Component {
             onOk: async () => {
                 await HttpClient.post('admin/stock/delete', {id: record.id}, null)
                 this.refresh()
+            },
+        })
+    }
+
+    handleExport = () => {
+        const values = this.searchFormRef.current?.getFieldsValue?.() || {}
+        this.downloadRef.current?.download({
+            url: 'admin/stock/export',
+            params: {
+                groupName: values.groupName || undefined,
+                keyword: values.keyword || undefined,
             },
         })
     }
@@ -492,6 +505,7 @@ export default class StockPage extends React.Component {
                         toolBarRightRender={() => (
                             <PermActions actions={[
                                 {label: '刷新', icon: <ReloadOutlined/>, perm: 'stock:read', onClick: this.refresh},
+                                {label: '导出', icon: <DownloadOutlined/>, perm: 'stock:read', onClick: this.handleExport},
                                 {label: '添加', type: 'primary', icon: <PlusOutlined/>, perm: 'stock:manage', onClick: this.openAdd},
                             ]}/>
                         )}
@@ -580,6 +594,8 @@ export default class StockPage extends React.Component {
                         </Col>
                     </Row>
                 </FormModal>
+
+                <DownloadModal ref={this.downloadRef} title="导出鱼池"/>
             </Page>
         )
     }
