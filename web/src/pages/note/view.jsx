@@ -1,7 +1,7 @@
-import {ArrowLeftOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, LockOutlined, PaperClipOutlined, UnlockOutlined} from '@ant-design/icons'
-import {Button, Card, Empty, Input, Space, Spin, Tag, Typography, message} from 'antd'
+import {ArrowLeftOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, EllipsisOutlined, LockOutlined, PaperClipOutlined, UnlockOutlined} from '@ant-design/icons'
+import {Button, Card, Dropdown, Empty, Input, Modal, Space, Spin, Tag, Tooltip, Typography, message} from 'antd'
 import React from 'react'
-import {HttpClient, Page, PageUtils, PermActions, UrlUtils, history} from '@jiangood/open-admin'
+import {HttpClient, Page, PageUtils, Perm, UrlUtils, history} from '@jiangood/open-admin'
 import {safeExternalUrl} from './html'
 import {renderMarkdown} from './markdown'
 import {forgetPassword, getRememberedPassword, rememberPassword} from './unlock-store'
@@ -151,20 +151,31 @@ export default class NoteViewPage extends React.Component {
         })
     }
 
-    /** 详情页操作：编辑常用直接露出，删除危险收进「...」下拉 */
+    /** 详情页操作：编辑用图标按钮直出，删除收进独立的「...」下拉 */
     renderActions(note) {
-        return <PermActions
-            more
-            visibleCount={1}
-            actions={[
-                {label: '编辑', type: 'primary', icon: <EditOutlined/>, perm: 'note:edit', onClick: this.handleEdit},
-                {
-                    label: '删除', danger: true, icon: <DeleteOutlined/>, perm: 'note:edit',
-                    confirm: `确定删除「${note.title || '无标题'}」？删除后不可恢复。`,
-                    onClick: this.handleDelete,
-                },
-            ]}
-        />
+        const items = [{
+            key: 'delete',
+            label: '删除',
+            icon: <DeleteOutlined/>,
+            danger: true,
+            onClick: () => Modal.confirm({
+                title: '删除笔记',
+                content: `确定删除「${note.title || '无标题'}」？删除后不可恢复。`,
+                okText: '删除',
+                okButtonProps: {danger: true},
+                onOk: this.handleDelete,
+            }),
+        }]
+        return <Perm code='note:edit'>
+            <Space>
+                <Tooltip title='编辑'>
+                    <Button type='primary' icon={<EditOutlined/>} aria-label='编辑' onClick={this.handleEdit}/>
+                </Tooltip>
+                <Dropdown menu={{items}} placement='bottomRight'>
+                    <Button icon={<EllipsisOutlined/>} aria-label='更多操作'/>
+                </Dropdown>
+            </Space>
+        </Perm>
     }
 
     renderLocked() {
