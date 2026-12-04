@@ -35,6 +35,9 @@ public class StockExportRow {
     @ExcelColumn(value = "年初价", seq = 80)
     private Double yearInit;
 
+    @ExcelColumn(value = "股息率(%)", seq = 85)
+    private Double dividendYield;
+
     @ExcelColumn(value = "更新日期", seq = 90)
     private String updDate;
 
@@ -51,6 +54,7 @@ public class StockExportRow {
         row.setTp1(s.getTp1());
         row.setTp2(s.getTp2());
         row.setYearInit(s.getYearInit());
+        row.setDividendYield(s.getDividendYield());
         row.setUpdDate(s.getUpdDate());
         row.setEnabled(Boolean.FALSE.equals(s.getEnabled()) ? "停用" : "启用");
         return row;

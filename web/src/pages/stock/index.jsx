@@ -141,6 +141,8 @@ export default class StockPage extends React.Component {
                 return stock.tp2
             case 'yearInit':
                 return stock.yearInit
+            case 'dividendYield':
+                return stock.dividendYield
             case 'updDate':
                 return stock.updDate || ''
             default:
@@ -378,6 +380,11 @@ export default class StockPage extends React.Component {
         return val ? <span className="neutral">{val}</span> : <span className="no-data">—</span>
     }
 
+    renderDividend = (_, record) => {
+        const val = fmtNum(record.dividendYield)
+        return val ? <span className="dividend-col">{val}%</span> : <span className="no-data">—</span>
+    }
+
     renderDate = (v) => (v
         ? <span className="date-col">{v}</span>
         : <span className="no-data">—</span>)
@@ -453,6 +460,10 @@ export default class StockPage extends React.Component {
                 onCell: rowCell, render: this.renderYear,
             },
             {
+                title: '股息率', dataIndex: 'dividendYield', width: 90, align: 'right', sorter: this.sortBy('dividendYield'),
+                onCell: rowCell, render: this.renderDividend,
+            },
+            {
                 title: '更新', dataIndex: 'updDate', width: 110, sorter: this.sortBy('updDate'),
                 onCell: rowCell, render: this.renderDate,
             },
@@ -471,7 +482,7 @@ export default class StockPage extends React.Component {
                         formRef={this.searchFormRef}
                         rowKey="id"
                         treeMode
-                        scrollX={1280}
+                        scrollX={1370}
                         searchInline
                         searchFormRender={() => (
                             <>
@@ -574,17 +585,24 @@ export default class StockPage extends React.Component {
                             </Form.Item>
                         </Col>
                         <Col span={12}>
-                            <Form.Item label="昨日涨跌" name="prevChg" tooltip="昨日涨跌幅(%)，如 1.23 或 -0.5">
-                                <InputNumber style={{width: '100%'}} step={0.01} placeholder="%"/>
+                            <Form.Item label="股息率" name="dividendYield" tooltip="股息率(%)，如 3.5 表示 3.5%">
+                                <InputNumber style={{width: '100%'}} min={0} step={0.01} placeholder="%"/>
                             </Form.Item>
                         </Col>
                     </Row>
                     <Row gutter={12}>
                         <Col span={12}>
+                            <Form.Item label="昨日涨跌" name="prevChg" tooltip="昨日涨跌幅(%)，如 1.23 或 -0.5">
+                                <InputNumber style={{width: '100%'}} step={0.01} placeholder="%"/>
+                            </Form.Item>
+                        </Col>
+                        <Col span={12}>
                             <Form.Item label="更新日期" name="updDate">
                                 <Input placeholder="YYYY-MM-DD"/>
                             </Form.Item>
                         </Col>
+                    </Row>
+                    <Row gutter={12}>
                         <Col span={12}>
                             <Form.Item label="启用" name="enabled" valuePropName="checked" initialValue={true}>
                                 <Switch/>
@@ -626,6 +644,7 @@ const monitorCss = `
 .jt-stock-monitor .over-tp1{color:#c2410c!important;font-weight:700}
 .jt-stock-monitor .over-tp2{color:#9333ea!important;font-weight:700}
 .jt-stock-monitor .date-col{font-size:11px;color:#94a3b8}
+.jt-stock-monitor .dividend-col{font-size:13px;font-weight:600;color:#0f766e}
 .jt-stock-monitor .loading{color:#94a3b8!important;font-size:12px}
 .jt-stock-monitor .no-data{color:#94a3b8}
 .jt-stock-monitor .pending-badge{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:5px;font-size:11px;color:#92400e;background:#fef3c7;border:1px solid #fde68a}

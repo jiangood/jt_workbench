@@ -28,6 +28,7 @@ class StockExportRowTest {
         s.setTp1(12d);
         s.setTp2(13d);
         s.setYearInit(9d);
+        s.setDividendYield(3.5);
         s.setPrevChg(1.23);
         s.setUpdDate("2026-12-04");
         s.setEnabled(false);
@@ -39,7 +40,7 @@ class StockExportRowTest {
             XSSFSheet sheet = wb.getSheetAt(0);
             List<String> headers = new ArrayList<>();
             sheet.getRow(0).forEach(cell -> headers.add(cell.getStringCellValue()));
-            assertEquals(List.of("代码", "名称", "分组", "入场价", "重仓价", "止盈1", "止盈2", "年初价", "更新日期", "状态"), headers);
+            assertEquals(List.of("代码", "名称", "分组", "入场价", "重仓价", "止盈1", "止盈2", "年初价", "股息率(%)", "更新日期", "状态"), headers);
 
             XSSFRow row = sheet.getRow(1);
             assertEquals("sh600000", row.getCell(0).getStringCellValue());
@@ -47,8 +48,9 @@ class StockExportRowTest {
             assertEquals("银行", row.getCell(2).getStringCellValue());
             assertEquals(10.5d, row.getCell(3).getNumericCellValue(), 0.0001d);
             assertEquals(9.8d, row.getCell(4).getNumericCellValue(), 0.0001d);
-            assertEquals("2026-12-04", row.getCell(8).getStringCellValue());
-            assertEquals("停用", row.getCell(9).getStringCellValue());
+            assertEquals(3.5d, row.getCell(8).getNumericCellValue(), 0.0001d);
+            assertEquals("2026-12-04", row.getCell(9).getStringCellValue());
+            assertEquals("停用", row.getCell(10).getStringCellValue());
         }
     }
 }
