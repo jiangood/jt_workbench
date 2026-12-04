@@ -5,8 +5,6 @@ import com.jt.workbench.modules.note.repo.NoteRepository;
 import com.jt.workbench.modules.note.util.NoteMarkdown;
 import com.jt.workbench.modules.reminder.entity.Reminder;
 import com.jt.workbench.modules.reminder.repo.ReminderRepository;
-import com.jt.workbench.modules.stock.entity.StockWatch;
-import com.jt.workbench.modules.stock.repo.StockWatchRepository;
 import com.jt.workbench.modules.zsxq.entity.ZsxqTopic;
 import com.jt.workbench.modules.zsxq.repo.ZsxqTopicRepository;
 import com.nlf.calendar.Lunar;
@@ -26,7 +24,7 @@ import java.util.*;
 
 
 /**
- * 首页 Dashboard 汇总：提醒 / 自选股 / 笔记 / 知识星球。
+ * 首页 Dashboard 汇总：提醒 / 笔记 / 知识星球。
  * 服务端仅做简单聚合与展示计算（如提醒下一次事件日期估算）。
  */
 @RestController
@@ -39,8 +37,6 @@ public class DashboardController {
     @Autowired
     private ReminderRepository reminderRepository;
     @Autowired
-    private StockWatchRepository stockWatchRepository;
-    @Autowired
     private NoteRepository noteRepository;
     @Autowired
     private ZsxqTopicRepository zsxqTopicRepository;
@@ -50,7 +46,6 @@ public class DashboardController {
         Map<String, Object> data = new LinkedHashMap<>();
 
         data.put("reminders", buildReminders());
-        data.put("stocks", buildStocks());
         data.put("notes", buildNotes());
         data.put("zsxq", buildZsxq());
 
@@ -184,25 +179,6 @@ public class DashboardController {
         List<Integer> list = new ArrayList<>(offsets);
         list.sort(Comparator.reverseOrder());
         return list;
-    }
-
-    private Map<String, Object> buildStocks() {
-        List<StockWatch> list = stockWatchRepository.findAll(Sort.by("code"));
-        List<Map<String, Object>> watch = new ArrayList<>();
-        for (StockWatch s : list) {
-            if (Boolean.FALSE.equals(s.getEnabled())) continue;
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("id", s.getId());
-            m.put("code", s.getCode());
-            m.put("name", s.getName());
-            m.put("groupName", s.getGroupName());
-            m.put("entryPrice", s.getEntryPrice());
-            m.put("heavyPrice", s.getHeavyPrice());
-            watch.add(m);
-        }
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("watch", watch);
-        return out;
     }
 
     private Map<String, Object> buildNotes() {
