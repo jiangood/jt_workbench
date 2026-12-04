@@ -1,12 +1,5 @@
 ## jt-workbench 业务菜单。框架预设菜单（首页/系统管理/定时任务等）位于 open-admin 框架的 menu.yml。
 menus:
-  jt-stock:
-    name: 鱼池
-    icon: FundOutlined
-    path: /stock
-    perms:
-      - {name: 读取, code: stock:read}
-      - {name: 管理, code: stock:manage}
   jt-note:
     name: 笔记
     icon: FileTextOutlined
@@ -14,6 +7,13 @@ menus:
     perms:
       - {name: 读取, code: note:read}
       - {name: 编辑, code: note:edit}
+  jt-stock:
+    name: 鱼池
+    icon: FundOutlined
+    path: /stock
+    perms:
+      - {name: 读取, code: stock:read}
+      - {name: 管理, code: stock:manage}
   jt-book:
     name: 书架
     icon: BookOutlined
