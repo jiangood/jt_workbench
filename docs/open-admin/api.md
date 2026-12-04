@@ -344,6 +344,8 @@ export const pageMeta = {
 };
 ```
 
+`pageMeta` 必须是**对象字面量**：插件在构建时把它内联进路由表，不能引用页面文件内的变量或表达式。页面组件本身按需加载（`React.lazy`），首屏只打包布局与当前页面。
+
 TS 页面可 `import type {PageMeta} from '@jiangood/open-admin'` 并标注 `pageMeta` 类型。
 
 不写时按目录约定推断：
