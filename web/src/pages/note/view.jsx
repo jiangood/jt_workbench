@@ -1,5 +1,5 @@
-import {ArrowLeftOutlined, DownloadOutlined, EditOutlined, LockOutlined, PaperClipOutlined, UnlockOutlined} from '@ant-design/icons'
-import {Button, Card, Empty, Input, Space, Spin, Tag, Typography, message} from 'antd'
+import {ArrowLeftOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, LockOutlined, PaperClipOutlined, UnlockOutlined} from '@ant-design/icons'
+import {Button, Card, Empty, Input, Modal, Space, Spin, Tag, Typography, message} from 'antd'
 import React from 'react'
 import {HttpClient, Page, PageUtils, UrlUtils, history} from '@jiangood/open-admin'
 import {safeExternalUrl} from './html'
@@ -142,6 +142,21 @@ export default class NoteViewPage extends React.Component {
         if (id) history.push(`/note/edit?id=${encodeURIComponent(id)}`)
     }
 
+    handleDelete = () => {
+        const {id, note} = this.state
+        if (!id || !note) return
+        Modal.confirm({
+            title: '删除笔记',
+            content: `确定删除「${note.title || '无标题'}」？删除后不可恢复。`,
+            okText: '删除',
+            okButtonProps: {danger: true},
+            onOk: () => HttpClient.post('admin/note/delete', {id}, null).then(() => {
+                message.success('已删除')
+                history.push('/note')
+            }),
+        })
+    }
+
     renderLocked() {
         const {password, unlocking} = this.state
         return <div className='note-unlock'>
@@ -212,7 +227,10 @@ export default class NoteViewPage extends React.Component {
                         </Space>
                     )}
                     extra={isMobile || !note ? null : (
-                        <Button type='primary' icon={<EditOutlined/>} perm='note:edit' onClick={this.handleEdit}>编辑</Button>
+                        <Space>
+                            <Button danger icon={<DeleteOutlined/>} perm='note:edit' onClick={this.handleDelete}>删除</Button>
+                            <Button type='primary' icon={<EditOutlined/>} perm='note:edit' onClick={this.handleEdit}>编辑</Button>
+                        </Space>
                     )}
                 >
                     <Spin spinning={loading}>
@@ -238,6 +256,7 @@ export default class NoteViewPage extends React.Component {
                 {isMobile && note ? (
                     <div className='note-view-actions'>
                         <Button icon={<ArrowLeftOutlined/>} onClick={this.handleBack}>返回</Button>
+                        <Button danger icon={<DeleteOutlined/>} perm='note:edit' onClick={this.handleDelete}>删除</Button>
                         <Button type='primary' icon={<EditOutlined/>} perm='note:edit' onClick={this.handleEdit}>编辑</Button>
                     </div>
                 ) : null}

@@ -80,23 +80,9 @@ export default class NotePage extends React.Component {
         }
     }
 
-    openEditNote = (record) => {
-        if (!record?.id) return
-        history.push(`/note/edit?id=${encodeURIComponent(record.id)}`)
-    }
-
     openViewNote = (record) => {
         if (!record?.id) return
         history.push(`/note/view?id=${encodeURIComponent(record.id)}`)
-    }
-
-    handleNoteDelete = (record) => {
-        Modal.confirm({
-            title: '删除笔记',
-            content: `确定删除「${record.title}」？`,
-            okButtonProps: {danger: true},
-            onOk: () => HttpClient.post('admin/note/delete', {id: record.id}, null).then(() => this.tableRef.current?.reload()),
-        })
     }
 
     // ---------- 目录维护 ----------
@@ -176,7 +162,7 @@ export default class NotePage extends React.Component {
                     actionRef={this.tableRef}
                     rowKey='id'
                     searchInline
-                    scrollX={1080}
+                    scrollX={700}
                     searchFormRender={() => (
                         <Form.Item name='keyword' noStyle>
                             <Input prefix={<SearchOutlined/>} placeholder='搜索标题或正文' allowClear/>
@@ -230,16 +216,6 @@ export default class NotePage extends React.Component {
                         {
                             title: '更新时间', dataIndex: 'updateTime', width: 160, className: 'note-cell-updated',
                             render: v => <span>{v || '-'}</span>,
-                        },
-                        {
-                            title: '操作', dataIndex: 'option', width: 160, className: 'note-cell-actions',
-                            render: (_, record) => (
-                                <PermActions more={isMobile} actions={[
-                                    {label: '查看', onClick: () => this.openViewNote(record)},
-                                    {label: '编辑', perm: 'note:edit', onClick: () => this.openEditNote(record)},
-                                    {label: '删除', danger: true, perm: 'note:edit', onClick: () => this.handleNoteDelete(record)},
-                                ]}/>
-                            ),
                         },
                     ]}
                 />

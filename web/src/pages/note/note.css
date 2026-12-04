@@ -268,23 +268,6 @@
                 font-size: 12px;
             }
 
-            .note-cell-actions {
-                align-self: center;
-                grid-row: 3;
-                grid-column: 2;
-                width: auto;
-
-                .ant-space {
-                    gap: 4px;
-                }
-
-                .ant-btn {
-                    min-width: 40px;
-                    min-height: 40px;
-                    padding-inline: 8px;
-                }
-            }
-
             .ant-table-wrapper .ant-table-pagination {
                 align-items: center;
                 flex-wrap: wrap;
