@@ -1,4 +1,7 @@
-import {ArrowLeftOutlined, EyeOutlined, LockOutlined, UnlockOutlined} from '@ant-design/icons'
+import ArrowLeftOutlined from '@ant-design/icons/ArrowLeftOutlined';
+import EyeOutlined from '@ant-design/icons/EyeOutlined';
+import LockOutlined from '@ant-design/icons/LockOutlined';
+import UnlockOutlined from '@ant-design/icons/UnlockOutlined';
 import {Button, Card, Form, Input, Modal, Select, Space, Spin, Switch, message} from 'antd'
 import React from 'react'
 import {FieldUploadFile, HttpClient, Page, PageUtils, history} from '@jiangood/open-admin'

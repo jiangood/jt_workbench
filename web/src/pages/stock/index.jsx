@@ -1,12 +1,10 @@
-import {
-    DeleteOutlined,
-    DownloadOutlined,
-    EditOutlined,
-    EllipsisOutlined,
-    PlusOutlined,
-    ReloadOutlined,
-    SearchOutlined,
-} from '@ant-design/icons'
+import DeleteOutlined from '@ant-design/icons/DeleteOutlined';
+import DownloadOutlined from '@ant-design/icons/DownloadOutlined';
+import EditOutlined from '@ant-design/icons/EditOutlined';
+import EllipsisOutlined from '@ant-design/icons/EllipsisOutlined';
+import PlusOutlined from '@ant-design/icons/PlusOutlined';
+import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
+import SearchOutlined from '@ant-design/icons/SearchOutlined';
 import {
     AutoComplete,
     Button,

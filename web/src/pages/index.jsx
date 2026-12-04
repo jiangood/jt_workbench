@@ -13,17 +13,15 @@ import {
     Typography,
     message,
 } from 'antd';
-import {
-    ArrowDownOutlined,
-    ArrowUpOutlined,
-    BellOutlined,
-    BookOutlined,
-    DollarOutlined,
-    FundOutlined,
-    ReloadOutlined,
-    StockOutlined,
-    TeamOutlined,
-} from '@ant-design/icons';
+import ArrowDownOutlined from '@ant-design/icons/ArrowDownOutlined';
+import ArrowUpOutlined from '@ant-design/icons/ArrowUpOutlined';
+import BellOutlined from '@ant-design/icons/BellOutlined';
+import BookOutlined from '@ant-design/icons/BookOutlined';
+import DollarOutlined from '@ant-design/icons/DollarOutlined';
+import FundOutlined from '@ant-design/icons/FundOutlined';
+import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
+import StockOutlined from '@ant-design/icons/StockOutlined';
+import TeamOutlined from '@ant-design/icons/TeamOutlined';
 import {HttpClient, Page} from '@jiangood/open-admin';
 import {zsxqPlainText} from './zsxq/richText';
 import ExchangeRateChart from './index/exchangeRateChart';

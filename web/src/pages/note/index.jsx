@@ -1,4 +1,12 @@
-import {DeleteOutlined, EditOutlined, FolderAddOutlined, LinkOutlined, LockOutlined, PaperClipOutlined, PlusOutlined, SearchOutlined, SettingOutlined} from '@ant-design/icons'
+import DeleteOutlined from '@ant-design/icons/DeleteOutlined';
+import EditOutlined from '@ant-design/icons/EditOutlined';
+import FolderAddOutlined from '@ant-design/icons/FolderAddOutlined';
+import LinkOutlined from '@ant-design/icons/LinkOutlined';
+import LockOutlined from '@ant-design/icons/LockOutlined';
+import PaperClipOutlined from '@ant-design/icons/PaperClipOutlined';
+import PlusOutlined from '@ant-design/icons/PlusOutlined';
+import SearchOutlined from '@ant-design/icons/SearchOutlined';
+import SettingOutlined from '@ant-design/icons/SettingOutlined';
 import {Button, Form, Input, Modal, Select, Segmented, Space, Tooltip, Tree, Typography} from 'antd'
 import React from 'react'
 import {FormModal, HttpClient, Page, PermActions, ProTable, history} from '@jiangood/open-admin'

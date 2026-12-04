@@ -1,4 +1,7 @@
-import {ClearOutlined, DeleteOutlined, ReloadOutlined, SyncOutlined} from '@ant-design/icons'
+import ClearOutlined from '@ant-design/icons/ClearOutlined';
+import DeleteOutlined from '@ant-design/icons/DeleteOutlined';
+import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
+import SyncOutlined from '@ant-design/icons/SyncOutlined';
 import {message, Modal, Switch} from 'antd'
 import React from 'react'
 import {HttpClient, Page, PermActions, ProTable} from '@jiangood/open-admin'

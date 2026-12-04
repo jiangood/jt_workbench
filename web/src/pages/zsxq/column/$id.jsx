@@ -1,5 +1,6 @@
 import React from 'react'
-import {ArrowLeftOutlined, ReloadOutlined} from '@ant-design/icons'
+import ArrowLeftOutlined from '@ant-design/icons/ArrowLeftOutlined';
+import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
 import {Button, Empty, Spin, Tooltip} from 'antd'
 import {HttpClient, Page, history} from '@jiangood/open-admin'
 import TopicPost from '../TopicPost'

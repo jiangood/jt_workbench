@@ -1,13 +1,11 @@
 import React from 'react'
-import {
-    CheckCircleFilled,
-    CheckCircleOutlined,
-    DownloadOutlined,
-    PaperClipOutlined,
-    StarFilled,
-    StarOutlined,
-    SyncOutlined,
-} from '@ant-design/icons'
+import CheckCircleFilled from '@ant-design/icons/CheckCircleFilled';
+import CheckCircleOutlined from '@ant-design/icons/CheckCircleOutlined';
+import DownloadOutlined from '@ant-design/icons/DownloadOutlined';
+import PaperClipOutlined from '@ant-design/icons/PaperClipOutlined';
+import StarFilled from '@ant-design/icons/StarFilled';
+import StarOutlined from '@ant-design/icons/StarOutlined';
+import SyncOutlined from '@ant-design/icons/SyncOutlined';
 import {Button, Image, message, Switch, Tag, Tooltip} from 'antd'
 import {HttpClient, PermUtils} from '@jiangood/open-admin'
 import {fileDownloadUrl, fmtSize, fmtTime, imageSrc, topicImages, topicSourceUrl} from './media'

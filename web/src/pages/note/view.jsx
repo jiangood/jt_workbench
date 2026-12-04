@@ -1,4 +1,11 @@
-import {ArrowLeftOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, EllipsisOutlined, LockOutlined, PaperClipOutlined, UnlockOutlined} from '@ant-design/icons'
+import ArrowLeftOutlined from '@ant-design/icons/ArrowLeftOutlined';
+import DeleteOutlined from '@ant-design/icons/DeleteOutlined';
+import DownloadOutlined from '@ant-design/icons/DownloadOutlined';
+import EditOutlined from '@ant-design/icons/EditOutlined';
+import EllipsisOutlined from '@ant-design/icons/EllipsisOutlined';
+import LockOutlined from '@ant-design/icons/LockOutlined';
+import PaperClipOutlined from '@ant-design/icons/PaperClipOutlined';
+import UnlockOutlined from '@ant-design/icons/UnlockOutlined';
 import {Button, Card, Dropdown, Empty, Input, Modal, Space, Spin, Tag, Tooltip, Typography, message} from 'antd'
 import React from 'react'
 import {HttpClient, Page, PageUtils, Perm, UrlUtils, history} from '@jiangood/open-admin'

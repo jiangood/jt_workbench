@@ -1,11 +1,9 @@
 import React from 'react'
 import {Button, Drawer, Empty, Segmented, Select, Spin, Tooltip} from 'antd'
-import {
-    ArrowLeftOutlined,
-    BgColorsOutlined,
-    FontSizeOutlined,
-    MenuOutlined,
-} from '@ant-design/icons'
+import ArrowLeftOutlined from '@ant-design/icons/ArrowLeftOutlined';
+import BgColorsOutlined from '@ant-design/icons/BgColorsOutlined';
+import FontSizeOutlined from '@ant-design/icons/FontSizeOutlined';
+import MenuOutlined from '@ant-design/icons/MenuOutlined';
 import ePub from 'epubjs'
 import {HttpClient, UrlUtils, history} from '@jiangood/open-admin'
 import './reader.css'

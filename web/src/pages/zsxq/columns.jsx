@@ -1,5 +1,9 @@
 import React from 'react'
-import {ReadOutlined, ReloadOutlined, RightOutlined, SearchOutlined, TeamOutlined} from '@ant-design/icons'
+import ReadOutlined from '@ant-design/icons/ReadOutlined';
+import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
+import RightOutlined from '@ant-design/icons/RightOutlined';
+import SearchOutlined from '@ant-design/icons/SearchOutlined';
+import TeamOutlined from '@ant-design/icons/TeamOutlined';
 import {Button, Empty, Input, Spin, Tooltip} from 'antd'
 import {HttpClient, Page, history} from '@jiangood/open-admin'
 import './columns.css'

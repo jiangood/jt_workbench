@@ -1,16 +1,14 @@
-import {
-    BookOutlined,
-    CloudUploadOutlined,
-    EditOutlined,
-    EllipsisOutlined,
-    InboxOutlined,
-    LinkOutlined,
-    PlusOutlined,
-    ReloadOutlined,
-    SearchOutlined,
-    StarFilled,
-    SyncOutlined,
-} from '@ant-design/icons'
+import BookOutlined from '@ant-design/icons/BookOutlined';
+import CloudUploadOutlined from '@ant-design/icons/CloudUploadOutlined';
+import EditOutlined from '@ant-design/icons/EditOutlined';
+import EllipsisOutlined from '@ant-design/icons/EllipsisOutlined';
+import InboxOutlined from '@ant-design/icons/InboxOutlined';
+import LinkOutlined from '@ant-design/icons/LinkOutlined';
+import PlusOutlined from '@ant-design/icons/PlusOutlined';
+import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
+import SearchOutlined from '@ant-design/icons/SearchOutlined';
+import StarFilled from '@ant-design/icons/StarFilled';
+import SyncOutlined from '@ant-design/icons/SyncOutlined';
 import {
     Alert,
     AutoComplete,

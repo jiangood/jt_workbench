@@ -1,4 +1,6 @@
-import {MailOutlined, PlusOutlined, ReloadOutlined} from '@ant-design/icons'
+import MailOutlined from '@ant-design/icons/MailOutlined';
+import PlusOutlined from '@ant-design/icons/PlusOutlined';
+import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
 import {
     Alert, Button, Checkbox, DatePicker, Form, Input, InputNumber, message, Radio, Select, Space,
     Switch, Tag, TimePicker, Tooltip, Typography
