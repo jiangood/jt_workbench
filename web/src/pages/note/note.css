@@ -703,6 +703,18 @@
                 flex: 1;
                 min-height: 44px;
             }
+
+            .ant-space-compact {
+                display: flex;
+                flex: 1;
+                min-width: 0;
+            }
+
+            .ant-space-compact > .ant-dropdown-trigger {
+                flex: 0 0 auto;
+                width: 44px;
+                padding-inline: 0;
+            }
         }
     }
 }

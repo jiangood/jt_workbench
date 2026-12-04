@@ -1,7 +1,7 @@
 import {ArrowLeftOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, LockOutlined, PaperClipOutlined, UnlockOutlined} from '@ant-design/icons'
-import {Button, Card, Empty, Input, Modal, Space, Spin, Tag, Typography, message} from 'antd'
+import {Button, Card, Empty, Input, Space, Spin, Tag, Typography, message} from 'antd'
 import React from 'react'
-import {HttpClient, Page, PageUtils, UrlUtils, history} from '@jiangood/open-admin'
+import {HttpClient, Page, PageUtils, PermActions, UrlUtils, history} from '@jiangood/open-admin'
 import {safeExternalUrl} from './html'
 import {renderMarkdown} from './markdown'
 import {forgetPassword, getRememberedPassword, rememberPassword} from './unlock-store'
@@ -143,18 +143,28 @@ export default class NoteViewPage extends React.Component {
     }
 
     handleDelete = () => {
-        const {id, note} = this.state
-        if (!id || !note) return
-        Modal.confirm({
-            title: '删除笔记',
-            content: `确定删除「${note.title || '无标题'}」？删除后不可恢复。`,
-            okText: '删除',
-            okButtonProps: {danger: true},
-            onOk: () => HttpClient.post('admin/note/delete', {id}, null).then(() => {
-                message.success('已删除')
-                history.push('/note')
-            }),
+        const {id} = this.state
+        if (!id) return
+        HttpClient.post('admin/note/delete', {id}, null).then(() => {
+            message.success('已删除')
+            history.push('/note')
         })
+    }
+
+    /** 详情页操作：编辑常用直接露出，删除危险收进「...」下拉 */
+    renderActions(note) {
+        return <PermActions
+            more
+            visibleCount={1}
+            actions={[
+                {label: '编辑', type: 'primary', icon: <EditOutlined/>, perm: 'note:edit', onClick: this.handleEdit},
+                {
+                    label: '删除', danger: true, icon: <DeleteOutlined/>, perm: 'note:edit',
+                    confirm: `确定删除「${note.title || '无标题'}」？删除后不可恢复。`,
+                    onClick: this.handleDelete,
+                },
+            ]}
+        />
     }
 
     renderLocked() {
@@ -226,12 +236,7 @@ export default class NoteViewPage extends React.Component {
                             {note?.encrypted ? <Tag icon={<LockOutlined/>} bordered={false} color='gold'>加密</Tag> : null}
                         </Space>
                     )}
-                    extra={isMobile || !note ? null : (
-                        <Space>
-                            <Button danger icon={<DeleteOutlined/>} perm='note:edit' onClick={this.handleDelete}>删除</Button>
-                            <Button type='primary' icon={<EditOutlined/>} perm='note:edit' onClick={this.handleEdit}>编辑</Button>
-                        </Space>
-                    )}
+                    extra={isMobile || !note ? null : this.renderActions(note)}
                 >
                     <Spin spinning={loading}>
                         {!note && !loading
@@ -256,8 +261,7 @@ export default class NoteViewPage extends React.Component {
                 {isMobile && note ? (
                     <div className='note-view-actions'>
                         <Button icon={<ArrowLeftOutlined/>} onClick={this.handleBack}>返回</Button>
-                        <Button danger icon={<DeleteOutlined/>} perm='note:edit' onClick={this.handleDelete}>删除</Button>
-                        <Button type='primary' icon={<EditOutlined/>} perm='note:edit' onClick={this.handleEdit}>编辑</Button>
+                        {this.renderActions(note)}
                     </div>
                 ) : null}
             </div>
