@@ -136,6 +136,10 @@ export default class StockPage extends React.Component {
                 return stock.yearInit
             case 'dividendYield':
                 return stock.dividendYield
+            case 'pe':
+                return this.priceOf(stock)?.pe
+            case 'pb':
+                return this.priceOf(stock)?.pb
             case 'updDate':
                 return stock.updDate || ''
             default:
@@ -196,6 +200,8 @@ export default class StockPage extends React.Component {
                     prevClose: q.prevClose == null ? null : Number(q.prevClose),
                     todayChange: q.changePct == null ? null : Number(q.changePct),
                     preOpen: q.preOpen === true,
+                    pe: q.pe == null ? null : Number(q.pe),
+                    pb: q.pb == null ? null : Number(q.pb),
                     time: q.time || '',
                 }
             })
@@ -381,6 +387,16 @@ export default class StockPage extends React.Component {
         return val ? <span className="dividend-col">{val}%</span> : <span className="no-data">—</span>
     }
 
+    renderPe = (_, record) => {
+        const val = fmtNum(this.priceOf(record)?.pe)
+        return val ? <span className="valuation-col">{val}</span> : <span className="no-data">—</span>
+    }
+
+    renderPb = (_, record) => {
+        const val = fmtNum(this.priceOf(record)?.pb)
+        return val ? <span className="valuation-col">{val}</span> : <span className="no-data">—</span>
+    }
+
     renderDate = (v) => (v
         ? <span className="date-col">{v}</span>
         : <span className="no-data">—</span>)
@@ -462,6 +478,14 @@ export default class StockPage extends React.Component {
                 render: this.renderDividend,
             },
             {
+                title: '市盈率', dataIndex: 'pe', width: 90, align: 'right', sorter: this.sortBy('pe'),
+                render: this.renderPe,
+            },
+            {
+                title: '市净率', dataIndex: 'pb', width: 90, align: 'right', sorter: this.sortBy('pb'),
+                render: this.renderPb,
+            },
+            {
                 title: '更新', dataIndex: 'updDate', width: 110, sorter: this.sortBy('updDate'),
                 render: this.renderDate,
             },
@@ -480,7 +504,7 @@ export default class StockPage extends React.Component {
                         formRef={this.searchFormRef}
                         rowKey="id"
                         treeMode
-                        scrollX={1450}
+                        scrollX={1630}
                         searchInline
                         searchFormRender={() => (
                             <>
@@ -633,6 +657,7 @@ const monitorCss = `
 .jt-stock-monitor .over-tp2{color:#9333ea!important;font-weight:700}
 .jt-stock-monitor .date-col{font-size:11px;color:#94a3b8}
 .jt-stock-monitor .dividend-col{font-size:13px;font-weight:600}
+.jt-stock-monitor .valuation-col{font-size:12px;color:#475569;font-variant-numeric:tabular-nums}
 .jt-stock-monitor .loading{color:#94a3b8!important;font-size:12px}
 .jt-stock-monitor .no-data{color:#94a3b8}
 .jt-stock-monitor .pending-badge{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:5px;font-size:11px;color:#92400e;background:#fef3c7;border:1px solid #fde68a}

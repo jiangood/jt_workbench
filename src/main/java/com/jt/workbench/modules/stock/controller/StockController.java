@@ -34,6 +34,7 @@ import java.util.stream.Collectors;
 public class StockController {
 
     private static final Pattern SINA_LINE = Pattern.compile("hq_str_((?:sh|sz|bj)\\d{6})=\"([^\"]*)\"");
+    private static final Pattern TENCENT_LINE = Pattern.compile("v_((?:sh|sz|bj)\\d{6})=\"([^\"]*)\"");
     private static final Charset GBK = Charset.forName("GB18030");
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -160,6 +161,7 @@ public class StockController {
         Map<String, String> nameMap = watch.stream()
                 .filter(s -> s.getCode() != null)
                 .collect(Collectors.toMap(StockWatch::getCode, s -> s.getName() == null ? "" : s.getName(), (a, b) -> a));
+        Map<String, Valuation> valuations = fetchValuations(codes);
 
         List<Map<String, Object>> quotes = new ArrayList<>();
         try {
@@ -195,6 +197,9 @@ public class StockController {
                     q.put("preOpen", preOpen);
                     q.put("prevClose", round2(prevClose));
                     q.put("time", time.trim());
+                    Valuation valuation = valuations.get(code);
+                    q.put("pe", valuation == null ? null : valuation.pe());
+                    q.put("pb", valuation == null ? null : valuation.pb());
                     quotes.add(q);
                 }
             }
@@ -203,6 +208,34 @@ public class StockController {
         }
 
         return new AjaxResult().ok().data(Map.of("quotes", quotes));
+    }
+
+    /** 腾讯行情补充市盈率(TTM, 第 39 项)与市净率(第 46 项)，失败时返回空表，不影响主行情。 */
+    private Map<String, Valuation> fetchValuations(String codes) {
+        Map<String, Valuation> out = new HashMap<>();
+        try {
+            HttpRequest req = HttpRequest.newBuilder(URI.create("https://qt.gtimg.cn/q=" + codes))
+                    .timeout(Duration.ofSeconds(8))
+                    .header("Referer", "https://gu.qq.com/")
+                    .header("User-Agent", "Mozilla/5.0")
+                    .GET()
+                    .build();
+            HttpResponse<byte[]> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofByteArray());
+            if (resp.statusCode() != 200) return out;
+            String body = new String(resp.body(), GBK);
+            Matcher m = TENCENT_LINE.matcher(body);
+            while (m.find()) {
+                String[] f = m.group(2).split("~", -1);
+                if (f.length <= 46) continue;
+                out.put(m.group(1), new Valuation(positiveOrNull(f[39]), positiveOrNull(f[46])));
+            }
+        } catch (Exception ignored) {
+            // 估值源不可用时仅不显示市盈率/市净率
+        }
+        return out;
+    }
+
+    private record Valuation(Double pe, Double pb) {
     }
 
     private static final String VIX_YAHOO_URL = "https://query1.finance.yahoo.com/v8/finance/chart/%5EVIX?interval=1d&range=1mo&includePrePost=false";
@@ -451,6 +484,15 @@ public class StockController {
             return Double.parseDouble(s.trim());
         } catch (Exception e) {
             return 0;
+        }
+    }
+
+    private static Double positiveOrNull(String s) {
+        try {
+            double v = Double.parseDouble(s.trim());
+            return v > 0 ? v : null;
+        } catch (Exception e) {
+            return null;
         }
     }
 
