@@ -176,7 +176,7 @@ export default class NotePage extends React.Component {
                     actionRef={this.tableRef}
                     rowKey='id'
                     searchInline
-                    scrollX={true}
+                    scrollX={1080}
                     searchFormRender={() => (
                         <Form.Item name='keyword' noStyle>
                             <Input prefix={<SearchOutlined/>} placeholder='搜索标题或正文' allowClear/>
