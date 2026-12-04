@@ -215,8 +215,10 @@ export default class NotePage extends React.Component {
                             render: (v) => <Typography.Text type='secondary'>{this.folderName(v)}</Typography.Text>,
                         },
                         {
-                            title: '更新时间', dataIndex: 'updateTime', width: 152, className: 'note-cell-updated',
-                            render: v => <span>{v || '-'}</span>,
+                            title: '更新时间', dataIndex: 'updateTimeText', width: 152, className: 'note-cell-updated',
+                            render: (v, record) => v
+                                ? <Tooltip title={record.updateTime}><span>{v}</span></Tooltip>
+                                : <span>{record.updateTime || '-'}</span>,
                         },
                     ]}
                 />

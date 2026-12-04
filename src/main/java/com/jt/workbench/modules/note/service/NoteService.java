@@ -12,11 +12,13 @@ import com.jt.workbench.modules.note.util.NoteMarkdown;
 import io.github.jiangood.openadmin.modules.system.entity.SysFile;
 import io.github.jiangood.openadmin.modules.system.service.SysFileService;
 import io.github.jiangood.openadmin.util.BusinessException;
+import io.github.jiangood.openadmin.util.FriendlyTool;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -178,13 +180,15 @@ public class NoteService {
 
     public NoteListItem toListItem(Note note) {
         boolean encrypted = isEncrypted(note);
+        LocalDateTime updateTime = note.getUpdateTime();
         return new NoteListItem(note.getId(),
                 note.getTitle(),
                 note.getFolderId(),
                 encrypted ? "" : NoteMarkdown.summary(note.getContent(), SUMMARY_MAX_LENGTH),
                 note.getReadState(),
                 note.getCategory(),
-                note.getUpdateTime(),
+                updateTime,
+                updateTime == null ? null : FriendlyTool.getPastTime(updateTime),
                 splitObjectNames(note.getAttachments()).size(),
                 note.getSourceUrl(),
                 encrypted);
