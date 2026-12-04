@@ -169,10 +169,10 @@ export default class NoteViewPage extends React.Component {
         return <Perm code='note:edit'>
             <Space>
                 <Tooltip title='编辑'>
-                    <Button type='primary' icon={<EditOutlined/>} aria-label='编辑' onClick={this.handleEdit}/>
+                    <Button type='text' icon={<EditOutlined/>} aria-label='编辑' onClick={this.handleEdit}/>
                 </Tooltip>
                 <Dropdown menu={{items}} placement='bottomRight'>
-                    <Button icon={<EllipsisOutlined/>} aria-label='更多操作'/>
+                    <Button type='text' icon={<EllipsisOutlined/>} aria-label='更多操作'/>
                 </Dropdown>
             </Space>
         </Perm>
