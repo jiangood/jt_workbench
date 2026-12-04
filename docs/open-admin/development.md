@@ -215,6 +215,14 @@ public void deleteById(String id) {
 - **Modal 内表单回填**：受控 `<Modal open={...}>` 首次打开时内容可能尚未挂载，在打开回调里用 `setFieldsValue` 会因 `ref.current` 为空而静默失败（表现为必填项为空、编辑不生效）。应给 `Modal` 加 `destroyOnHidden`，并用 `Form` 的 `initialValues` 传入当前数据，每次打开重建表单即可正确回填；不要用 `forceRender` 提前挂载来绕开
 - 页面生命周期：页面组件实现 `onShow()` 方法，在首次加载或 Tab 切换激活时自动调用，详见[页面生命周期](api.md#页面生命周期)
 
+### 构建产物与缓存
+
+- `openAdmin()` 默认把 `react`、`antd` 拆成独立 chunk（Rolldown `codeSplitting`），业务代码改动只让入口和对应页面 chunk 换哈希，稳定依赖继续命中浏览器缓存；项目自行配置了 `codeSplitting` / `manualChunks` 时不覆盖
+- 不要把 `@ant-design/icons` 并入 antd chunk：`NamedIcon` 通过 `import.meta.glob` 按需加载全部图标，合并会让首屏多加载约 1MB；也不要按 `/node_modules/` 兜底拆 vendor，避免把页面级依赖提前到首屏
+- 如需自行控制分块：`openAdmin({ chunkSplit: false })`
+- 构建产物文件名带内容哈希，`/assets/**` 已配置 `max-age=365d, immutable`；发版后可用 `curl -I` 确认反向代理没有覆盖缓存头
+- 部署后旧标签页懒加载已删除的 chunk 会触发 `vite:preloadError`，插件在构建时注入自动刷新脚本（10 秒内只刷新一次）
+
 ### 页面目录约定
 
 页面文件放在 `web/src/pages/` 下（小写开头的 kebab-case 文件名自动注册路由），按目录自动识别页面类型，无需额外配置：

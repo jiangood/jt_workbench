@@ -16,7 +16,7 @@
 
     <properties>
         <java.version>21</java.version>
-        <!-- 预览版：框架快照通道（npm 精确版本 3.4.2-SNAPSHOT.20261204030018） -->
+        <!-- 预览版：框架快照通道（npm 精确版本 3.4.2-SNAPSHOT.20261204065102） -->
         <open-admin.version>3.4.2-SNAPSHOT</open-admin.version>
     </properties>
 
