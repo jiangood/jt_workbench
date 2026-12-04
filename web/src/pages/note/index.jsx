@@ -153,9 +153,6 @@ export default class NotePage extends React.Component {
                         onChange={this.handleSelectFolder}
                         aria-label='按笔记目录筛选'
                     />
-                    <PermActions actions={[
-                        {label: '目录管理', icon: <SettingOutlined/>, perm: 'note:edit', onClick: () => this.setState({folderManageOpen: true})},
-                    ]}/>
                 </div>
 
                 <ProTable
@@ -173,6 +170,10 @@ export default class NotePage extends React.Component {
                             {
                                 label: isMobile ? <span className='note-sr-only'>新增笔记</span> : '新增笔记',
                                 type: 'primary', icon: <PlusOutlined/>, perm: 'note:edit', onClick: this.openAddNote,
+                            },
+                            {
+                                label: <span className='note-sr-only'>目录管理</span>,
+                                icon: <SettingOutlined/>, perm: 'note:edit', onClick: () => this.setState({folderManageOpen: true}),
                             },
                         ]}/>
                     )}
