@@ -113,20 +113,13 @@ export default class StockPage extends React.Component {
 
     priceOf = (stock) => (stock?.code ? this.state.prices[stock.code] : null)
 
-    rowClassOf = (stock) => {
-        const price = this.priceOf(stock)?.price
-        const hasCode = !!(stock?.code && String(stock.code).trim())
-        if (!hasCode || price == null || stock.entryPrice == null) return 'row-na'
-        if (stock.heavyPrice != null && price <= stock.heavyPrice) return 'row-buy'
-        if (price <= stock.entryPrice) return 'row-below'
-        return 'row-above'
-    }
-
     getSortValue = (stock, col) => {
         const price = this.priceOf(stock)?.price
         switch (col) {
             case 'name':
                 return stock.name || ''
+            case 'groupName':
+                return stock.groupName || ''
             case 'price':
                 return price
             case 'entryPrice':
@@ -283,12 +276,15 @@ export default class StockPage extends React.Component {
                 {hasCode
                     ? <span className="stock-code">{String(record.code).replace(/^(sh|sz|bj)/i, '')}</span>
                     : <span className="name-pending-tag">待确认</span>}
-                {record.groupName ? <Tag className="stock-group-tag">{record.groupName}</Tag> : null}
                 {rank != null ? <span className={SIGNAL_CFG[rank].cls}>{SIGNAL_CFG[rank].label}</span> : null}
                 {record.enabled === false ? <Tag color="default">停用</Tag> : null}
             </div>
         )
     }
+
+    renderGroup = (v) => (v
+        ? <span className="group-col">{v}</span>
+        : <span className="no-data">—</span>)
 
     renderPrice = (_, record) => {
         const pd = this.priceOf(record)
@@ -423,53 +419,55 @@ export default class StockPage extends React.Component {
             ? `${pad(lastUpdate.getHours())}:${pad(lastUpdate.getMinutes())}:${pad(lastUpdate.getSeconds())}`
             : '—'
         const priceHeader = isMarketOpen() ? '实时价格' : '收盘价'
-        const rowCell = (record) => ({className: this.rowClassOf(record)})
 
         const columns = [
             {
-                title: '名称', dataIndex: 'name', width: 280, sorter: this.sortBy('name'),
-                onCell: (record) => ({className: `${this.rowClassOf(record)} col-name`}),
+                title: '名称', dataIndex: 'name', width: 250, sorter: this.sortBy('name'),
                 render: this.renderName,
             },
             {
+                title: '分组', dataIndex: 'groupName', width: 100, sorter: this.sortBy('groupName'),
+                render: this.renderGroup,
+            },
+            {
                 title: priceHeader, dataIndex: 'price', width: 130, align: 'right', sorter: this.sortBy('price'),
-                onCell: rowCell, render: this.renderPrice,
+                render: this.renderPrice,
             },
             {
                 title: '入场', dataIndex: 'entryPrice', width: 120, align: 'right', sorter: this.sortBy('entryPrice'),
-                onCell: rowCell, render: this.renderEntry,
+                render: this.renderEntry,
             },
             {
                 title: '重仓', dataIndex: 'heavyPrice', width: 120, align: 'right', sorter: this.sortBy('heavyPrice'),
-                onCell: rowCell, render: this.renderHeavy,
+                render: this.renderHeavy,
             },
             {
                 title: '昨日', dataIndex: 'prevChg', width: 100, align: 'right', sorter: this.sortBy('prevChg'),
-                onCell: rowCell, render: this.renderPrevChg,
+                render: this.renderPrevChg,
             },
             {
                 title: '止盈 1', dataIndex: 'tp1', width: 130, align: 'right', sorter: this.sortBy('tp1'),
-                onCell: rowCell, render: this.renderTp1,
+                render: this.renderTp1,
             },
             {
                 title: '止盈 2', dataIndex: 'tp2', width: 120, align: 'right', sorter: this.sortBy('tp2'),
-                onCell: rowCell, render: this.renderTp2,
+                render: this.renderTp2,
             },
             {
                 title: '年初价', dataIndex: 'yearInit', width: 100, align: 'right', sorter: this.sortBy('yearInit'),
-                onCell: rowCell, render: this.renderYear,
+                render: this.renderYear,
             },
             {
                 title: '股息率', dataIndex: 'dividendYield', width: 90, align: 'right', sorter: this.sortBy('dividendYield'),
-                onCell: rowCell, render: this.renderDividend,
+                render: this.renderDividend,
             },
             {
                 title: '更新', dataIndex: 'updDate', width: 110, sorter: this.sortBy('updDate'),
-                onCell: rowCell, render: this.renderDate,
+                render: this.renderDate,
             },
             {
                 title: '操作', dataIndex: 'option', width: 70, align: 'center', fixed: 'right',
-                onCell: rowCell, render: this.renderActions,
+                render: this.renderActions,
             },
         ]
 
@@ -482,7 +480,7 @@ export default class StockPage extends React.Component {
                         formRef={this.searchFormRef}
                         rowKey="id"
                         treeMode
-                        scrollX={1370}
+                        scrollX={1450}
                         searchInline
                         searchFormRender={() => (
                             <>
@@ -504,11 +502,6 @@ export default class StockPage extends React.Component {
                                 <span className="sm-count"><b>{total}</b>支</span>
                                 <span className="sm-meta">时间 <b>{clockText}</b></span>
                                 <span className="sm-meta">行情 <b>{updateText}</b></span>
-                                <span className="sm-legend">
-                                    <span className="dot" style={{background: '#dc2626'}}/>高于入场
-                                    <span className="dot" style={{background: '#16a34a', marginLeft: 8}}/>低于入场
-                                    <span className="dot" style={{background: '#15803d', marginLeft: 8}}/>重仓区
-                                </span>
                             </div>
                         )}
                         toolBarRightRender={() => (
@@ -620,16 +613,11 @@ export default class StockPage extends React.Component {
 const monitorCss = `
 .jt-stock-monitor .ant-table-thead > tr > th{background:#f8fafc;color:#64748b;font-size:11px;font-weight:600;letter-spacing:.4px;white-space:nowrap;border-bottom:1px solid #d1d9e0}
 .jt-stock-monitor .ant-table-tbody > tr > td{height:52px;padding:8px 12px;white-space:nowrap;font-variant-numeric:tabular-nums;border-bottom:1px solid #e8ecf1}
-.jt-stock-monitor .ant-table-tbody > tr > td.row-below{background:rgba(22,163,74,.04)}
-.jt-stock-monitor .ant-table-tbody > tr > td.row-buy{background:rgba(22,163,74,.09)}
-.jt-stock-monitor .ant-table-tbody > tr:hover > td{background:#f1f5f9!important}
-.jt-stock-monitor .ant-table-tbody > tr > td.col-name.row-above{box-shadow:inset 3px 0 0 #dc2626}
-.jt-stock-monitor .ant-table-tbody > tr > td.col-name.row-below{box-shadow:inset 3px 0 0 #16a34a}
-.jt-stock-monitor .ant-table-tbody > tr > td.col-name.row-buy{box-shadow:inset 3px 0 0 #15803d}
+.jt-stock-monitor .ant-table-tbody > tr:hover > td{background:#f8fafc!important}
 .jt-stock-monitor .stock-name-cell{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .jt-stock-monitor .stock-name{font-size:13px;font-weight:500;color:#0f172a}
 .jt-stock-monitor .stock-code{font-size:11px;color:#94a3b8;font-variant-numeric:tabular-nums}
-.jt-stock-monitor .stock-group-tag{margin-inline-end:0}
+.jt-stock-monitor .group-col{font-size:12px;color:#64748b}
 .jt-stock-monitor .price-wrap{display:flex;flex-direction:column;align-items:flex-end;gap:2px}
 .jt-stock-monitor .price-line{display:flex;align-items:center;gap:4px}
 .jt-stock-monitor .price-cell{font-size:15px;font-weight:700;line-height:1;letter-spacing:-.3px}
@@ -644,7 +632,7 @@ const monitorCss = `
 .jt-stock-monitor .over-tp1{color:#c2410c!important;font-weight:700}
 .jt-stock-monitor .over-tp2{color:#9333ea!important;font-weight:700}
 .jt-stock-monitor .date-col{font-size:11px;color:#94a3b8}
-.jt-stock-monitor .dividend-col{font-size:13px;font-weight:600;color:#0f766e}
+.jt-stock-monitor .dividend-col{font-size:13px;font-weight:600}
 .jt-stock-monitor .loading{color:#94a3b8!important;font-size:12px}
 .jt-stock-monitor .no-data{color:#94a3b8}
 .jt-stock-monitor .pending-badge{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:5px;font-size:11px;color:#92400e;background:#fef3c7;border:1px solid #fde68a}
@@ -660,8 +648,6 @@ const monitorCss = `
 .jt-stock-monitor .sm-count b{font-size:14px;color:#0f172a}
 .jt-stock-monitor .sm-meta{display:flex;align-items:center;gap:4px}
 .jt-stock-monitor .sm-meta b{color:#0f172a;font-variant-numeric:tabular-nums;font-weight:500}
-.jt-stock-monitor .sm-legend{display:flex;align-items:center;gap:4px;font-size:11px;color:#94a3b8}
-.jt-stock-monitor .sm-legend .dot{width:6px;height:6px;border-radius:50%;display:inline-block;margin-right:4px}
 .jt-stock-monitor .sm-footer{padding:12px 8px 0;text-align:center;font-size:12px;color:#64748b}
 @media (max-width: 768px){
   .jt-stock-monitor .ant-table-tbody > tr > td{height:46px;padding:6px 8px}
