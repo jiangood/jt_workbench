@@ -62,9 +62,7 @@ public AjaxResult update(@RequestBody Customer input,
 - 部分更新场景可用 SpEL 的 `?:` 兜底，如 `${#input.name ?: #input.id}`，避免出现空的「」
 - **不要拼接密码、令牌等敏感字段**：`params` 会按字段名自动脱敏，`detail` 不会
 - 日志页的「操作详情」列来自 `detail`，请求参数在行详情抽屉里查看
-- 每条日志同时记录 IP 与浏览器指纹：前端 `HttpClient` 自动附加请求头 `X-Browser-Fingerprint`（值为浏览器本地缓存的设备特征哈希），日志页可按完整指纹或备注名筛选；指纹可被伪造，仅作辅助排查，不能作为安全凭证
-- 日志页可直接给指纹加备注（备注名 + 说明，如「张三的办公电脑-Chrome」），备注按指纹保存在 `sys_browser_fingerprint` 表，跨日志复用；只有**主动标注**过的指纹才会进入该表，未标注的指纹只存在于操作日志中，不会自动入库
-- 备注编辑/取消标记需要 `sys-log:write` 权限；在日志页点击指纹即可标记，已有标记时弹窗左下角提供「取消标记」，备注名和说明都留空保存也等同于取消标记
+- 每条日志同时记录 IP 与浏览器指纹：前端 `HttpClient` 自动附加请求头 `X-Browser-Fingerprint`（值为浏览器本地缓存的设备特征哈希），日志页可按完整指纹筛选；指纹可被伪造，仅作辅助排查，不能作为安全凭证
 - 登录/登出由框架手动写入（登录时尚未认证、登出时上下文已清空，切面拿不到操作者）：操作名为「认证-登录」「认证-登录失败」「认证-登出」「认证-登录页清理会话」，失败登录会记录原因（如「账号或密码错误」「账户已被锁定」），不记录请求参数，避免密码进入日志
 
 ### 工具类
@@ -310,6 +308,7 @@ mailService.sendAsync(MailMessage.builder()
 | `ContextMenu` | 右键菜单（`x`/`y`/`items`/`onClick`/`onClose`） |
 | `ErrorBoundary` | 渲染错误边界（`fallback`/`minimal`/`onError`），布局与页面自动包裹 |
 | `Gap` | 间隔（`size`：xs/sm/md/lg/xl/xxl；`direction`：vertical/horizontal） |
+| `FillSpace` | 填满滚动容器（`.oa-page` / `.ant-drawer-body`）的剩余高度，避免手算 `calc(100vh - Npx)`；`minHeight` 保底高度（默认 360）、`offset` 额外扣减；子元素可传渲染函数拿 `{height, width}` |
 | `OrgSwitcher` | 组织机构切换器，配合 `Layouts` 的 `showOrgSwitcher` 使用 |
 | `ValueType` | 按类型渲染字段/视图（`renderField(type, props)` / `renderView(type, props)`） |
 | `View*` | 展示组件，见[展示组件](#展示组件) |
@@ -323,7 +322,7 @@ mailService.sendAsync(MailMessage.builder()
 
 | 属性 | 类型 | 说明 |
 |---|---|---|
-| `headerExtra` | `(context: HeaderExtraContext) => React.ReactNode` | 顶栏额外内容，默认渲染在 `HeaderRight` 左侧；`context` 含 `activeTopMenu`、`loginInfo`。`activeTopMenu` 在顶部菜单模式下为当前一级菜单，侧边菜单模式或移动端为 `null`（默认顶部菜单模式下通常非 null，使用前请判空） |
+| `headerExtra` | `(context: HeaderExtraContext) => React.ReactNode` | 顶栏额外内容，默认渲染在 `HeaderRight` 左侧；`context` 含 `activeTopMenu`、`loginInfo`。`activeTopMenu` 在顶部菜单（`top` / `top_side`）模式下为当前一级菜单，全侧边菜单模式或移动端为 `null`（默认顶部+侧边模式下通常非 null，使用前请判空） |
 | `headerExtraStretch` | `boolean` | 为 `true` 时 `headerExtra` 撑满顶栏剩余空间；默认 `false`（保持原位置）。需要常驻条（如预警滚动条）时使用 |
 | `showOrgSwitcher` | `(context: HeaderExtraContext) => boolean` | 是否显示组织机构切换器 |
 | `colors` | `Partial<ThemeColors>` | 主题颜色基线，见 [config.md](config.md) |

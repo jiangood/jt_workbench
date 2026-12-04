@@ -12,6 +12,14 @@
 | Controller | `admin/` 前缀 + kebab-case（资源名单数），`@HasPermission` 控制权限，统一返回 `AjaxResult` |
 | DTO | `XxxCreateReq` / `XxxUpdateReq` / `XxxPageQuery` / `XxxVO` |
 
+## 代码注释
+
+前后端统一：**默认不写注释**，让命名和结构自解释。
+
+- 只给实体描述、实体名和非自明字段写注释；`age`、`name` 这类一看就懂的字段不写（`@Remark` 是字段标签，不属于注释）
+- 其余代码仅在逻辑复杂或反直觉时写注释，说明「为什么」（并发、事务、兼容性坑位等），一两句即可
+- 不写复述代码的注释（`// 返回结果`、`// 设置名称`）、分节分隔线（`// ---- 查询 ----`）和大段方法级 Javadoc
+
 ## REST API 规范
 
 | 操作 | HTTP | URL | 方法 |
@@ -218,11 +226,10 @@ public void deleteById(String id) {
 目录只提供默认值，页面可通过 `pageMeta` 显式覆盖。免登录无后台布局的页面（如公开文章页）应声明 `requiresAuth: false` 且 `layout: 'blank'`；需登录但不使用后台布局的页面（如强制改密页）应声明 `requiresAuth: true` 且 `layout: 'blank'`：
 
 ```jsx
-// 页面文件（可选导出）
 export const pageMeta = {
-    title: '角色权限设置', // 页面标题
-    requiresAuth: true,   // 是否需要登录
-    layout: 'admin',      // 'admin' | 'blank'
+    title: '角色权限设置',
+    requiresAuth: true,
+    layout: 'admin', // 'admin' | 'blank'
 };
 ```
 

@@ -101,6 +101,14 @@ sys:
 | 请求路径 | `admin/{kebab-module}` | `admin/customer` |
 | 权限前缀 | `{kebab-module}:{action}` | `customer:read`, `customer:create`, `customer:update`, `customer:delete` |
 
+### 注释约定
+
+生成的代码**默认不写注释**：
+
+- 只给实体描述、实体名和非自明字段加注释；`age`、`name` 这类一看就懂的字段不加（`@Remark` 是字段标签，按需保留）
+- Controller / Service / Repository / 前端页面不写类注释、方法注释和流程注释
+- 仅逻辑复杂或反直觉时补一两句「为什么」，不复述代码，不用 `// ---- xxx ----` 分节
+
 ### Entity
 
 - 包：`{base}.modules.{module}.entity.{Entity}`

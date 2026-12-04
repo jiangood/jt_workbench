@@ -105,7 +105,7 @@ sys:
 
 ### 只读系统参数
 
-页面右侧用两张只读卡片分别展示「运行时状态」和「启动期配置」：第一张是运行时长（以标签突出）、内网 IP、外网 IP 与数据库连接池用量，底部另起一行展示系统版本与框架版本（含构建时间）；第二张是 `application.yml` / 代码默认值的当前生效值。这些值不能在页面修改，改完 `application.yml` 后需重启；保留版本信息便于确认部署状态，结合连接池水位可定位连接不足等问题。「运行时状态」卡片每 15 秒自动刷新（浏览器标签页隐藏时暂停），方便观察运行时长、IP 与连接池水位。外网 IP 通过公网服务查询，结果缓存 1 小时，获取失败时显示 `-`。
+页面右侧用两张只读卡片分别展示「运行时状态」和「启动期配置」：第一张是运行时长（以标签突出）、内网 IP、外网 IP 与数据库连接池用量，底部另起一行展示系统版本与框架版本；第二张是 `application.yml` / 代码默认值的当前生效值。这些值不能在页面修改，改完 `application.yml` 后需重启；保留版本信息便于确认部署状态，结合连接池水位可定位连接不足等问题。「运行时状态」卡片每 15 秒自动刷新（浏览器标签页隐藏时暂停），方便观察运行时长、IP 与连接池水位。外网 IP 通过公网服务查询，结果缓存 1 小时，获取失败时显示 `-`。
 
 | 展示名 | 配置键 | 说明 |
 |--------|--------|------|
@@ -114,8 +114,8 @@ sys:
 | 外网IP | - | 公网 IPv4 地址，通过公网服务查询，结果缓存 1 小时；获取失败显示 `-` |
 | 数据库连接 | `spring.datasource.url` | 当前生效的 JDBC URL（取连接池实际值）；`//用户:密码@` 与 `password=` 形式的密码已脱敏 |
 | 连接池 | `spring.datasource.hikari` | Hikari 实时用量：活动 / 空闲 / 上限 / 等待线程；非 Hikari 数据源不展示 |
-| 系统版本 | `sys.app-version` | 业务项目（本系统）版本号；打包运行附带构建时间（如 2026/8/1 11:30） |
-| 框架版本 | `sys.framework-version` | open-admin 版本号；打包运行附带构建时间（如 2026/8/1 11:30） |
+| 系统版本 | `sys.app-version` | 业务项目（本系统）版本号 |
+| 框架版本 | `sys.framework-version` | open-admin 版本号 |
 | 最大并发会话数 | `sys.maximum-sessions` | 同一账号同时在线会话上限 |
 | 并发超限策略 | `sys.max-sessions-prevents-login` | `true` 阻止新登录，`false` 踢出旧会话 |
 | 会话空闲超时 | `sys.session-idle-time` | 单位分钟 |
@@ -139,7 +139,7 @@ sys:
 | 站点信息 | `sys.login-box-bottom-tip` | STRING | 空 | 登录框底部提示文案 |
 | 默认界面 | `sys.ui.theme-preset` | SELECT | `antd` | 未自定义用户的默认主题色预设 |
 | 默认界面 | `sys.ui.tabs-enabled` | BOOL | true | 页签模式，关闭为单页模式 |
-| 默认界面 | `sys.ui.menu-mode` | SELECT | `top` | 菜单模式：`side` 侧边菜单 / `top` 顶部菜单 |
+| 默认界面 | `sys.ui.menu-mode` | SELECT | `top_side` | 菜单模式：`top` 全顶部菜单 / `top_side` 顶部+侧边菜单 / `side` 全侧边菜单 |
 | 邮件发送 | `email.provider` | SELECT | 空 | 邮箱类型，决定 SMTP 服务器/端口/加密方式 |
 | 邮件发送 | `email.username` | STRING | 空 | 发件邮箱 |
 | 邮件发送 | `email.password` | STRING（敏感） | 空 | 授权码/应用专用密码，留空表示不修改 |
@@ -514,14 +514,15 @@ toggleLayoutMode();
 
 ### 菜单模式
 
-菜单模式默认 `top`（顶部菜单），可切换为 `side`（侧边菜单）。持久化在 `localStorage` 的 `oa-menu-mode`。
+菜单模式默认 `top_side`（顶部+侧边菜单），可切换为 `top`（全顶部菜单）或 `side`（全侧边菜单）。持久化在 `localStorage` 的 `oa-menu-mode`。
 
 | 模式 | 桌面端 | 手机端（≤768px） |
 |------|--------|------------------|
-| `top` | 顶栏显示一级目录，左侧显示当前一级菜单的子菜单 | 固定汉堡抽屉 + 完整菜单树 |
+| `top` | 顶栏显示完整菜单树，子菜单通过悬浮下拉展开，不显示左侧栏与快捷菜单 | 固定汉堡抽屉 + 完整菜单树 |
+| `top_side` | 顶栏显示一级目录，左侧显示当前一级菜单的子菜单 | 固定汉堡抽屉 + 完整菜单树 |
 | `side` | 左侧直接渲染完整菜单树 | 固定汉堡抽屉 + 完整菜单树 |
 
-- **默认目录**：顶部模式下，根级叶子菜单（未设置 `pid`）会自动归入虚拟一级菜单「业务模块」，避免顶栏一级菜单过多；该虚拟节点仅前端展示，不落库。根级分隔线在顶部模式下忽略。
+- **默认目录**：`top_side` 模式下，根级叶子菜单（未设置 `pid`）会自动归入虚拟一级菜单「业务模块」，避免顶栏一级菜单过多；该虚拟节点仅前端展示，不落库。根级分隔线在 `top_side` 模式下忽略。`top` 直接使用完整菜单树，不做归组。
 - **移动端**：固定使用抽屉导航，菜单模式只影响桌面端；在手机端修改后，回到桌面端生效。
 - 菜单模式切换通过 `EventBus` 的 `menuModeChange` 事件广播，管理布局已内置监听并重渲染。
 - 切换一级菜单时，若当前页面不属于新菜单，左侧不再高亮；打开页面、快捷菜单跳转、浏览器前进/后退会自动定位所属一级菜单。
@@ -529,8 +530,8 @@ toggleLayoutMode();
 ```js
 import { getMenuMode, setMenuMode } from '@jiangood/open-admin';
 
-getMenuMode();                // 'side' | 'top'
-setMenuMode('side');
+getMenuMode();                // 'side' | 'top' | 'top_side'
+setMenuMode('top_side');
 ```
 
 ### 全局默认主题色、页签模式与菜单模式
@@ -541,7 +542,7 @@ setMenuMode('side');
 |-----|------|------|------|
 | `sys.ui.theme-preset` | select | `antd` | 默认主题色预设，可选值与上方「预设主题」一致 |
 | `sys.ui.tabs-enabled` | bool | `true` | `true` 开启页签模式，`false` 为单页模式 |
-| `sys.ui.menu-mode` | select | `top` | `top` 顶部菜单 / `side` 侧边菜单 |
+| `sys.ui.menu-mode` | select | `top_side` | `top` 全顶部菜单 / `top_side` 顶部+侧边菜单 / `side` 全侧边菜单 |
 
 - **优先级**：用户在本地自定义的 `oa-theme-preset` / `oa-layout-tabs` / `oa-menu-mode` 高于系统参数；已自定义用户不受默认值变更影响。
 - 三项均声明为 `publicVisible`，随 `/admin/public/site-info` 的 `config` 字段下发，前端在后台布局渲染前应用，避免闪一下默认样式。

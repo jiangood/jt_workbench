@@ -10,15 +10,29 @@
     </parent>
     <groupId>com.jt</groupId>
     <artifactId>jt-workbench</artifactId>
-    <version>2.0.118</version>
+    <version>2.0.119</version>
     <name>jt-workbench</name>
     <description>个人工作台（open-admin 迁移版）：股票/笔记/书架/提醒/知识星球</description>
 
     <properties>
         <java.version>21</java.version>
-        <!-- 正式版：框架稳定通道（Maven / npm 同版本号 3.4.1） -->
-        <open-admin.version>3.4.1</open-admin.version>
+        <!-- 预览版：框架快照通道（npm 精确版本 3.4.2-SNAPSHOT.20261204030018） -->
+        <open-admin.version>3.4.2-SNAPSHOT</open-admin.version>
     </properties>
+
+    <repositories>
+        <repository>
+            <id>central-snapshots</id>
+            <url>https://central.sonatype.com/repository/maven-snapshots/</url>
+            <releases>
+                <enabled>false</enabled>
+            </releases>
+            <snapshots>
+                <enabled>true</enabled>
+                <updatePolicy>always</updatePolicy>
+            </snapshots>
+        </repository>
+    </repositories>
 
     <dependencies>
         <dependency>
