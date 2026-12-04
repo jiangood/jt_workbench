@@ -211,11 +211,11 @@ export default class NotePage extends React.Component {
                                 : (v || '-'),
                         },
                         {
-                            title: '目录', dataIndex: 'folderId', width: 140, className: 'note-cell-folder',
+                            title: '目录', dataIndex: 'folderId', width: 96, ellipsis: true, className: 'note-cell-folder',
                             render: (v) => <Typography.Text type='secondary'>{this.folderName(v)}</Typography.Text>,
                         },
                         {
-                            title: '更新时间', dataIndex: 'updateTime', width: 160, className: 'note-cell-updated',
+                            title: '更新时间', dataIndex: 'updateTime', width: 152, className: 'note-cell-updated',
                             render: v => <span>{v || '-'}</span>,
                         },
                     ]}
