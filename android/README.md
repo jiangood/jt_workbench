@@ -1,0 +1,70 @@
+# Android 客户端（WebView 壳）
+
+个人自用的 Android 客户端：加载线上 Web 工作台，补齐原生上传、下载、附件打开、返回键、安全区等能力。不打包前端资源，Web/后端照常发布。
+
+## 参数
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `appUrl` / `APP_URL` | `https://jt.soulsoup.cn` | 线上地址，必须 HTTPS；`-PappUrl=...` 或环境变量覆盖 |
+| `versionName` | 读取根 `pom.xml` | 与后端版本保持一致 |
+| `versionCode` | `major*1000000 + minor*1000 + patch` | 例：2.0.127 → 2000127 |
+
+`compileSdk/targetSdk 36`（Android 16），`minSdk 29`。
+
+## 本地构建
+
+需要 JDK 21 和 Android SDK 36：
+
+```bash
+cd android
+./gradlew :app:assembleRelease -PappUrl=https://你的域名
+```
+
+产物：`android/app/build/outputs/apk/release/app-release.apk`。
+
+签名配置读取 `android/keystore.properties`（已 gitignore）：
+
+```properties
+storeFile=.keystore/jtworkbench.jks
+storePassword=...
+keyAlias=jtworkbench
+keyPassword=...
+```
+
+`storeFile` 相对 `android/` 解析，也可以写绝对路径。**keystore 必须备份**，换了签名无法覆盖安装。
+
+## GitHub Actions（推荐）
+
+`.github/workflows/android.yml` 仅 `workflow_dispatch` 手动触发：
+
+1. Actions → `android-apk` → Run workflow；
+2. `version_name` 留空读取 `pom.xml`，`app_url` 留空读取仓库变量 `APP_URL`；
+3. 构建完成后 APK 会作为 artifact 上传，并附加到对应 `vX.Y.Z` Release（不存在则创建 `android-vX.Y.Z` prerelease）。
+
+需要的 Repository secrets：
+
+- `ANDROID_KEYSTORE_BASE64`
+- `ANDROID_KEYSTORE_PASSWORD`
+- `ANDROID_KEY_ALIAS`
+- `ANDROID_KEY_PASSWORD`
+
+Repository variable：`APP_URL`。
+
+## 已实现
+
+- Cookie 持久化登录，冷启动免登录；退出时 flush
+- `<input type=file>` 上传（笔记附件、知识星球文件、EPUB 等，支持多选）
+- 直链下载走系统 `DownloadManager`，自动带 Cookie 和 `X-Browser-Fingerprint`
+- blob 下载（股票导出等）通过注入脚本 + `WebMessageListener` 分块保存到系统下载目录
+- 同源 `/file/...` 附件：图片/文本在 WebView 打开，其他下载后用系统应用打开
+- 外链交系统浏览器；同域链接留在 WebView
+- 返回键 / 预测性返回、双击退出
+- edge-to-edge 安全区（状态栏、导航栏、刘海、输入法）
+- 断网/SSL 错误原生重试页
+
+## 排查
+
+- Debug 包可用 `chrome://inspect` 调试 WebView（release 关闭了调试）。
+- 下载失败先确认线上是 HTTPS、Cookie 未过期、目标地址允许 `DownloadManager` 携带 Cookie。
+- 若附件无法打开，通常是系统没有对应查看器（尤其 PDF），安装一个文件/PDF 应用即可。
