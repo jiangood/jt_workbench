@@ -56,13 +56,7 @@ jobs:
         run: |
           VERSION="${{ inputs.version_name }}"
           if [ -z "$VERSION" ]; then
-            VERSION=$(python3 - <<'PY'
-            import xml.etree.ElementTree as ET
-            ns = {'m': 'http://maven.apache.org/POM/4.0.0'}
-            root = ET.parse('pom.xml').getroot()
-            print(root.find('m:version', ns).text.strip())
-            PY
-            )
+            VERSION=$(python3 -c "import xml.etree.ElementTree as ET; ns={'m':'http://maven.apache.org/POM/4.0.0'}; print(ET.parse('pom.xml').getroot().find('m:version', ns).text.strip())")
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Building $VERSION against $APP_URL"
