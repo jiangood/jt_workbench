@@ -118,6 +118,12 @@ export default class StockPage extends React.Component {
         switch (col) {
             case 'name':
                 return stock.name || ''
+            case 'code':
+                return stock.code || ''
+            case 'signal':
+                return getSignalRank(stock, price)
+            case 'status':
+                return stock.enabled === false ? 0 : 1
             case 'groupName':
                 return stock.groupName || ''
             case 'price':
@@ -273,20 +279,28 @@ export default class StockPage extends React.Component {
         return <span className={`diff-col ${cls}`}>{sign}{pct.toFixed(2)}%</span>
     }
 
-    renderName = (v, record) => {
+    renderName = (v) => (
+        <span className="stock-name">{v || <span className="no-data">—</span>}</span>
+    )
+
+    renderCode = (_, record) => {
+        const code = record.code && String(record.code).trim()
+        return code
+            ? <span className="stock-code">{code.replace(/^(sh|sz|bj)/i, '')}</span>
+            : <span className="name-pending-tag">待确认</span>
+    }
+
+    renderSignal = (_, record) => {
         const hasCode = !!(record.code && String(record.code).trim())
         const rank = getSignalRank(record, hasCode ? this.priceOf(record)?.price : null)
-        return (
-            <div className="stock-name-cell">
-                <span className="stock-name">{v || <span className="no-data">—</span>}</span>
-                {hasCode
-                    ? <span className="stock-code">{String(record.code).replace(/^(sh|sz|bj)/i, '')}</span>
-                    : <span className="name-pending-tag">待确认</span>}
-                {rank != null ? <span className={SIGNAL_CFG[rank].cls}>{SIGNAL_CFG[rank].label}</span> : null}
-                {record.enabled === false ? <Tag color="default">停用</Tag> : null}
-            </div>
-        )
+        return rank != null
+            ? <span className={SIGNAL_CFG[rank].cls}>{SIGNAL_CFG[rank].label}</span>
+            : <span className="no-data">—</span>
     }
+
+    renderStatus = (_, record) => (record.enabled === false
+        ? <Tag color="default">停用</Tag>
+        : <Tag color="success">启用</Tag>)
 
     renderGroup = (v) => (v
         ? <span className="group-col">{v}</span>
@@ -438,8 +452,20 @@ export default class StockPage extends React.Component {
 
         const columns = [
             {
-                title: '名称', dataIndex: 'name', width: 250, sorter: this.sortBy('name'),
+                title: '名称', dataIndex: 'name', width: 160, fixed: 'left', sorter: this.sortBy('name'),
                 render: this.renderName,
+            },
+            {
+                title: '代码', dataIndex: 'code', width: 100, sorter: this.sortBy('code'),
+                render: this.renderCode,
+            },
+            {
+                title: '信号', dataIndex: 'signal', width: 90, sorter: this.sortBy('signal'),
+                render: this.renderSignal,
+            },
+            {
+                title: '状态', dataIndex: 'enabled', width: 80, sorter: this.sortBy('status'),
+                render: this.renderStatus,
             },
             {
                 title: '分组', dataIndex: 'groupName', width: 100, sorter: this.sortBy('groupName'),
@@ -504,7 +530,7 @@ export default class StockPage extends React.Component {
                         formRef={this.searchFormRef}
                         rowKey="id"
                         treeMode
-                        scrollX={1630}
+                        scrollX={1810}
                         searchInline
                         searchFormRender={() => (
                             <>
@@ -638,7 +664,6 @@ const monitorCss = `
 .jt-stock-monitor .ant-table-thead > tr > th{background:#f8fafc;color:#64748b;font-size:11px;font-weight:600;letter-spacing:.4px;white-space:nowrap;border-bottom:1px solid #d1d9e0}
 .jt-stock-monitor .ant-table-tbody > tr > td{height:52px;padding:8px 12px;white-space:nowrap;font-variant-numeric:tabular-nums;border-bottom:1px solid #e8ecf1}
 .jt-stock-monitor .ant-table-tbody > tr:hover > td{background:#f8fafc!important}
-.jt-stock-monitor .stock-name-cell{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .jt-stock-monitor .stock-name{font-size:13px;font-weight:500;color:#0f172a}
 .jt-stock-monitor .stock-code{font-size:11px;color:#94a3b8;font-variant-numeric:tabular-nums}
 .jt-stock-monitor .group-col{font-size:12px;color:#64748b}
