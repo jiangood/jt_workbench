@@ -1,8 +1,10 @@
 import React from 'react'
 import ArrowLeftOutlined from '@ant-design/icons/ArrowLeftOutlined';
+import DeleteOutlined from '@ant-design/icons/DeleteOutlined';
+import MoreOutlined from '@ant-design/icons/MoreOutlined';
 import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
-import {Button, Empty, Spin, Tooltip} from 'antd'
-import {HttpClient, Page, history} from '@jiangood/open-admin'
+import {Button, Dropdown, Empty, message, Modal, Spin, Tooltip} from 'antd'
+import {HttpClient, Page, PermUtils, history} from '@jiangood/open-admin'
 import TopicPost from '../TopicPost'
 import '../zsxq.css'
 
@@ -157,10 +159,43 @@ export default class ZsxqColumnReaderPage extends React.Component {
         }))
     }
 
-    onFavoriteChange = (id, favorite) => {
+    onTopicDeleted = (id) => {
         this.setState(prev => ({
-            items: (prev.items || []).map(it => it.id === id ? {...it, favorite: !!favorite} : it),
+            items: (prev.items || []).filter(it => it.id !== id),
         }))
+    }
+
+    /** 软删除专栏：专栏与其文章都不再显示，同步与回填默认跳过 */
+    deleteColumn = () => {
+        const {column} = this.state
+        if (!column?.id) return
+        Modal.confirm({
+            title: '删除专栏',
+            content: `确定删除专栏「${column.name || column.columnId || ''}」？删除后专栏及其文章不再显示，`
+                + '定时同步与回填也会跳过。数据保留在库中。',
+            okText: '删除',
+            okButtonProps: {danger: true},
+            onOk: async () => {
+                await HttpClient.post('admin/zsxq/column/delete', {id: column.id})
+                message.success('已删除专栏')
+                history.push('/zsxq/columns')
+            },
+        })
+    }
+
+    renderMoreMenu = () => {
+        if (!PermUtils.isPermitted('zsxq:manage') || !this.state.column?.id) return null
+        return <Dropdown trigger={['click']} menu={{
+            items: [{
+                key: 'delete',
+                label: '删除专栏',
+                danger: true,
+                icon: <DeleteOutlined/>,
+                onClick: this.deleteColumn,
+            }],
+        }}>
+            <Button icon={<MoreOutlined/>} aria-label='更多操作'/>
+        </Dropdown>
     }
 
     renderPost(item) {
@@ -170,7 +205,7 @@ export default class ZsxqColumnReaderPage extends React.Component {
         return <TopicPost key={item.id} item={item} comments={comments} files={files}
                           distinguishOwner={false} showSourceLink={false}
                           onReadChange={this.onReadChange}
-                          onFavoriteChange={this.onFavoriteChange}
+                          onDeleted={this.onTopicDeleted}
                           onSynced={() => this.reloadList(false)}/>
     }
 
@@ -217,6 +252,7 @@ export default class ZsxqColumnReaderPage extends React.Component {
                         <p>{subtitle || '专栏'}</p>
                     </div>
                     <div className='zsxq-feed-filters'>
+                        {this.renderMoreMenu()}
                         <Tooltip title='刷新'>
                             <Button icon={<ReloadOutlined/>} loading={loading && !initialLoading}
                                     onClick={refresh} aria-label='刷新'/>

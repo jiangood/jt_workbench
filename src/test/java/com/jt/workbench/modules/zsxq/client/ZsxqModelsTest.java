@@ -146,19 +146,6 @@ class ZsxqModelsTest {
         assertTrue(topic.getTalk().toString().contains("files=1"), topic.getTalk().toString());
     }
 
-    /** 收藏状态：列表接口的 user_specific.subscribed 需要解析出来，同步到本地 favorite。 */
-    @Test
-    void userFavoriteStateIsParsed() {
-        String json = """
-                {"topics":[{"topic_id":22258421152844422,"type":"talk",
-                  "user_specific":{"liked":true,"subscribed":true}}]}
-                """;
-        ZsxqModels.Topic topic = mapper.treeToValue(mapper.readTree(json), ZsxqModels.TopicPage.class).topics.get(0);
-
-        assertTrue(topic.getUserSpecific().getLiked());
-        assertTrue(topic.getUserSpecific().getSubscribed());
-    }
-
     /** 问答帖（type=q&a）：提问/被提问人/回答状态/回答内容与图片都要解析出来。 */
     @Test
     void questionAnswerTopicIsParsed() {

@@ -498,6 +498,8 @@ public class ZsxqSyncService {
                         skipped++;
                         // end_time 边界会重复返回上一页最后一条；本轮刚插入的不算“已追平”
                         if (!insertedInHead.contains(tid)) existingOnPage++;
+                        // 本地软删除的帖子不再采集（作者/评论/正文都保持现状）
+                        if (!isTopicVisible(existing.get())) continue;
                         fillAuthorIfMissing(tid, t, existing.get());
                         if (refreshOldComments) {
                             comments += refreshCommentsIfGrown(client, gid, t, existing.get(), logger);
@@ -559,6 +561,8 @@ public class ZsxqSyncService {
                     java.util.Optional<ZsxqTopic> existing = topicRepository.findByTopicId(tid);
                     if (existing.isPresent()) {
                         skipped++;
+                        // 本地软删除的帖子不再采集
+                        if (!isTopicVisible(existing.get())) continue;
                         fillAuthorIfMissing(tid, t, existing.get());
                         continue;
                     }
@@ -586,7 +590,7 @@ public class ZsxqSyncService {
      * 不用空值覆盖已有数据；来源确实匿名/无 owner 时保留为空，前端继续显示“匿名”。</p>
      */
     void fillAuthorIfMissing(String tid, Topic t, ZsxqTopic local) {
-        syncTopicUserStateIfPresent(tid, t);
+        syncTopicUidIfPresent(tid, t);
         if (local == null) {
             local = topicRepository.findByTopicId(tid).orElse(null);
             if (local == null) return;
@@ -613,25 +617,16 @@ public class ZsxqSyncService {
     }
 
     /**
-     * 同步话题的“当前用户状态”：收藏标记与话题 UID。
-     * 列表/详情接口返回 {@code user_specific} 时以星球为准，避免本地收藏按钮与官方状态脱节。
+     * 同步话题 UID（新版接口字段）；来源缺省时跳过。
      */
-    private void syncTopicUserStateIfPresent(String tid, Topic t) {
+    private void syncTopicUidIfPresent(String tid, Topic t) {
         if (t == null) return;
         String uid = safe(t.getTopicUid()).trim();
-        Boolean favorite = t.getUserSpecific() == null ? null : t.getUserSpecific().getSubscribed();
-        if (uid.isEmpty() && favorite == null) return;
+        if (uid.isEmpty()) return;
         try {
-            if (!uid.isEmpty() && favorite != null) {
-                jdbc.update("UPDATE zsxq_topic SET topic_uid = ?, favorite = ? WHERE topic_id = ?",
-                        uid, favorite, tid);
-            } else if (!uid.isEmpty()) {
-                jdbc.update("UPDATE zsxq_topic SET topic_uid = ? WHERE topic_id = ?", uid, tid);
-            } else {
-                jdbc.update("UPDATE zsxq_topic SET favorite = ? WHERE topic_id = ?", favorite, tid);
-            }
+            jdbc.update("UPDATE zsxq_topic SET topic_uid = ? WHERE topic_id = ?", uid, tid);
         } catch (Exception e) {
-            log.debug("同步话题用户状态跳过 topicId={} error={}", tid, e.getMessage());
+            log.debug("同步话题 UID 跳过 topicId={} error={}", tid, e.getMessage());
         }
     }
 
@@ -749,6 +744,10 @@ public class ZsxqSyncService {
                 if (cid.isEmpty()) continue;
                 seenColumnIds.add(cid);
                 ZsxqColumn column = upsertColumn(gid, cid, c);
+                if (Boolean.FALSE.equals(column.getVisible())) {
+                    columnsDone++;
+                    continue;
+                }
                 int[] result = syncColumnTopics(client, column, logger, fullBackfill);
                 topics += result[0];
                 comments += result[1];
@@ -1113,6 +1112,7 @@ public class ZsxqSyncService {
         if (batch == 0) return "专栏正文回填跳过（已关闭）";
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT topic_id FROM zsxq_topic WHERE column_id IS NOT NULL "
+                        + "AND (visible IS NULL OR visible = TRUE) "
                         + "AND (article_content IS NULL OR article_content = '' "
                         + "OR article_content LIKE '%...' OR article_content LIKE '%…') "
                         + "AND COALESCE(article_fail_count, 0) < " + ARTICLE_BACKFILL_MAX_FAILS
@@ -1272,6 +1272,8 @@ public class ZsxqSyncService {
                     if (!cid.equals(safe(existing.get().getColumnId()))) assignColumn(tid, cid);
                     skipped++;
                     if (!insertedInHead.contains(tid)) existingOnPage++;
+                    // 本地软删除的帖子不再采集
+                    if (!isTopicVisible(existing.get())) continue;
                     fillAuthorIfMissing(tid, t, existing.get());
                     refreshTopicContentIfEmpty(tid, t);
                     if (refreshOldComments) {
@@ -1317,6 +1319,8 @@ public class ZsxqSyncService {
                 if (existing.isPresent()) {
                     if (!cid.equals(safe(existing.get().getColumnId()))) assignColumn(tid, cid);
                     skipped++;
+                    // 本地软删除的帖子不再采集
+                    if (!isTopicVisible(existing.get())) continue;
                     fillAuthorIfMissing(tid, t, existing.get());
                     refreshTopicContentIfEmpty(tid, t);
                     continue;
@@ -1353,7 +1357,8 @@ public class ZsxqSyncService {
         column.setDescription(truncate(safe(c.getDescription()), COLUMN_TEXT_MAX_LENGTH));
         column.setCoverUrl(truncate(safe(c.getCoverUrl()), COLUMN_TEXT_MAX_LENGTH));
         column.setTopicsCount(c.topicsCount());
-        column.setVisible(true);
+        // 已有专栏保留本地隐藏状态；仅补齐历史 null，避免定时同步把软删除的专栏重新显示
+        if (column.getVisible() == null) column.setVisible(true);
         column.setLastSyncAt(System.currentTimeMillis());
         return columnRepository.save(column);
     }
@@ -1842,21 +1847,20 @@ public class ZsxqSyncService {
         int comments = safeInt(t.getCommentsCount());
         int likes = safeInt(t.getLikesCount());
         String topicUid = safe(t.getTopicUid()).trim();
-        Boolean favorite = t.getUserSpecific() == null ? null : t.getUserSpecific().getSubscribed();
 
-        jdbc.update("INSERT INTO zsxq_topic (id, topic_id, topic_uid, favorite, group_id, column_id, digest, "
+        jdbc.update("INSERT INTO zsxq_topic (id, topic_id, topic_uid, group_id, column_id, digest, "
                         + "comment_count, likes_count, source_create_time, cover, images, image_synced_at, "
                         + "image_fail_count, article_title, article_url, article_content, article_synced_at, "
                         + "article_fail_count, visible, create_time, update_time) "
                         + "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, TRUE, ?, ? WHERE NOT EXISTS "
                         + "(SELECT 1 FROM zsxq_topic WHERE topic_id = ?)",
-                UUID.randomUUID().toString().replace("-", ""), tid, topicUid, Boolean.TRUE.equals(favorite),
+                UUID.randomUUID().toString().replace("-", ""), tid, topicUid,
                 gid, column, digest, comments, likes, sourceTime, cover, imagesJson, imageSyncedAt,
                 imageFailCount, title, articleUrl, articleContent, articleSyncedAt,
                 LocalDateTime.now(), LocalDateTime.now(), tid);
 
-        // 已有帖子也刷新收藏状态与话题 UID（列表接口带回 user_specific 时以星球为准）
-        syncTopicUserStateIfPresent(tid, t);
+        // 已有帖子也刷新话题 UID
+        syncTopicUidIfPresent(tid, t);
 
         // 话题作者：来自话题内容的 owner（长文章可能只在话题顶层）；已有帖子也由此逐步补齐
         // 作者名和作者 ID 分别补齐；空值不覆盖已有数据，只有 user_id 时也保留 ID。
@@ -1975,6 +1979,11 @@ public class ZsxqSyncService {
 
     private static String safe(String v) {
         return v == null ? "" : v;
+    }
+
+    /** 话题是否可见：仅显式 visible=false 视为软删除（兼容历史 null）。 */
+    private static boolean isTopicVisible(ZsxqTopic topic) {
+        return topic != null && !Boolean.FALSE.equals(topic.getVisible());
     }
 
     /** SDK 把大数字 ID 经 Map 转换后可能变成科学计数法（如 8.44E14），统一还原为纯数字。 */

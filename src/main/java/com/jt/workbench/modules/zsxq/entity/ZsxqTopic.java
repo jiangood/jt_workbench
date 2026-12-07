@@ -65,12 +65,9 @@ public class ZsxqTopic extends BaseEntity {
     /** 星球原始帖子 ID（同步幂等键） */
     private String topicId;
 
-    /** 星球话题 UID（新版接口；收藏时优先使用，旧数据为空时回退 topicId） */
+    /** 星球话题 UID（新版接口字段；旧数据可能为空） */
     @Column(length = 128)
     private String topicUid;
-
-    /** 是否已在知识星球收藏（本地缓存，用于列表过滤与按钮状态） */
-    private Boolean favorite = Boolean.FALSE;
 
     /** 是否精华（星主加精；来自星球 `digested`，同步时写入/更新；来源缺省时不覆盖已有状态） */
     private Boolean digested = Boolean.FALSE;

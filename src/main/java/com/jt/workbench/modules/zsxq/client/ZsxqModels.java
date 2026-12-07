@@ -140,8 +140,6 @@ public final class ZsxqModels {
         public Boolean answered;
         /** 问答帖被提问人；部分接口放在话题顶层（question.questionee 优先）。 */
         public User questionee;
-        /** 当前登录用户对该话题的状态（点赞/收藏等）；列表接口会返回。 */
-        public UserSpecific userSpecific;
 
         public String getTopicId() {
             return topicId;
@@ -230,10 +228,6 @@ public final class ZsxqModels {
         /** 是否为问答帖（type=q&a，不区分大小写）。 */
         public boolean isQa() {
             return TYPE_QA.equalsIgnoreCase(type == null ? "" : type.trim());
-        }
-
-        public UserSpecific getUserSpecific() {
-            return userSpecific;
         }
 
         @Override
@@ -326,26 +320,6 @@ public final class ZsxqModels {
             return "QaAnswer{owner=" + owner
                     + ", images=" + (images == null ? 0 : images.size())
                     + ", text=" + brief(text) + "}";
-        }
-    }
-
-    /** 当前登录用户对话题的状态（列表接口返回的 {@code user_specific}）。 */
-    public static class UserSpecific {
-        public Boolean liked;
-        public Boolean subscribed;
-
-        public Boolean getLiked() {
-            return liked;
-        }
-
-        /** 是否已收藏到知识星球。 */
-        public Boolean getSubscribed() {
-            return subscribed;
-        }
-
-        @Override
-        public String toString() {
-            return "UserSpecific{liked=" + liked + ", subscribed=" + subscribed + "}";
         }
     }
 

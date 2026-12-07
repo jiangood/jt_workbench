@@ -1,12 +1,12 @@
 import React from 'react'
 import CheckCircleFilled from '@ant-design/icons/CheckCircleFilled';
 import CheckCircleOutlined from '@ant-design/icons/CheckCircleOutlined';
+import DeleteOutlined from '@ant-design/icons/DeleteOutlined';
 import DownloadOutlined from '@ant-design/icons/DownloadOutlined';
+import MoreOutlined from '@ant-design/icons/MoreOutlined';
 import PaperClipOutlined from '@ant-design/icons/PaperClipOutlined';
-import StarFilled from '@ant-design/icons/StarFilled';
-import StarOutlined from '@ant-design/icons/StarOutlined';
 import SyncOutlined from '@ant-design/icons/SyncOutlined';
-import {Button, Image, message, Switch, Tag, Tooltip} from 'antd'
+import {Button, Dropdown, Image, message, Modal, Switch, Tag, Tooltip} from 'antd'
 import {HttpClient, PermUtils} from '@jiangood/open-admin'
 import {fileDownloadUrl, fmtSize, fmtTime, imageSrc, topicImages, topicSourceUrl} from './media'
 import {parseZsxqText} from './richText'
@@ -22,7 +22,6 @@ export default class TopicPost extends React.Component {
         ownerCommentOnly: false,
         commentsExpanded: false,
         previewIndex: -1,
-        favoriteLoading: false,
         syncLoading: false,
     }
 
@@ -40,40 +39,6 @@ export default class TopicPost extends React.Component {
         const rs = await HttpClient.post('admin/zsxq/read', {id: item.id, read: nextRead})
         const next = rs?.data?.read ?? nextRead
         if (onReadChange) onReadChange(item.id, !!next)
-    }
-
-    /** 收藏/取消收藏：先调用星球真实接口，成功后再更新列表状态 */
-    toggleFavorite = async () => {
-        const {item, onFavoriteChange} = this.props
-        if (this.state.favoriteLoading) return
-        const nextFavorite = !item.favorite
-        this.setState({favoriteLoading: true})
-        try {
-            const rs = await HttpClient.post('admin/zsxq/favorite', {
-                id: item.id,
-                favorite: nextFavorite,
-            })
-            const next = rs?.data?.favorite ?? nextFavorite
-            if (onFavoriteChange) onFavoriteChange(item.id, !!next)
-        } finally {
-            this.setState({favoriteLoading: false})
-        }
-    }
-
-    /** 收藏按钮：卡片第二行与底部操作行共用，状态同源联动 */
-    renderFavoriteToggle = () => {
-        const {item} = this.props
-        const {favoriteLoading} = this.state
-        const active = !!item.favorite
-        const label = active ? '取消收藏' : '收藏到知识星球'
-        return <Tooltip title={label}>
-            <Button type='text' size='small'
-                    className={`zsxq-post-mark-btn zsxq-post-favorite${active ? ' is-favorite' : ''}`}
-                    aria-label={label}
-                    loading={favoriteLoading}
-                    icon={active ? <StarFilled/> : <StarOutlined/>}
-                    onClick={this.toggleFavorite}/>
-        </Tooltip>
     }
 
     /** 标记已读/未读按钮；卡片第二行与底部操作行共用，状态同源联动 */
@@ -125,6 +90,39 @@ export default class TopicPost extends React.Component {
                     loading={syncLoading}
                     onClick={this.syncTopic}/>
         </Tooltip>
+    }
+
+    /** 软删除：标记后不再显示，后续同步/回填默认跳过 */
+    deleteTopic = () => {
+        const {item, onDeleted} = this.props
+        Modal.confirm({
+            title: '删除这条帖子',
+            content: '删除后不再在阅读页显示，定时同步与回填也会跳过这条帖子。正文与评论仍保留在库中。',
+            okText: '删除',
+            okButtonProps: {danger: true},
+            onOk: async () => {
+                await HttpClient.post('admin/zsxq/topic/delete', {id: item.id})
+                message.success('已删除，不再显示')
+                onDeleted?.(item.id)
+            },
+        })
+    }
+
+    /** 更多操作（仅 zsxq:manage）：软删除帖子 */
+    renderMoreMenu = () => {
+        if (!PermUtils.isPermitted('zsxq:manage')) return null
+        return <Dropdown trigger={['click']} menu={{
+            items: [{
+                key: 'delete',
+                label: '删除帖子',
+                danger: true,
+                icon: <DeleteOutlined/>,
+                onClick: this.deleteTopic,
+            }],
+        }}>
+            <Button type='text' size='small' className='zsxq-post-mark-btn'
+                    aria-label='更多操作' icon={<MoreOutlined/>}/>
+        </Dropdown>
     }
 
     renderTextParts = (parts) => parts.map((part, index) => part.href
@@ -197,9 +195,9 @@ export default class TopicPost extends React.Component {
                 {Number(item.likesCount) > 0 ? <span>赞 {item.likesCount}</span> : null}
                 {commentTotal > 0 ? <span>评论 {commentTotal}</span> : null}
                 {item.lastCommentTime ? <span>最近回复 {fmtTime(item.lastCommentTime)}</span> : null}
-                {this.renderFavoriteToggle()}
                 {this.renderReadToggle()}
                 {this.renderSyncToggle()}
+                {this.renderMoreMenu()}
             </div>
 
             {isQa ? <div className='zsxq-qa'>
@@ -281,8 +279,8 @@ export default class TopicPost extends React.Component {
             </div> : null}
 
             <div className='zsxq-post-actions'>
-                {this.renderFavoriteToggle()}
                 {this.renderReadToggle()}
+                {this.renderMoreMenu()}
             </div>
 
             {comments.length ? <div className='zsxq-post-comments'>
