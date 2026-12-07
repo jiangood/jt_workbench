@@ -22,12 +22,6 @@
     color: var(--oa-color-text, #1f1f1f);
 }
 
-.jt-book-heading p {
-    margin: 4px 0 0;
-    font-size: 13px;
-    color: var(--oa-color-text-secondary, #8c8c8c);
-}
-
 .jt-book-toolbar {
     display: flex;
     align-items: center;

@@ -730,7 +730,7 @@ export default class BookPage extends React.Component {
 
     render() {
         const {total, page, loading, editing, uploadOpen, uploadTarget, uploading, uploadPct,
-            uploadTotal, uploadDone, uploadCurrent, stats} = this.state
+            uploadTotal, uploadDone, uploadCurrent} = this.state
         const start = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1
         const end = Math.min(page * PAGE_SIZE, total)
         const overallPct = uploadTotal > 0
@@ -745,11 +745,6 @@ export default class BookPage extends React.Component {
                 <header className='jt-book-head'>
                     <div className='jt-book-heading'>
                         <h1>书架</h1>
-                        <p>
-                            共 {stats.total || total} 本
-                            {stats.reading ? ` · 阅读中 ${stats.reading} 本` : ''}
-                            {stats.read ? ` · 已读完 ${stats.read} 本` : ''}
-                        </p>
                     </div>
                     {hasEditPerm() && <Space>
                         <Button type='primary' icon={<CloudUploadOutlined/>}
