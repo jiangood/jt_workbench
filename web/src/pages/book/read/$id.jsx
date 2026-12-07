@@ -1,20 +1,13 @@
 import React from 'react'
-import {Button, Drawer, Dropdown, Empty, Spin, Tooltip} from 'antd'
-import ArrowLeftOutlined from '@ant-design/icons/ArrowLeftOutlined';
-import BgColorsOutlined from '@ant-design/icons/BgColorsOutlined';
-import MenuOutlined from '@ant-design/icons/MenuOutlined';
-import MoreOutlined from '@ant-design/icons/MoreOutlined';
-import SettingOutlined from '@ant-design/icons/SettingOutlined';
+import {Button, Spin} from 'antd'
 import ePub from 'epubjs'
 import {HttpClient, UrlUtils, history} from '@jiangood/open-admin'
-import ReaderSettingsDrawer from '../../../components/reader/ReaderSettingsDrawer'
+import BookReader from '../../../components/reader/BookReader'
 import {
     FONT_STACKS,
     THEMES,
     loadPrefs,
     readStorage,
-    readerDrawerStyles,
-    readerRootStyle,
     savePrefs,
     writeStorage,
 } from '../../../components/reader/readerPrefs'
@@ -209,7 +202,7 @@ function createReporter(send, wait, same = (a, b) => a === b) {
 
 /* ---------------- 阅读页 ---------------- */
 
-export default function BookReader({params}) {
+export default function BookReadPage({params}) {
     const id = params?.id
 
     const [book, setBook] = React.useState(null)
@@ -732,58 +725,48 @@ export default function BookReader({params}) {
         }
     }
 
-    const changePrefs = patch => setPrefs(prev => ({...prev, ...patch}))
-
-    const cycleTheme = () => {
-        const order = Object.keys(THEMES)
-        const next = order[(order.indexOf(prefs.theme) + 1) % order.length]
-        changePrefs({theme: next})
+    /** 设置抽屉回传完整偏好：宽度变化时让 epub.js 重排 */
+    const applyPrefs = next => {
+        const widthChanged = next.width !== prefs.width
+        setPrefs(next)
+        if (!widthChanged) return
+        window.setTimeout(() => {
+            try {
+                renditionRef.current?.resize()
+            } catch {
+                /* 等下一次窗口变化自然重排 */
+            }
+        }, 120)
     }
 
     /* ---------- 渲染 ---------- */
 
-    const rootStyle = readerRootStyle(prefs)
-    const drawerStyles = readerDrawerStyles(prefs)
-
     const title = book?.title || book?.filename || '阅读'
     const subtitle = [book?.author, chapter].filter(Boolean).join(' · ')
 
-    return <div className='reader-root' style={rootStyle}>
-        <header className='reader-topbar'>
-            <div className='reader-topbar-left'>
-                <Tooltip title='返回书架'>
-                    <Button type='text' icon={<ArrowLeftOutlined/>} onClick={() => history.push('/book/shelf')}/>
-                </Tooltip>
-                <div className='reader-book-meta'>
-                    <div className='reader-book-title'>{title}</div>
-                    <div className='reader-book-sub'>{subtitle || '未知作者'}</div>
-                </div>
-            </div>
-            <div className='reader-topbar-right'>
-                <Tooltip title='目录'>
-                    <Button type='text' icon={<MenuOutlined/>} onClick={() => setTocOpen(true)}/>
-                </Tooltip>
-                <Dropdown trigger={['click']} placement='bottomRight' menu={{
-                    items: [
-                        {
-                            key: 'settings',
-                            label: '阅读设置',
-                            icon: <SettingOutlined/>,
-                            onClick: () => setSettingsOpen(true),
-                        },
-                        {
-                            key: 'theme',
-                            label: '切换背景',
-                            icon: <BgColorsOutlined/>,
-                            onClick: cycleTheme,
-                        },
-                    ],
-                }}>
-                    <Button type='text' icon={<MoreOutlined/>} aria-label='更多'/>
-                </Dropdown>
-            </div>
-        </header>
-
+    return <BookReader
+        title={title}
+        subtitle={subtitle || '未知作者'}
+        backTitle='返回书架'
+        onBack={() => history.push('/book/shelf')}
+        toc={toc}
+        tocOpen={tocOpen}
+        onOpenToc={() => setTocOpen(true)}
+        onCloseToc={() => setTocOpen(false)}
+        tocCurrent={tocCurrent}
+        onSelectToc={item => openBookmark(item.href)}
+        tocEmptyText='这本书没有目录信息，向上/向下滚动即可继续阅读'
+        prefs={prefs}
+        onChangePrefs={applyPrefs}
+        settingsOpen={settingsOpen}
+        onSettingsOpenChange={setSettingsOpen}
+        autoSec={autoSec}
+        onAutoSecChange={setAutoSec}
+        settingsTip={<>
+            上下滚动阅读：滚轮 / 触控板 / 触摸滑动，方向键上下或翻页键滚动一屏。<br/>
+            阅读位置会自动保存，换设备可继续读。
+        </>}
+    >
         <div className='reader-stage'>
             <div className='reader-view' ref={viewRef}/>
 
@@ -805,46 +788,5 @@ export default function BookReader({params}) {
                 </div>
             </div>}
         </div>
-
-        <Drawer title='目录' placement='left' size={Math.min(window.innerWidth * 0.9, 380)}
-                open={tocOpen} onClose={() => setTocOpen(false)} styles={drawerStyles}>
-            {toc.length === 0
-                ? <Empty description='这本书没有目录信息，向上/向下滚动即可继续阅读' image={Empty.PRESENTED_IMAGE_SIMPLE}/>
-                : <ol className='reader-toc-list'>
-                    {toc.map((item, index) => <li key={`${item.href}-${index}`}>
-                        <button type='button' className='reader-toc-btn'
-                                data-depth={Math.min(item.depth || 0, 3)}
-                                aria-current={index === tocCurrent ? 'true' : undefined}
-                                onClick={() => openBookmark(item.href)}>
-                            {item.label}
-                        </button>
-                    </li>)}
-                </ol>}
-        </Drawer>
-
-        <ReaderSettingsDrawer
-            open={settingsOpen}
-            onClose={() => setSettingsOpen(false)}
-            prefs={prefs}
-            onChange={next => {
-                const widthChanged = next.width !== prefs.width
-                setPrefs(next)
-                if (!widthChanged) return
-                // 修改阅读宽度：重排后位置由 epub.js 自行保持
-                window.setTimeout(() => {
-                    try {
-                        renditionRef.current?.resize()
-                    } catch {
-                        /* 等下一次窗口变化自然重排 */
-                    }
-                }, 120)
-            }}
-            autoSec={autoSec}
-            onAutoSecChange={setAutoSec}
-            tip={<>
-                上下滚动阅读：滚轮 / 触控板 / 触摸滑动，方向键上下或翻页键滚动一屏。<br/>
-                阅读位置会自动保存，换设备可继续读。
-            </>}
-        />
-    </div>
+    </BookReader>
 }

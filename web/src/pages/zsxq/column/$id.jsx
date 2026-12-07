@@ -1,25 +1,17 @@
 import React from 'react'
-import ArrowLeftOutlined from '@ant-design/icons/ArrowLeftOutlined';
-import BgColorsOutlined from '@ant-design/icons/BgColorsOutlined';
 import DeleteOutlined from '@ant-design/icons/DeleteOutlined';
 import LeftOutlined from '@ant-design/icons/LeftOutlined';
-import MenuOutlined from '@ant-design/icons/MenuOutlined';
-import MoreOutlined from '@ant-design/icons/MoreOutlined';
 import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
 import RightOutlined from '@ant-design/icons/RightOutlined';
-import SettingOutlined from '@ant-design/icons/SettingOutlined';
-import {Button, Drawer, Dropdown, Empty, message, Modal, Spin, Tooltip} from 'antd'
+import {Button, Empty, message, Modal, Spin} from 'antd'
 import {HttpClient, PermUtils, history} from '@jiangood/open-admin'
 import TopicPost from '../TopicPost'
 import {fmtTime} from '../media'
-import ReaderSettingsDrawer from '../../../components/reader/ReaderSettingsDrawer'
+import BookReader from '../../../components/reader/BookReader'
 import {
     FONT_STACKS,
-    THEMES,
     loadPrefs,
     readStorage,
-    readerDrawerStyles,
-    readerRootStyle,
     savePrefs,
     writeStorage,
 } from '../../../components/reader/readerPrefs'
@@ -218,12 +210,6 @@ export default class ZsxqColumnReaderPage extends React.Component {
         savePrefs(prefs)
     }
 
-    cycleTheme = () => {
-        const order = Object.keys(THEMES)
-        const next = order[(order.indexOf(this.state.prefs.theme) + 1) % order.length]
-        this.changePrefs({...this.state.prefs, theme: next})
-    }
-
     openToc = () => {
         this.setState({tocOpen: true}, () => {
             window.setTimeout(() => {
@@ -251,28 +237,14 @@ export default class ZsxqColumnReaderPage extends React.Component {
         })
     }
 
-    renderMoreMenu = () => {
-        const items = [
-            {
-                key: 'settings',
-                label: '阅读设置',
-                icon: <SettingOutlined/>,
-                onClick: () => this.setState({settingsOpen: true}),
-            },
-            {
-                key: 'theme',
-                label: '切换背景',
-                icon: <BgColorsOutlined/>,
-                onClick: this.cycleTheme,
-            },
-            {type: 'divider'},
-            {
-                key: 'refresh',
-                label: '刷新',
-                icon: <ReloadOutlined/>,
-                onClick: this.refresh,
-            },
-        ]
+    /** 更多菜单：阅读设置 / 切换背景由 BookReader 提供，这里补充专栏特有操作 */
+    renderMoreItems = () => {
+        const items = [{
+            key: 'refresh',
+            label: '刷新',
+            icon: <ReloadOutlined/>,
+            onClick: this.refresh,
+        }]
         if (PermUtils.isPermitted('zsxq:manage') && this.state.column?.id) {
             items.push({type: 'divider'}, {
                 key: 'delete',
@@ -282,40 +254,33 @@ export default class ZsxqColumnReaderPage extends React.Component {
                 onClick: this.deleteColumn,
             })
         }
-        return <Dropdown trigger={['click']} menu={{items}}>
-            <Button type='text' icon={<MoreOutlined/>} aria-label='更多操作'/>
-        </Dropdown>
+        return items
     }
 
-    renderToc() {
-        const {toc, tocLoading, currentIndex, prefs} = this.state
-        return <Drawer title='目录' placement='left' size={Math.min(window.innerWidth * 0.9, 380)}
-                       open={this.state.tocOpen} onClose={() => this.setState({tocOpen: false})}
-                       styles={readerDrawerStyles(prefs)}>
-            {tocLoading && !toc.length
-                ? <div className='zsxq-reader-drawer-state'><Spin/></div>
-                : toc.length === 0
-                    ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
-                             description='该专栏暂无文章'/>
-                    : <ol className='reader-toc-list'>
-                        {toc.map((item, index) => <li key={item.id}>
-                            <button
-                                ref={el => {
-                                    if (el) this.tocRefs.set(index, el)
-                                    else this.tocRefs.delete(index)
-                                }}
-                                type='button'
-                                className='reader-toc-btn zsxq-toc-btn'
-                                aria-current={index === currentIndex ? 'true' : undefined}
-                                onClick={() => this.selectArticle(index)}>
-                                <span className='zsxq-toc-title'>{item.title || `第 ${index + 1} 篇`}</span>
-                                <span className='zsxq-toc-meta'>
-                                    {[fmtTime(item.sourceCreateTime)].filter(Boolean).join(' · ') || '—'}
-                                </span>
-                            </button>
-                        </li>)}
-                    </ol>}
-        </Drawer>
+    renderTocContent() {
+        const {toc, tocLoading, currentIndex} = this.state
+        if (tocLoading && !toc.length) return <div className='zsxq-reader-drawer-state'><Spin/></div>
+        if (toc.length === 0) {
+            return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description='该专栏暂无文章'/>
+        }
+        return <ol className='reader-toc-list'>
+            {toc.map((item, index) => <li key={item.id}>
+                <button
+                    ref={el => {
+                        if (el) this.tocRefs.set(index, el)
+                        else this.tocRefs.delete(index)
+                    }}
+                    type='button'
+                    className='reader-toc-btn zsxq-toc-btn'
+                    aria-current={index === currentIndex ? 'true' : undefined}
+                    onClick={() => this.selectArticle(index)}>
+                    <span className='zsxq-toc-title'>{item.title || `第 ${index + 1} 篇`}</span>
+                    <span className='zsxq-toc-meta'>
+                        {[fmtTime(item.sourceCreateTime)].filter(Boolean).join(' · ') || '—'}
+                    </span>
+                </button>
+            </li>)}
+        </ol>
     }
 
     renderBody() {
@@ -373,53 +338,41 @@ export default class ZsxqColumnReaderPage extends React.Component {
     }
 
     render() {
-        const {column, toc, currentIndex, prefs, settingsOpen} = this.state
+        const {column, toc, currentIndex, prefs, settingsOpen, tocOpen} = this.state
         const current = toc[currentIndex]
         const subtitle = [column?.groupName, current?.title].filter(Boolean).join(' · ')
-        const rootStyle = {
-            ...readerRootStyle(prefs),
-            '--zsxq-reader-size': `${prefs.size}px`,
-            '--zsxq-reader-family': FONT_STACKS[prefs.family] || 'inherit',
-            '--zsxq-reader-weight': String(prefs.weight || 400),
-        }
 
-        return <div className='reader-root zsxq-reader' style={rootStyle}>
-            <header className='reader-topbar'>
-                <div className='reader-topbar-left'>
-                    <Tooltip title='返回专栏列表'>
-                        <Button type='text' icon={<ArrowLeftOutlined/>} onClick={this.goBack}/>
-                    </Tooltip>
-                    <div className='reader-book-meta'>
-                        <div className='reader-book-title'>{column?.name || '专栏阅读'}</div>
-                        <div className='reader-book-sub'>{subtitle || '专栏'}</div>
-                    </div>
-                </div>
-                <div className='reader-topbar-right'>
-                    <Tooltip title='目录'>
-                        <Button type='text' icon={<MenuOutlined/>} onClick={this.openToc}/>
-                    </Tooltip>
-                    {this.renderMoreMenu()}
-                </div>
-            </header>
-
+        return <BookReader
+            title={column?.name || '专栏阅读'}
+            subtitle={subtitle || '专栏'}
+            backTitle='返回专栏列表'
+            onBack={this.goBack}
+            rootClassName='zsxq-reader'
+            rootStyle={{
+                '--zsxq-reader-size': `${prefs.size}px`,
+                '--zsxq-reader-family': FONT_STACKS[prefs.family] || 'inherit',
+                '--zsxq-reader-weight': String(prefs.weight || 400),
+            }}
+            toc={toc}
+            tocOpen={tocOpen}
+            onOpenToc={this.openToc}
+            onCloseToc={() => this.setState({tocOpen: false})}
+            tocContent={() => this.renderTocContent()}
+            menuItems={this.renderMoreItems()}
+            prefs={prefs}
+            onChangePrefs={this.changePrefs}
+            settingsOpen={settingsOpen}
+            onSettingsOpenChange={open => this.setState({settingsOpen: open})}
+            settingsTip={<>
+                点击目录中的文章标题即可切换阅读，左右按钮或目录可前后翻篇。<br/>
+                阅读设置与书籍阅读共用：字号、主题、宽度改一次，两边都生效。
+            </>}
+        >
             <div className='reader-stage'>
                 <div className='reader-view zsxq-reader-view' ref={this.scrollRef}>
                     {this.renderBody()}
                 </div>
             </div>
-
-            {this.renderToc()}
-
-            <ReaderSettingsDrawer
-                open={settingsOpen}
-                onClose={() => this.setState({settingsOpen: false})}
-                prefs={prefs}
-                onChange={this.changePrefs}
-                tip={<>
-                    点击目录中的文章标题即可切换阅读，左右按钮或目录可前后翻篇。<br/>
-                    阅读设置与书籍阅读共用：字号、主题、宽度改一次，两边都生效。
-                </>}
-            />
-        </div>
+        </BookReader>
     }
 }
