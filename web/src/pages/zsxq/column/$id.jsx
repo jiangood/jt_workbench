@@ -2,12 +2,12 @@ import React from 'react'
 import ArrowLeftOutlined from '@ant-design/icons/ArrowLeftOutlined';
 import BgColorsOutlined from '@ant-design/icons/BgColorsOutlined';
 import DeleteOutlined from '@ant-design/icons/DeleteOutlined';
-import FontSizeOutlined from '@ant-design/icons/FontSizeOutlined';
 import LeftOutlined from '@ant-design/icons/LeftOutlined';
 import MenuOutlined from '@ant-design/icons/MenuOutlined';
 import MoreOutlined from '@ant-design/icons/MoreOutlined';
 import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
 import RightOutlined from '@ant-design/icons/RightOutlined';
+import SettingOutlined from '@ant-design/icons/SettingOutlined';
 import {Button, Drawer, Dropdown, Empty, message, Modal, Spin, Tooltip} from 'antd'
 import {HttpClient, PermUtils, history} from '@jiangood/open-admin'
 import TopicPost from '../TopicPost'
@@ -23,7 +23,6 @@ import {
     savePrefs,
     writeStorage,
 } from '../../../components/reader/readerPrefs'
-import {chapterPosition, chapterProgress} from '../../../components/reader/progress'
 import '../../../components/reader/reader.css'
 import '../zsxq.css'
 import './reader.css'
@@ -53,13 +52,11 @@ export default class ZsxqColumnReaderPage extends React.Component {
         prefs: loadPrefs(),
         tocOpen: false,
         settingsOpen: false,
-        readFraction: 0,
     }
 
     articleSeq = 0
     columnSeq = 0
     tocSeq = 0
-    scrollRaf = 0
     scrollRef = React.createRef()
     tocRefs = new Map()
 
@@ -70,20 +67,6 @@ export default class ZsxqColumnReaderPage extends React.Component {
     componentDidMount() {
         this.loadColumn()
         this.loadToc()
-        this.scrollRef.current?.addEventListener('scroll', this.onScroll, {passive: true})
-    }
-
-    /** 记录当前文章的章内滚动比例，供「第 x / y 篇 · p%」计算 */
-    onScroll = () => {
-        if (this.scrollRaf) return
-        this.scrollRaf = window.requestAnimationFrame(() => {
-            this.scrollRaf = 0
-            const el = this.scrollRef.current
-            if (!el) return
-            const max = el.scrollHeight - el.clientHeight
-            const fraction = max > 0 ? Math.max(0, Math.min(1, el.scrollTop / max)) : 0
-            if (Math.abs(fraction - this.state.readFraction) >= 0.002) this.setState({readFraction: fraction})
-        })
     }
 
     componentDidUpdate(prevProps, prevState) {
@@ -105,8 +88,6 @@ export default class ZsxqColumnReaderPage extends React.Component {
         this.articleSeq += 1
         this.columnSeq += 1
         this.tocSeq += 1
-        this.scrollRef.current?.removeEventListener('scroll', this.onScroll)
-        if (this.scrollRaf) window.cancelAnimationFrame(this.scrollRaf)
     }
 
     syncTitle = () => {
@@ -171,7 +152,6 @@ export default class ZsxqColumnReaderPage extends React.Component {
             articleError: '',
             comments: [],
             files: [],
-            readFraction: 0,
         })
         if (persist) writeStorage(POS_PREFIX + this.columnId, entry.id)
         const scroll = this.scrollRef.current
@@ -272,12 +252,27 @@ export default class ZsxqColumnReaderPage extends React.Component {
     }
 
     renderMoreMenu = () => {
-        const items = [{
-            key: 'refresh',
-            label: '刷新',
-            icon: <ReloadOutlined/>,
-            onClick: this.refresh,
-        }]
+        const items = [
+            {
+                key: 'settings',
+                label: '阅读设置',
+                icon: <SettingOutlined/>,
+                onClick: () => this.setState({settingsOpen: true}),
+            },
+            {
+                key: 'theme',
+                label: '切换背景',
+                icon: <BgColorsOutlined/>,
+                onClick: this.cycleTheme,
+            },
+            {type: 'divider'},
+            {
+                key: 'refresh',
+                label: '刷新',
+                icon: <ReloadOutlined/>,
+                onClick: this.refresh,
+            },
+        ]
         if (PermUtils.isPermitted('zsxq:manage') && this.state.column?.id) {
             items.push({type: 'divider'}, {
                 key: 'delete',
@@ -378,13 +373,9 @@ export default class ZsxqColumnReaderPage extends React.Component {
     }
 
     render() {
-        const {column, toc, currentIndex, prefs, settingsOpen, readFraction} = this.state
+        const {column, toc, currentIndex, prefs, settingsOpen} = this.state
         const current = toc[currentIndex]
         const subtitle = [column?.groupName, current?.title].filter(Boolean).join(' · ')
-        const pct = chapterProgress(currentIndex, readFraction, toc.length)
-        const position = toc.length
-            ? `${chapterPosition(currentIndex, toc.length, '篇')} · ${pct}%`
-            : '— / — 篇'
         const rootStyle = {
             ...readerRootStyle(prefs),
             '--zsxq-reader-size': `${prefs.size}px`,
@@ -404,21 +395,8 @@ export default class ZsxqColumnReaderPage extends React.Component {
                     </div>
                 </div>
                 <div className='reader-topbar-right'>
-                    <span className='reader-percent' title='当前篇 / 总篇数 · 阅读进度'
-                          aria-label={toc.length
-                              ? `第 ${Math.max(0, currentIndex) + 1} 篇，共 ${toc.length} 篇，进度 ${pct}%`
-                              : '该专栏暂无文章'}>
-                        {position}
-                    </span>
                     <Tooltip title='目录'>
                         <Button type='text' icon={<MenuOutlined/>} onClick={this.openToc}/>
-                    </Tooltip>
-                    <Tooltip title='阅读设置'>
-                        <Button type='text' icon={<FontSizeOutlined/>}
-                                onClick={() => this.setState({settingsOpen: true})}/>
-                    </Tooltip>
-                    <Tooltip title='切换背景'>
-                        <Button type='text' icon={<BgColorsOutlined/>} onClick={this.cycleTheme}/>
                     </Tooltip>
                     {this.renderMoreMenu()}
                 </div>
