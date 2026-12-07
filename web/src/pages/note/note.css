@@ -667,7 +667,7 @@
 
 @media (max-width: 768px) {
     .note-view-page {
-        padding: 8px 8px calc(84px + env(safe-area-inset-bottom));
+        padding: 8px;
 
         .note-view-card {
             overflow: hidden;
@@ -684,22 +684,6 @@
 
         .note-view-title {
             font-size: 20px;
-        }
-
-        .note-view-actions {
-            position: fixed;
-            inset: auto 0 0;
-            z-index: 20;
-            display: flex;
-            gap: 8px;
-            padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
-            border-top: 1px solid var(--oa-color-border, #e8e8e8);
-            background: var(--oa-color-bg-container, #fff);
-
-            .ant-btn {
-                flex: 1;
-                min-height: 44px;
-            }
         }
     }
 }

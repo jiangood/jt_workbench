@@ -60,20 +60,9 @@ export default class NoteViewPage extends React.Component {
         unlocked: false,
         password: '',
         unlocking: false,
-        isMobile: typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-            ? window.matchMedia('(max-width: 768px)').matches
-            : false,
     }
 
-    mobileMediaQuery = null
-    handleMobileChange = null
-
     componentDidMount() {
-        if (typeof window.matchMedia === 'function') {
-            this.mobileMediaQuery = window.matchMedia('(max-width: 768px)')
-            this.handleMobileChange = e => this.setState({isMobile: e.matches})
-            this.mobileMediaQuery.addEventListener('change', this.handleMobileChange)
-        }
         const params = readQueryParams()
         const id = params.id ? String(params.id) : null
         this.setState({id})
@@ -82,10 +71,6 @@ export default class NoteViewPage extends React.Component {
         } else {
             this.setState({loading: false})
         }
-    }
-
-    componentWillUnmount() {
-        this.mobileMediaQuery?.removeEventListener('change', this.handleMobileChange)
     }
 
     loadDetail = async (id) => {
@@ -235,7 +220,7 @@ export default class NoteViewPage extends React.Component {
     }
 
     render() {
-        const {id, loading, note, unlocked, isMobile} = this.state
+        const {id, loading, note, unlocked} = this.state
         const markdown = note && unlocked ? String(note.content || '') : ''
         const html = markdown.trim() ? renderMarkdown(markdown) : ''
         const hasContent = !!html
@@ -254,7 +239,7 @@ export default class NoteViewPage extends React.Component {
                             {note?.encrypted ? <Tag icon={<LockOutlined/>} bordered={false} color='gold'>加密</Tag> : null}
                         </Space>
                     )}
-                    extra={isMobile || !note ? null : this.renderActions(note)}
+                    extra={note ? this.renderActions(note) : null}
                 >
                     <Spin spinning={loading}>
                         {!note && !loading
@@ -276,12 +261,6 @@ export default class NoteViewPage extends React.Component {
                             </> : null}
                     </Spin>
                 </Card>
-                {isMobile && note ? (
-                    <div className='note-view-actions'>
-                        <Button icon={<ArrowLeftOutlined/>} onClick={this.handleBack}>返回</Button>
-                        {this.renderActions(note)}
-                    </div>
-                ) : null}
             </div>
         </Page>
     }
