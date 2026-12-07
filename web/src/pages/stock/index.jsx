@@ -556,8 +556,8 @@ export default class StockPage extends React.Component {
                         )}
                         toolBarRightRender={() => (
                             <PermActions actions={[
-                                {label: '刷新', icon: <ReloadOutlined/>, perm: 'stock:read', onClick: this.refresh},
-                                {label: '导出', icon: <DownloadOutlined/>, perm: 'stock:read', onClick: this.handleExport},
+                                {label: null, icon: <ReloadOutlined title="刷新"/>, perm: 'stock:read', onClick: this.refresh},
+                                {label: null, icon: <DownloadOutlined title="导出"/>, perm: 'stock:read', onClick: this.handleExport},
                                 {label: '添加', type: 'primary', icon: <PlusOutlined/>, perm: 'stock:manage', onClick: this.openAdd},
                             ]}/>
                         )}
