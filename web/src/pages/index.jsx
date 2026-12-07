@@ -326,7 +326,8 @@ export default class HomePage extends React.Component {
         const {loading, summary, updatedAt} = this.state;
         return (
             <Page>
-                <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: 16, flexWrap: 'wrap', marginBottom: 16}}>
+                <div className='jt-dashboard-head'
+                     style={{display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: 16, flexWrap: 'wrap', marginBottom: 16}}>
                     <div>
                         <Title level={4} style={{margin: 0}}>Dashboard</Title>
                         <Text type="secondary">今日概览 · 提醒与常用信息一屏可读</Text>

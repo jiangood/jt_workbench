@@ -497,12 +497,28 @@
     color: var(--oa-color-text-secondary, #8c8c8c);
 }
 
-@media (max-width: 640px) {
-    .zsxq-feed-head { align-items: stretch; }
+@media (max-width: 768px) {
+    .zsxq-feed-head {
+        align-items: stretch;
+        /* 页面左右留白为 0 时，标题和筛选区自己保留内缩 */
+        padding-inline: 12px;
+    }
+
     .zsxq-feed-filters { width: 100%; }
     .zsxq-feed-search { flex: 1; width: auto; min-width: 0; }
-    .zsxq-post { padding: 14px 14px; }
+
+    /* 信息流卡片通栏贴边，去掉左右边框与圆角，避免屏幕边缘出现缺口 */
+    .zsxq-post {
+        padding: 14px;
+        margin-bottom: 8px;
+        border-radius: 0;
+        border-left: 0;
+        border-right: 0;
+    }
+
     .zsxq-post-images .zsxq-post-image { width: calc(50% - 4px); height: 140px; }
+    .zsxq-feed-more,
+    .zsxq-feed-state { padding-inline: 12px; }
 }
 
 /* 帖子正文下方操作：已读标记 */

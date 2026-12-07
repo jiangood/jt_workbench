@@ -54,8 +54,6 @@
 }
 
 .note-page {
-    padding: 16px;
-
     .note-filters {
         display: flex;
         align-items: center;
@@ -72,12 +70,11 @@
 
 @media (max-width: 768px) {
     .note-page {
-        padding: 8px;
-
         .note-filters {
             align-items: center;
             gap: 8px;
             margin-bottom: 4px;
+            padding-inline: 8px;
 
             .ant-segmented {
                 flex: 1;

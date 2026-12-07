@@ -1,0 +1,10 @@
+/* 手机端页面级补充：不包在卡片里的标题/提示区需要自己保留内缩（页面左右留白已归零） */
+@media (max-width: 768px) {
+    .jt-dashboard-head {
+        padding-inline: 12px;
+    }
+
+    .jt-reminder-alert {
+        margin-inline: 12px;
+    }
+}

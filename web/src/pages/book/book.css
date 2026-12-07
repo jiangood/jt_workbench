@@ -318,8 +318,9 @@
 
 @media (max-width: 768px) {
     .jt-book-shelf {
-        padding: 16px 12px 20px;
-        border-radius: 10px;
+        /* 手机端页面左右留白为 0，书架改为通栏白底，避免圆角在屏幕边缘出现缺口 */
+        padding: 12px 12px 20px;
+        border-radius: 0;
     }
 
     .jt-book-heading h1 {

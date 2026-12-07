@@ -149,7 +149,12 @@
     padding: 48px 0;
 }
 
-@media (max-width: 640px) {
+@media (max-width: 768px) {
+    .zsxq-columns-head {
+        /* 页面左右留白为 0 时，标题和搜索区自己保留内缩 */
+        padding-inline: 12px;
+    }
+
     .zsxq-columns-search {
         width: 100%;
     }
@@ -157,6 +162,9 @@
     .zsxq-column-row {
         padding: 12px;
         gap: 10px;
+        border-radius: 0;
+        border-left: 0;
+        border-right: 0;
     }
 
     .zsxq-column-row-icon {

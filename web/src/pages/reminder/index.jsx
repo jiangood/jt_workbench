@@ -323,6 +323,7 @@ export default class ReminderPage extends React.Component {
         return <Page>
             {mailConfigured === false
                 ? <Alert
+                    className='jt-reminder-alert'
                     type='warning'
                     showIcon
                     style={{marginBottom: 12}}
