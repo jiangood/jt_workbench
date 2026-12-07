@@ -381,7 +381,7 @@ public class ZsxqController {
         // 正文图片/附件对象与话题一起失效；删除失败只记日志，不阻塞
         imageService.deleteKeys(imageKeys);
         fileService.deleteKeys(fileService.deleteByGroup(id));
-        virtualBookService.reconcileColumns();
+        virtualBookService.reconcile();
         return new AjaxResult().ok();
     }
 
@@ -409,7 +409,7 @@ public class ZsxqController {
         String id = req == null ? null : blankToNull(req.getId());
         if (id != null && !groupRepository.existsById(id)) return new AjaxResult();
         Object result = syncService.clearScrapedData(id);
-        virtualBookService.reconcileColumns();
+        virtualBookService.reconcile();
         return new AjaxResult().ok().data(result);
     }
 

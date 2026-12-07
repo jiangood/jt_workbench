@@ -1,6 +1,7 @@
 package com.jt.workbench.modules.job;
 
 import com.jt.workbench.modules.job.service.ZsxqSyncService;
+import com.jt.workbench.modules.zsxq.service.ZsxqTopicHtmlService;
 import com.jt.workbench.modules.zsxq.service.ZsxqVirtualBookService;
 import io.github.jiangood.openadmin.modules.job.BaseJob;
 import io.github.jiangood.openadmin.modules.job.JobDescription;
@@ -34,16 +35,24 @@ public class ZsxqSyncJob extends BaseJob {
     @Resource
     private ZsxqVirtualBookService virtualBookService;
 
+    @Resource
+    private ZsxqTopicHtmlService topicHtmlService;
+
     @Override
     public JobResult execute(JobDataMap data, Logger logger) {
         try {
             return service.syncAll(logger, this::progress);
         } finally {
-            // 新增/隐藏的专栏同步到书架；失败不影响同步结果
+            // 新增/隐藏的专栏与星球同步到书架；顺带归一化一批历史正文，失败不影响同步结果
             try {
-                virtualBookService.reconcileColumns();
+                virtualBookService.reconcile();
             } catch (Exception e) {
-                logger.warn("知识星球专栏虚拟书籍同步失败：{}", e.getMessage());
+                logger.warn("知识星球虚拟书籍同步失败：{}", e.getMessage());
+            }
+            try {
+                topicHtmlService.backfill(200);
+            } catch (Exception e) {
+                logger.warn("知识星球正文归一化回填失败：{}", e.getMessage());
             }
         }
     }

@@ -33,8 +33,9 @@ class ZsxqColumnContentProviderTest {
     private final ZsxqColumnRepository columnRepository = mock(ZsxqColumnRepository.class);
     private final ZsxqGroupRepository groupRepository = mock(ZsxqGroupRepository.class);
     private final ZsxqTopicRepository topicRepository = mock(ZsxqTopicRepository.class);
+    private final ZsxqTopicHtmlService htmlService = mock(ZsxqTopicHtmlService.class);
     private final ZsxqColumnContentProvider provider =
-            new ZsxqColumnContentProvider(columnRepository, groupRepository, topicRepository);
+            new ZsxqColumnContentProvider(topicRepository, htmlService, columnRepository, groupRepository);
 
     @Test
     void buildsOpfAndNavFromColumnToc() throws Exception {
@@ -63,9 +64,11 @@ class ZsxqColumnContentProviderTest {
         topic.setVisible(true);
         topic.setArticleTitle("标题");
         topic.setSourceCreateTime("2026-01-01T10:00:00");
-        topic.setArticleContent("<p>正文</p><script>alert(1)</script>"
-                + "<img src=\"https://images.zsxq.com/a.jpg\" srcset=\"x\"/>");
+        String content = "<p>正文</p><script>alert(1)</script>"
+                + "<img src=\"https://images.zsxq.com/a.jpg\" srcset=\"x\"/>";
+        topic.setArticleContent(content);
         when(topicRepository.findById("t1")).thenReturn(Optional.of(topic));
+        when(htmlService.ensure(topic)).thenReturn(content);
 
         String chapter = text(provider.open(book(), "v1", "OEBPS/ch-t1.xhtml"));
         assertTrue(chapter.contains("<h1 class=\"chapter-title\">标题</h1>"));
