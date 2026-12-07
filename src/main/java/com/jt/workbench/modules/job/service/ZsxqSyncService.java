@@ -57,6 +57,15 @@ public class ZsxqSyncService {
     /** 专栏正文最多追加的图片数，防止异常数据拖垮渲染。 */
     private static final int MAX_ARTICLE_IMAGES = 30;
 
+    /** 新增话题的插入语句：列清单与 SELECT 值清单必须一一对应（改字段时同步调整占位符）。 */
+    static final String TOPIC_INSERT_SQL =
+            "INSERT INTO zsxq_topic (id, topic_id, topic_uid, group_id, column_id, digest, "
+                    + "comment_count, likes_count, source_create_time, cover, images, image_synced_at, "
+                    + "image_fail_count, article_title, article_url, article_content, article_synced_at, "
+                    + "article_fail_count, visible, create_time, update_time) "
+                    + "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, TRUE, ?, ? WHERE NOT EXISTS "
+                    + "(SELECT 1 FROM zsxq_topic WHERE topic_id = ?)";
+
     /** 头部增量默认 2 页（40 条/星球），碰到已同步帖子即提前停止。 */
     private static final int HEAD_PAGES_DEFAULT = 2;
     private static final int IMAGE_BACKFILL_DEFAULT_BATCH = 10;
@@ -1848,12 +1857,7 @@ public class ZsxqSyncService {
         int likes = safeInt(t.getLikesCount());
         String topicUid = safe(t.getTopicUid()).trim();
 
-        jdbc.update("INSERT INTO zsxq_topic (id, topic_id, topic_uid, group_id, column_id, digest, "
-                        + "comment_count, likes_count, source_create_time, cover, images, image_synced_at, "
-                        + "image_fail_count, article_title, article_url, article_content, article_synced_at, "
-                        + "article_fail_count, visible, create_time, update_time) "
-                        + "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, TRUE, ?, ? WHERE NOT EXISTS "
-                        + "(SELECT 1 FROM zsxq_topic WHERE topic_id = ?)",
+        jdbc.update(TOPIC_INSERT_SQL,
                 UUID.randomUUID().toString().replace("-", ""), tid, topicUid,
                 gid, column, digest, comments, likes, sourceTime, cover, imagesJson, imageSyncedAt,
                 imageFailCount, title, articleUrl, articleContent, articleSyncedAt,
