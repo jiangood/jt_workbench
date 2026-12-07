@@ -124,6 +124,54 @@ class ZsxqTopicRepositoryTest {
         assertEquals(1, repository.search("筛选统计", null, false, "UNREAD", single).getTotalElements());
     }
 
+    /** 专栏目录：只返回当前专栏、未软删除的文章，按发布时间正序且带标题/已读状态。 */
+    @Test
+    void columnTocReturnsVisibleArticlesInSourceOrder() {
+        ZsxqTopic later = new ZsxqTopic();
+        later.setId("toc-later");
+        later.setTopicId("toc-t2");
+        later.setColumnId("column-a");
+        later.setArticleTitle("第二篇");
+        later.setSourceCreateTime("2025-02-01T08:00:00+0800");
+        later.setRead(true);
+        entityManager.persistAndFlush(later);
+
+        ZsxqTopic earlier = new ZsxqTopic();
+        earlier.setId("toc-earlier");
+        earlier.setTopicId("toc-t1");
+        earlier.setColumnId("column-a");
+        earlier.setArticleTitle("第一篇");
+        earlier.setSourceCreateTime("2025-01-01T08:00:00+0800");
+        entityManager.persistAndFlush(earlier);
+
+        ZsxqTopic hidden = new ZsxqTopic();
+        hidden.setId("toc-hidden");
+        hidden.setTopicId("toc-t3");
+        hidden.setColumnId("column-a");
+        hidden.setArticleTitle("已删除");
+        hidden.setSourceCreateTime("2025-01-15T08:00:00+0800");
+        hidden.setVisible(false);
+        entityManager.persistAndFlush(hidden);
+
+        ZsxqTopic otherColumn = new ZsxqTopic();
+        otherColumn.setId("toc-other");
+        otherColumn.setTopicId("toc-t4");
+        otherColumn.setColumnId("column-b");
+        otherColumn.setArticleTitle("其他专栏");
+        otherColumn.setSourceCreateTime("2025-01-02T08:00:00+0800");
+        entityManager.persistAndFlush(otherColumn);
+        entityManager.clear();
+
+        var toc = repository.findColumnToc("column-a");
+        assertEquals(2, toc.size());
+        assertEquals("toc-earlier", toc.get(0).id());
+        assertEquals("第一篇", toc.get(0).title());
+        assertEquals("2025-01-01T08:00:00+0800", toc.get(0).sourceCreateTime());
+        assertEquals(Boolean.FALSE, toc.get(0).read());
+        assertEquals("toc-later", toc.get(1).id());
+        assertEquals(Boolean.TRUE, toc.get(1).read());
+    }
+
     /** 软删除：visible=false 的话题不再出现在列表查询结果中。 */
     @Test
     void searchExcludesSoftDeletedTopics() {

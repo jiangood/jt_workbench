@@ -141,6 +141,17 @@ public class ZsxqController {
         return new AjaxResult().ok().data(data);
     }
 
+    /** 专栏目录：文章标题即目录项，正文在选中文章时再按 id 读取。 */
+    @HasPermission("zsxq:read")
+    @GetMapping("column/{columnId}/toc")
+    public AjaxResult columnToc(@PathVariable String columnId) {
+        String id = blankToNull(columnId);
+        if (id == null) return new AjaxResult().ok().data(List.of());
+        ZsxqColumn column = columnRepository.findByColumnId(id).orElse(null);
+        if (column == null || Boolean.FALSE.equals(column.getVisible())) return new AjaxResult().ok().data(List.of());
+        return new AjaxResult().ok().data(topicRepository.findColumnToc(id));
+    }
+
     @HasPermission("zsxq:read")
     @GetMapping("info/{id}")
     public AjaxResult info(@PathVariable String id) {

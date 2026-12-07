@@ -1,32 +1,64 @@
 import React from 'react'
 import ArrowLeftOutlined from '@ant-design/icons/ArrowLeftOutlined';
+import BgColorsOutlined from '@ant-design/icons/BgColorsOutlined';
 import DeleteOutlined from '@ant-design/icons/DeleteOutlined';
+import FontSizeOutlined from '@ant-design/icons/FontSizeOutlined';
+import LeftOutlined from '@ant-design/icons/LeftOutlined';
+import MenuOutlined from '@ant-design/icons/MenuOutlined';
 import MoreOutlined from '@ant-design/icons/MoreOutlined';
 import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
-import {Button, Dropdown, Empty, message, Modal, Spin, Tooltip} from 'antd'
-import {HttpClient, Page, PermUtils, history} from '@jiangood/open-admin'
+import RightOutlined from '@ant-design/icons/RightOutlined';
+import {Button, Drawer, Dropdown, Empty, message, Modal, Spin, Tooltip} from 'antd'
+import {HttpClient, PermUtils, history} from '@jiangood/open-admin'
 import TopicPost from '../TopicPost'
+import {fmtTime} from '../media'
+import ReaderSettingsDrawer from '../../../components/reader/ReaderSettingsDrawer'
+import {
+    FONT_STACKS,
+    THEMES,
+    loadPrefs,
+    readStorage,
+    readerDrawerStyles,
+    readerRootStyle,
+    savePrefs,
+    writeStorage,
+} from '../../../components/reader/readerPrefs'
+import '../../../components/reader/reader.css'
 import '../zsxq.css'
+import './reader.css'
 
-export const pageMeta = {title: '专栏阅读'}
+export const pageMeta = {layout: 'blank', title: '专栏阅读'}
 
-const PAGE_SIZE = 20
+/** 记住每个专栏最近读到的文章，下次进入直接续读 */
+const POS_PREFIX = 'zsxq:column:pos:'
 
-/** 专栏阅读：普通单列信息流，按发布时间正序加载；专栏内容均为星主发布，不额外区分 */
+/**
+ * 专栏阅读：像书籍一样按目录阅读。
+ *
+ * <p>文章标题构成目录；点击目录项在同一阅读页内切换文章，顶部/设置/主题沿用书籍阅读页的交互。</p>
+ */
 export default class ZsxqColumnReaderPage extends React.Component {
     state = {
         column: null,
-        items: [],
-        page: 1,
-        hasMore: true,
-        loading: false,
-        initialLoading: true,
-        commentsByTopicId: {},
-        filesByTopicId: {},
+        toc: [],
+        tocLoading: true,
+        tocError: '',
+        currentIndex: -1,
+        article: null,
+        articleLoading: false,
+        articleError: '',
+        comments: [],
+        files: [],
+        prefs: loadPrefs(),
+        tocOpen: false,
+        settingsOpen: false,
     }
 
-    loadSeq = 0
-    loadMoreLock = false
+    articleSeq = 0
+    columnSeq = 0
+    tocSeq = 0
+    scrollRef = React.createRef()
+    tocRefs = new Map()
 
     get columnId() {
         return this.props.params?.id || this.props.match?.params?.id || ''
@@ -34,138 +66,181 @@ export default class ZsxqColumnReaderPage extends React.Component {
 
     componentDidMount() {
         this.loadColumn()
-        this.reloadList(true)
+        this.loadToc()
     }
 
-    componentDidUpdate(prevProps) {
+    componentDidUpdate(prevProps, prevState) {
         const prevId = prevProps.params?.id || prevProps.match?.params?.id
         if (prevId !== this.columnId) {
+            this.articleSeq += 1
+            this.tocRefs.clear()
             this.loadColumn()
-            this.reloadList(true)
+            this.loadToc()
+            return
+        }
+        // 标题以「当前文章 · 专栏」为准：专栏与文章异步返回时都重新对齐一次
+        if (prevState.column !== this.state.column || prevState.currentIndex !== this.state.currentIndex) {
+            this.syncTitle()
         }
     }
 
+    componentWillUnmount() {
+        this.articleSeq += 1
+        this.columnSeq += 1
+        this.tocSeq += 1
+    }
+
+    syncTitle = () => {
+        const {column, toc, currentIndex} = this.state
+        const articleTitle = toc[currentIndex]?.title
+        if (articleTitle) document.title = `${articleTitle} · ${column?.name || '专栏阅读'}`
+        else document.title = column?.name ? `${column.name} · 阅读` : '专栏阅读'
+    }
+
     goBack = () => {
-        if (window.history.length > 1) window.history.back()
-        else history.push('/zsxq/columns')
+        history.push('/zsxq/columns')
     }
 
     loadColumn = async () => {
         const columnId = this.columnId
         if (!columnId) return
+        const seq = ++this.columnSeq
         try {
             const rs = await HttpClient.get(`admin/zsxq/column/${encodeURIComponent(columnId)}`)
+            if (seq !== this.columnSeq) return
             this.setState({column: rs.data || null})
         } catch (_) {
-            this.setState({column: null})
+            if (seq === this.columnSeq) this.setState({column: null})
         }
     }
 
-    reloadList = (initial = false) => {
-        this.loadSeq += 1
-        this.loadMoreLock = false
-        this.setState({
-            items: [],
-            page: 1,
-            hasMore: true,
-            loading: false,
-            initialLoading: initial || this.state.items.length === 0,
-            commentsByTopicId: {},
-            filesByTopicId: {},
-        }, () => this.loadPage(1, true))
-    }
-
-    loadPage = async (page, replace = false) => {
-        if (this.loadMoreLock) return
+    loadToc = async () => {
         const columnId = this.columnId
         if (!columnId) {
-            this.setState({loading: false, initialLoading: false})
+            this.setState({tocLoading: false})
             return
         }
-        const seq = this.loadSeq
-        this.loadMoreLock = true
-        this.setState({loading: true})
+        const seq = ++this.tocSeq
+        this.setState({tocLoading: true, tocError: ''})
         try {
-            const params = {
-                page,
-                size: PAGE_SIZE,
-                columnId,
-                sort: 'sourceCreateTime',
-                direction: 'ASC',
-            }
-            const rs = await HttpClient.post('admin/zsxq/page', null, params)
-            if (seq !== this.loadSeq) return
-            const data = rs.data || {}
-            const content = Array.isArray(data.content) ? data.content : (Array.isArray(data) ? data : [])
-            const totalElements = data.totalElements != null ? Number(data.totalElements) : content.length
-            const size = data.size != null ? Number(data.size) : PAGE_SIZE
-            const currentPage = data.number != null ? Number(data.number) + 1 : page
-            const totalPages = data.totalPages != null ? Number(data.totalPages) : (totalElements ? Math.ceil(totalElements / size) : page)
-            const nextItems = replace ? content : [...this.state.items, ...content]
-            this.setState({
-                items: nextItems,
-                page: currentPage,
-                hasMore: currentPage < totalPages,
-                loading: false,
-                initialLoading: false,
+            const rs = await HttpClient.get(`admin/zsxq/column/${encodeURIComponent(columnId)}/toc`)
+            if (seq !== this.tocSeq) return
+            const toc = Array.isArray(rs.data) ? rs.data : []
+            this.tocRefs.clear()
+            const saved = readStorage(POS_PREFIX + columnId)
+            const savedIndex = toc.findIndex(item => item.id === saved)
+            const index = savedIndex >= 0 ? savedIndex : 0
+            this.setState({toc, tocLoading: false}, () => {
+                if (toc.length) this.selectArticle(index, false)
             })
-            await Promise.all([this.loadComments(nextItems), this.loadFiles(nextItems)])
-        } catch (_) {
-            if (seq === this.loadSeq) this.setState({loading: false, initialLoading: false})
-        } finally {
-            if (seq === this.loadSeq) this.loadMoreLock = false
+        } catch (e) {
+            if (seq !== this.tocSeq) return
+            this.setState({tocLoading: false, tocError: e?.message || '目录加载失败'})
         }
     }
 
-    loadComments = async (items) => {
-        const ids = items
-            .map(it => (it && it.topicId != null ? String(it.topicId).trim() : ''))
-            .filter(id => id)
-        if (!ids.length) return
-        const seq = this.loadSeq
+    /** 选中一篇文章：目录高亮、记住位置，并按需加载正文/评论/附件 */
+    selectArticle = async (index, persist = true) => {
+        const entry = this.state.toc[index]
+        if (!entry) return
+
+        this.setState({
+            currentIndex: index,
+            tocOpen: false,
+            article: null,
+            articleLoading: true,
+            articleError: '',
+            comments: [],
+            files: [],
+        })
+        if (persist) writeStorage(POS_PREFIX + this.columnId, entry.id)
+        const scroll = this.scrollRef.current
+        if (scroll) scroll.scrollTo({top: 0})
+
+        const seq = ++this.articleSeq
         try {
-            const rs = await HttpClient.get('admin/zsxq/comments', {topicIds: ids}, {toastError: false, toastSuccess: false})
-            if (seq !== this.loadSeq) return
-            const data = rs.data || {}
-            if (!data || typeof data !== 'object') return
-            this.setState(prev => ({commentsByTopicId: {...prev.commentsByTopicId, ...data}}))
-        } catch (_) {}
+            const rs = await HttpClient.get(`admin/zsxq/info/${encodeURIComponent(entry.id)}`)
+            if (seq !== this.articleSeq) return
+            const article = rs.data || null
+            this.setState({
+                article,
+                articleLoading: false,
+                articleError: article ? '' : '文章不存在或已删除',
+            })
+            if (article) this.loadTopicExtras(article, seq)
+        } catch (e) {
+            if (seq !== this.articleSeq) return
+            this.setState({articleLoading: false, articleError: e?.message || '文章加载失败'})
+        }
     }
 
-    loadMore = () => {
-        const {loading, hasMore, page, initialLoading} = this.state
-        if (loading || initialLoading || !hasMore) return
-        this.loadPage(page + 1, false)
+    /** 评论与附件按 topicId 批量取值；失败不影响正文阅读 */
+    loadTopicExtras = async (article, seq) => {
+        const topicId = String(article?.topicId || '').trim()
+        if (!topicId) return
+        const [commentsRs, filesRs] = await Promise.allSettled([
+            HttpClient.get('admin/zsxq/comments', {topicIds: [topicId]}, {toastError: false, toastSuccess: false}),
+            HttpClient.get('admin/zsxq/files', {topicIds: [topicId]}, {toastError: false, toastSuccess: false}),
+        ])
+        if (seq !== this.articleSeq) return
+        const comments = commentsRs.status === 'fulfilled' ? commentsRs.value?.data?.[topicId] : null
+        const files = filesRs.status === 'fulfilled' ? filesRs.value?.data?.[topicId] : null
+        this.setState({
+            comments: Array.isArray(comments) ? comments : [],
+            files: Array.isArray(files) ? files : [],
+        })
     }
 
-    loadFiles = async (items) => {
-        const ids = items
-            .map(it => (it && it.topicId != null ? String(it.topicId).trim() : ''))
-            .filter(id => id)
-        if (!ids.length) return
-        const seq = this.loadSeq
-        try {
-            const rs = await HttpClient.get('admin/zsxq/files', {topicIds: ids}, {toastError: false, toastSuccess: false})
-            if (seq !== this.loadSeq) return
-            const data = rs.data || {}
-            if (!data || typeof data !== 'object') return
-            this.setState(prev => ({filesByTopicId: {...prev.filesByTopicId, ...data}}))
-        } catch (_) {}
+    reloadArticle = () => {
+        if (this.state.currentIndex >= 0) this.selectArticle(this.state.currentIndex, false)
+    }
+
+    refresh = () => {
+        this.loadColumn()
+        this.loadToc()
     }
 
     onReadChange = (id, read) => {
         this.setState(prev => ({
-            items: (prev.items || []).map(it => it.id === id ? {...it, read: !!read} : it),
+            article: prev.article && prev.article.id === id ? {...prev.article, read: !!read} : prev.article,
+            toc: prev.toc.map(item => item.id === id ? {...item, read: !!read} : item),
         }))
     }
 
+    /** 帖子被软删除：从目录移除并顺势读下一篇 */
     onTopicDeleted = (id) => {
-        this.setState(prev => ({
-            items: (prev.items || []).filter(it => it.id !== id),
-        }))
+        const index = this.state.currentIndex
+        this.setState(prev => ({toc: prev.toc.filter(item => item.id !== id)}), () => {
+            const {toc} = this.state
+            if (!toc.length) {
+                this.setState({article: null, currentIndex: -1})
+                return
+            }
+            this.selectArticle(Math.max(0, Math.min(index, toc.length - 1)))
+        })
     }
 
-    /** 软删除专栏：专栏与其文章都不再显示，同步与回填默认跳过 */
+    changePrefs = (prefs) => {
+        this.setState({prefs})
+        savePrefs(prefs)
+    }
+
+    cycleTheme = () => {
+        const order = Object.keys(THEMES)
+        const next = order[(order.indexOf(this.state.prefs.theme) + 1) % order.length]
+        this.changePrefs({...this.state.prefs, theme: next})
+    }
+
+    openToc = () => {
+        this.setState({tocOpen: true}, () => {
+            window.setTimeout(() => {
+                const el = this.tocRefs.get(this.state.currentIndex)
+                el?.scrollIntoView?.({block: 'nearest'})
+            }, 60)
+        })
+    }
+
+    /** 软删除专栏：专栏与文章不再显示，同步与回填默认跳过 */
     deleteColumn = () => {
         const {column} = this.state
         if (!column?.id) return
@@ -184,83 +259,174 @@ export default class ZsxqColumnReaderPage extends React.Component {
     }
 
     renderMoreMenu = () => {
-        if (!PermUtils.isPermitted('zsxq:manage') || !this.state.column?.id) return null
-        return <Dropdown trigger={['click']} menu={{
-            items: [{
+        const items = [{
+            key: 'refresh',
+            label: '刷新',
+            icon: <ReloadOutlined/>,
+            onClick: this.refresh,
+        }]
+        if (PermUtils.isPermitted('zsxq:manage') && this.state.column?.id) {
+            items.push({type: 'divider'}, {
                 key: 'delete',
                 label: '删除专栏',
                 danger: true,
                 icon: <DeleteOutlined/>,
                 onClick: this.deleteColumn,
-            }],
-        }}>
-            <Button icon={<MoreOutlined/>} aria-label='更多操作'/>
+            })
+        }
+        return <Dropdown trigger={['click']} menu={{items}}>
+            <Button type='text' icon={<MoreOutlined/>} aria-label='更多操作'/>
         </Dropdown>
     }
 
-    renderPost(item) {
-        const {commentsByTopicId, filesByTopicId} = this.state
-        const comments = commentsByTopicId[String(item.topicId)] || []
-        const files = filesByTopicId[String(item.topicId)] || []
-        return <TopicPost key={item.id} item={item} comments={comments} files={files}
-                          distinguishOwner={false} showSourceLink={false}
-                          onReadChange={this.onReadChange}
-                          onDeleted={this.onTopicDeleted}
-                          onSynced={() => this.reloadList(false)}/>
+    renderToc() {
+        const {toc, tocLoading, currentIndex, prefs} = this.state
+        return <Drawer title='目录' placement='left' size={Math.min(window.innerWidth * 0.9, 380)}
+                       open={this.state.tocOpen} onClose={() => this.setState({tocOpen: false})}
+                       styles={readerDrawerStyles(prefs)}>
+            {tocLoading && !toc.length
+                ? <div className='zsxq-reader-drawer-state'><Spin/></div>
+                : toc.length === 0
+                    ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
+                             description='该专栏暂无文章'/>
+                    : <ol className='reader-toc-list'>
+                        {toc.map((item, index) => <li key={item.id}>
+                            <button
+                                ref={el => {
+                                    if (el) this.tocRefs.set(index, el)
+                                    else this.tocRefs.delete(index)
+                                }}
+                                type='button'
+                                className='reader-toc-btn zsxq-toc-btn'
+                                aria-current={index === currentIndex ? 'true' : undefined}
+                                onClick={() => this.selectArticle(index)}>
+                                <span className='zsxq-toc-title'>{item.title || `第 ${index + 1} 篇`}</span>
+                                <span className='zsxq-toc-meta'>
+                                    {[fmtTime(item.sourceCreateTime), item.read ? '已读' : ''].filter(Boolean).join(' · ') || '—'}
+                                </span>
+                            </button>
+                        </li>)}
+                    </ol>}
+        </Drawer>
     }
 
-    renderList() {
-        const {items, loading, initialLoading, hasMore} = this.state
-        if (initialLoading) {
-            return <div className='zsxq-feed-state'><Spin/></div>
-        }
-        if (!items.length) {
-            return <div className='zsxq-feed-state'>
-                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description='该专栏暂无内容'/>
+    renderBody() {
+        const {article, articleLoading, articleError, tocError, toc, tocLoading, comments, files} = this.state
+        if (tocLoading && !toc.length) {
+            return <div className='reader-mask'>
+                <Spin/>
+                <div className='reader-mask-text'>正在加载目录…</div>
             </div>
         }
-        return <div className='zsxq-feed-list'>
-            {items.map(item => this.renderPost(item))}
-            <div className='zsxq-feed-more'>
-                {loading ? <Spin size='small'/>
-                    : hasMore ? <Button onClick={this.loadMore}>加载更多</Button>
-                        : <span>已加载全部 {items.length} 条</span>}
+        if (tocError && !article && !toc.length) {
+            return <div className='reader-mask'>
+                <div className='reader-error-box'>
+                    <h2>无法打开目录</h2>
+                    <p>{tocError}</p>
+                    <Button type='primary' onClick={this.refresh}>重试</Button>
+                    <Button style={{marginLeft: 8}} onClick={this.goBack}>返回专栏列表</Button>
+                </div>
             </div>
+        }
+        if (!article) {
+            return <div className='reader-mask'>
+                {articleLoading ? <><Spin/><div className='reader-mask-text'>正在加载文章…</div></>
+                    : toc.length === 0
+                        ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description='该专栏暂无文章'>
+                            <Button onClick={this.goBack}>返回专栏列表</Button>
+                        </Empty>
+                        : <div className='reader-error-box'>
+                            <h2>无法打开文章</h2>
+                            <p>{articleError || '文章不存在或已删除'}</p>
+                            <Button type='primary' onClick={this.reloadArticle}>重试</Button>
+                            <Button style={{marginLeft: 8}} onClick={this.goBack}>返回专栏列表</Button>
+                        </div>}
+            </div>
+        }
+        return <div className='zsxq-reader-article'>
+            <TopicPost key={article.id} item={article} comments={comments} files={files}
+                       distinguishOwner={false} showSourceLink
+                       onReadChange={this.onReadChange}
+                       onDeleted={this.onTopicDeleted}
+                       onSynced={this.refresh}/>
+            {this.renderNav()}
         </div>
     }
 
+    renderNav() {
+        const {currentIndex, toc} = this.state
+        if (toc.length <= 1) return null
+        return <nav className='zsxq-reader-nav'>
+            <Button type='text' icon={<LeftOutlined/>} disabled={currentIndex <= 0}
+                    onClick={() => this.selectArticle(currentIndex - 1)}>上一篇</Button>
+            <span className='zsxq-reader-nav-count'>{currentIndex + 1} / {toc.length}</span>
+            <Button type='text' disabled={currentIndex >= toc.length - 1}
+                    onClick={() => this.selectArticle(currentIndex + 1)}>下一篇<RightOutlined/></Button>
+        </nav>
+    }
+
     render() {
-        const {column, loading, initialLoading, items} = this.state
-        const subtitle = [
-            column?.groupName,
-            column?.topicsCount != null ? `${column.topicsCount} 篇` : '',
-        ].filter(Boolean).join(' · ')
-        const refresh = () => {
-            this.loadColumn()
-            this.reloadList(items.length === 0)
+        const {column, toc, currentIndex, prefs, settingsOpen} = this.state
+        const current = toc[currentIndex]
+        const subtitle = [column?.groupName, current?.title].filter(Boolean).join(' · ')
+        const position = toc.length
+            ? `${Math.max(0, currentIndex) + 1} / ${toc.length} 篇`
+            : '— / — 篇'
+        const rootStyle = {
+            ...readerRootStyle(prefs),
+            '--zsxq-reader-size': `${prefs.size}px`,
+            '--zsxq-reader-family': FONT_STACKS[prefs.family] || 'inherit',
+            '--zsxq-reader-weight': String(prefs.weight || 400),
         }
 
-        return <Page>
-            <div className='zsxq-feed'>
-                <header className='zsxq-feed-head'>
-                    <div className='zsxq-feed-heading'>
-                        <div className='zsxq-feed-title'>
-                            <Button type='text' size='small' className='zsxq-feed-back'
-                                    icon={<ArrowLeftOutlined/>} onClick={this.goBack} aria-label='返回专栏列表'/>
-                            <h1>{column?.name || '专栏阅读'}</h1>
-                        </div>
-                        <p>{subtitle || '专栏'}</p>
+        return <div className='reader-root zsxq-reader' style={rootStyle}>
+            <header className='reader-topbar'>
+                <div className='reader-topbar-left'>
+                    <Tooltip title='返回专栏列表'>
+                        <Button type='text' icon={<ArrowLeftOutlined/>} onClick={this.goBack}/>
+                    </Tooltip>
+                    <div className='reader-book-meta'>
+                        <div className='reader-book-title'>{column?.name || '专栏阅读'}</div>
+                        <div className='reader-book-sub'>{subtitle || '专栏'}</div>
                     </div>
-                    <div className='zsxq-feed-filters'>
-                        {this.renderMoreMenu()}
-                        <Tooltip title='刷新'>
-                            <Button icon={<ReloadOutlined/>} loading={loading && !initialLoading}
-                                    onClick={refresh} aria-label='刷新'/>
-                        </Tooltip>
-                    </div>
-                </header>
-                {this.renderList()}
+                </div>
+                <div className='reader-topbar-right'>
+                    <span className='reader-percent' title='当前文章 / 专栏文章总数'
+                          aria-label={`第 ${Math.max(0, currentIndex) + 1} 篇，共 ${toc.length} 篇`}>
+                        {position}
+                    </span>
+                    <Tooltip title='目录'>
+                        <Button type='text' icon={<MenuOutlined/>} onClick={this.openToc}/>
+                    </Tooltip>
+                    <Tooltip title='阅读设置'>
+                        <Button type='text' icon={<FontSizeOutlined/>}
+                                onClick={() => this.setState({settingsOpen: true})}/>
+                    </Tooltip>
+                    <Tooltip title='切换背景'>
+                        <Button type='text' icon={<BgColorsOutlined/>} onClick={this.cycleTheme}/>
+                    </Tooltip>
+                    {this.renderMoreMenu()}
+                </div>
+            </header>
+
+            <div className='reader-stage'>
+                <div className='reader-view zsxq-reader-view' ref={this.scrollRef}>
+                    {this.renderBody()}
+                </div>
             </div>
-        </Page>
+
+            {this.renderToc()}
+
+            <ReaderSettingsDrawer
+                open={settingsOpen}
+                onClose={() => this.setState({settingsOpen: false})}
+                prefs={prefs}
+                onChange={this.changePrefs}
+                tip={<>
+                    点击目录中的文章标题即可切换阅读，左右按钮或目录可前后翻篇。<br/>
+                    阅读设置与书籍阅读共用：字号、主题、宽度改一次，两边都生效。
+                </>}
+            />
+        </div>
     }
 }

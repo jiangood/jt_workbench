@@ -1,11 +1,14 @@
 package com.jt.workbench.modules.zsxq.repo;
 
+import com.jt.workbench.modules.zsxq.dto.ZsxqTocItem;
 import com.jt.workbench.modules.zsxq.entity.ZsxqTopic;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+
+import java.util.List;
 
 public interface ZsxqTopicRepository extends JpaRepository<ZsxqTopic, String> {
 
@@ -39,6 +42,17 @@ public interface ZsxqTopicRepository extends JpaRepository<ZsxqTopic, String> {
                            @Param("ownerOnly") boolean ownerOnly,
                            @Param("readFilter") String readFilter,
                            Pageable pageable);
+
+    /** 专栏目录：只返回标题/时间/已读状态，按发布时间正序，避免带出正文。 */
+    @Query("""
+            select new com.jt.workbench.modules.zsxq.dto.ZsxqTocItem(
+                t.id, t.articleTitle, t.sourceCreateTime, t.read)
+            from ZsxqTopic t
+            where t.columnId = :columnId
+              and (t.visible is null or t.visible = true)
+            order by t.sourceCreateTime asc, t.id asc
+            """)
+    List<ZsxqTocItem> findColumnToc(@Param("columnId") String columnId);
 
     /** 星球话题（不含专栏文章与软删除）分页：首页卡片等只读展示用。 */
     @Query("select t from ZsxqTopic t where (t.columnId is null or t.columnId = '') "

@@ -1,0 +1,154 @@
+/* 专栏阅读：复用书籍阅读壳（reader.css），正文按文章章节渲染 */
+
+/* 帖子组件仍使用 open-admin 的变量取色，这里映射到阅读主题，避免夜间模式半白半黑 */
+.zsxq-reader {
+    --oa-color-text: var(--rd-fg);
+    --oa-color-text-secondary: var(--rd-sub);
+    --oa-color-text-tertiary: var(--rd-sub);
+    --oa-color-text-quaternary: var(--rd-sub);
+    --oa-color-bg-container: transparent;
+    --oa-color-border: var(--rd-border);
+    --oa-color-border-secondary: var(--rd-border);
+    --oa-color-fill: rgba(127, 127, 127, .08);
+    --oa-color-fill-secondary: rgba(127, 127, 127, .12);
+    --oa-color-fill-quaternary: rgba(127, 127, 127, .06);
+}
+
+.zsxq-reader-view {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+}
+
+.zsxq-reader-view::-webkit-scrollbar {
+    width: 0;
+    height: 0;
+    display: none;
+}
+
+.zsxq-reader-article {
+    min-height: 100%;
+    padding: 28px clamp(16px, 5vw, 40px) 40px;
+    font-size: var(--zsxq-reader-size, 17px);
+    font-family: var(--zsxq-reader-family, inherit);
+    font-weight: var(--zsxq-reader-weight, 400);
+}
+
+/* 阅读区内的帖子去掉信息流卡片外观，只保留正文排版 */
+.zsxq-reader-article .zsxq-post,
+.zsxq-reader-article .zsxq-post.is-owner {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+}
+
+.zsxq-reader-article .zsxq-post.is-owner::before {
+    display: none;
+}
+
+/* 已读文章在阅读区不整体变淡，避免正文发灰 */
+.zsxq-reader-article .zsxq-post.is-read,
+.zsxq-reader-article .zsxq-post.is-read:hover {
+    opacity: 1;
+}
+
+.zsxq-reader-article .zsxq-article-title {
+    margin: 6px 0 18px;
+    font-size: 1.5em;
+    line-height: 1.45;
+    font-weight: 650;
+    color: var(--rd-fg);
+}
+
+.zsxq-reader-article .zsxq-post-text,
+.zsxq-reader-article .zsxq-article-content {
+    font-family: inherit;
+    font-weight: inherit;
+    font-size: 1em;
+    line-height: 1.95;
+    color: var(--rd-fg);
+}
+
+.zsxq-reader-article .zsxq-post-meta,
+.zsxq-reader-article .zsxq-post-time,
+.zsxq-reader-article .zsxq-post-comments {
+    color: var(--oa-color-text-secondary);
+}
+
+.zsxq-reader-article .zsxq-post-meta a {
+    color: #eb2f96;
+}
+
+/* 目录：标题为主，时间/已读状态作为次要信息 */
+.zsxq-toc-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 2px;
+}
+
+.zsxq-toc-title {
+    line-height: 1.5;
+    word-break: break-word;
+}
+
+.zsxq-toc-meta {
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--rd-sub);
+}
+
+.zsxq-toc-btn[aria-current='true'] .zsxq-toc-meta {
+    color: #1677ff;
+}
+
+.zsxq-reader-drawer-state {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 200px;
+}
+
+/* 文章底部前后篇 */
+.zsxq-reader-nav {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 32px;
+    padding-top: 16px;
+    border-top: 1px solid var(--rd-border);
+}
+
+.zsxq-reader-nav .ant-btn.ant-btn-text {
+    color: var(--rd-fg);
+}
+
+.zsxq-reader-nav .ant-btn.ant-btn-text:hover {
+    background: rgba(127, 127, 127, .12) !important;
+}
+
+.zsxq-reader-nav .ant-btn.ant-btn-text:disabled {
+    color: var(--rd-sub);
+}
+
+.zsxq-reader-nav-count {
+    font-size: 12px;
+    color: var(--rd-sub);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+@media (max-width: 768px) {
+    .zsxq-reader-article {
+        padding: 18px 14px 28px;
+    }
+
+    .zsxq-reader-article .zsxq-article-title {
+        font-size: 1.35em;
+    }
+}
