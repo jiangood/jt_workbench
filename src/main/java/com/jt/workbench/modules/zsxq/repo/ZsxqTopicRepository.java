@@ -13,7 +13,7 @@ import java.util.List;
 public interface ZsxqTopicRepository extends JpaRepository<ZsxqTopic, String> {
 
     /**
-     * 关键字匹配摘要、标题和专栏正文，可按专栏过滤、只看星主、按已读状态过滤。
+     * 关键字匹配摘要、标题和专栏正文，可按专栏过滤、只看星主。
      *
      * <p>不指定 {@code columnId} 时只返回星球话题，排除归档到专栏的文章
      * （专栏内容只在专栏页展示，避免混入主信息流）。</p>
@@ -33,20 +33,16 @@ public interface ZsxqTopicRepository extends JpaRepository<ZsxqTopic, String> {
               and (:ownerOnly = false
                    or t.authorId = (select g.ownerId from ZsxqGroup g where g.id = t.groupId)
                    or t.author = (select g.owner from ZsxqGroup g where g.id = t.groupId))
-              and (:readFilter is null
-                   or (:readFilter = 'UNREAD' and (t.read is null or t.read = false))
-                   or (:readFilter = 'READ' and t.read = true))
             """)
     Page<ZsxqTopic> search(@Param("keyword") String keyword,
                            @Param("columnId") String columnId,
                            @Param("ownerOnly") boolean ownerOnly,
-                           @Param("readFilter") String readFilter,
                            Pageable pageable);
 
-    /** 专栏目录：只返回标题/时间/已读状态，按发布时间正序，避免带出正文。 */
+    /** 专栏目录：只返回标题/时间，按发布时间正序，避免带出正文。 */
     @Query("""
             select new com.jt.workbench.modules.zsxq.dto.ZsxqTocItem(
-                t.id, t.articleTitle, t.sourceCreateTime, t.read)
+                t.id, t.articleTitle, t.sourceCreateTime)
             from ZsxqTopic t
             where t.columnId = :columnId
               and (t.visible is null or t.visible = true)

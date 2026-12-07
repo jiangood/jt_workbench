@@ -200,13 +200,6 @@ export default class ZsxqColumnReaderPage extends React.Component {
         this.loadToc()
     }
 
-    onReadChange = (id, read) => {
-        this.setState(prev => ({
-            article: prev.article && prev.article.id === id ? {...prev.article, read: !!read} : prev.article,
-            toc: prev.toc.map(item => item.id === id ? {...item, read: !!read} : item),
-        }))
-    }
-
     /** 帖子被软删除：从目录移除并顺势读下一篇 */
     onTopicDeleted = (id) => {
         const index = this.state.currentIndex
@@ -302,7 +295,7 @@ export default class ZsxqColumnReaderPage extends React.Component {
                                 onClick={() => this.selectArticle(index)}>
                                 <span className='zsxq-toc-title'>{item.title || `第 ${index + 1} 篇`}</span>
                                 <span className='zsxq-toc-meta'>
-                                    {[fmtTime(item.sourceCreateTime), item.read ? '已读' : ''].filter(Boolean).join(' · ') || '—'}
+                                    {[fmtTime(item.sourceCreateTime)].filter(Boolean).join(' · ') || '—'}
                                 </span>
                             </button>
                         </li>)}
@@ -346,7 +339,6 @@ export default class ZsxqColumnReaderPage extends React.Component {
         return <div className='zsxq-reader-article'>
             <TopicPost key={article.id} item={article} comments={comments} files={files}
                        distinguishOwner={false} showSourceLink
-                       onReadChange={this.onReadChange}
                        onDeleted={this.onTopicDeleted}
                        onSynced={this.refresh}/>
             {this.renderNav()}

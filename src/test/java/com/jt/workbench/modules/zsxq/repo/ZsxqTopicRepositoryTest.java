@@ -47,68 +47,27 @@ class ZsxqTopicRepositoryTest {
         entityManager.clear();
 
         Page<ZsxqTopic> result = repository.search(
-                "clob search", null, false, null, PageRequest.of(0, 10));
+                "clob search", null, false, PageRequest.of(0, 10));
 
         assertEquals(1, result.getTotalElements());
         assertTrue(result.getContent().stream().anyMatch(item -> "topic-1".equals(item.getId())));
     }
 
     @Test
-    void searchFiltersByRead() {
-        ZsxqTopic read = new ZsxqTopic();
-        read.setId("topic-read");
-        read.setTopicId("1");
-        read.setGroupId("g1");
-        read.setDigest("已读内容");
-        read.setRead(true);
-        entityManager.persistAndFlush(read);
+    void searchCountsWithKeyword() {
+        ZsxqTopic first = new ZsxqTopic();
+        first.setId("topic-count-first");
+        first.setTopicId("11");
+        first.setGroupId("g1");
+        first.setDigest("筛选统计 第一条");
+        entityManager.persistAndFlush(first);
 
-        ZsxqTopic unread = new ZsxqTopic();
-        unread.setId("topic-unread");
-        unread.setTopicId("2");
-        unread.setGroupId("g1");
-        unread.setDigest("未读内容");
-        unread.setRead(false);
-        entityManager.persistAndFlush(unread);
-
-        ZsxqTopic plain = new ZsxqTopic();
-        plain.setId("topic-plain");
-        plain.setTopicId("3");
-        plain.setGroupId("g1");
-        plain.setDigest("默认未读内容");
-        entityManager.persistAndFlush(plain);
-        entityManager.clear();
-
-        Page<ZsxqTopic> readResult = repository.search(null, null, false, "READ", PageRequest.of(0, 10));
-        assertEquals(1, readResult.getTotalElements());
-        assertEquals("topic-read", readResult.getContent().get(0).getId());
-
-        Page<ZsxqTopic> unreadResult = repository.search(null, null, false, "UNREAD", PageRequest.of(0, 10));
-        assertEquals(2, unreadResult.getTotalElements());
-        assertTrue(unreadResult.getContent().stream().anyMatch(item -> "topic-unread".equals(item.getId())));
-        assertTrue(unreadResult.getContent().stream().anyMatch(item -> "topic-plain".equals(item.getId())));
-
-        Page<ZsxqTopic> allResult = repository.search(null, null, false, null, PageRequest.of(0, 10));
-        assertEquals(3, allResult.getTotalElements());
-    }
-
-    @Test
-    void searchCountsReadDistributionWithKeyword() {
-        ZsxqTopic read = new ZsxqTopic();
-        read.setId("topic-count-read");
-        read.setTopicId("11");
-        read.setGroupId("g1");
-        read.setDigest("筛选统计 已读");
-        read.setRead(true);
-        entityManager.persistAndFlush(read);
-
-        ZsxqTopic unread = new ZsxqTopic();
-        unread.setId("topic-count-unread");
-        unread.setTopicId("12");
-        unread.setGroupId("g1");
-        unread.setDigest("筛选统计 未读");
-        unread.setRead(false);
-        entityManager.persistAndFlush(unread);
+        ZsxqTopic second = new ZsxqTopic();
+        second.setId("topic-count-second");
+        second.setTopicId("12");
+        second.setGroupId("g1");
+        second.setDigest("筛选统计 第二条");
+        entityManager.persistAndFlush(second);
 
         ZsxqTopic other = new ZsxqTopic();
         other.setId("topic-count-other");
@@ -119,12 +78,12 @@ class ZsxqTopicRepositoryTest {
         entityManager.clear();
 
         PageRequest single = PageRequest.of(0, 1);
-        assertEquals(2, repository.search("筛选统计", null, false, null, single).getTotalElements());
-        assertEquals(1, repository.search("筛选统计", null, false, "READ", single).getTotalElements());
-        assertEquals(1, repository.search("筛选统计", null, false, "UNREAD", single).getTotalElements());
+        assertEquals(2, repository.search("筛选统计", null, false, single).getTotalElements());
+        assertEquals(1, repository.search("第一条", null, false, single).getTotalElements());
+        assertEquals(0, repository.search("不存在", null, false, single).getTotalElements());
     }
 
-    /** 专栏目录：只返回当前专栏、未软删除的文章，按发布时间正序且带标题/已读状态。 */
+    /** 专栏目录：只返回当前专栏、未软删除的文章，按发布时间正序且带标题。 */
     @Test
     void columnTocReturnsVisibleArticlesInSourceOrder() {
         ZsxqTopic later = new ZsxqTopic();
@@ -133,7 +92,6 @@ class ZsxqTopicRepositoryTest {
         later.setColumnId("column-a");
         later.setArticleTitle("第二篇");
         later.setSourceCreateTime("2025-02-01T08:00:00+0800");
-        later.setRead(true);
         entityManager.persistAndFlush(later);
 
         ZsxqTopic earlier = new ZsxqTopic();
@@ -167,9 +125,9 @@ class ZsxqTopicRepositoryTest {
         assertEquals("toc-earlier", toc.get(0).id());
         assertEquals("第一篇", toc.get(0).title());
         assertEquals("2025-01-01T08:00:00+0800", toc.get(0).sourceCreateTime());
-        assertEquals(Boolean.FALSE, toc.get(0).read());
         assertEquals("toc-later", toc.get(1).id());
-        assertEquals(Boolean.TRUE, toc.get(1).read());
+        assertEquals("第二篇", toc.get(1).title());
+        assertEquals("2025-02-01T08:00:00+0800", toc.get(1).sourceCreateTime());
     }
 
     /** 软删除：visible=false 的话题不再出现在列表查询结果中。 */
@@ -191,7 +149,7 @@ class ZsxqTopicRepositoryTest {
         entityManager.persistAndFlush(visible);
         entityManager.clear();
 
-        Page<ZsxqTopic> result = repository.search(null, null, false, null, PageRequest.of(0, 10));
+        Page<ZsxqTopic> result = repository.search(null, null, false, PageRequest.of(0, 10));
         assertEquals(1, result.getTotalElements());
         assertEquals("topic-visible", result.getContent().get(0).getId());
     }

@@ -58,10 +58,6 @@ public class ZsxqTopic extends BaseEntity {
 
     private Boolean visible = true;
 
-    /** 是否已读 */
-    @Column(name = "is_read")
-    private Boolean read = Boolean.FALSE;
-
     /** 星球原始帖子 ID（同步幂等键） */
     private String topicId;
 

@@ -1,6 +1,4 @@
 import React from 'react'
-import CheckCircleFilled from '@ant-design/icons/CheckCircleFilled';
-import CheckCircleOutlined from '@ant-design/icons/CheckCircleOutlined';
 import DeleteOutlined from '@ant-design/icons/DeleteOutlined';
 import DownloadOutlined from '@ant-design/icons/DownloadOutlined';
 import MoreOutlined from '@ant-design/icons/MoreOutlined';
@@ -32,27 +30,6 @@ export default class TopicPost extends React.Component {
     toggleCommentsExpanded = () => this.setState(prev => ({commentsExpanded: !prev.commentsExpanded}))
 
     togglePreview = (index, open) => this.setState({previewIndex: open ? index : -1})
-
-    toggleRead = async () => {
-        const {item, onReadChange} = this.props
-        const nextRead = !item.read
-        const rs = await HttpClient.post('admin/zsxq/read', {id: item.id, read: nextRead})
-        const next = rs?.data?.read ?? nextRead
-        if (onReadChange) onReadChange(item.id, !!next)
-    }
-
-    /** 标记已读/未读按钮；卡片第二行与底部操作行共用，状态同源联动 */
-    renderReadToggle = () => {
-        const {item} = this.props
-        const label = item.read ? '标为未读' : '标记已读'
-        return <Tooltip title={label}>
-            <Button type='text' size='small'
-                    className={`zsxq-post-mark-btn${item.read ? ' is-read' : ''}`}
-                    aria-label={label}
-                    icon={item.read ? <CheckCircleFilled/> : <CheckCircleOutlined/>}
-                    onClick={this.toggleRead}/>
-        </Tooltip>
-    }
 
     /** 单独同步此话题：重新拉取详情/评论/图片/附件；需 zsxq:manage；成功后通知父级刷新 */
     syncTopic = async () => {
@@ -177,13 +154,12 @@ export default class TopicPost extends React.Component {
         // 原文地址：专栏长文优先同步到的 articleUrl；其余帖子回退到星球话题详情页
         const sourceUrl = topicSourceUrl(item)
 
-        return <article className={`zsxq-post${markedIsOwner ? ' is-owner' : ''}${item.read ? ' is-read' : ''}`}>
+        return <article className={`zsxq-post${markedIsOwner ? ' is-owner' : ''}`}>
             <div className='zsxq-post-head'>
                 <div className='zsxq-post-author'>
                     <span>{item.author || '匿名'}</span>
                     {markedIsOwner ? <Tag color='magenta' bordered={false}>星主</Tag> : null}
                     {item.digested ? <Tag color='gold' bordered={false} title='精华'>精华</Tag> : null}
-                    {item.read ? <Tag bordered={false}>已读</Tag> : null}
                 </div>
                 <span className='zsxq-post-time'>{fmtTime(item.sourceCreateTime)}</span>
             </div>
@@ -195,7 +171,6 @@ export default class TopicPost extends React.Component {
                 {Number(item.likesCount) > 0 ? <span>赞 {item.likesCount}</span> : null}
                 {commentTotal > 0 ? <span>评论 {commentTotal}</span> : null}
                 {item.lastCommentTime ? <span>最近回复 {fmtTime(item.lastCommentTime)}</span> : null}
-                {this.renderReadToggle()}
                 {this.renderSyncToggle()}
                 {this.renderMoreMenu()}
             </div>
@@ -278,10 +253,9 @@ export default class TopicPost extends React.Component {
                 </ul>
             </div> : null}
 
-            <div className='zsxq-post-actions'>
-                {this.renderReadToggle()}
+            {PermUtils.isPermitted('zsxq:manage') ? <div className='zsxq-post-actions'>
                 {this.renderMoreMenu()}
-            </div>
+            </div> : null}
 
             {comments.length ? <div className='zsxq-post-comments'>
                 <div className='zsxq-comments-head'>

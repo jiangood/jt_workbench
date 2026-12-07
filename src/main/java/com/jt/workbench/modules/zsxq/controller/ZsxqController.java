@@ -80,29 +80,18 @@ public class ZsxqController {
     /** 可排序话题字段（限定取值，防止请求传入非法属性） */
     private static final Set<String> SORT_PROPERTIES = Set.of("sourceCreateTime", "lastCommentTime");
 
-    private static final Set<String> READ_FILTERS = Set.of("UNREAD", "READ");
-
     @HasPermission("zsxq:read")
     @PostMapping("page")
     public AjaxResult page(@PageableDefault(sort = "sourceCreateTime", direction = Sort.Direction.DESC, size = 20) Pageable pageable,
                            @RequestParam(required = false) String keyword,
                            @RequestParam(required = false) String columnId,
                            @RequestParam(required = false) Boolean ownerOnly,
-                           @RequestParam(required = false) String read,
                            @RequestParam(required = false) String sort,
                            @RequestParam(required = false) String direction) {
         Page<ZsxqTopic> page = topicRepository.search(blankToNull(keyword), blankToNull(columnId),
-                Boolean.TRUE.equals(ownerOnly), normalizeReadFilter(read),
+                Boolean.TRUE.equals(ownerOnly),
                 effectivePageable(pageable, sort, direction));
         return new AjaxResult().ok().data(page);
-    }
-
-    /** 列表筛选：UNREAD/READ，其他值视为不过滤。 */
-    private static String normalizeReadFilter(String read) {
-        String v = blankToNull(read);
-        if (v == null) return null;
-        String upper = v.toUpperCase(Locale.ROOT);
-        return READ_FILTERS.contains(upper) ? upper : null;
     }
 
     /** 取最终分页参数：请求显式指定 sort/direction 时优先；未指定时沿用默认（发布时间倒序） */
@@ -157,23 +146,6 @@ public class ZsxqController {
     public AjaxResult info(@PathVariable String id) {
         ZsxqTopic item = topicRepository.findById(id).orElse(null);
         return item != null ? new AjaxResult().ok().data(item) : new AjaxResult();
-    }
-
-    /** 话题已读标记 */
-    public record ReadReq(String id, Boolean read) {
-    }
-
-    @HasPermission("zsxq:read")
-    @PostMapping("read")
-    public AjaxResult read(@RequestBody ReadReq req) {
-        String id = req == null ? null : blankToNull(req.id());
-        if (id == null) return AjaxResult.err("参数错误");
-        ZsxqTopic topic = topicRepository.findById(id).orElse(null);
-        if (topic == null) return AjaxResult.err("帖子不存在");
-        boolean read = req.read() == null || Boolean.TRUE.equals(req.read());
-        topic.setRead(read);
-        topicRepository.save(topic);
-        return new AjaxResult().ok().data(Map.of("id", topic.getId(), "read", read));
     }
 
     /**
@@ -339,45 +311,32 @@ public class ZsxqController {
     }
 
     /**
-     * 统计：帖子总数（不含专栏文章）/ 星球数 / 专栏数 / 已读分布。
+     * 统计：帖子总数（不含专栏文章）/ 星球数 / 专栏数。
      *
-     * <p>关键字、专栏、只看星主与列表筛选保持一致，已读分布跟随筛选变化；
-     * 已读/未读筛选本身不参与统计，否则切换页签时计数会互相抵消。</p>
+     * <p>关键字、专栏、只看星主与列表筛选保持一致。</p>
      */
     @HasPermission("zsxq:read")
     @GetMapping("stats")
     public AjaxResult stats(@RequestParam(required = false) String keyword,
                             @RequestParam(required = false) String columnId,
                             @RequestParam(required = false) Boolean ownerOnly) {
-        Map<String, Long> read = topicCounts(blankToNull(keyword), blankToNull(columnId),
-                Boolean.TRUE.equals(ownerOnly));
         Map<String, Object> map = new LinkedHashMap<>();
-        map.put("topics", read.get("all"));
+        map.put("topics", topicCount(blankToNull(keyword), blankToNull(columnId),
+                Boolean.TRUE.equals(ownerOnly)));
         map.put("groups", groupRepository.count());
         map.put("columns", columnRepository.countByVisibleTrue());
-        map.put("read", read);
         return new AjaxResult().ok().data(map);
     }
 
-    /** 按当前筛选条件统计已读分布，用于筛选按钮计数；统计逻辑复用列表查询。 */
-    private Map<String, Long> topicCounts(String keyword, String columnId, boolean ownerOnly) {
-        long all;
-        long read;
+    /** 按当前筛选条件统计帖子总数；统计逻辑复用列表查询。 */
+    private long topicCount(String keyword, String columnId, boolean ownerOnly) {
         try {
-            all = topicRepository.search(keyword, columnId, ownerOnly, null, PageRequest.of(0, 1))
-                    .getTotalElements();
-            read = topicRepository.search(keyword, columnId, ownerOnly, "READ", PageRequest.of(0, 1))
+            return topicRepository.search(keyword, columnId, ownerOnly, PageRequest.of(0, 1))
                     .getTotalElements();
         } catch (Exception e) {
             log.debug("查询话题统计失败 error={}", e.getMessage());
-            all = topicRepository.countMainTopics();
-            read = 0L;
+            return topicRepository.countMainTopics();
         }
-        Map<String, Long> counts = new LinkedHashMap<>();
-        counts.put("all", all);
-        counts.put("read", read);
-        counts.put("unread", Math.max(0L, all - read));
-        return counts;
     }
 
     // ---------- 管理：删除 / 启用星球 ----------

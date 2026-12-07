@@ -3,7 +3,7 @@ import ArrowDownOutlined from '@ant-design/icons/ArrowDownOutlined';
 import ArrowUpOutlined from '@ant-design/icons/ArrowUpOutlined';
 import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
 import SearchOutlined from '@ant-design/icons/SearchOutlined';
-import {Button, Empty, Input, Segmented, Spin, Switch, Tooltip} from 'antd'
+import {Button, Empty, Input, Spin, Switch, Tooltip} from 'antd'
 import {HttpClient, Page} from '@jiangood/open-admin'
 import TopicPost from './TopicPost'
 import './zsxq.css'
@@ -21,7 +21,6 @@ export default class ZsxqReaderPage extends React.Component {
         keyword: '',
         sort: `${SORT_PROP}|DESC`,
         ownerOnly: false,
-        read: 'UNREAD',
         items: [],
         page: 1,
         hasMore: true,
@@ -55,7 +54,7 @@ export default class ZsxqReaderPage extends React.Component {
         } catch (_) {}
     }
 
-    /** 已读计数跟随关键字/只看星主筛选；已读页签本身不参与统计 */
+    /** 帖子总数跟随关键字/只看星主筛选 */
     loadStats = async () => {
         this.statsSeq += 1
         const seq = this.statsSeq
@@ -92,10 +91,6 @@ export default class ZsxqReaderPage extends React.Component {
             const kw = this.state.keyword?.trim()
             if (kw) params.keyword = kw
             if (this.state.ownerOnly) params.ownerOnly = true
-            // 搜索跨已读状态：有关键字时不按已读/未读过滤，避免已读内容搜不到
-            if (!kw && this.state.read) {
-                params.read = this.state.read
-            }
             const [sortProp, sortDir] = (this.state.sort || `${SORT_PROP}|DESC`).split('|')
             params.sort = sortProp || SORT_PROP
             params.direction = sortDir || 'DESC'
@@ -170,32 +165,6 @@ export default class ZsxqReaderPage extends React.Component {
         }, 350)
     }
 
-    onReadChange = (id, read) => {
-        this.setState(prev => {
-            const nextRead = !!read
-            const items = prev.items || []
-            const oldItem = items.find(it => it.id === id)
-            const oldRead = !!oldItem?.read
-            const stats = prev.stats || {}
-            const rc = stats.read ? {...stats.read} : null
-            if (rc && oldRead !== nextRead) {
-                if (nextRead) {
-                    rc.read = (Number(rc.read) || 0) + 1
-                    rc.unread = Math.max(0, (Number(rc.unread) || 0) - 1)
-                } else {
-                    rc.unread = (Number(rc.unread) || 0) + 1
-                    rc.read = Math.max(0, (Number(rc.read) || 0) - 1)
-                }
-            }
-            const filter = prev.read
-            const remove = (filter === 'UNREAD' && nextRead) || (filter === 'READ' && !nextRead)
-            const nextItems = remove
-                ? items.filter(it => it.id !== id)
-                : items.map(it => it.id === id ? {...it, read: nextRead} : it)
-            return rc ? {items: nextItems, stats: {...stats, read: rc}} : {items: nextItems}
-        })
-    }
-
     onTopicDeleted = (id) => {
         this.setState(prev => ({items: (prev.items || []).filter(it => it.id !== id)}))
         this.loadStats()
@@ -210,7 +179,6 @@ export default class ZsxqReaderPage extends React.Component {
 
         return <TopicPost key={item.id} item={item} comments={comments} files={files} isOwner={isOwner}
                           collapseCommentsWithoutOwner={this.state.ownerOnly}
-                          onReadChange={this.onReadChange}
                           onDeleted={this.onTopicDeleted}
                           onSynced={() => this.reloadList(false)}/>
     }
@@ -241,7 +209,6 @@ export default class ZsxqReaderPage extends React.Component {
         const sortAsc = sort === `${SORT_PROP}|ASC`
         const topicsCount = stats.topics ?? 0
         const groupsCount = stats.groups ?? groups.length
-        const searching = !!keyword?.trim()
 
         return <Page>
             <div className='zsxq-feed'>
@@ -259,18 +226,6 @@ export default class ZsxqReaderPage extends React.Component {
                             value={keyword}
                             onChange={this.onKeywordChange}
                         />
-                        <Segmented
-                            size='middle'
-                            value={searching ? 'ALL' : this.state.read}
-                            disabled={searching}
-                            options={[
-                                {label: `未读 ${stats?.read?.unread ?? 0}`, value: 'UNREAD'},
-                                {label: `已读 ${stats?.read?.read ?? 0}`, value: 'READ'},
-                                {label: `全部 ${stats?.read?.all ?? 0}`, value: 'ALL'},
-                            ]}
-                            onChange={(v) => this.setState({read: v}, () => this.reloadList(false))}
-                        />
-                        {searching && <span className='zsxq-feed-search-scope'>搜索含已读</span>}
                         <label className='zsxq-feed-switch'>
                             <Switch size='small' checked={ownerOnly}
                                     onChange={(v) => this.setState({ownerOnly: v}, () => {
