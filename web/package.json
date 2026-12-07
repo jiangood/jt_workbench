@@ -1,6 +1,6 @@
 {
   "name": "jt-workbench-web",
-  "version": "2.0.128",
+  "version": "2.0.129",
   "private": true,
   "scripts": {
     "dev": "vite",
@@ -8,7 +8,7 @@
   },
   "dependencies": {
     "@ant-design/icons": "^6.0.0",
-    "@jiangood/open-admin": "3.4.2-SNAPSHOT.20261204065102",
+    "@jiangood/open-admin": "3.4.2-SNAPSHOT.20261207033354",
     "antd": "^6.0.0",
     "axios": "^1.13.2",
     "dayjs": "^1.11.13",
