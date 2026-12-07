@@ -343,7 +343,8 @@ export default class HomePage extends React.Component {
                 {loading && !summary ? (
                     <div style={{textAlign: 'center', padding: '80px 0'}}><Spin size="large"/></div>
                 ) : (
-                    <Row gutter={[16, 16]}>
+                    <Row className='jt-dashboard-grid'
+                         gutter={[{xs: 0, sm: 0, md: 0, lg: 16, xl: 16, xxl: 16}, 16]}>
                         <Col xs={24} lg={12} xl={8}>
                             {this.renderReminderCard()}
                         </Col>

@@ -4,6 +4,11 @@
         padding-inline: 12px;
     }
 
+    /* 卡片通栏贴边，去掉圆角避免屏幕边缘出现缺口 */
+    .jt-dashboard-grid .ant-card {
+        border-radius: 0;
+    }
+
     .jt-reminder-alert {
         margin-inline: 12px;
     }
