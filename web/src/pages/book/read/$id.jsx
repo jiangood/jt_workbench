@@ -1,7 +1,9 @@
 import React from 'react'
-import {Button, Drawer, Empty, Spin, Tooltip} from 'antd'
+import {Button, Drawer, Dropdown, Empty, Spin, Tooltip} from 'antd'
 import ArrowLeftOutlined from '@ant-design/icons/ArrowLeftOutlined';
+import BgColorsOutlined from '@ant-design/icons/BgColorsOutlined';
 import MenuOutlined from '@ant-design/icons/MenuOutlined';
+import MoreOutlined from '@ant-design/icons/MoreOutlined';
 import SettingOutlined from '@ant-design/icons/SettingOutlined';
 import ePub from 'epubjs'
 import {HttpClient, UrlUtils, history} from '@jiangood/open-admin'
@@ -732,6 +734,12 @@ export default function BookReader({params}) {
 
     const changePrefs = patch => setPrefs(prev => ({...prev, ...patch}))
 
+    const cycleTheme = () => {
+        const order = Object.keys(THEMES)
+        const next = order[(order.indexOf(prefs.theme) + 1) % order.length]
+        changePrefs({theme: next})
+    }
+
     /* ---------- 渲染 ---------- */
 
     const rootStyle = readerRootStyle(prefs)
@@ -755,9 +763,24 @@ export default function BookReader({params}) {
                 <Tooltip title='目录'>
                     <Button type='text' icon={<MenuOutlined/>} onClick={() => setTocOpen(true)}/>
                 </Tooltip>
-                <Tooltip title='阅读设置'>
-                    <Button type='text' icon={<SettingOutlined/>} onClick={() => setSettingsOpen(true)}/>
-                </Tooltip>
+                <Dropdown trigger={['click']} placement='bottomRight' menu={{
+                    items: [
+                        {
+                            key: 'settings',
+                            label: '阅读设置',
+                            icon: <SettingOutlined/>,
+                            onClick: () => setSettingsOpen(true),
+                        },
+                        {
+                            key: 'theme',
+                            label: '切换背景',
+                            icon: <BgColorsOutlined/>,
+                            onClick: cycleTheme,
+                        },
+                    ],
+                }}>
+                    <Button type='text' icon={<MoreOutlined/>} aria-label='更多'/>
+                </Dropdown>
             </div>
         </header>
 
