@@ -1,9 +1,8 @@
 import React from 'react'
 import {Button, Drawer, Empty, Spin, Tooltip} from 'antd'
 import ArrowLeftOutlined from '@ant-design/icons/ArrowLeftOutlined';
-import BgColorsOutlined from '@ant-design/icons/BgColorsOutlined';
-import FontSizeOutlined from '@ant-design/icons/FontSizeOutlined';
 import MenuOutlined from '@ant-design/icons/MenuOutlined';
+import SettingOutlined from '@ant-design/icons/SettingOutlined';
 import ePub from 'epubjs'
 import {HttpClient, UrlUtils, history} from '@jiangood/open-admin'
 import ReaderSettingsDrawer from '../../../components/reader/ReaderSettingsDrawer'
@@ -17,7 +16,7 @@ import {
     savePrefs,
     writeStorage,
 } from '../../../components/reader/readerPrefs'
-import {chapterPosition, chapterProgress} from '../../../components/reader/progress'
+import {chapterProgress} from '../../../components/reader/progress'
 import '../../../components/reader/reader.css'
 
 export const pageMeta = {layout: 'blank', title: '阅读'}
@@ -220,8 +219,6 @@ export default function BookReader({params}) {
 
     const [prefs, setPrefs] = React.useState(loadPrefs)
     const [chapter, setChapter] = React.useState('')
-    const [progress, setProgress] = React.useState(0)
-    const [chapterInfo, setChapterInfo] = React.useState({index: 0, total: 0})
     const [toc, setToc] = React.useState([])
     const [tocCurrent, setTocCurrent] = React.useState(-1)
     const [tocOpen, setTocOpen] = React.useState(false)
@@ -377,7 +374,6 @@ export default function BookReader({params}) {
             try {
                 setLoading(true)
                 setLoadPct(0)
-                setChapterInfo({index: 0, total: 0})
                 setLoadingText('正在准备阅读…')
 
                 // 服务端确保 EPUB 已解包并返回入口 OPF 路径（首次会下载+解压，之后命中本地缓存）
@@ -578,12 +574,8 @@ export default function BookReader({params}) {
                         const total = totalSectionsRef.current
                         const fraction = Number.isFinite(anchor?.fraction) ? anchor.fraction : 0
 
-                        let pct = Number.isFinite(book.progress) ? Math.max(0, Math.min(100, book.progress)) : 0
-                        if (total > 0) {
-                            pct = chapterProgress(index, fraction, total)
-                            setProgress(pct)
-                            setChapterInfo({index, total})
-                        }
+                        let pct = 0
+                        if (total > 0) pct = chapterProgress(index, fraction, total)
 
                         let hit = null
                         for (const item of tocIndexed) {
@@ -740,12 +732,6 @@ export default function BookReader({params}) {
 
     const changePrefs = patch => setPrefs(prev => ({...prev, ...patch}))
 
-    const cycleTheme = () => {
-        const order = Object.keys(THEMES)
-        const next = order[(order.indexOf(prefs.theme) + 1) % order.length]
-        changePrefs({theme: next})
-    }
-
     /* ---------- 渲染 ---------- */
 
     const rootStyle = readerRootStyle(prefs)
@@ -766,25 +752,11 @@ export default function BookReader({params}) {
                 </div>
             </div>
             <div className='reader-topbar-right'>
-                <span
-                    className='reader-percent'
-                    title='已读章节 / 总章节'
-                    aria-label={chapterInfo.total > 0
-                        ? `已读 ${chapterInfo.index + 1} / ${chapterInfo.total} 章，进度 ${progress}%`
-                        : '正在定位章节'}
-                >
-                    {chapterInfo.total > 0
-                        ? `${chapterPosition(chapterInfo.index, chapterInfo.total)} · ${progress}%`
-                        : '— / — 章'}
-                </span>
                 <Tooltip title='目录'>
                     <Button type='text' icon={<MenuOutlined/>} onClick={() => setTocOpen(true)}/>
                 </Tooltip>
                 <Tooltip title='阅读设置'>
-                    <Button type='text' icon={<FontSizeOutlined/>} onClick={() => setSettingsOpen(true)}/>
-                </Tooltip>
-                <Tooltip title='切换背景'>
-                    <Button type='text' icon={<BgColorsOutlined/>} onClick={cycleTheme}/>
+                    <Button type='text' icon={<SettingOutlined/>} onClick={() => setSettingsOpen(true)}/>
                 </Tooltip>
             </div>
         </header>
@@ -848,7 +820,7 @@ export default function BookReader({params}) {
             onAutoSecChange={setAutoSec}
             tip={<>
                 上下滚动阅读：滚轮 / 触控板 / 触摸滑动，方向键上下或翻页键滚动一屏。<br/>
-                进度按章节与章内位置计算，不随手机排版变化；阅读位置会自动保存，换设备可继续读。
+                阅读位置会自动保存，换设备可继续读。
             </>}
         />
     </div>

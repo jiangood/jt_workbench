@@ -67,14 +67,6 @@
     text-overflow: ellipsis;
 }
 
-.reader-percent {
-    font-size: 13px;
-    color: var(--rd-sub);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-    margin-right: 6px;
-}
-
 .reader-stage {
     flex: 1;
     min-height: 0;
@@ -285,11 +277,5 @@
 
     .reader-book-sub {
         font-size: 11px;
-    }
-
-    .reader-percent {
-        display: block;
-        font-size: 11px;
-        margin-right: 2px;
     }
 }
