@@ -2,15 +2,17 @@ package com.jt.workbench.modules.book.controller;
 
 import com.jt.workbench.modules.book.entity.Book;
 import com.jt.workbench.modules.book.repo.BookRepository;
+import com.jt.workbench.modules.book.service.BookContentProvider;
+import com.jt.workbench.modules.book.service.BookContentProviders;
 import com.jt.workbench.modules.book.service.BookEpubCacheService;
 import com.jt.workbench.modules.book.service.BookEpubService;
+import com.jt.workbench.modules.book.service.BookResource;
 import com.jt.workbench.modules.book.service.DoubanBookService;
 import io.github.jiangood.openadmin.framework.perm.HasPermission;
 import io.github.jiangood.openadmin.framework.spi.FileOperator;
 import io.github.jiangood.openadmin.util.dto.AjaxResult;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.core.io.FileSystemResource;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -33,8 +35,6 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Map;
 import java.util.UUID;
@@ -55,6 +55,9 @@ public class BookController {
 
     @Autowired
     private BookEpubCacheService bookEpubCacheService;
+
+    @Autowired
+    private BookContentProviders bookContentProviders;
 
     @Autowired
     private FileOperator fileOperator;
@@ -325,14 +328,19 @@ public class BookController {
     public AjaxResult open(@PathVariable String id) {
         Book book = bookRepository.findById(id).orElse(null);
         if (book == null) return AjaxResult.err("书籍不存在");
-        if (book.getR2Key() == null || book.getR2Key().isBlank()) {
+        BookContentProvider provider = bookContentProviders.find(book).orElse(null);
+        if (provider == null) {
             return AjaxResult.err("这本书还没有上传 EPUB 文件，回书架点「上传」后即可阅读。");
         }
         try {
-            Path dir = bookEpubCacheService.ensureExtracted(book);
-            String opfPath = bookEpubCacheService.resolveOpfPath(dir);
-            String version = bookEpubCacheService.versionOf(book);
-            return new AjaxResult().ok().data(Map.of("version", version, "opfPath", opfPath));
+            String version = provider.version(book);
+            String opfPath = provider.opfPath(book, version);
+            Map<String, Object> data = new java.util.LinkedHashMap<>();
+            data.put("version", version);
+            data.put("opfPath", opfPath);
+            data.put("editable", provider.editable());
+            data.put("positionBound", provider.positionVersionBound());
+            return new AjaxResult().ok().data(data);
         } catch (IllegalArgumentException e) {
             return AjaxResult.err(e.getMessage());
         } catch (Exception e) {
@@ -358,19 +366,20 @@ public class BookController {
         }
         rel = UriUtils.decode(rel, StandardCharsets.UTF_8);
 
-        Path dir = bookEpubCacheService.versionDir(id, version);
-        if (!Files.isDirectory(dir)) {
+        Book book = bookRepository.findById(id).orElse(null);
+        BookContentProvider provider = bookContentProviders.find(book).orElse(null);
+        if (provider == null) {
             return ResponseEntity.notFound().build();
         }
         try {
-            Path file = bookEpubCacheService.resolveResource(dir, rel);
-            FileSystemResource body = new FileSystemResource(file);
-            MediaType mediaType = detectMediaType(file);
+            BookResource resource = provider.open(book, version, rel);
             return ResponseEntity.ok()
-                    .contentType(mediaType)
-                    .contentLength(Files.size(file))
-                    .header(HttpHeaders.CACHE_CONTROL, "private, max-age=31536000, immutable")
-                    .body(body);
+                    .contentType(resource.mediaType())
+                    .contentLength(resource.length())
+                    .header(HttpHeaders.CACHE_CONTROL, resource.immutable()
+                            ? "private, max-age=31536000, immutable"
+                            : "private, max-age=60")
+                    .body(resource.body());
         } catch (BookEpubCacheService.NoSuchFileExceptionSafe e) {
             return ResponseEntity.notFound().build();
         } catch (IllegalArgumentException e) {
@@ -494,62 +503,4 @@ public class BookController {
         return "/admin/book/cover/proxy?url=" + URLEncoder.encode(coverUrl, StandardCharsets.UTF_8);
     }
 
-    private static MediaType detectMediaType(Path file) {
-        String name = file.getFileName() == null ? "" : file.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
-        String type = null;
-        if (name.endsWith(".xhtml") || name.endsWith(".xht") || name.endsWith(".html") || name.endsWith(".htm")) {
-            type = "application/xhtml+xml";
-        } else if (name.endsWith(".opf")) {
-            type = "application/oebps-package+xml";
-        } else if (name.endsWith(".ncx")) {
-            type = "application/x-dtbncx+xml";
-        } else if (name.endsWith(".xml")) {
-            type = "application/xml";
-        } else if (name.endsWith(".css")) {
-            type = "text/css";
-        } else if (name.endsWith(".js")) {
-            type = "application/javascript";
-        } else if (name.endsWith(".svg")) {
-            type = "image/svg+xml";
-        } else if (name.endsWith(".jpg") || name.endsWith(".jpeg")) {
-            type = "image/jpeg";
-        } else if (name.endsWith(".png")) {
-            type = "image/png";
-        } else if (name.endsWith(".gif")) {
-            type = "image/gif";
-        } else if (name.endsWith(".webp")) {
-            type = "image/webp";
-        } else if (name.endsWith(".avif")) {
-            type = "image/avif";
-        } else if (name.endsWith(".bmp")) {
-            type = "image/bmp";
-        } else if (name.endsWith(".ttf")) {
-            type = "font/ttf";
-        } else if (name.endsWith(".otf")) {
-            type = "font/otf";
-        } else if (name.endsWith(".woff")) {
-            type = "font/woff";
-        } else if (name.endsWith(".woff2")) {
-            type = "font/woff2";
-        } else if (name.endsWith(".mp3")) {
-            type = "audio/mpeg";
-        } else if (name.endsWith(".mp4")) {
-            type = "video/mp4";
-        } else if (name.endsWith(".smil")) {
-            type = "application/smil+xml";
-        } else if (name.endsWith(".pls")) {
-            type = "application/pls+xml";
-        } else {
-            try {
-                type = Files.probeContentType(file);
-            } catch (Exception ignored) {
-            }
-        }
-        if (type == null || type.isBlank()) type = "application/octet-stream";
-        try {
-            return MediaType.parseMediaType(type);
-        } catch (Exception e) {
-            return MediaType.APPLICATION_OCTET_STREAM;
-        }
-    }
 }
