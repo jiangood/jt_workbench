@@ -452,7 +452,7 @@ export default class StockPage extends React.Component {
 
         const columns = [
             {
-                title: '名称', dataIndex: 'name', width: 160, fixed: 'left', sorter: this.sortBy('name'),
+                title: '名称', dataIndex: 'name', width: 110, fixed: 'left', sorter: this.sortBy('name'),
                 render: this.renderName,
             },
             {
@@ -516,7 +516,7 @@ export default class StockPage extends React.Component {
                 render: this.renderDate,
             },
             {
-                title: '操作', dataIndex: 'option', width: 70, align: 'center', fixed: 'right',
+                title: '操作', dataIndex: 'option', width: 70, align: 'center',
                 render: this.renderActions,
             },
         ]
@@ -530,7 +530,7 @@ export default class StockPage extends React.Component {
                         formRef={this.searchFormRef}
                         rowKey="id"
                         treeMode
-                        scrollX={1810}
+                        scrollX={1750}
                         searchInline
                         searchFormRender={() => (
                             <>
