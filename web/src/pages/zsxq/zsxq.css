@@ -54,6 +54,12 @@
 
 .zsxq-feed-search { width: 220px; }
 
+.zsxq-feed-search-scope {
+    font-size: 12px;
+    color: var(--oa-color-text-secondary, #8c8c8c);
+    white-space: nowrap;
+}
+
 .zsxq-feed-switch {
     display: inline-flex;
     align-items: center;

@@ -92,7 +92,8 @@ export default class ZsxqReaderPage extends React.Component {
             const kw = this.state.keyword?.trim()
             if (kw) params.keyword = kw
             if (this.state.ownerOnly) params.ownerOnly = true
-            if (this.state.read) {
+            // 搜索跨已读状态：有关键字时不按已读/未读过滤，避免已读内容搜不到
+            if (!kw && this.state.read) {
                 params.read = this.state.read
             }
             const [sortProp, sortDir] = (this.state.sort || `${SORT_PROP}|DESC`).split('|')
@@ -240,6 +241,7 @@ export default class ZsxqReaderPage extends React.Component {
         const sortAsc = sort === `${SORT_PROP}|ASC`
         const topicsCount = stats.topics ?? 0
         const groupsCount = stats.groups ?? groups.length
+        const searching = !!keyword?.trim()
 
         return <Page>
             <div className='zsxq-feed'>
@@ -259,7 +261,8 @@ export default class ZsxqReaderPage extends React.Component {
                         />
                         <Segmented
                             size='middle'
-                            value={this.state.read}
+                            value={searching ? 'ALL' : this.state.read}
+                            disabled={searching}
                             options={[
                                 {label: `未读 ${stats?.read?.unread ?? 0}`, value: 'UNREAD'},
                                 {label: `已读 ${stats?.read?.read ?? 0}`, value: 'READ'},
@@ -267,6 +270,7 @@ export default class ZsxqReaderPage extends React.Component {
                             ]}
                             onChange={(v) => this.setState({read: v}, () => this.reloadList(false))}
                         />
+                        {searching && <span className='zsxq-feed-search-scope'>搜索含已读</span>}
                         <label className='zsxq-feed-switch'>
                             <Switch size='small' checked={ownerOnly}
                                     onChange={(v) => this.setState({ownerOnly: v}, () => {
