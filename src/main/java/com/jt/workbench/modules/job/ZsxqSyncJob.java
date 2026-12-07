@@ -1,6 +1,7 @@
 package com.jt.workbench.modules.job;
 
 import com.jt.workbench.modules.job.service.ZsxqSyncService;
+import com.jt.workbench.modules.zsxq.service.ZsxqVirtualBookService;
 import io.github.jiangood.openadmin.modules.job.BaseJob;
 import io.github.jiangood.openadmin.modules.job.JobDescription;
 import io.github.jiangood.openadmin.modules.job.JobResult;
@@ -30,9 +31,21 @@ public class ZsxqSyncJob extends BaseJob {
     @Resource
     private ZsxqSyncService service;
 
+    @Resource
+    private ZsxqVirtualBookService virtualBookService;
+
     @Override
     public JobResult execute(JobDataMap data, Logger logger) {
-        return service.syncAll(logger, this::progress);
+        try {
+            return service.syncAll(logger, this::progress);
+        } finally {
+            // 新增/隐藏的专栏同步到书架；失败不影响同步结果
+            try {
+                virtualBookService.reconcileColumns();
+            } catch (Exception e) {
+                logger.warn("知识星球专栏虚拟书籍同步失败：{}", e.getMessage());
+            }
+        }
     }
     /** 兼容当前框架版本缺失 BaseJob#progress(String) 的情况。 */
     protected void progress(String msg) {

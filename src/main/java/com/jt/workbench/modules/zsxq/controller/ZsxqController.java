@@ -9,6 +9,7 @@ import com.jt.workbench.modules.zsxq.repo.ZsxqGroupRepository;
 import com.jt.workbench.modules.zsxq.repo.ZsxqTopicRepository;
 import com.jt.workbench.modules.zsxq.service.ZsxqFileService;
 import com.jt.workbench.modules.zsxq.service.ZsxqImageService;
+import com.jt.workbench.modules.zsxq.service.ZsxqVirtualBookService;
 import com.jt.workbench.modules.job.service.ZsxqSyncService;
 import io.github.jiangood.openadmin.framework.perm.HasPermission;
 import io.github.jiangood.openadmin.modules.job.JobResult;
@@ -70,6 +71,9 @@ public class ZsxqController {
 
     @Autowired
     private ZsxqSyncService syncService;
+
+    @Autowired
+    private ZsxqVirtualBookService virtualBookService;
 
     @Autowired
     private SysTaskExecutor sysTaskExecutor;
@@ -183,6 +187,7 @@ public class ZsxqController {
                     "UPDATE zsxq_topic SET visible = FALSE, update_time = ? WHERE column_id = ?",
                     LocalDateTime.now(), column.getColumnId());
         }
+        virtualBookService.removeColumnBook(column.getColumnId());
         return new AjaxResult().ok().data(Map.of(
                 "id", column.getId(), "visible", false, "topics", hiddenTopics));
     }
@@ -376,6 +381,7 @@ public class ZsxqController {
         // 正文图片/附件对象与话题一起失效；删除失败只记日志，不阻塞
         imageService.deleteKeys(imageKeys);
         fileService.deleteKeys(fileService.deleteByGroup(id));
+        virtualBookService.reconcileColumns();
         return new AjaxResult().ok();
     }
 
@@ -402,7 +408,9 @@ public class ZsxqController {
     public AjaxResult clear(@RequestBody(required = false) IdReq req) {
         String id = req == null ? null : blankToNull(req.getId());
         if (id != null && !groupRepository.existsById(id)) return new AjaxResult();
-        return new AjaxResult().ok().data(syncService.clearScrapedData(id));
+        Object result = syncService.clearScrapedData(id);
+        virtualBookService.reconcileColumns();
+        return new AjaxResult().ok().data(result);
     }
 
     /**

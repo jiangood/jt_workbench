@@ -343,8 +343,8 @@ export default function BookReader({params}) {
             setLoading(false)
             return undefined
         }
-        if (!book.r2Key) {
-            setError('这本书还没有上传 EPUB 文件，回书架点「上传」后即可阅读。')
+        if (!book.r2Key && !book.sourceType) {
+            setError('这本书还没有可阅读的内容，回书架点「上传」后即可阅读。')
             setLoading(false)
             return undefined
         }
@@ -362,7 +362,11 @@ export default function BookReader({params}) {
         const persistLatest = () => {
             if (!latestPosition) return
             writeLocalPosition(id, latestPosition)
-            reportersRef.current?.position.report({cfi: latestPosition.cfi, progress: latestPosition.progress})
+            reportersRef.current?.position.report({
+                cfi: latestPosition.cfi,
+                chapter: latestPosition.chapter,
+                progress: latestPosition.progress,
+            })
         }
 
         // 打开即记一次「最近阅读」，待读 → 阅读中；失败不影响阅读
@@ -385,14 +389,18 @@ export default function BookReader({params}) {
                 }
 
                 const version = openData.version || localVersion
-                const serverCfi = book.readCfiVersion === version && book.readCfi ? book.readCfi : null
-                const localCfi = savedPosition && savedPosition.v === version ? savedPosition.cfi : null
-                const startCfi = serverCfi || localCfi || null
+                // 虚拟书籍内容会持续更新，位置不绑定版本：按「章节 + 章内 CFI」恢复
+                const positionBound = openData.positionBound !== false
+                const serverMatch = !positionBound || book.readCfiVersion === version
+                const localMatch = !positionBound || savedPosition?.v === version
+                const startCfi = (serverMatch && book.readCfi) || (localMatch && savedPosition?.cfi) || null
+                const startChapter = (serverMatch && book.readChapter)
+                    || (localMatch && savedPosition?.chapter) || null
 
                 const positionReporter = createReporter(
-                    ({cfi, progress}) => postJson(`admin/book/position/${id}`, {cfi, version, progress}),
+                    ({cfi, chapter, progress}) => postJson(`admin/book/position/${id}`, {cfi, chapter, version, progress}),
                     1500,
-                    (a, b) => a?.cfi === b?.cfi && a?.progress === b?.progress,
+                    (a, b) => a?.cfi === b?.cfi && a?.chapter === b?.chapter && a?.progress === b?.progress,
                 )
                 reportersRef.current = {position: positionReporter}
 
@@ -586,7 +594,8 @@ export default function BookReader({params}) {
                         setTocCurrent(hit ? tocIndexed.indexOf(hit) : -1)
 
                         if (cfi) {
-                            latestPosition = {v: version, cfi, progress: pct}
+                            const sectionHref = epubRef.current?.spine?.get(index)?.href || null
+                            latestPosition = {v: version, cfi, chapter: sectionHref, progress: pct}
                             if (saveTimer) clearTimeout(saveTimer)
                             saveTimer = window.setTimeout(() => {
                                 saveTimer = 0
@@ -642,7 +651,15 @@ export default function BookReader({params}) {
                         await rendition.display(startCfi)
                         restored = true
                     } catch {
-                        /* 旧位置失效：回第一页 */
+                        /* CFI 失效（虚拟书籍内容更新）：退回章节开头 */
+                    }
+                }
+                if (!restored && startChapter) {
+                    try {
+                        await rendition.display(startChapter)
+                        restored = true
+                    } catch {
+                        /* 章节已不存在：回第一页 */
                     }
                 }
                 if (!restored) await rendition.display()

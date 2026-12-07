@@ -35,12 +35,14 @@ class BookRepositoryTest {
     void updateReadingPositionPersistsCfiAndProgressTogether() {
         persist("book-1", "unread", 0);
 
-        repository.updateReadingPosition("book-1", "epubcfi(/6/2!/4/2:10)", "v1", 42, 1234L);
+        repository.updateReadingPosition("book-1", "epubcfi(/6/2!/4/2:10)", "v1",
+                "OEBPS/ch-1.xhtml", 42, 1234L);
         entityManager.clear();
 
         Book saved = repository.findById("book-1").orElseThrow();
         assertEquals("epubcfi(/6/2!/4/2:10)", saved.getReadCfi());
         assertEquals("v1", saved.getReadCfiVersion());
+        assertEquals("OEBPS/ch-1.xhtml", saved.getReadChapter());
         assertEquals(42, saved.getProgress());
         assertEquals("reading", saved.getStatus());
         assertEquals(1234L, saved.getLastReadAt());
@@ -50,7 +52,7 @@ class BookRepositoryTest {
     void updateReadingPositionKeepsFinishedBookProgress() {
         persist("book-2", "read", 73);
 
-        repository.updateReadingPosition("book-2", "epubcfi(/6/2!/4/2:20)", "v1", 20, 5678L);
+        repository.updateReadingPosition("book-2", "epubcfi(/6/2!/4/2:20)", "v1", null, 20, 5678L);
         entityManager.clear();
 
         Book saved = repository.findById("book-2").orElseThrow();

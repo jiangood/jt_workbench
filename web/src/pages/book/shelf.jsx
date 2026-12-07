@@ -288,7 +288,7 @@ export default class BookPage extends React.Component {
     }
 
     openReader = (record) => {
-        if (!record.r2Key) {
+        if (!record.r2Key && !record.sourceType) {
             this.openUpload(record)
             return
         }
@@ -450,6 +450,17 @@ export default class BookPage extends React.Component {
     })
 
     buildCardMenu(record) {
+        // 虚拟书籍（如知识星球专栏）由来源数据维护：不支持上传/编辑/豆瓣，删除统一去专栏页操作
+        if (record.sourceType) {
+            return [
+                {key: 'read', icon: <BookOutlined/>, label: '阅读'},
+                {type: 'divider'},
+                {
+                    key: 'status',
+                    label: record.status === 'read' ? '标记为待读' : '标记为已读',
+                },
+            ]
+        }
         const hasFile = !!record.r2Key
         return [
             {
@@ -498,7 +509,7 @@ export default class BookPage extends React.Component {
     renderCard(record) {
         const status = STATUS[record.status] ? record.status : 'unread'
         const statusMeta = STATUS[status]
-        const hasFile = !!record.r2Key
+        const readable = !!record.r2Key || !!record.sourceType
         const pct = status === 'read' ? 100 : clampProgress(record.progress)
         const canEdit = hasEditPerm()
         const subtitle = record.author || record.publisher || ''
@@ -507,13 +518,13 @@ export default class BookPage extends React.Component {
             key={record.id}
             className='jt-book-card'
             onClick={() => this.openReader(record)}
-            title={hasFile ? '打开阅读' : '上传 EPUB 后可阅读'}
+            title={readable ? '打开阅读' : '上传 EPUB 后可阅读'}
         >
             <div className='jt-book-cover-wrap'>
-                <BookCover record={record} hasFile={hasFile}/>
+                <BookCover record={record} hasFile={readable}/>
                 <span className={`jt-book-status jt-book-status-${statusMeta.tone}`}>{statusMeta.label}</span>
                 <div className='jt-book-hover'>
-                    <span className='jt-book-hover-read'>{hasFile
+                    <span className='jt-book-hover-read'>{readable
                         ? (status === 'reading' ? '继续阅读' : status === 'read' ? '再读一次' : '开始阅读')
                         : '上传 EPUB'}</span>
                     {canEdit && <Dropdown

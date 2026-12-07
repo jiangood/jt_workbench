@@ -30,14 +30,18 @@ public interface BookRepository extends JpaRepository<Book, String> {
     @Query("select distinct b.category from Book b where b.category is not null and b.category <> '' order by b.category")
     java.util.List<String> findCategories();
 
-    /** 书架入口：最近阅读且已上传 EPUB 的书 */
+    /** 书架入口：最近阅读且有内容来源的书（上传的 EPUB 或虚拟书籍） */
     @Query("""
             select b from Book b
-            where b.r2Key is not null and b.r2Key <> ''
-              and b.lastReadAt is not null
+            where b.lastReadAt is not null
+              and (b.sourceType is not null or (b.r2Key is not null and b.r2Key <> ''))
             order by b.lastReadAt desc, b.updateTime desc
             """)
     Page<Book> findLatestRead(Pageable pageable);
+
+    java.util.Optional<Book> findBySourceTypeAndSourceRef(String sourceType, String sourceRef);
+
+    java.util.List<Book> findBySourceType(String sourceType);
 
     /** 书架顶部统计：按阅读状态计数（null 视为待读） */
     long countByStatus(String status);
@@ -64,11 +68,12 @@ public interface BookRepository extends JpaRepository<Book, String> {
     /** 阅读位置与进度同一次 UPDATE 落库，避免两个请求乱序导致 CFI 与百分比不一致。 */
     @Modifying(clearAutomatically = true)
     @Transactional
-    @Query("update Book b set b.readCfi = :cfi, b.readCfiVersion = :version, b.lastReadAt = :ts, "
+    @Query("update Book b set b.readCfi = :cfi, b.readCfiVersion = :version, b.readChapter = :chapter, "
+            + "b.lastReadAt = :ts, "
             + "b.progress = case when b.status = 'read' then b.progress else :progress end, "
             + "b.status = case when b.status = 'unread' then 'reading' else b.status end "
             + "where b.id = :id")
     int updateReadingPosition(@Param("id") String id, @Param("cfi") String cfi,
-                              @Param("version") String version, @Param("progress") int progress,
-                              @Param("ts") long ts);
+                              @Param("version") String version, @Param("chapter") String chapter,
+                              @Param("progress") int progress, @Param("ts") long ts);
 }

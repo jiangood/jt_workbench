@@ -7,6 +7,7 @@ import com.jt.workbench.modules.book.service.BookContentProviders;
 import com.jt.workbench.modules.book.service.BookEpubCacheService;
 import com.jt.workbench.modules.book.service.BookEpubService;
 import com.jt.workbench.modules.book.service.BookResource;
+import com.jt.workbench.modules.book.service.BookResourceNotFoundException;
 import com.jt.workbench.modules.book.service.DoubanBookService;
 import io.github.jiangood.openadmin.framework.perm.HasPermission;
 import io.github.jiangood.openadmin.framework.spi.FileOperator;
@@ -380,7 +381,7 @@ public class BookController {
                             ? "private, max-age=31536000, immutable"
                             : "private, max-age=60")
                     .body(resource.body());
-        } catch (BookEpubCacheService.NoSuchFileExceptionSafe e) {
+        } catch (BookEpubCacheService.NoSuchFileExceptionSafe | BookResourceNotFoundException e) {
             return ResponseEntity.notFound().build();
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().build();
@@ -417,9 +418,11 @@ public class BookController {
         if (cfi == null || cfi.isBlank()) return AjaxResult.err("阅读位置无效");
         if (cfi.length() > 4000) cfi = cfi.substring(0, 4000);
         String version = body.get("version") == null ? null : String.valueOf(body.get("version")).trim();
+        String chapter = body.get("chapter") == null ? null : String.valueOf(body.get("chapter")).trim();
+        if (chapter != null && chapter.length() > 1024) chapter = chapter.substring(0, 1024);
         Integer progress = normalizeProgress(body == null ? null : body.get("progress"));
         if (progress == null) return AjaxResult.err("进度无效");
-        bookRepository.updateReadingPosition(id, cfi, version, progress, System.currentTimeMillis());
+        bookRepository.updateReadingPosition(id, cfi, version, chapter, progress, System.currentTimeMillis());
         return new AjaxResult();
     }
 
@@ -427,6 +430,11 @@ public class BookController {
     @HasPermission("book:edit")
     @PostMapping("removeSection/{id}")
     public AjaxResult removeSection(@PathVariable String id, @RequestBody(required = false) Map<String, Object> body) {
+        Book book = bookRepository.findById(id).orElse(null);
+        BookContentProvider provider = bookContentProviders.find(book).orElse(null);
+        if (provider == null || !provider.editable()) {
+            return AjaxResult.err("这本书不支持删除章节");
+        }
         String href = body == null || body.get("href") == null ? null : String.valueOf(body.get("href")).trim();
         Integer index = parseInteger(body == null ? null : body.get("index"));
         try {

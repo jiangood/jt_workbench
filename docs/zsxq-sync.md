@@ -99,6 +99,14 @@
 - 正文回填按「失败次数升序 + 发帖时间升序」排队，先处理从未尝试过的旧条目，避免新内容一直占满每轮批次、老专栏永远轮不到
 - 专栏阅读页按发布时间正序展示，不提供搜索、星主筛选或「查看原文」入口；专栏内容均为星主发布，不再添加星主标记与强调样式
 
+### 专栏虚拟书籍（书架）
+
+- 每个可见专栏在书架生成一条虚拟书籍（`book.source_type=zsxq_column`、`source_ref=columnId`），**不生成真实 EPUB 文件**
+- 阅读器请求 `admin/book/open` / `admin/book/resource` 时，由 `ZsxqColumnContentProvider` 按标准 EPUB 结构现组装 `container.xml`、`content.opf`、`nav.xhtml` 与章节 XHTML
+- 章节文件名使用本地 `zsxq_topic.id`；正文经 jsoup 白名单清洗，星球图片改写为站内代理；版本号 = 可见篇数 + 最近更新时间，因此可以长期缓存
+- 阅读位置按「章节 + CFI」恢复（`book.read_chapter`），正文更新导致版本变化后仍能回到原文章
+- 专栏隐藏/删除/清空后，对应书籍在同步、启动或对应操作后移除；书架不提供删除虚拟书籍，统一在专栏页处理
+
 ### 附件
 
 - 话题列表/详情里的 `talk.files` 只保存**元数据**（file_id、文件名、大小、创建时间）到 `zsxq_file`，同步时不会批量下载文件内容

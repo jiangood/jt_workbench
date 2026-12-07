@@ -62,4 +62,16 @@ public interface ZsxqTopicRepository extends JpaRepository<ZsxqTopic, String> {
 
     /** 同步幂等：按星球原始帖子 ID 查找 */
     java.util.Optional<ZsxqTopic> findByTopicId(String topicId);
+
+    // ---------- 虚拟书籍：专栏内容版本 ----------
+
+    /** 专栏可见文章数，用于虚拟书籍版本判断 */
+    @Query("select count(t) from ZsxqTopic t "
+            + "where t.columnId = :columnId and (t.visible is null or t.visible = true)")
+    long countColumnTopics(@Param("columnId") String columnId);
+
+    /** 专栏最近一次内容更新时间；无文章时返回 null */
+    @Query("select max(t.updateTime) from ZsxqTopic t "
+            + "where t.columnId = :columnId and (t.visible is null or t.visible = true)")
+    java.time.LocalDateTime maxColumnUpdateTime(@Param("columnId") String columnId);
 }

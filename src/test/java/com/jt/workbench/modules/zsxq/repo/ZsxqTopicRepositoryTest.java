@@ -204,6 +204,29 @@ class ZsxqTopicRepositoryTest {
         assertEquals("回答内容", loaded.getAnswerText());
     }
 
+    /** 虚拟书籍版本：只统计可见文章，隐藏文章不参与篇数与更新时间。 */
+    @Test
+    void columnVersionQueriesIgnoreHiddenTopics() {
+        ZsxqTopic visible = new ZsxqTopic();
+        visible.setId("col-visible");
+        visible.setColumnId("c1");
+        visible.setVisible(true);
+        visible.setUpdateTime(java.time.LocalDateTime.of(2026, 1, 2, 3, 4, 5));
+        entityManager.persistAndFlush(visible);
+
+        ZsxqTopic hidden = new ZsxqTopic();
+        hidden.setId("col-hidden");
+        hidden.setColumnId("c1");
+        hidden.setVisible(false);
+        hidden.setUpdateTime(java.time.LocalDateTime.of(2026, 5, 6, 7, 8, 9));
+        entityManager.persistAndFlush(hidden);
+        entityManager.clear();
+
+        assertEquals(1, repository.countColumnTopics("c1"));
+        assertEquals(java.time.LocalDateTime.of(2026, 1, 2, 3, 4, 5),
+                repository.maxColumnUpdateTime("c1"));
+    }
+
     @Configuration(proxyBeanMethods = false)
     @EnableJpaRepositories(basePackageClasses = ZsxqTopicRepository.class)
     @EntityScan(basePackageClasses = ZsxqTopic.class)

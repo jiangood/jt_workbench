@@ -52,6 +52,12 @@
             <artifactId>epub4j-core</artifactId>
             <version>4.2.2</version>
         </dependency>
+        <!-- 正文 HTML 清洗与 XHTML 生成（知识星球虚拟书籍） -->
+        <dependency>
+            <groupId>org.jsoup</groupId>
+            <artifactId>jsoup</artifactId>
+            <version>1.18.3</version>
+        </dependency>
         <!-- 默认数据库：H2 文件模式（零外部依赖） -->
         <dependency>
             <groupId>com.h2database</groupId>
