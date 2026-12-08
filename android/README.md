@@ -53,7 +53,6 @@ Repository variable：`APP_URL`。
 
 ## 已实现
 
-- 原生语音合成朗读（`AndroidTTS` JS 桥）：WebView 没有 `speechSynthesis`，书籍/专栏阅读的「语音朗读」走系统 TTS，支持开始/暂停/停止；没有语音引擎时前端自动退回在线合成
 - Cookie 持久化登录，冷启动免登录；退出时 flush
 - `<input type=file>` 上传（笔记附件、知识星球文件、EPUB 等，支持多选）
 - 直链下载走系统 `DownloadManager`，自动带 Cookie 和 `X-Browser-Fingerprint`

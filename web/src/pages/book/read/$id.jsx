@@ -1,5 +1,5 @@
 import React from 'react'
-import {Button, Spin, message} from 'antd'
+import {Button, Spin} from 'antd'
 import ePub from 'epubjs'
 import {HttpClient, UrlUtils, history} from '@jiangood/open-admin'
 import BookReader from '../../../components/reader/BookReader'
@@ -11,7 +11,6 @@ import {
     savePrefs,
     writeStorage,
 } from '../../../components/reader/readerPrefs'
-import {domToText, splitSpeechText, SpeechPlayer} from '../../../components/reader/speech'
 import {chapterProgress} from '../../../components/reader/progress'
 import '../../../components/reader/reader.css'
 
@@ -139,93 +138,6 @@ function viewportAnchor(rendition) {
     return null
 }
 
-/** 当前视口上沿开始的正文，用于从正在看的位置开始朗读 */
-function visibleReadingText(rendition) {
-    try {
-        const manager = rendition?.manager
-        const container = manager?.container
-        const views = manager?.views?.displayed?.() || []
-        if (!container || !views.length) return null
-
-        const box = container.getBoundingClientRect()
-        const axis = manager.settings?.axis || views.find(view => view.settings?.axis)?.settings?.axis || 'vertical'
-        const horizontal = axis === 'horizontal'
-        const startSide = horizontal ? 'left' : 'top'
-        const endSide = horizontal ? 'right' : 'bottom'
-        const sizeSide = horizontal ? 'width' : 'height'
-        const edge = box[startSide] + 1
-        const view = views.find(item => {
-            const rect = item.element?.getBoundingClientRect?.()
-            return item.contents?.document && rect && rect[endSide] > edge && rect[startSide] < edge
-        }) || views.find(item => item.contents?.document)
-        if (!view) return null
-
-        const doc = view.contents.document
-        const body = doc.body || doc.documentElement
-        const frame = (view.iframe || view.element).getBoundingClientRect()
-        const cross = horizontal ? frame.height / 2 : frame.width / 2
-        let along = Math.max(0, edge - frame[startSide] + 1)
-        const maxScan = Math.min(frame[sizeSide], Math.max(48, box[sizeSide] / 3))
-        let hit = null
-        for (let scanned = 0; scanned <= maxScan && !hit; scanned += 4, along += 4) {
-            const x = horizontal ? along : cross
-            const y = horizontal ? along : cross
-            hit = doc.defaultView?.caretRangeFromPoint?.(x, y) || null
-            if (!hit && doc.defaultView?.caretPositionFromPoint) {
-                const pos = doc.defaultView.caretPositionFromPoint(x, y)
-                if (pos?.offsetNode) {
-                    hit = doc.createRange()
-                    hit.setStart(pos.offsetNode, pos.offset)
-                }
-            }
-            if (hit && !hit.startContainer) hit = null
-        }
-
-        const tail = doc.createRange()
-        tail.selectNodeContents(body)
-        if (hit?.startContainer) {
-            try {
-                tail.setStart(hit.startContainer, hit.startOffset)
-            } catch {
-                /* 点在边界外：整章朗读 */
-            }
-        }
-        return {
-            index: Number.isInteger(view.section?.index) ? view.section.index : 0,
-            text: domToText(tail.cloneContents()),
-        }
-    } catch {
-        return null
-    }
-}
-
-/** 已渲染视图里的章节正文 */
-function renderedSectionText(rendition, index) {
-    try {
-        const views = rendition?.manager?.views?.displayed?.() || []
-        const view = views.find(item => item.section?.index === index && item.contents?.document)
-        const doc = view?.contents?.document
-        return doc ? domToText(doc.body || doc.documentElement) : ''
-    } catch {
-        return ''
-    }
-}
-
-/** 章节正文：优先取渲染后的文档，未渲染时按章节文档兜底 */
-async function sectionSpeechText(epub, rendition, index) {
-    const rendered = renderedSectionText(rendition, index)
-    if (rendered.trim()) return rendered
-    try {
-        const section = epub.spine.get(index)
-        if (!section) return ''
-        if (!section.document) await section.load(epub.load.bind(epub))
-        const doc = section.document
-        return doc ? domToText(doc.body || doc.documentElement) : ''
-    } catch {
-        return ''
-    }
-}
-
 function postJson(path, body) {
     return fetch(UrlUtils.contextPath('/' + path), {
         method: 'POST',
@@ -307,7 +219,6 @@ export default function BookReadPage({params}) {
     const [tocOpen, setTocOpen] = React.useState(false)
     const [settingsOpen, setSettingsOpen] = React.useState(false)
     const [autoSec, setAutoSec] = React.useState(0)
-    const [speechStatus, setSpeechStatus] = React.useState('idle')
 
     const viewRef = React.useRef(null)
     const renditionRef = React.useRef(null)
@@ -317,8 +228,6 @@ export default function BookReadPage({params}) {
     const prefsRef = React.useRef(prefs)
     const uiOpenRef = React.useRef(false)
     const reportersRef = React.useRef(null)
-    const playerRef = React.useRef(null)
-    const speechIndexRef = React.useRef(0)
 
     prefsRef.current = prefs
     uiOpenRef.current = tocOpen || settingsOpen
@@ -436,7 +345,6 @@ export default function BookReadPage({params}) {
         const savedPosition = readLocalPosition(id)
 
         let disposed = false
-        playerRef.current?.stop()
         let latestPosition = null
         let saveTimer = 0
         let paintTimer = 0
@@ -808,7 +716,6 @@ export default function BookReadPage({params}) {
 
     const openBookmark = href => {
         setTocOpen(false)
-        playerRef.current?.stop()
         try {
             renditionRef.current?.display(href)?.catch?.(() => {
             })
@@ -831,82 +738,7 @@ export default function BookReadPage({params}) {
         }, 120)
     }
 
-    /* ---------- 语音朗读 ---------- */
-
-    const startSpeech = React.useCallback(() => {
-        const player = playerRef.current
-        const rendition = renditionRef.current
-        if (!player || !rendition) return
-        const start = visibleReadingText(rendition)
-        const chunks = splitSpeechText(start?.text)
-        if (!chunks.length) {
-            message.info('当前章节没有可朗读的文字')
-            return
-        }
-        speechIndexRef.current = Number.isInteger(start?.index) ? start.index : 0
-        player.start(chunks)
-    }, [])
-
-    /** 一章读完自动续读下一章，直到书末或被停止 */
-    const speakNextChapter = React.useCallback(async () => {
-        const player = playerRef.current
-        if (!player?.active) return
-        const rendition = renditionRef.current
-        const epub = epubRef.current
-        if (!rendition || !epub) {
-            player.stop()
-            return
-        }
-        const total = epub.spine?.spineItems?.length || 0
-        let index = speechIndexRef.current
-        while (player.active && index + 1 < total) {
-            index += 1
-            const section = epub.spine.get(index)
-            if (!section) break
-            try {
-                await rendition.display(section.href)
-            } catch {
-                break
-            }
-            if (!player.active) return
-            speechIndexRef.current = index
-            const chunks = splitSpeechText(await sectionSpeechText(epub, rendition, index))
-            if (chunks.length) {
-                player.append(chunks)
-                return
-            }
-        }
-        player.stop()
-    }, [])
-
-    const toggleSpeech = React.useCallback(() => {
-        const player = playerRef.current
-        if (!player) return
-        if (player.active) player.toggle()
-        else startSpeech()
-    }, [startSpeech])
-
-    const stopSpeech = React.useCallback(() => {
-        playerRef.current?.stop()
-    }, [])
-
-    React.useEffect(() => {
-        const player = new SpeechPlayer({
-            onState: setSpeechStatus,
-            onDrained: () => {
-                void speakNextChapter()
-            },
-            onNotice: msg => message.info(msg),
-            onError: msg => message.error(msg),
-        })
-        playerRef.current = player
-        return () => {
-            player.stop()
-            playerRef.current = null
-        }
-    }, [speakNextChapter])
-
-    /* ---------- 渲染 ---------- */
+    /* ---------- 渲染 ---------- */    /* ---------- 渲染 ---------- */
 
     const title = book?.title || book?.filename || '阅读'
     // 阅读时以章节名为主，作者不占顶栏空间
@@ -934,9 +766,6 @@ export default function BookReadPage({params}) {
             上下滚动阅读：滚轮 / 触控板 / 触摸滑动，方向键上下或翻页键滚动一屏。<br/>
             阅读位置会自动保存，换设备可继续读。
         </>}
-        speechStatus={speechStatus}
-        onSpeechToggle={toggleSpeech}
-        onSpeechStop={stopSpeech}
     >
         <div className='reader-stage'>
             <div className='reader-view' ref={viewRef}/>

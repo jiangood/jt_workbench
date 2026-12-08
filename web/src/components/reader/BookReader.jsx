@@ -1,19 +1,12 @@
 import React from 'react'
-import {Button, Drawer, Dropdown, Empty, Modal, Tooltip} from 'antd'
+import {Button, Drawer, Dropdown, Empty, Tooltip} from 'antd'
 import ArrowLeftOutlined from '@ant-design/icons/ArrowLeftOutlined';
 import BgColorsOutlined from '@ant-design/icons/BgColorsOutlined';
 import MenuOutlined from '@ant-design/icons/MenuOutlined';
 import MoreOutlined from '@ant-design/icons/MoreOutlined';
-import PauseOutlined from '@ant-design/icons/PauseOutlined';
 import SettingOutlined from '@ant-design/icons/SettingOutlined';
-import SoundOutlined from '@ant-design/icons/SoundOutlined';
-import StopOutlined from '@ant-design/icons/StopOutlined';
 import ReaderSettingsDrawer from './ReaderSettingsDrawer'
-import {THEMES, readStorage, readerDrawerStyles, readerRootStyle, writeStorage} from './readerPrefs'
-import {speechEngine, speechSupported} from './speech'
-
-/** 在线合成会把朗读的文字片段发给第三方语音服务，首次使用前确认一次 */
-const SPEECH_ONLINE_CONSENT_KEY = 'reader:speech:online-consent'
+import {THEMES, readerDrawerStyles, readerRootStyle} from './readerPrefs'
 
 /**
  * 阅读页公共外壳（书籍阅读 / 专栏阅读共用）。
@@ -44,9 +37,6 @@ export default function BookReader({
     autoSec,
     onAutoSecChange,
     settingsTip,
-    speechStatus = 'idle',
-    onSpeechToggle,
-    onSpeechStop,
     children,
 }) {
     const cycleTheme = () => {
@@ -55,58 +45,7 @@ export default function BookReader({
         onChangePrefs?.({...prefs, theme: next})
     }
 
-    /** 语音朗读：由调用方提供开关，未传入时不显示菜单项 */
-    const engine = speechEngine()
-    const startSpeech = () => {
-        // 只有在线合成会把正文片段发给第三方，首次使用先确认
-        if (engine === 'online' && speechStatus === 'idle'
-            && readStorage(SPEECH_ONLINE_CONSENT_KEY) !== '1') {
-            Modal.confirm({
-                title: '使用在线语音合成朗读？',
-                content: '当前浏览器没有系统语音朗读能力，将改用在线合成：朗读的文字片段会发送至百度语音服务，需要联网。',
-                okText: '继续朗读',
-                cancelText: '取消',
-                onOk: () => {
-                    writeStorage(SPEECH_ONLINE_CONSENT_KEY, '1')
-                    onSpeechToggle?.()
-                },
-            })
-            return
-        }
-        onSpeechToggle?.()
-    }
-
-    const speechItems = []
-    if (onSpeechToggle) {
-        if (!speechSupported()) {
-            speechItems.push({
-                key: 'speech',
-                label: '语音朗读（当前浏览器不支持）',
-                icon: <SoundOutlined/>,
-                disabled: true,
-            })
-        } else {
-            speechItems.push({
-                key: 'speech',
-                label: speechStatus === 'speaking' ? '暂停朗读'
-                    : speechStatus === 'paused' ? '继续朗读'
-                        : engine === 'online' ? '语音朗读（在线合成）' : '语音朗读',
-                icon: speechStatus === 'speaking' ? <PauseOutlined/> : <SoundOutlined/>,
-                onClick: startSpeech,
-            })
-            if (speechStatus !== 'idle') {
-                speechItems.push({
-                    key: 'speech-stop',
-                    label: '停止朗读',
-                    icon: <StopOutlined/>,
-                    onClick: onSpeechStop,
-                })
-            }
-        }
-    }
-
     const moreItems = [
-        ...speechItems,
         {
             key: 'settings',
             label: '阅读设置',
