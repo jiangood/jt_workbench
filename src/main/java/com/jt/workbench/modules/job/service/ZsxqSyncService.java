@@ -724,7 +724,7 @@ public class ZsxqSyncService {
      * 同步知识星球专栏及其话题。
      *
      * <p>逐个星球拉取专栏列表，再按专栏游标增量拉取话题；已存在的普通话题只补写 column_id，
-     * 不重复插入。专栏被删除时标记 visible=false，保留历史内容。</p>
+     * 不重复插入。专栏一旦入库即长期保留，星球侧删除后仍可阅读本地归档。</p>
      */
     private String syncColumns(ZsxqApiClient client, List<String> groupIds, Logger logger,
                                java.util.function.Consumer<String> progress, boolean fullBackfill) {
@@ -747,16 +747,10 @@ public class ZsxqSyncService {
                 groupsDone++;
                 continue;
             }
-            List<String> seenColumnIds = new ArrayList<>();
             for (Column c : columns) {
                 String cid = toStr(c.getColumnId());
                 if (cid.isEmpty()) continue;
-                seenColumnIds.add(cid);
                 ZsxqColumn column = upsertColumn(gid, cid, c);
-                if (Boolean.FALSE.equals(column.getVisible())) {
-                    columnsDone++;
-                    continue;
-                }
                 int[] result = syncColumnTopics(client, column, logger, fullBackfill);
                 topics += result[0];
                 comments += result[1];
@@ -764,7 +758,6 @@ public class ZsxqSyncService {
                 columnsDone++;
                 pause(topicPauseMs);
             }
-            markMissingColumns(gid, seenColumnIds);
             groupsDone++;
         }
         return (fullBackfill ? "专栏历史回填：" : "专栏同步：") + groupsDone + " 个星球的 "
@@ -1231,21 +1224,6 @@ public class ZsxqSyncService {
                 + "update_time = ? WHERE topic_id = ?", LocalDateTime.now(), topicId);
     }
 
-    /** 星球侧已不存在的专栏软删除，保留历史话题。 */
-    private void markMissingColumns(String groupId, List<String> seenColumnIds) {
-        try {
-            List<ZsxqColumn> local = columnRepository.findByGroupIdOrderByName(groupId);
-            for (ZsxqColumn column : local) {
-                if (!seenColumnIds.contains(column.getColumnId()) && Boolean.TRUE.equals(column.getVisible())) {
-                    column.setVisible(false);
-                    columnRepository.save(column);
-                }
-            }
-        } catch (Exception e) {
-            log.debug("专栏软删除标记跳过 groupId={} error={}", groupId, e.getMessage());
-        }
-    }
-
     /** 专栏话题同步：头部增量 + 可选历史回填；返回 [新话题数, 新评论数, 跳过数]。 */
     private int[] syncColumnTopics(ZsxqApiClient client, ZsxqColumn column, Logger logger, boolean fullBackfill) {
         int topics = 0, comments = 0, skipped = 0;
@@ -1366,8 +1344,6 @@ public class ZsxqSyncService {
         column.setDescription(truncate(safe(c.getDescription()), COLUMN_TEXT_MAX_LENGTH));
         column.setCoverUrl(truncate(safe(c.getCoverUrl()), COLUMN_TEXT_MAX_LENGTH));
         column.setTopicsCount(c.topicsCount());
-        // 已有专栏保留本地隐藏状态；仅补齐历史 null，避免定时同步把软删除的专栏重新显示
-        if (column.getVisible() == null) column.setVisible(true);
         column.setLastSyncAt(System.currentTimeMillis());
         return columnRepository.save(column);
     }

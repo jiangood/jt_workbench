@@ -117,7 +117,6 @@ class ZsxqColumnContentProviderTest {
         column.setColumnId("c1");
         column.setName("测试专栏");
         column.setGroupId("g1");
-        column.setVisible(true);
         when(columnRepository.findByColumnId("c1")).thenReturn(Optional.of(column));
 
         ZsxqGroup group = new ZsxqGroup();

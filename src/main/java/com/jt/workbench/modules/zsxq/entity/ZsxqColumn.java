@@ -37,6 +37,4 @@ public class ZsxqColumn extends BaseEntity {
 
     /** 最近同步时间（epoch 毫秒） */
     private Long lastSyncAt;
-
-    private Boolean visible = true;
 }

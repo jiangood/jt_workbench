@@ -49,8 +49,7 @@ public class ZsxqColumnContentProvider extends AbstractZsxqContentProvider {
 
     @Override
     protected boolean bookAvailable(Book book) {
-        ZsxqColumn column = columnRepository.findByColumnId(book.getSourceRef()).orElse(null);
-        return column != null && !Boolean.FALSE.equals(column.getVisible());
+        return columnRepository.findByColumnId(book.getSourceRef()).isPresent();
     }
 
     @Override

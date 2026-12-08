@@ -13,7 +13,5 @@ public interface ZsxqColumnRepository extends JpaRepository<ZsxqColumn, String> 
 
     List<ZsxqColumn> findByGroupIdOrderByName(String groupId);
 
-    List<ZsxqColumn> findByVisibleTrueOrderByGroupIdAscNameAsc();
-
-    long countByVisibleTrue();
+    List<ZsxqColumn> findAllByOrderByGroupIdAscNameAsc();
 }

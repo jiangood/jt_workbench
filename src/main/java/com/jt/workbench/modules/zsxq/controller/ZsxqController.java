@@ -37,7 +37,6 @@ import org.springframework.web.bind.annotation.*;
 
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -117,7 +116,7 @@ public class ZsxqController {
     @GetMapping("column/{columnId}")
     public AjaxResult column(@PathVariable String columnId) {
         ZsxqColumn item = columnRepository.findByColumnId(columnId).orElse(null);
-        if (item == null || Boolean.FALSE.equals(item.getVisible())) return new AjaxResult();
+        if (item == null) return new AjaxResult();
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("id", item.getId());
         data.put("columnId", item.getColumnId());
@@ -126,7 +125,6 @@ public class ZsxqController {
         data.put("description", item.getDescription());
         data.put("coverUrl", item.getCoverUrl());
         data.put("topicsCount", item.getTopicsCount());
-        data.put("visible", item.getVisible());
         groupRepository.findById(item.getGroupId() == null ? "" : item.getGroupId()).ifPresent(g -> {
             data.put("groupName", g.getName());
             data.put("groupOwner", g.getOwner());
@@ -141,7 +139,7 @@ public class ZsxqController {
         String id = blankToNull(columnId);
         if (id == null) return new AjaxResult().ok().data(List.of());
         ZsxqColumn column = columnRepository.findByColumnId(id).orElse(null);
-        if (column == null || Boolean.FALSE.equals(column.getVisible())) return new AjaxResult().ok().data(List.of());
+        if (column == null) return new AjaxResult().ok().data(List.of());
         return new AjaxResult().ok().data(topicRepository.findColumnToc(id));
     }
 
@@ -166,32 +164,6 @@ public class ZsxqController {
         topic.setVisible(false);
         topicRepository.save(topic);
         return new AjaxResult().ok().data(Map.of("id", topic.getId(), "visible", false));
-    }
-
-    /**
-     * 恢复被隐藏的专栏：专栏与其下文章重新可见，并重建书架虚拟书籍。
-     *
-     * <p>「删除专栏」功能已移除；此接口仅用于恢复历史软删除数据（正文、评论与图片均保留）。
-     * 会一并恢复该专栏下此前被单独隐藏的文章。</p>
-     */
-    @HasPermission("zsxq:manage")
-    @PostMapping("column/restore")
-    public AjaxResult columnRestore(@RequestBody IdReq req) {
-        String id = req == null ? null : blankToNull(req.getId());
-        if (id == null) return AjaxResult.err("参数错误");
-        ZsxqColumn column = columnRepository.findById(id).orElse(null);
-        if (column == null) return AjaxResult.err("专栏不存在");
-        column.setVisible(true);
-        columnRepository.save(column);
-        int restoredTopics = 0;
-        if (blankToNull(column.getColumnId()) != null) {
-            restoredTopics = jdbc.update(
-                    "UPDATE zsxq_topic SET visible = TRUE, update_time = ? WHERE column_id = ?",
-                    LocalDateTime.now(), column.getColumnId());
-        }
-        virtualBookService.upsertColumnBook(column);
-        return new AjaxResult().ok().data(Map.of(
-                "id", column.getId(), "visible", true, "topics", restoredTopics));
     }
 
     /**
@@ -331,7 +303,7 @@ public class ZsxqController {
         map.put("topics", topicCount(blankToNull(keyword), blankToNull(columnId),
                 Boolean.TRUE.equals(ownerOnly)));
         map.put("groups", groupRepository.count());
-        map.put("columns", columnRepository.countByVisibleTrue());
+        map.put("columns", columnRepository.count());
         return new AjaxResult().ok().data(map);
     }
 
@@ -507,7 +479,7 @@ public class ZsxqController {
     @GetMapping("columns")
     public AjaxResult columns(@RequestParam(required = false) String groupId) {
         List<ZsxqColumn> list = blankToNull(groupId) == null
-                ? columnRepository.findByVisibleTrueOrderByGroupIdAscNameAsc()
+                ? columnRepository.findAllByOrderByGroupIdAscNameAsc()
                 : columnRepository.findByGroupIdOrderByName(groupId.trim());
         return new AjaxResult().ok().data(list);
     }

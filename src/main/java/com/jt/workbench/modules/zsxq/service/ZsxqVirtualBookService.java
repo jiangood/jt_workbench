@@ -53,7 +53,7 @@ public class ZsxqVirtualBookService {
     }
 
     public void reconcileColumns() {
-        List<ZsxqColumn> columns = columnRepository.findByVisibleTrueOrderByGroupIdAscNameAsc();
+        List<ZsxqColumn> columns = columnRepository.findAllByOrderByGroupIdAscNameAsc();
         Set<String> seen = new HashSet<>();
         for (ZsxqColumn column : columns) {
             if (column.getColumnId() == null || column.getColumnId().isBlank()) continue;
