@@ -340,7 +340,7 @@ export default class ZsxqColumnReaderPage extends React.Component {
     render() {
         const {column, toc, currentIndex, prefs, settingsOpen, tocOpen} = this.state
         const current = toc[currentIndex]
-        const subtitle = [column?.groupName, current?.title].filter(Boolean).join(' · ')
+        const subtitle = current?.title || ''
 
         return <BookReader
             title={column?.name || '专栏阅读'}
