@@ -97,11 +97,6 @@ public class ZsxqVirtualBookService {
                 group.getIntroduction(), group.getLogo());
     }
 
-    public void removeColumnBook(String columnId) {
-        if (columnId == null || columnId.isBlank()) return;
-        bookRepository.findBySourceTypeAndSourceRef(SOURCE_COLUMN, columnId).ifPresent(this::removeBook);
-    }
-
     public void removeGroupBook(String groupId) {
         if (groupId == null || groupId.isBlank()) return;
         bookRepository.findBySourceTypeAndSourceRef(SOURCE_OWNER, groupId).ifPresent(this::removeBook);

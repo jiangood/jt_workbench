@@ -169,27 +169,29 @@ public class ZsxqController {
     }
 
     /**
-     * 软删除专栏：专栏标记隐藏，同时隐藏其下所有文章，后续同步/回填默认跳过。
-     * 数据保留，不删除评论与图片。
+     * 恢复被隐藏的专栏：专栏与其下文章重新可见，并重建书架虚拟书籍。
+     *
+     * <p>「删除专栏」功能已移除；此接口仅用于恢复历史软删除数据（正文、评论与图片均保留）。
+     * 会一并恢复该专栏下此前被单独隐藏的文章。</p>
      */
     @HasPermission("zsxq:manage")
-    @PostMapping("column/delete")
-    public AjaxResult columnDelete(@RequestBody IdReq req) {
+    @PostMapping("column/restore")
+    public AjaxResult columnRestore(@RequestBody IdReq req) {
         String id = req == null ? null : blankToNull(req.getId());
         if (id == null) return AjaxResult.err("参数错误");
         ZsxqColumn column = columnRepository.findById(id).orElse(null);
         if (column == null) return AjaxResult.err("专栏不存在");
-        column.setVisible(false);
+        column.setVisible(true);
         columnRepository.save(column);
-        int hiddenTopics = 0;
+        int restoredTopics = 0;
         if (blankToNull(column.getColumnId()) != null) {
-            hiddenTopics = jdbc.update(
-                    "UPDATE zsxq_topic SET visible = FALSE, update_time = ? WHERE column_id = ?",
+            restoredTopics = jdbc.update(
+                    "UPDATE zsxq_topic SET visible = TRUE, update_time = ? WHERE column_id = ?",
                     LocalDateTime.now(), column.getColumnId());
         }
-        virtualBookService.removeColumnBook(column.getColumnId());
+        virtualBookService.upsertColumnBook(column);
         return new AjaxResult().ok().data(Map.of(
-                "id", column.getId(), "visible", false, "topics", hiddenTopics));
+                "id", column.getId(), "visible", true, "topics", restoredTopics));
     }
 
     /**

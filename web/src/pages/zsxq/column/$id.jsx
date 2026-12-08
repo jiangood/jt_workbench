@@ -1,10 +1,9 @@
 import React from 'react'
-import DeleteOutlined from '@ant-design/icons/DeleteOutlined';
 import LeftOutlined from '@ant-design/icons/LeftOutlined';
 import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
 import RightOutlined from '@ant-design/icons/RightOutlined';
-import {Button, Empty, message, Modal, Spin} from 'antd'
-import {HttpClient, PermUtils, history} from '@jiangood/open-admin'
+import {Button, Empty, Spin} from 'antd'
+import {HttpClient, history} from '@jiangood/open-admin'
 import TopicPost from '../TopicPost'
 import {fmtTime} from '../media'
 import BookReader from '../../../components/reader/BookReader'
@@ -219,43 +218,13 @@ export default class ZsxqColumnReaderPage extends React.Component {
         })
     }
 
-    /** 软删除专栏：专栏与文章不再显示，同步与回填默认跳过 */
-    deleteColumn = () => {
-        const {column} = this.state
-        if (!column?.id) return
-        Modal.confirm({
-            title: '删除专栏',
-            content: `确定删除专栏「${column.name || column.columnId || ''}」？删除后专栏及其文章不再显示，`
-                + '定时同步与回填也会跳过。数据保留在库中。',
-            okText: '删除',
-            okButtonProps: {danger: true},
-            onOk: async () => {
-                await HttpClient.post('admin/zsxq/column/delete', {id: column.id})
-                message.success('已删除专栏')
-                history.push('/zsxq/columns')
-            },
-        })
-    }
-
-    /** 更多菜单：阅读设置 / 切换背景由 BookReader 提供，这里补充专栏特有操作 */
-    renderMoreItems = () => {
-        const items = [{
-            key: 'refresh',
-            label: '刷新',
-            icon: <ReloadOutlined/>,
-            onClick: this.refresh,
-        }]
-        if (PermUtils.isPermitted('zsxq:manage') && this.state.column?.id) {
-            items.push({type: 'divider'}, {
-                key: 'delete',
-                label: '删除专栏',
-                danger: true,
-                icon: <DeleteOutlined/>,
-                onClick: this.deleteColumn,
-            })
-        }
-        return items
-    }
+    /** 更多菜单：阅读设置 / 切换背景由 BookReader 提供，这里补充刷新 */
+    renderMoreItems = () => [{
+        key: 'refresh',
+        label: '刷新',
+        icon: <ReloadOutlined/>,
+        onClick: this.refresh,
+    }]
 
     renderTocContent() {
         const {toc, tocLoading, currentIndex} = this.state
