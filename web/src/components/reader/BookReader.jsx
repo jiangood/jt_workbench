@@ -69,8 +69,10 @@ export default function BookReader({
                     <Button type='text' icon={<ArrowLeftOutlined/>} onClick={onBack}/>
                 </Tooltip>
                 <div className='reader-book-meta'>
-                    <div className='reader-book-title'>{title}</div>
-                    <div className='reader-book-sub'>{subtitle}</div>
+                    <div className='reader-book-title' title={title}>{title}</div>
+                    {subtitle
+                        ? <div className='reader-book-sub' title={subtitle}>{subtitle}</div>
+                        : null}
                 </div>
             </div>
             <div className='reader-topbar-right'>

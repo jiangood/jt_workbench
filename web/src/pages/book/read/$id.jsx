@@ -742,11 +742,12 @@ export default function BookReadPage({params}) {
     /* ---------- 渲染 ---------- */
 
     const title = book?.title || book?.filename || '阅读'
-    const subtitle = [book?.author, chapter].filter(Boolean).join(' · ')
+    // 阅读时以章节名为主，作者不占顶栏空间
+    const subtitle = chapter || ''
 
     return <BookReader
         title={title}
-        subtitle={subtitle || '未知作者'}
+        subtitle={subtitle}
         backTitle='返回书架'
         onBack={() => history.push('/book/shelf')}
         toc={toc}
