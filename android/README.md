@@ -10,7 +10,7 @@
 | `versionName` | 读取根 `pom.xml` | 与后端版本保持一致 |
 | `versionCode` | `major*1000000 + minor*1000 + patch` | 例：2.0.127 → 2000127 |
 
-`compileSdk/targetSdk 36`（Android 16），`minSdk 29`。
+`compileSdk/targetSdk 36`（Android 16），`minSdk 36`：**只支持 Android 16 及以上**。
 
 ## 本地构建
 
@@ -36,11 +36,11 @@ keyPassword=...
 
 ## GitHub Actions（推荐）
 
-`.github/workflows/android.yml` 仅 `workflow_dispatch` 手动触发：
+`.github/workflows/android.yml` 在 push `vX.Y.Z` tag 时自动触发，与 `release.yml` 并行：
 
-1. Actions → `android-apk` → Run workflow；
-2. `version_name` 留空读取 `pom.xml`，`app_url` 留空读取仓库变量 `APP_URL`；
-3. 构建完成后 APK 会作为 artifact 上传，并附加到对应 `vX.Y.Z` Release（不存在则创建 `android-vX.Y.Z` prerelease）。
+1. 版本号取自 tag（去掉 `v`），服务地址取仓库变量 `APP_URL`；
+2. APK 构建完成后作为 artifact 上传，并附加到 `release.yml` 创建的同一个 `vX.Y.Z` Release；
+3. 也可 Actions → `android-apk` → Run workflow 手动出包（此时 `version_name` 留空读取 `pom.xml`）。
 
 需要的 Repository secrets：
 
@@ -53,6 +53,7 @@ Repository variable：`APP_URL`。
 
 ## 已实现
 
+- 原生语音合成朗读（`AndroidTTS` JS 桥）：WebView 没有 `speechSynthesis`，书籍/专栏阅读的「语音朗读」走系统 TTS，支持开始/暂停/停止；没有语音引擎时前端自动退回在线合成
 - Cookie 持久化登录，冷启动免登录；退出时 flush
 - `<input type=file>` 上传（笔记附件、知识星球文件、EPUB 等，支持多选）
 - 直链下载走系统 `DownloadManager`，自动带 Cookie 和 `X-Browser-Fingerprint`

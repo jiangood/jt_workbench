@@ -63,6 +63,8 @@ export default class ZsxqColumnReaderPage extends React.Component {
                 if (!this.unmounted) this.setState({speechStatus: status})
             },
             onDrained: () => this.speech?.stop(),
+            onNotice: msg => message.info(msg),
+            onError: msg => message.error(msg),
         })
         this.loadColumn()
         this.loadToc()

@@ -42,7 +42,8 @@ android {
 
     defaultConfig {
         applicationId = "com.jt.workbench"
-        minSdk = 29
+        // 只支持 Android 16（API 36）及以上
+        minSdk = 36
         targetSdk = 36
         versionCode = appVersionCode
         versionName = appVersionName

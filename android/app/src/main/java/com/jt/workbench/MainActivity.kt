@@ -13,12 +13,15 @@ import android.net.http.SslError
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.Base64
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
+import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
@@ -82,6 +85,12 @@ class MainActivity : ComponentActivity() {
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingInjection: String? = null
     private var webViewDestroyed = false
+
+    /** 原生语音合成：WebView 没有 speechSynthesis，朗读走这里 */
+    private var tts: TextToSpeech? = null
+    @Volatile
+    private var ttsReady = false
+    private var ttsSeq = 0
 
     private val blobDownloads = HashMap<String, BlobDownload>()
 
@@ -172,6 +181,7 @@ class MainActivity : ComponentActivity() {
         })
 
         setupBridge()
+        setupTts()
 
         if (appUri.scheme != "https" || appHost.isBlank()) {
             showError("配置错误", "APP_URL 必须是有效的 https 地址：${BuildConfig.APP_URL}")
@@ -212,6 +222,9 @@ class MainActivity : ComponentActivity() {
         settings.setGeolocationEnabled(false)
         userAgent = settings.userAgentString + " JtWorkbenchAndroid/" + BuildConfig.VERSION_NAME
         settings.userAgentString = userAgent
+
+        // 原生语音合成桥：前端 speech.js 检测到 window.AndroidTTS 后优先使用
+        webView.addJavascriptInterface(TtsJsBridge(), "AndroidTTS")
 
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
             WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, false)
@@ -441,6 +454,111 @@ class MainActivity : ComponentActivity() {
 
     private fun loadInjectionScript(): String =
         assets.open("download_bridge.js").bufferedReader(Charsets.UTF_8).use { it.readText() }
+
+    /* ---------------- 原生语音合成（朗读） ---------------- */
+
+    private fun setupTts() {
+        if (tts != null) return
+        tts = TextToSpeech(this) { status ->
+            val engine = tts
+            if (status != TextToSpeech.SUCCESS || engine == null) {
+                ttsReady = false
+                emitTtsEvent("unsupported")
+                return@TextToSpeech
+            }
+            val language = try {
+                engine.setLanguage(Locale.SIMPLIFIED_CHINESE)
+            } catch (_: Exception) {
+                TextToSpeech.LANG_NOT_SUPPORTED
+            }
+            // 没有中文语音包时直接交给前端降级（在线合成），避免用英文音色读中文
+            if (language == TextToSpeech.LANG_MISSING_DATA || language == TextToSpeech.LANG_NOT_SUPPORTED) {
+                ttsReady = false
+                emitTtsEvent("unsupported")
+                return@TextToSpeech
+            }
+            engine.setSpeechRate(1.0f)
+            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {
+                    emitTtsEvent("start")
+                }
+
+                override fun onDone(utteranceId: String?) {
+                    emitTtsEvent("done")
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    emitTtsEvent("error")
+                }
+
+                override fun onError(utteranceId: String?, errorCode: Int) {
+                    emitTtsEvent("error")
+                }
+
+                override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                    emitTtsEvent("stop")
+                }
+            })
+            ttsReady = true
+            emitTtsEvent("ready")
+        }
+    }
+
+    private fun emitTtsEvent(event: String) {
+        webView.post {
+            if (webViewDestroyed) return@post
+            try {
+                webView.evaluateJavascript(
+                    "window.__jtTtsEvent&&window.__jtTtsEvent('$event')",
+                    null
+                )
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** 暴露给网页的朗读接口，方法来自 JavaBridge 线程，统一切回主线程执行 */
+    inner class TtsJsBridge {
+        @JavascriptInterface
+        fun isReady(): Boolean = ttsReady
+
+        @JavascriptInterface
+        fun speak(text: String) {
+            runOnUiThread {
+                val engine = tts
+                if (!ttsReady || engine == null || text.isBlank()) {
+                    emitTtsEvent("error")
+                    return@runOnUiThread
+                }
+                ttsSeq += 1
+                val result = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jt-$ttsSeq")
+                if (result != TextToSpeech.SUCCESS) {
+                    emitTtsEvent("error")
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun stop() {
+            runOnUiThread {
+                try {
+                    tts?.stop()
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun setRate(rate: Float) {
+            runOnUiThread {
+                try {
+                    tts?.setSpeechRate(rate.coerceIn(0.5f, 2.0f))
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
 
     private fun handleBridgeMessage(raw: String) {
         val obj = try {
@@ -771,6 +889,13 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
+        ttsReady = false
+        try {
+            tts?.stop()
+            tts?.shutdown()
+        } catch (_: Exception) {
+        }
+        tts = null
         io.shutdownNow()
         if (!webViewDestroyed) {
             webViewDestroyed = true

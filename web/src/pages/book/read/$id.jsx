@@ -896,6 +896,8 @@ export default function BookReadPage({params}) {
             onDrained: () => {
                 void speakNextChapter()
             },
+            onNotice: msg => message.info(msg),
+            onError: msg => message.error(msg),
         })
         playerRef.current = player
         return () => {

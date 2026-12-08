@@ -1,12 +1,15 @@
 name: android-apk
 
-# 仅手动触发：构建 Android WebView 客户端并产出可侧载的 release APK。
-# 不参与 v* tag 的 Docker 发布流程。
+# push vX.Y.Z tag 时构建 Android WebView 客户端，并把 APK 附加到 release.yml 创建的 GitHub Release。
+# 也可通过 workflow_dispatch 单独出包（不发布 Release 时用 artifact）。
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       version_name:
-        description: "版本号（留空则读取 pom.xml，例如 2.0.127）"
+        description: "版本号（留空则读取 pom.xml，例如 2.0.143）"
         required: false
         type: string
       app_url:
@@ -53,9 +56,15 @@ jobs:
 
       - name: Resolve version
         id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version_name }}
         run: |
-          VERSION="${{ inputs.version_name }}"
-          if [ -z "$VERSION" ]; then
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          elif [ -n "${INPUT_VERSION:-}" ]; then
+            VERSION="$INPUT_VERSION"
+          else
             VERSION=$(python3 -c "import xml.etree.ElementTree as ET; ns={'m':'http://maven.apache.org/POM/4.0.0'}; print(ET.parse('pom.xml').getroot().find('m:version', ns).text.strip())")
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -116,22 +125,28 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+      # release.yml 与本工作流并行执行：等它创建 Release 后再附加 APK
       - name: Attach APK to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          TAG="v${{ steps.version.outputs.version }}"
-          ANDROID_TAG="android-$TAG"
-          APK="android/app/build/outputs/apk/release/jt-workbench-${{ steps.version.outputs.version }}.apk"
+          TAG="v$VERSION"
+          APK="android/app/build/outputs/apk/release/jt-workbench-$VERSION.apk"
+          for _ in $(seq 1 80); do
+            if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 15
+          done
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK" "$APK.sha256" -R "$GITHUB_REPOSITORY" --clobber
-          elif gh release view "$ANDROID_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$ANDROID_TAG" "$APK" "$APK.sha256" -R "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$ANDROID_TAG" "$APK" "$APK.sha256" \
+            echo "::warning::未等到 $TAG 的 Release，创建包含 APK 的 Release"
+            gh release create "$TAG" "$APK" "$APK.sha256" \
               -R "$GITHUB_REPOSITORY" \
-              --title "Android ${{ steps.version.outputs.version }}" \
-              --notes "Android WebView 客户端（手动构建）" \
-              --prerelease
+              --verify-tag \
+              --title "$TAG" \
+              --notes "Android 客户端（仅 Android 16+），服务地址 $APP_URL"
           fi
