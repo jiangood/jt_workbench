@@ -7,8 +7,8 @@ import java.io.IOException;
 /**
  * 书籍内容来源：阅读器只认「OPF + 资源」这套协议，由实现决定字节从哪里来。
  *
- * <p>目前只有 EPUB 文件实现；后续接入知识星球专栏、星主信息流等虚拟书籍时，
- * 只需新增实现并交给 {@link BookContentProviders} 路由，前端阅读器无需改动。</p>
+ * <p>目前只有 EPUB 文件实现；新增来源时只需实现本接口并交给 {@link BookContentProviders} 路由，
+ * 前端阅读器无需改动。</p>
  */
 public interface BookContentProvider {
 
@@ -39,11 +39,6 @@ public interface BookContentProvider {
     /** 是否支持整本下载 */
     default boolean downloadable() {
         return false;
-    }
-
-    /** 阅读位置是否与版本绑定；虚拟书籍内容会更新，可返回 false 以按章节恢复 */
-    default boolean positionVersionBound() {
-        return true;
     }
 
     /** 删除书籍时清理实现自己的缓存 */

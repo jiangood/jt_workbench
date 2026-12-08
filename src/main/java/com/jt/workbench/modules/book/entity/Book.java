@@ -73,17 +73,7 @@ public class Book extends BaseEntity {
     @Column(columnDefinition = "TEXT")
     private String readCfiVersion;
 
-    /** 阅读位置所在章节（虚拟书籍按章节恢复，换版本后仍可回到原文章） */
+    /** 阅读位置所在章节（CFI 失效时按章节恢复） */
     @Column(length = 1024)
     private String readChapter;
-
-    // ---------- 内容来源（虚拟书籍） ----------
-
-    /** 内容来源：null / epub 为上传文件，zsxq_column 为知识星球专栏 */
-    @Column(length = 32)
-    private String sourceType;
-
-    /** 来源标识：zsxq_column 时为专栏 columnId */
-    @Column(length = 512)
-    private String sourceRef;
 }

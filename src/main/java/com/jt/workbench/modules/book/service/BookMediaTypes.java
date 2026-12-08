@@ -8,7 +8,6 @@ import java.util.Locale;
 
 /**
  * 阅读器资源的内容类型：EPUB 解包后的章节、样式、字体、音视频等。
- * 虚拟书籍（如知识星球专栏）生成的资源也走同一套判定。
  */
 public final class BookMediaTypes {
 

@@ -1,6 +1,5 @@
 package com.jt.workbench.modules.zsxq.entity;
 
-import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.github.jiangood.openadmin.framework.data.BaseEntity;
 import jakarta.persistence.*;
 import lombok.Data;
@@ -123,15 +122,4 @@ public class ZsxqTopic extends BaseEntity {
     /** 问答帖（type=q&a）：回答内容 */
     @Lob
     private String answerText;
-
-    // ---------- 归一化正文 ----------
-
-    /** 归一化正文 HTML：专栏正文、问答内容、主信息流 &lt;e&gt; 标记统一成一份，虚拟书籍直接读取 */
-    @JsonIgnore
-    @Lob
-    private String contentHtml;
-
-    /** 归一化正文版本；渲染规则变化时递增，触发按需/批量回填 */
-    @JsonIgnore
-    private Integer contentHtmlVersion = 0;
 }

@@ -9,7 +9,6 @@ import com.jt.workbench.modules.zsxq.repo.ZsxqGroupRepository;
 import com.jt.workbench.modules.zsxq.repo.ZsxqTopicRepository;
 import com.jt.workbench.modules.zsxq.service.ZsxqFileService;
 import com.jt.workbench.modules.zsxq.service.ZsxqImageService;
-import com.jt.workbench.modules.zsxq.service.ZsxqVirtualBookService;
 import com.jt.workbench.modules.job.service.ZsxqSyncService;
 import io.github.jiangood.openadmin.framework.perm.HasPermission;
 import io.github.jiangood.openadmin.modules.job.JobResult;
@@ -70,9 +69,6 @@ public class ZsxqController {
 
     @Autowired
     private ZsxqSyncService syncService;
-
-    @Autowired
-    private ZsxqVirtualBookService virtualBookService;
 
     @Autowired
     private SysTaskExecutor sysTaskExecutor;
@@ -355,7 +351,6 @@ public class ZsxqController {
         // 正文图片/附件对象与话题一起失效；删除失败只记日志，不阻塞
         imageService.deleteKeys(imageKeys);
         fileService.deleteKeys(fileService.deleteByGroup(id));
-        virtualBookService.reconcile();
         return new AjaxResult().ok();
     }
 
@@ -383,7 +378,6 @@ public class ZsxqController {
         String id = req == null ? null : blankToNull(req.getId());
         if (id != null && !groupRepository.existsById(id)) return new AjaxResult();
         Object result = syncService.clearScrapedData(id);
-        virtualBookService.reconcile();
         return new AjaxResult().ok().data(result);
     }
 

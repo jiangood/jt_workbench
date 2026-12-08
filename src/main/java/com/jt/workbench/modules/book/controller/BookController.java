@@ -7,7 +7,6 @@ import com.jt.workbench.modules.book.service.BookContentProviders;
 import com.jt.workbench.modules.book.service.BookEpubCacheService;
 import com.jt.workbench.modules.book.service.BookEpubService;
 import com.jt.workbench.modules.book.service.BookResource;
-import com.jt.workbench.modules.book.service.BookResourceNotFoundException;
 import com.jt.workbench.modules.book.service.DoubanBookService;
 import io.github.jiangood.openadmin.framework.perm.HasPermission;
 import io.github.jiangood.openadmin.framework.spi.FileOperator;
@@ -340,7 +339,6 @@ public class BookController {
             data.put("version", version);
             data.put("opfPath", opfPath);
             data.put("editable", provider.editable());
-            data.put("positionBound", provider.positionVersionBound());
             return new AjaxResult().ok().data(data);
         } catch (IllegalArgumentException e) {
             return AjaxResult.err(e.getMessage());
@@ -381,7 +379,7 @@ public class BookController {
                             ? "private, max-age=31536000, immutable"
                             : "private, max-age=60")
                     .body(resource.body());
-        } catch (BookEpubCacheService.NoSuchFileExceptionSafe | BookResourceNotFoundException e) {
+        } catch (BookEpubCacheService.NoSuchFileExceptionSafe e) {
             return ResponseEntity.notFound().build();
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().build();

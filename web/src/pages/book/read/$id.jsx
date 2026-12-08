@@ -1,5 +1,5 @@
 import React from 'react'
-import {Button, Spin} from 'antd'
+import {Button, Spin, message} from 'antd'
 import ePub from 'epubjs'
 import {HttpClient, UrlUtils, history} from '@jiangood/open-admin'
 import BookReader from '../../../components/reader/BookReader'
@@ -11,6 +11,7 @@ import {
     savePrefs,
     writeStorage,
 } from '../../../components/reader/readerPrefs'
+import {domToText, splitSpeechText, SpeechPlayer} from '../../../components/reader/speech'
 import {chapterProgress} from '../../../components/reader/progress'
 import '../../../components/reader/reader.css'
 
@@ -136,6 +137,94 @@ function viewportAnchor(rendition) {
         /* 固定布局 / 浏览器不支持 caret 命中：回退 epub.js 的位置映射 */
     }
     return null
+}
+
+/** 当前视口上沿开始的正文，用于从正在看的位置开始朗读 */
+function visibleReadingText(rendition) {
+    try {
+        const manager = rendition?.manager
+        const container = manager?.container
+        const views = manager?.views?.displayed?.() || []
+        if (!container || !views.length) return null
+
+        const box = container.getBoundingClientRect()
+        const axis = manager.settings?.axis || views.find(view => view.settings?.axis)?.settings?.axis || 'vertical'
+        const horizontal = axis === 'horizontal'
+        const startSide = horizontal ? 'left' : 'top'
+        const endSide = horizontal ? 'right' : 'bottom'
+        const sizeSide = horizontal ? 'width' : 'height'
+        const edge = box[startSide] + 1
+        const view = views.find(item => {
+            const rect = item.element?.getBoundingClientRect?.()
+            return item.contents?.document && rect && rect[endSide] > edge && rect[startSide] < edge
+        }) || views.find(item => item.contents?.document)
+        if (!view) return null
+
+        const doc = view.contents.document
+        const body = doc.body || doc.documentElement
+        const frame = (view.iframe || view.element).getBoundingClientRect()
+        const cross = horizontal ? frame.height / 2 : frame.width / 2
+        let along = Math.max(0, edge - frame[startSide] + 1)
+        const maxScan = Math.min(frame[sizeSide], Math.max(48, box[sizeSide] / 3))
+        let hit = null
+        for (let scanned = 0; scanned <= maxScan && !hit; scanned += 4, along += 4) {
+            const x = horizontal ? along : cross
+            const y = horizontal ? along : cross
+            hit = doc.defaultView?.caretRangeFromPoint?.(x, y) || null
+            if (!hit && doc.defaultView?.caretPositionFromPoint) {
+                const pos = doc.defaultView.caretPositionFromPoint(x, y)
+                if (pos?.offsetNode) {
+                    hit = doc.createRange()
+                    hit.setStart(pos.offsetNode, pos.offset)
+                }
+            }
+            if (hit && !hit.startContainer) hit = null
+        }
+
+        const tail = doc.createRange()
+        tail.selectNodeContents(body)
+        if (hit?.startContainer) {
+            try {
+                tail.setStart(hit.startContainer, hit.startOffset)
+            } catch {
+                /* 点在边界外：整章朗读 */
+            }
+        }
+        return {
+            index: Number.isInteger(view.section?.index) ? view.section.index : 0,
+            text: domToText(tail.cloneContents()),
+        }
+    } catch {
+        return null
+    }
+}
+
+/** 已渲染视图里的章节正文 */
+function renderedSectionText(rendition, index) {
+    try {
+        const views = rendition?.manager?.views?.displayed?.() || []
+        const view = views.find(item => item.section?.index === index && item.contents?.document)
+            || views.find(item => item.contents?.document)
+        const doc = view?.contents?.document
+        return doc ? domToText(doc.body || doc.documentElement) : ''
+    } catch {
+        return ''
+    }
+}
+
+/** 章节正文：优先取渲染后的文档，未渲染时按章节文档兜底 */
+async function sectionSpeechText(epub, rendition, index) {
+    const rendered = renderedSectionText(rendition, index)
+    if (rendered.trim()) return rendered
+    try {
+        const section = epub.spine.get(index)
+        if (!section) return ''
+        if (!section.document) await section.load(epub.load.bind(epub))
+        const doc = section.document
+        return doc ? domToText(doc.body || doc.documentElement) : ''
+    } catch {
+        return ''
+    }
 }
 
 function postJson(path, body) {
@@ -335,7 +424,7 @@ export default function BookReadPage({params}) {
             setLoading(false)
             return undefined
         }
-        if (!book.r2Key && !book.sourceType) {
+        if (!book.r2Key) {
             setError('这本书还没有可阅读的内容，回书架点「上传」后即可阅读。')
             setLoading(false)
             return undefined
@@ -380,10 +469,9 @@ export default function BookReadPage({params}) {
                 }
 
                 const version = openData.version || localVersion
-                // 虚拟书籍内容会持续更新，位置不绑定版本：按「章节 + 章内 CFI」恢复
-                const positionBound = openData.positionBound !== false
-                const serverMatch = !positionBound || book.readCfiVersion === version
-                const localMatch = !positionBound || savedPosition?.v === version
+                // 换文件后旧位置失效：只恢复同一版本下保存的 CFI / 章节
+                const serverMatch = book.readCfiVersion === version
+                const localMatch = savedPosition?.v === version
                 const startCfi = (serverMatch && book.readCfi) || (localMatch && savedPosition?.cfi) || null
                 const startChapter = (serverMatch && book.readChapter)
                     || (localMatch && savedPosition?.chapter) || null
@@ -638,7 +726,7 @@ export default function BookReadPage({params}) {
                         await rendition.display(startCfi)
                         restored = true
                     } catch {
-                        /* CFI 失效（虚拟书籍内容更新）：退回章节开头 */
+                        /* CFI 失效：退回章节开头 */
                     }
                 }
                 if (!restored && startChapter) {

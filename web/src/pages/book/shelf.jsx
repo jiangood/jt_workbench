@@ -288,7 +288,7 @@ export default class BookPage extends React.Component {
     }
 
     openReader = (record) => {
-        if (!record.r2Key && !record.sourceType) {
+        if (!record.r2Key) {
             this.openUpload(record)
             return
         }
@@ -450,17 +450,6 @@ export default class BookPage extends React.Component {
     })
 
     buildCardMenu(record) {
-        // 虚拟书籍（如知识星球专栏）由来源数据维护：不支持上传/编辑/豆瓣，删除统一去专栏页操作
-        if (record.sourceType) {
-            return [
-                {key: 'read', icon: <BookOutlined/>, label: '阅读'},
-                {type: 'divider'},
-                {
-                    key: 'status',
-                    label: record.status === 'read' ? '标记为待读' : '标记为已读',
-                },
-            ]
-        }
         const hasFile = !!record.r2Key
         return [
             {
@@ -509,7 +498,7 @@ export default class BookPage extends React.Component {
     renderCard(record) {
         const status = STATUS[record.status] ? record.status : 'unread'
         const statusMeta = STATUS[status]
-        const readable = !!record.r2Key || !!record.sourceType
+        const readable = !!record.r2Key
         const pct = status === 'read' ? 100 : clampProgress(record.progress)
         const canEdit = hasEditPerm()
         const subtitle = record.author || record.publisher || ''
