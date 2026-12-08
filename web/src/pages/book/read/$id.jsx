@@ -204,7 +204,6 @@ function renderedSectionText(rendition, index) {
     try {
         const views = rendition?.manager?.views?.displayed?.() || []
         const view = views.find(item => item.section?.index === index && item.contents?.document)
-            || views.find(item => item.contents?.document)
         const doc = view?.contents?.document
         return doc ? domToText(doc.body || doc.documentElement) : ''
     } catch {
@@ -308,6 +307,7 @@ export default function BookReadPage({params}) {
     const [tocOpen, setTocOpen] = React.useState(false)
     const [settingsOpen, setSettingsOpen] = React.useState(false)
     const [autoSec, setAutoSec] = React.useState(0)
+    const [speechStatus, setSpeechStatus] = React.useState('idle')
 
     const viewRef = React.useRef(null)
     const renditionRef = React.useRef(null)
@@ -317,6 +317,8 @@ export default function BookReadPage({params}) {
     const prefsRef = React.useRef(prefs)
     const uiOpenRef = React.useRef(false)
     const reportersRef = React.useRef(null)
+    const playerRef = React.useRef(null)
+    const speechIndexRef = React.useRef(0)
 
     prefsRef.current = prefs
     uiOpenRef.current = tocOpen || settingsOpen
@@ -434,6 +436,7 @@ export default function BookReadPage({params}) {
         const savedPosition = readLocalPosition(id)
 
         let disposed = false
+        playerRef.current?.stop()
         let latestPosition = null
         let saveTimer = 0
         let paintTimer = 0
@@ -805,6 +808,7 @@ export default function BookReadPage({params}) {
 
     const openBookmark = href => {
         setTocOpen(false)
+        playerRef.current?.stop()
         try {
             renditionRef.current?.display(href)?.catch?.(() => {
             })
@@ -826,6 +830,79 @@ export default function BookReadPage({params}) {
             }
         }, 120)
     }
+
+    /* ---------- 语音朗读 ---------- */
+
+    const startSpeech = React.useCallback(() => {
+        const player = playerRef.current
+        const rendition = renditionRef.current
+        if (!player || !rendition) return
+        const start = visibleReadingText(rendition)
+        const chunks = splitSpeechText(start?.text)
+        if (!chunks.length) {
+            message.info('当前章节没有可朗读的文字')
+            return
+        }
+        speechIndexRef.current = Number.isInteger(start?.index) ? start.index : 0
+        player.start(chunks)
+    }, [])
+
+    /** 一章读完自动续读下一章，直到书末或被停止 */
+    const speakNextChapter = React.useCallback(async () => {
+        const player = playerRef.current
+        if (!player?.active) return
+        const rendition = renditionRef.current
+        const epub = epubRef.current
+        if (!rendition || !epub) {
+            player.stop()
+            return
+        }
+        const total = epub.spine?.spineItems?.length || 0
+        let index = speechIndexRef.current
+        while (player.active && index + 1 < total) {
+            index += 1
+            const section = epub.spine.get(index)
+            if (!section) break
+            try {
+                await rendition.display(section.href)
+            } catch {
+                break
+            }
+            if (!player.active) return
+            speechIndexRef.current = index
+            const chunks = splitSpeechText(await sectionSpeechText(epub, rendition, index))
+            if (chunks.length) {
+                player.append(chunks)
+                return
+            }
+        }
+        player.stop()
+    }, [])
+
+    const toggleSpeech = React.useCallback(() => {
+        const player = playerRef.current
+        if (!player) return
+        if (player.active) player.toggle()
+        else startSpeech()
+    }, [startSpeech])
+
+    const stopSpeech = React.useCallback(() => {
+        playerRef.current?.stop()
+    }, [])
+
+    React.useEffect(() => {
+        const player = new SpeechPlayer({
+            onState: setSpeechStatus,
+            onDrained: () => {
+                void speakNextChapter()
+            },
+        })
+        playerRef.current = player
+        return () => {
+            player.stop()
+            playerRef.current = null
+        }
+    }, [speakNextChapter])
 
     /* ---------- 渲染 ---------- */
 
@@ -855,6 +932,9 @@ export default function BookReadPage({params}) {
             上下滚动阅读：滚轮 / 触控板 / 触摸滑动，方向键上下或翻页键滚动一屏。<br/>
             阅读位置会自动保存，换设备可继续读。
         </>}
+        speechStatus={speechStatus}
+        onSpeechToggle={toggleSpeech}
+        onSpeechStop={stopSpeech}
     >
         <div className='reader-stage'>
             <div className='reader-view' ref={viewRef}/>

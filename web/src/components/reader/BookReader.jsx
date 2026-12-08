@@ -4,9 +4,13 @@ import ArrowLeftOutlined from '@ant-design/icons/ArrowLeftOutlined';
 import BgColorsOutlined from '@ant-design/icons/BgColorsOutlined';
 import MenuOutlined from '@ant-design/icons/MenuOutlined';
 import MoreOutlined from '@ant-design/icons/MoreOutlined';
+import PauseOutlined from '@ant-design/icons/PauseOutlined';
 import SettingOutlined from '@ant-design/icons/SettingOutlined';
+import SoundOutlined from '@ant-design/icons/SoundOutlined';
+import StopOutlined from '@ant-design/icons/StopOutlined';
 import ReaderSettingsDrawer from './ReaderSettingsDrawer'
 import {THEMES, readerDrawerStyles, readerRootStyle} from './readerPrefs'
+import {speechSupported} from './speech'
 
 /**
  * 阅读页公共外壳（书籍阅读 / 专栏阅读共用）。
@@ -37,6 +41,9 @@ export default function BookReader({
     autoSec,
     onAutoSecChange,
     settingsTip,
+    speechStatus = 'idle',
+    onSpeechToggle,
+    onSpeechStop,
     children,
 }) {
     const cycleTheme = () => {
@@ -45,7 +52,36 @@ export default function BookReader({
         onChangePrefs?.({...prefs, theme: next})
     }
 
+    /** 语音朗读：由调用方提供开关，未传入时不显示菜单项 */
+    const speechItems = []
+    if (onSpeechToggle) {
+        if (!speechSupported()) {
+            speechItems.push({
+                key: 'speech',
+                label: '语音朗读（当前浏览器不支持）',
+                icon: <SoundOutlined/>,
+                disabled: true,
+            })
+        } else {
+            speechItems.push({
+                key: 'speech',
+                label: speechStatus === 'speaking' ? '暂停朗读' : speechStatus === 'paused' ? '继续朗读' : '语音朗读',
+                icon: speechStatus === 'speaking' ? <PauseOutlined/> : <SoundOutlined/>,
+                onClick: onSpeechToggle,
+            })
+            if (speechStatus !== 'idle') {
+                speechItems.push({
+                    key: 'speech-stop',
+                    label: '停止朗读',
+                    icon: <StopOutlined/>,
+                    onClick: onSpeechStop,
+                })
+            }
+        }
+    }
+
     const moreItems = [
+        ...speechItems,
         {
             key: 'settings',
             label: '阅读设置',

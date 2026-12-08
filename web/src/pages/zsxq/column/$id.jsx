@@ -2,7 +2,7 @@ import React from 'react'
 import LeftOutlined from '@ant-design/icons/LeftOutlined';
 import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
 import RightOutlined from '@ant-design/icons/RightOutlined';
-import {Button, Empty, Spin} from 'antd'
+import {Button, Empty, Spin, message} from 'antd'
 import {HttpClient, history} from '@jiangood/open-admin'
 import TopicPost from '../TopicPost'
 import {fmtTime} from '../media'
@@ -14,6 +14,7 @@ import {
     savePrefs,
     writeStorage,
 } from '../../../components/reader/readerPrefs'
+import {domToText, splitSpeechText, SpeechPlayer} from '../../../components/reader/speech'
 import '../../../components/reader/reader.css'
 import '../zsxq.css'
 import './reader.css'
@@ -43,6 +44,7 @@ export default class ZsxqColumnReaderPage extends React.Component {
         prefs: loadPrefs(),
         tocOpen: false,
         settingsOpen: false,
+        speechStatus: 'idle',
     }
 
     articleSeq = 0
@@ -56,6 +58,12 @@ export default class ZsxqColumnReaderPage extends React.Component {
     }
 
     componentDidMount() {
+        this.speech = new SpeechPlayer({
+            onState: status => {
+                if (!this.unmounted) this.setState({speechStatus: status})
+            },
+            onDrained: () => this.speech?.stop(),
+        })
         this.loadColumn()
         this.loadToc()
     }
@@ -63,6 +71,7 @@ export default class ZsxqColumnReaderPage extends React.Component {
     componentDidUpdate(prevProps, prevState) {
         const prevId = prevProps.params?.id || prevProps.match?.params?.id
         if (prevId !== this.columnId) {
+            this.speech?.stop()
             this.articleSeq += 1
             this.tocRefs.clear()
             this.loadColumn()
@@ -76,9 +85,12 @@ export default class ZsxqColumnReaderPage extends React.Component {
     }
 
     componentWillUnmount() {
+        this.unmounted = true
         this.articleSeq += 1
         this.columnSeq += 1
         this.tocSeq += 1
+        this.speech?.stop()
+        this.speech = null
     }
 
     syncTitle = () => {
@@ -135,6 +147,7 @@ export default class ZsxqColumnReaderPage extends React.Component {
         const entry = this.state.toc[index]
         if (!entry) return
 
+        this.speech?.stop()
         this.setState({
             currentIndex: index,
             tocOpen: false,
@@ -207,6 +220,46 @@ export default class ZsxqColumnReaderPage extends React.Component {
     changePrefs = (prefs) => {
         this.setState({prefs})
         savePrefs(prefs)
+    }
+
+    /* ---------- 语音朗读 ---------- */
+
+    startSpeech = () => {
+        const view = this.scrollRef.current
+        const post = view?.querySelector('.zsxq-post')
+        if (!post) {
+            message.info('当前没有可朗读的内容')
+            return
+        }
+        const clone = post.cloneNode(true)
+        clone.querySelectorAll([
+            '.zsxq-post-head',
+            '.zsxq-post-meta',
+            '.zsxq-post-toggle',
+            '.zsxq-post-images',
+            '.zsxq-post-files',
+            '.zsxq-post-actions',
+            '.zsxq-post-comments',
+        ].join(',')).forEach(el => el.remove())
+
+        const title = this.state.toc[this.state.currentIndex]?.title || ''
+        const body = domToText(clone)
+        const chunks = splitSpeechText(title && !body.includes(title) ? `${title}\n${body}` : body)
+        if (!chunks.length) {
+            message.info('当前文章没有可朗读的文字')
+            return
+        }
+        this.speech?.start(chunks)
+    }
+
+    toggleSpeech = () => {
+        if (!this.speech) return
+        if (this.speech.active) this.speech.toggle()
+        else this.startSpeech()
+    }
+
+    stopSpeech = () => {
+        this.speech?.stop()
     }
 
     openToc = () => {
@@ -307,7 +360,7 @@ export default class ZsxqColumnReaderPage extends React.Component {
     }
 
     render() {
-        const {column, toc, currentIndex, prefs, settingsOpen, tocOpen} = this.state
+        const {column, toc, currentIndex, prefs, settingsOpen, tocOpen, speechStatus} = this.state
         const current = toc[currentIndex]
         const subtitle = current?.title || ''
 
@@ -336,6 +389,9 @@ export default class ZsxqColumnReaderPage extends React.Component {
                 点击目录中的文章标题即可切换阅读，左右按钮或目录可前后翻篇。<br/>
                 阅读设置与书籍阅读共用：字号、主题、宽度改一次，两边都生效。
             </>}
+            speechStatus={speechStatus}
+            onSpeechToggle={this.toggleSpeech}
+            onSpeechStop={this.stopSpeech}
         >
             <div className='reader-stage'>
                 <div className='reader-view zsxq-reader-view' ref={this.scrollRef}>
