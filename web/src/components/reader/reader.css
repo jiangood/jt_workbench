@@ -88,6 +88,7 @@
 
 /* 上下滚动阅读不显示滚动条（各浏览器分别处理） */
 .reader-view .epub-container {
+    overflow-x: hidden;
     scrollbar-width: none;
     -ms-overflow-style: none;
 }

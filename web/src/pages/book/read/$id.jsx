@@ -20,6 +20,38 @@ export const pageMeta = {layout: 'blank', title: '阅读'}
 
 const POS_PREFIX = 'book:reader:pos:'
 
+/**
+ * 正文自适应规则：宽表格、长代码、超长链接在窄屏不得撑出横向滚动，
+ * 否则右侧边距会被撑破，左右滑动还会把正文带偏。
+ */
+const CONTENT_FIT_RULES = {
+    'html, body': {
+        'overflow-x': 'hidden !important',
+        'max-width': '100%',
+        'touch-action': 'pan-y',
+    },
+    'body': {
+        'overflow-wrap': 'break-word',
+        'word-break': 'break-word',
+        'touch-action': 'pan-y',
+    },
+    'img, svg, video, canvas, iframe': {
+        'max-width': '100% !important',
+    },
+    'table': {
+        'max-width': '100% !important',
+        'width': 'auto !important',
+    },
+    'th, td': {
+        'white-space': 'normal !important',
+        'overflow-wrap': 'break-word',
+    },
+    'pre': {
+        'white-space': 'pre-wrap !important',
+        'overflow-wrap': 'anywhere',
+    },
+}
+
 /** 阅读位置本地兜底：{v: 文件版本, cfi} */
 function readLocalPosition(id) {
     try {
@@ -121,9 +153,9 @@ function viewportAnchor(rendition) {
         for (let scanned = 0; scanned <= maxScan; scanned += 4, along += 4) {
             const x = horizontal ? along : cross
             const y = horizontal ? cross : along
-            let range = doc.defaultView?.caretRangeFromPoint?.(x, y)
-            if (!range && doc.defaultView?.caretPositionFromPoint) {
-                const pos = doc.defaultView.caretPositionFromPoint(x, y)
+            let range = doc.caretRangeFromPoint?.(x, y) || null
+            if (!range && doc.caretPositionFromPoint) {
+                const pos = doc.caretPositionFromPoint(x, y)
                 if (pos?.offsetNode) {
                     range = doc.createRange()
                     range.setStart(pos.offsetNode, pos.offset)
@@ -516,10 +548,7 @@ export default function BookReadPage({params}) {
                     if (!doc) return
                     try {
                         if (doc.defaultView?.frameElement) doc.defaultView.frameElement.style.touchAction = 'pan-y'
-                        contents.addStylesheetRules?.({
-                            html: {'touch-action': 'pan-y'},
-                            body: {'touch-action': 'pan-y'},
-                        })
+                        contents.addStylesheetRules?.(CONTENT_FIT_RULES)
                     } catch {
                         /* 跨域 / 异常：忽略滚动样式兜底 */
                     }
@@ -632,10 +661,12 @@ export default function BookReadPage({params}) {
                 /* ---- 恢复上次阅读位置（云端优先，本地兜底） ---- */
                 setLoadingText('正在恢复阅读位置…')
                 let restored = false
+                let restoredCfi = null
                 if (startCfi) {
                     try {
                         await rendition.display(startCfi)
                         restored = true
+                        restoredCfi = startCfi
                     } catch {
                         /* CFI 失效：退回章节开头 */
                     }
@@ -650,6 +681,17 @@ export default function BookReadPage({params}) {
                 }
                 if (!restored) await rendition.display()
                 if (disposed) return
+
+                // 连续滚动模式首屏布局完成前，CFI 定位可能被归零：等一帧后再定位一次。
+                if (restoredCfi) {
+                    await new Promise(resolve => window.setTimeout(resolve, 160))
+                    if (disposed) return
+                    try {
+                        await rendition.display(restoredCfi)
+                    } catch {
+                        /* 二次定位失败：保留章节开头 */
+                    }
+                }
 
                 paintLocation(rendition.currentLocation?.() || null)
                 applyEpubStyle(rendition)
