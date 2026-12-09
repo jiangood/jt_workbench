@@ -54,6 +54,15 @@ const CONTENT_FIT_RULES = {
     },
 }
 
+/**
+ * 窄屏正文左右留白：epub.js 会给 body 写死「阅读宽度 / 12」的内边距，
+ * 手机竖屏（正文宽 < 600px）每边约 32px，两侧显得空得太多，正文宽度被明显挤窄。
+ * 这里只把窄屏收敛到 18px，桌面宽屏保持 epub.js 原留白不变。
+ * 用 !important 盖掉 epub.js 写在 body 上的内联 padding；固定版式（pre-paginated）不套用，避免影响整页缩放。
+ */
+const NARROW_INSET_CSS =
+    '@media (max-width: 599px){body{padding-left:18px !important;padding-right:18px !important;}}'
+
 /** 阅读位置本地兜底：{v: 文件版本, cfi} */
 function readLocalPosition(id) {
     try {
@@ -693,6 +702,10 @@ export default function BookReadPage({params}) {
                     try {
                         if (doc.defaultView?.frameElement) doc.defaultView.frameElement.style.touchAction = 'pan-y'
                         contents.addStylesheetRules?.(CONTENT_FIT_RULES)
+                        // 固定版式是整页缩放排版，不能再加正文内边距
+                        if (rendition.layout?.()?.name !== 'pre-paginated') {
+                            contents.addStylesheetCss?.(NARROW_INSET_CSS, 'jt-reader-inset')
+                        }
                     } catch {
                         /* 跨域 / 异常：忽略滚动样式兜底 */
                     }
