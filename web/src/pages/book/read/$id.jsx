@@ -1,5 +1,5 @@
 import React from 'react'
-import {Button, Spin, message} from 'antd'
+import {Button, Modal, Spin, message} from 'antd'
 import ePub from 'epubjs'
 import {HttpClient, UrlUtils, history} from '@jiangood/open-admin'
 import BookReader from '../../../components/reader/BookReader'
@@ -12,7 +12,7 @@ import {
     writeStorage,
 } from '../../../components/reader/readerPrefs'
 import {chapterProgress} from '../../../components/reader/progress'
-import {domToText, splitSpeechText, SpeechPlayer} from '../../../components/reader/speech'
+import {domToText, openSpeechSettings, splitSpeechText, SpeechPlayer} from '../../../components/reader/speech'
 import '../../../components/reader/reader.css'
 
 export const pageMeta = {layout: 'blank', title: '阅读'}
@@ -1018,6 +1018,20 @@ export default function BookReadPage({params}) {
         playerRef.current?.setRate(rate)
     }, [])
 
+    const handleSpeechError = React.useCallback((msg, code) => {
+        if (code === 'no-engine' || code === 'no-voice') {
+            Modal.confirm({
+                title: code === 'no-engine' ? '未安装可用的语音引擎' : '缺少中文语音包',
+                content: msg,
+                okText: '去系统设置',
+                cancelText: '取消',
+                onOk: openSpeechSettings,
+            })
+        } else {
+            message.error(msg)
+        }
+    }, [])
+
     React.useEffect(() => {
         const player = new SpeechPlayer({
             onState: setSpeechStatus,
@@ -1025,14 +1039,14 @@ export default function BookReadPage({params}) {
                 void speakNextChapter()
             },
             onNotice: msg => message.info(msg),
-            onError: msg => message.error(msg),
+            onError: handleSpeechError,
         })
         playerRef.current = player
         return () => {
             player.stop()
             playerRef.current = null
         }
-    }, [speakNextChapter])
+    }, [speakNextChapter, handleSpeechError])
 
     /* ---------- 渲染 ---------- */
 

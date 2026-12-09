@@ -2,7 +2,7 @@ import React from 'react'
 import LeftOutlined from '@ant-design/icons/LeftOutlined';
 import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
 import RightOutlined from '@ant-design/icons/RightOutlined';
-import {Button, Empty, Spin, message} from 'antd'
+import {Button, Empty, Modal, Spin, message} from 'antd'
 import {HttpClient, history} from '@jiangood/open-admin'
 import TopicPost from '../TopicPost'
 import {fmtTime} from '../media'
@@ -15,7 +15,7 @@ import {
     writeStorage,
 } from '../../../components/reader/readerPrefs'
 import '../../../components/reader/reader.css'
-import {domToText, splitSpeechText, SpeechPlayer} from '../../../components/reader/speech'
+import {domToText, openSpeechSettings, splitSpeechText, SpeechPlayer} from '../../../components/reader/speech'
 import '../zsxq.css'
 import './reader.css'
 
@@ -66,7 +66,19 @@ export default class ZsxqColumnReaderPage extends React.Component {
                 void this.speakNextArticle()
             },
             onNotice: msg => message.info(msg),
-            onError: msg => message.error(msg),
+            onError: (msg, code) => {
+                if (code === 'no-engine' || code === 'no-voice') {
+                    Modal.confirm({
+                        title: code === 'no-engine' ? '未安装可用的语音引擎' : '缺少中文语音包',
+                        content: msg,
+                        okText: '去系统设置',
+                        cancelText: '取消',
+                        onOk: openSpeechSettings,
+                    })
+                } else {
+                    message.error(msg)
+                }
+            },
         })
         this.loadColumn()
         this.loadToc()

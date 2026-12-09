@@ -17,6 +17,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Log
 import java.util.Locale
 
 /**
@@ -35,6 +36,7 @@ class TtsService : Service() {
 
         private const val CHANNEL_ID = "jt_tts"
         private const val NOTIFICATION_ID = 4101
+        private const val TAG = "JtTts"
     }
 
     interface Listener {
@@ -52,6 +54,9 @@ class TtsService : Service() {
     private var ready = false
     private var unsupported = false
     private var pendingPlay = false
+    private val triedEngines = mutableSetOf<String>()
+    private var anyEngine = false
+    private var engineGeneration = 0
 
     private val chunks = ArrayList<String>()
     private var cursor = 0
@@ -73,7 +78,46 @@ class TtsService : Service() {
         super.onCreate()
         createChannel()
         setupMediaSession()
-        tts = TextToSpeech(this) { status -> main.post { onTtsInit(status) } }
+        initEngine(null)
+    }
+
+    /** 初始化指定引擎；null 表示系统默认引擎 */
+    private fun initEngine(engine: String?) {
+        try {
+            tts?.shutdown()
+        } catch (_: Exception) {
+        }
+        tts = null
+        triedEngines.add(engine ?: "")
+        val generation = ++engineGeneration
+        Log.i(TAG, "初始化语音引擎：${engine ?: "系统默认"}")
+        try {
+            tts = if (engine.isNullOrBlank()) {
+                TextToSpeech(this) { status -> main.post { onTtsInit(status, null, generation) } }
+            } else {
+                TextToSpeech(this, { status ->
+                    main.post { onTtsInit(status, engine, generation) }
+                }, engine)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "创建 TextToSpeech 失败：${engine ?: "系统默认"}", e)
+            main.post { tryNextEngine() }
+        }
+    }
+
+    /** 当前引擎不可用：换下一个系统引擎；全部试完再提示 */
+    private fun tryNextEngine() {
+        val next = try {
+            tts?.getEngines()?.map { it.name }?.firstOrNull { it !in triedEngines }
+        } catch (e: Exception) {
+            Log.w(TAG, "读取语音引擎列表失败", e)
+            null
+        }
+        if (next != null) {
+            initEngine(next)
+            return
+        }
+        markUnsupported(if (anyEngine) "no-voice" else "no-engine")
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -118,8 +162,12 @@ class TtsService : Service() {
     fun startQueue(list: List<String>, title: String) {
         if (list.isEmpty()) return
         if (unsupported) {
-            emit("unsupported")
-            return
+            // 用户可能刚安装了语音引擎：重新扫描一次
+            unsupported = false
+            triedEngines.clear()
+            anyEngine = false
+            ready = false
+            initEngine(null)
         }
         label = title
         chunks.clear()
@@ -224,12 +272,16 @@ class TtsService : Service() {
 
     /* ---------------- 语音引擎 ---------------- */
 
-    private fun onTtsInit(status: Int) {
+    private fun onTtsInit(status: Int, requestedEngine: String?, generation: Int) {
+        if (generation != engineGeneration) return
         val engine = tts
         if (status != TextToSpeech.SUCCESS || engine == null) {
-            markUnsupported()
+            Log.w(TAG, "语音引擎初始化失败：${requestedEngine ?: "系统默认"} status=$status")
+            tryNextEngine()
             return
         }
+        anyEngine = true
+        Log.i(TAG, "语音引擎已连接：${engine.defaultEngine ?: requestedEngine ?: "系统默认"}")
         var language = try {
             engine.setLanguage(Locale.SIMPLIFIED_CHINESE)
         } catch (_: Exception) {
@@ -242,8 +294,10 @@ class TtsService : Service() {
                 TextToSpeech.LANG_NOT_SUPPORTED
             }
         }
+        Log.i(TAG, "中文语音支持结果：$language")
         if (language == TextToSpeech.LANG_MISSING_DATA || language == TextToSpeech.LANG_NOT_SUPPORTED) {
-            markUnsupported()
+            Log.w(TAG, "引擎 ${engine.defaultEngine ?: requestedEngine ?: "系统默认"} 不支持中文")
+            tryNextEngine()
             return
         }
         try {
@@ -280,17 +334,24 @@ class TtsService : Service() {
         }
     }
 
-    private fun markUnsupported() {
+    /** reason: no-engine（没有可用引擎）/ no-voice（有引擎但没有中文语音包） */
+    private fun markUnsupported(reason: String) {
         unsupported = true
         ready = false
         speaking = false
         waiting = false
         paused = false
         pendingPlay = false
+        try {
+            tts?.shutdown()
+        } catch (_: Exception) {
+        }
+        tts = null
         releaseWakeLock()
         updatePlaybackState()
         removeForeground()
-        emit("unsupported")
+        Log.w(TAG, "语音朗读不可用：$reason")
+        emit(reason)
     }
 
     private fun speakCurrent() {

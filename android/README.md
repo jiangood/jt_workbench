@@ -66,6 +66,7 @@ Repository variable：`APP_URL`。
 
 ## 排查
 
+- 听书提示「未安装语音引擎 / 缺少中文语音包」：到系统设置 → 语言和输入法 → 文字转语音输出，选择/安装系统语音引擎并下载中文语音；应用已声明 Android 11+ 所需的 TTS 服务查询。
 - Debug 包可用 `chrome://inspect` 调试 WebView（release 关闭了调试）。
 - 下载失败先确认线上是 HTTPS、Cookie 未过期、目标地址允许 `DownloadManager` 携带 Cookie。
 - 若附件无法打开，通常是系统没有对应查看器（尤其 PDF），安装一个文件/PDF 应用即可。

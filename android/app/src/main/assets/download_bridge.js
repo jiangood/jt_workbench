@@ -122,6 +122,9 @@
         },
         setRate: function (rate) {
             postTts({type: 'tts-rate', rate: String(rate)});
+        },
+        openSettings: function () {
+            postTts({type: 'tts-settings'});
         }
     };
 

@@ -20,6 +20,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.IBinder
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Base64
 import android.view.Gravity
 import android.view.View
@@ -495,7 +496,7 @@ class MainActivity : ComponentActivity() {
     private fun emitTtsEvent(event: String) {
         when (event) {
             "start", "resumed", "paused", "done" -> ttsSessionActive = true
-            "stopped", "error", "unsupported" -> ttsSessionActive = false
+            "stopped", "error", "unsupported", "no-engine", "no-voice" -> ttsSessionActive = false
         }
         webView.post {
             if (webViewDestroyed) return@post
@@ -562,6 +563,21 @@ class MainActivity : ComponentActivity() {
         ttsService?.appendQueue(chunks, obj.optString("title"))
     }
 
+    private fun openTtsSettings() {
+        for (action in listOf(
+            "com.android.settings.TTS_SETTINGS",
+            "android.settings.TTS_SETTINGS",
+            Settings.ACTION_SETTINGS
+        )) {
+            try {
+                startActivity(Intent(action))
+                return
+            } catch (_: Exception) {
+            }
+        }
+        toast("无法打开系统语音设置，请到系统设置中搜索「文字转语音」")
+    }
+
     private fun handleBridgeMessage(raw: String) {
         val obj = try {
             JSONObject(raw)
@@ -588,6 +604,7 @@ class MainActivity : ComponentActivity() {
             "tts-rate" -> runOnUiThread {
                 obj.optString("rate").toFloatOrNull()?.let { ttsService?.setRate(it) }
             }
+            "tts-settings" -> runOnUiThread { openTtsSettings() }
         }
     }
 

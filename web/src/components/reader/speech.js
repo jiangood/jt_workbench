@@ -33,6 +33,15 @@ export function speechSupported() {
     return nativeTts() !== null
 }
 
+/** 打开系统「文字转语音输出」设置，便于安装引擎或中文语音包 */
+export function openSpeechSettings() {
+    try {
+        nativeTts()?.openSettings?.()
+    } catch {
+        /* 旧版本壳没有该接口 */
+    }
+}
+
 export function formatSpeechRate(rate) {
     const value = Number(rate)
     if (!Number.isFinite(value)) return '1x'
@@ -174,7 +183,7 @@ export class SpeechPlayer {
             if (typeof bridge.setRate === 'function') bridge.setRate(String(this.rate))
             bridge.startQueue(JSON.stringify(list), label || '')
         } catch {
-            this.fail('无法启动语音朗读')
+            this.fail('无法启动语音朗读', 'error')
         }
         return true
     }
@@ -190,7 +199,7 @@ export class SpeechPlayer {
         try {
             bridge.appendQueue(JSON.stringify(list), label || '')
         } catch {
-            this.fail('语音朗读中断')
+            this.fail('语音朗读中断', 'error')
         }
         return true
     }
@@ -295,17 +304,23 @@ export class SpeechPlayer {
                 this.stopWatchdog()
                 break
             case 'error':
-                this.fail('语音朗读失败，请重试')
+                this.fail('语音朗读失败，请重试', 'error')
+                break
+            case 'no-engine':
+                this.fail('系统未安装可用的语音引擎，请安装系统语音引擎（如「文字转语音」）后重试。', 'no-engine')
+                break
+            case 'no-voice':
+                this.fail('系统中已有语音引擎，但缺少中文语音包，请在系统「文字转语音输出」里安装/下载中文语音。', 'no-voice')
                 break
             case 'unsupported':
-                this.fail('未找到可用的中文语音引擎，请先在系统设置中安装/启用文字转语音')
+                this.fail('未找到可用的中文语音引擎，请先在系统设置中安装/启用文字转语音。', 'no-engine')
                 break
             default:
                 break
         }
     }
 
-    fail(message) {
+    fail(message, code) {
         this.active = false
         this.paused = false
         this.drained = false
@@ -317,7 +332,7 @@ export class SpeechPlayer {
             /* 忽略 */
         }
         try {
-            this.onError?.(message)
+            this.onError?.(message, code || 'error')
         } catch {
             /* 调用方已卸载 */
         }
@@ -338,7 +353,7 @@ export class SpeechPlayer {
     tick() {
         if (!this.active || this.paused || this.drained) return
         if (Date.now() - this.lastProgressAt > STALL_MS) {
-            this.fail('语音朗读长时间没有响应，请重试')
+            this.fail('语音朗读长时间没有响应，请重试', 'error')
         }
     }
 }
