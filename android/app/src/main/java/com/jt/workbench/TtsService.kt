@@ -40,7 +40,7 @@ class TtsService : Service() {
     }
 
     interface Listener {
-        fun onEvent(event: String)
+        fun onEvent(event: String, index: Int)
     }
 
     inner class LocalBinder : Binder() {
@@ -367,6 +367,7 @@ class TtsService : Service() {
             return
         }
         currentUtterance = "jt-$runId-$cursor"
+        emit("chunk", cursor)
         val result = try {
             engine.setSpeechRate(rate)
             engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, currentUtterance)
@@ -586,9 +587,9 @@ class TtsService : Service() {
         wakeLock = null
     }
 
-    private fun emit(event: String) {
+    private fun emit(event: String, index: Int = -1) {
         try {
-            listener?.onEvent(event)
+            listener?.onEvent(event, index)
         } catch (_: Exception) {
         }
     }

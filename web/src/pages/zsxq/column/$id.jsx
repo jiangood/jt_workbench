@@ -16,6 +16,7 @@ import {
 } from '../../../components/reader/readerPrefs'
 import '../../../components/reader/reader.css'
 import {domToText, openSpeechSettings, splitSpeechText, SpeechPlayer} from '../../../components/reader/speech'
+import {clearSpeechHighlight, findTextRange, scrollRangeIntoView, setSpeechHighlight} from '../../../components/reader/readerFollow'
 import '../zsxq.css'
 import './reader.css'
 
@@ -52,6 +53,7 @@ export default class ZsxqColumnReaderPage extends React.Component {
     tocSeq = 0
     scrollRef = React.createRef()
     tocRefs = new Map()
+    followRef = {root: null, lastEnd: 0}
 
     get columnId() {
         return this.props.params?.id || this.props.match?.params?.id || ''
@@ -66,6 +68,7 @@ export default class ZsxqColumnReaderPage extends React.Component {
                 void this.speakNextArticle()
             },
             onNotice: msg => message.info(msg),
+            onChunk: this.handleSpeechChunk,
             onError: (msg, code) => {
                 if (code === 'no-engine' || code === 'no-voice') {
                     Modal.confirm({
@@ -107,6 +110,7 @@ export default class ZsxqColumnReaderPage extends React.Component {
         this.tocSeq += 1
         this.speech?.stop()
         this.speech = null
+        clearSpeechHighlight(document)
     }
 
     syncTitle = () => {
@@ -163,6 +167,8 @@ export default class ZsxqColumnReaderPage extends React.Component {
         const entry = this.state.toc[index]
         if (!entry) return
         if (!keepSpeech) this.speech?.stop()
+        clearSpeechHighlight(document)
+        this.followRef = {root: null, lastEnd: 0}
 
         this.setState({
             currentIndex: index,
@@ -285,6 +291,28 @@ export default class ZsxqColumnReaderPage extends React.Component {
 
     stopSpeech = () => {
         this.speech?.stop()
+    }
+
+    /** 高亮正在朗读的句子，并把专栏正文滚到它附近 */
+    handleSpeechChunk = (text) => {
+        const container = this.scrollRef.current
+        if (!container) return
+        if (!text) {
+            clearSpeechHighlight(document)
+            this.followRef = {root: null, lastEnd: 0}
+            return
+        }
+        const post = container.querySelector('.zsxq-post')
+        if (!post) return
+        if (this.followRef.root !== post) {
+            this.followRef = {root: post, lastEnd: 0}
+        }
+        const from = Math.max(0, this.followRef.lastEnd - 40)
+        const hit = findTextRange(document, post, text, from)
+        if (!hit) return
+        this.followRef.lastEnd = hit.end
+        setSpeechHighlight(document, hit.range)
+        scrollRangeIntoView(container, hit.range, null)
     }
 
     /** 一篇读完自动读下一篇，直到专栏末尾或被停止 */

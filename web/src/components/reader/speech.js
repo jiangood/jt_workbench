@@ -128,15 +128,17 @@ export function splitSpeechText(text, max = MAX_CHUNK) {
  * 状态：idle / speaking / paused，通过 onState 回传。
  */
 export class SpeechPlayer {
-    constructor({onState, onDrained, onNotice, onError} = {}) {
+    constructor({onState, onDrained, onNotice, onError, onChunk} = {}) {
         this.onState = onState
         this.onDrained = onDrained
         this.onNotice = onNotice
         this.onError = onError
+        this.onChunk = onChunk
         this.rate = loadSpeechRate()
         this.active = false
         this.paused = false
         this.drained = false
+        this.segmentChunks = []
         this.lastProgressAt = 0
         this.watchdog = 0
         this.bind()
@@ -157,12 +159,20 @@ export class SpeechPlayer {
 
     bind() {
         if (typeof window === 'undefined') return
-        window.__jtTtsEvent = event => this.handleEvent(event)
+        window.__jtTtsEvent = (event, index) => this.handleEvent(event, index)
     }
 
     emit() {
         try {
             this.onState?.(this.status)
+        } catch {
+            /* 调用方已卸载 */
+        }
+    }
+
+    notifyChunk(text, index) {
+        try {
+            this.onChunk?.(text, index)
         } catch {
             /* 调用方已卸载 */
         }
@@ -176,6 +186,7 @@ export class SpeechPlayer {
         this.active = true
         this.paused = false
         this.drained = false
+        this.segmentChunks = list
         this.lastProgressAt = Date.now()
         this.startWatchdog()
         this.emit()
@@ -194,6 +205,10 @@ export class SpeechPlayer {
         const bridge = nativeTts()
         const list = this.toChunks(chunks)
         if (!bridge || !list.length) return false
+        // 与原生保持一致：只有“队列已播完且未暂停”时，原生才会清空旧队列并从 0 开始
+        const reset = this.drained && !this.paused
+        if (reset) this.segmentChunks = list
+        else this.segmentChunks.push(...list)
         this.drained = false
         this.lastProgressAt = Date.now()
         try {
@@ -239,7 +254,9 @@ export class SpeechPlayer {
         this.active = false
         this.paused = false
         this.drained = false
+        this.segmentChunks = []
         this.stopWatchdog()
+        this.notifyChunk(null, -1)
         this.emit()
         try {
             nativeTts()?.stop?.()
@@ -265,7 +282,7 @@ export class SpeechPlayer {
         return (chunks || []).map(text => String(text || '').trim()).filter(Boolean)
     }
 
-    handleEvent(event) {
+    handleEvent(event, index) {
         if (!this.active && event !== 'stopped') return
         switch (event) {
             case 'start':
@@ -273,6 +290,12 @@ export class SpeechPlayer {
                 this.lastProgressAt = Date.now()
                 this.emit()
                 break
+            case 'chunk': {
+                this.lastProgressAt = Date.now()
+                const text = this.segmentChunks?.[index]
+                if (text) this.notifyChunk(text, index)
+                break
+            }
             case 'progress':
                 this.lastProgressAt = Date.now()
                 break
@@ -299,6 +322,8 @@ export class SpeechPlayer {
                 if (this.active) {
                     this.active = false
                     this.paused = false
+                    this.segmentChunks = []
+                    this.notifyChunk(null, -1)
                     this.emit()
                 }
                 this.stopWatchdog()
@@ -324,7 +349,9 @@ export class SpeechPlayer {
         this.active = false
         this.paused = false
         this.drained = false
+        this.segmentChunks = []
         this.stopWatchdog()
+        this.notifyChunk(null, -1)
         this.emit()
         try {
             nativeTts()?.stop?.()

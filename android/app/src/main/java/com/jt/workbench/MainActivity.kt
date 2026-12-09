@@ -111,7 +111,7 @@ class MainActivity : ComponentActivity() {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             ttsService = (service as? TtsService.LocalBinder)?.service()
             ttsService?.listener = object : TtsService.Listener {
-                override fun onEvent(event: String) = emitTtsEvent(event)
+                override fun onEvent(event: String, index: Int) = emitTtsEvent(event, index)
             }
         }
 
@@ -495,18 +495,20 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun emitTtsEvent(event: String) {
+    private fun emitTtsEvent(event: String, index: Int = -1) {
         when (event) {
-            "start", "resumed", "paused", "done" -> ttsSessionActive = true
+            "start", "resumed", "paused", "done", "chunk" -> ttsSessionActive = true
             "stopped", "error", "unsupported", "no-engine", "no-voice" -> ttsSessionActive = false
+        }
+        val script = if (index >= 0) {
+            "window.__jtTtsEvent&&window.__jtTtsEvent('$event',$index)"
+        } else {
+            "window.__jtTtsEvent&&window.__jtTtsEvent('$event')"
         }
         webView.post {
             if (webViewDestroyed) return@post
             try {
-                webView.evaluateJavascript(
-                    "window.__jtTtsEvent&&window.__jtTtsEvent('$event')",
-                    null
-                )
+                webView.evaluateJavascript(script, null)
             } catch (_: Exception) {
             }
         }

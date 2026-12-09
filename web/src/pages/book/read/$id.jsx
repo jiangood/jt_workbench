@@ -13,6 +13,7 @@ import {
 } from '../../../components/reader/readerPrefs'
 import {chapterProgress} from '../../../components/reader/progress'
 import {domToText, openSpeechSettings, splitSpeechText, SpeechPlayer} from '../../../components/reader/speech'
+import {clearSpeechHighlight, findTextRange, scrollRangeIntoView, setSpeechHighlight} from '../../../components/reader/readerFollow'
 import '../../../components/reader/reader.css'
 
 export const pageMeta = {layout: 'blank', title: '阅读'}
@@ -385,6 +386,7 @@ export default function BookReadPage({params}) {
     const speechLabelRef = React.useRef('')
     const tocRef = React.useRef([])
     const speechPositionRef = React.useRef(null)
+    const followRef = React.useRef({section: -1, lastEnd: 0, doc: null})
 
     prefsRef.current = prefs
     uiOpenRef.current = tocOpen || settingsOpen
@@ -981,15 +983,17 @@ export default function BookReadPage({params}) {
             speechPositionRef.current?.(index, section.href)
             const chunks = splitSpeechText(text)
             if (chunks.length) {
-                player.append(chunks, chapterLabelOf(tocRef.current, section.href) || `第 ${index + 1} 节`)
                 if (!document.hidden) {
+                    // 前台阅读时先翻页，保证第一句的高亮能找到对应视图；
+                    // 后台渲染可能被节流，锁屏时直接续读，回到前台再跟随。
                     try {
-                        rendition.display(section.href)?.catch?.(() => {
-                        })
+                        await rendition.display(section.href)
                     } catch {
-                        /* 后台渲染失败：正文已经入队，界面等回到前台再跟随 */
+                        /* 翻页失败不阻断朗读 */
                     }
+                    if (!player.active) return
                 }
+                player.append(chunks, chapterLabelOf(tocRef.current, section.href) || `第 ${index + 1} 节`)
                 return
             }
             try {
@@ -1032,6 +1036,37 @@ export default function BookReadPage({params}) {
         }
     }, [])
 
+    /** 高亮正在朗读的句子，并把阅读视口滚到它附近 */
+    const handleSpeechChunk = React.useCallback((text) => {
+        const rendition = renditionRef.current
+        if (!rendition) return
+        const views = rendition.manager?.views?.displayed?.() || []
+        if (!text) {
+            views.forEach(view => clearSpeechHighlight(view.contents?.document))
+            if (followRef.current.doc) clearSpeechHighlight(followRef.current.doc)
+            followRef.current = {section: -1, lastEnd: 0, doc: null}
+            return
+        }
+        const sectionIndex = speechIndexRef.current
+        const view = views.find(item => item.section?.index === sectionIndex && item.contents?.document)
+        if (!view) return
+        const doc = view.contents.document
+        const root = doc.body || doc.documentElement
+        if (!root) return
+        if (followRef.current.section !== sectionIndex || followRef.current.doc !== doc) {
+            if (followRef.current.doc && followRef.current.doc !== doc) {
+                clearSpeechHighlight(followRef.current.doc)
+            }
+            followRef.current = {section: sectionIndex, lastEnd: 0, doc}
+        }
+        const from = Math.max(0, followRef.current.lastEnd - 40)
+        const hit = findTextRange(doc, root, text, from)
+        if (!hit) return
+        followRef.current.lastEnd = hit.end
+        setSpeechHighlight(doc, hit.range)
+        scrollRangeIntoView(rendition.manager?.container, hit.range, view.iframe || view.element)
+    }, [])
+
     React.useEffect(() => {
         const player = new SpeechPlayer({
             onState: setSpeechStatus,
@@ -1040,13 +1075,14 @@ export default function BookReadPage({params}) {
             },
             onNotice: msg => message.info(msg),
             onError: handleSpeechError,
+            onChunk: handleSpeechChunk,
         })
         playerRef.current = player
         return () => {
             player.stop()
             playerRef.current = null
         }
-    }, [speakNextChapter, handleSpeechError])
+    }, [speakNextChapter, handleSpeechError, handleSpeechChunk])
 
     /* ---------- 渲染 ---------- */
 
