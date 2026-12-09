@@ -105,6 +105,7 @@ class MainActivity : ComponentActivity() {
     private var ttsSessionActive = false
     private var activityResumed = false
     private var notificationAsked = false
+    private var updateManager: UpdateManager? = null
 
     private val ttsConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -212,6 +213,7 @@ class MainActivity : ComponentActivity() {
 
         setupBridge()
         bindTtsService()
+        updateManager = UpdateManager(this)
 
         if (appUri.scheme != "https" || appHost.isBlank()) {
             showError("配置错误", "APP_URL 必须是有效的 https 地址：${BuildConfig.APP_URL}")
@@ -914,6 +916,7 @@ class MainActivity : ComponentActivity() {
         if (!webViewDestroyed) {
             webView.onResume()
         }
+        updateManager?.onResume()
     }
 
     override fun onDestroy() {
@@ -933,6 +936,8 @@ class MainActivity : ComponentActivity() {
             ttsBound = false
         }
         ttsService = null
+        updateManager?.close()
+        updateManager = null
         io.shutdownNow()
         if (!webViewDestroyed) {
             webViewDestroyed = true
