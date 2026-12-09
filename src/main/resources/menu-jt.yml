@@ -2,6 +2,7 @@
 menus:
   jt-book:
     name: 书架
+    seq: 10
     icon: BookOutlined
     path: /book
     perms:
@@ -9,6 +10,7 @@ menus:
       - {name: 编辑, code: book:edit}
   jt-note:
     name: 笔记
+    seq: 20
     icon: FileTextOutlined
     path: /note
     perms:
@@ -16,6 +18,7 @@ menus:
       - {name: 编辑, code: note:edit}
   jt-stock:
     name: 鱼池
+    seq: 30
     icon: FundOutlined
     path: /stock
     perms:
@@ -23,6 +26,7 @@ menus:
       - {name: 管理, code: stock:manage}
   jt-reminder:
     name: 提醒
+    seq: 40
     icon: BellOutlined
     path: /reminder
     perms:
@@ -30,6 +34,7 @@ menus:
       - {name: 编辑, code: reminder:edit}
   jt-zsxq:
     name: 知识星球
+    seq: 50
     icon: TeamOutlined
     path: /zsxq
     perms:
@@ -44,6 +49,7 @@ menus:
       - {name: 管理, code: zsxq:manage}
   jt-zsxq-column:
     name: 知识星球专栏
+    seq: 60
     icon: ReadOutlined
     path: /zsxq/columns
     perms:
