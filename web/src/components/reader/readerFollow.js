@@ -7,7 +7,7 @@
  */
 
 const HIGHLIGHT_NAME = 'jt-speech'
-const HIGHLIGHT_CSS = '::highlight(jt-speech){background-color:rgba(255,196,0,.42);color:inherit;}'
+const HIGHLIGHT_CSS = '::highlight(jt-speech){background-color:rgba(255,196,0,.55);color:inherit;}'
 const SKIP_TAGS = /^(?:SCRIPT|STYLE|NOSCRIPT|TEMPLATE|SVG)$/
 
 /** 根元素 -> {flat, points}；EPUB 章节正文静态，专栏换文章时根元素会变 */
@@ -84,10 +84,12 @@ function ensureHighlightStyle(doc) {
 
 export function setSpeechHighlight(doc, range) {
     try {
-        const css = doc?.defaultView?.CSS
-        if (!css?.highlights || typeof css.Highlight !== 'function') return false
+        const view = doc?.defaultView
+        const css = view?.CSS
+        const HighlightCtor = view?.Highlight || css?.Highlight
+        if (!css?.highlights || typeof HighlightCtor !== 'function') return false
         ensureHighlightStyle(doc)
-        css.highlights.set(HIGHLIGHT_NAME, new css.Highlight(range))
+        css.highlights.set(HIGHLIGHT_NAME, new HighlightCtor(range))
         return true
     } catch {
         return false
