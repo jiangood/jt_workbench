@@ -1,5 +1,5 @@
 import React from 'react'
-import {Button, Spin} from 'antd'
+import {Button, Spin, message} from 'antd'
 import ePub from 'epubjs'
 import {HttpClient, UrlUtils, history} from '@jiangood/open-admin'
 import BookReader from '../../../components/reader/BookReader'
@@ -12,6 +12,7 @@ import {
     writeStorage,
 } from '../../../components/reader/readerPrefs'
 import {chapterProgress} from '../../../components/reader/progress'
+import {domToText, splitSpeechText, SpeechPlayer} from '../../../components/reader/speech'
 import '../../../components/reader/reader.css'
 
 export const pageMeta = {layout: 'blank', title: '阅读'}
@@ -80,6 +81,14 @@ function flattenToc(items, depth = 0, out = []) {
         if (item?.subitems?.length) flattenToc(item.subitems, depth + 1, out)
     }
     return out
+}
+
+/** 按 spine href 找目录标题，供听书通知/悬浮条显示章节名 */
+function chapterLabelOf(toc, href) {
+    const clean = String(href || '').split('#')[0]
+    if (!clean) return ''
+    const hit = (toc || []).find(item => String(item.href || '').split('#')[0] === clean)
+    return hit?.label || ''
 }
 
 function fmtSize(bytes) {
@@ -170,6 +179,116 @@ function viewportAnchor(rendition) {
     return null
 }
 
+/** 当前视口上沿开始的正文，用于从正在看的位置开始朗读 */
+function visibleReadingText(rendition) {
+    try {
+        const manager = rendition?.manager
+        const container = manager?.container
+        const views = manager?.views?.displayed?.() || []
+        if (!container || !views.length) return null
+
+        const box = container.getBoundingClientRect()
+        const axis = manager.settings?.axis || views.find(view => view.settings?.axis)?.settings?.axis || 'vertical'
+        const horizontal = axis === 'horizontal'
+        const startSide = horizontal ? 'left' : 'top'
+        const endSide = horizontal ? 'right' : 'bottom'
+        const sizeSide = horizontal ? 'width' : 'height'
+        const edge = box[startSide] + 1
+        const view = views.find(item => {
+            const rect = item.element?.getBoundingClientRect?.()
+            return item.contents?.document && rect && rect[endSide] > edge && rect[startSide] < edge
+        }) || views.find(item => item.contents?.document)
+        if (!view) return null
+
+        const doc = view.contents.document
+        const body = doc.body || doc.documentElement
+        const frame = (view.iframe || view.element).getBoundingClientRect()
+        const cross = horizontal ? frame.height / 2 : frame.width / 2
+        let along = Math.max(0, edge - frame[startSide] + 1)
+        const maxScan = Math.min(frame[sizeSide], Math.max(48, box[sizeSide] / 3))
+        let hit = null
+        for (let scanned = 0; scanned <= maxScan && !hit; scanned += 4, along += 4) {
+            const x = horizontal ? along : cross
+            const y = horizontal ? along : cross
+            hit = doc.caretRangeFromPoint?.(x, y) || null
+            if (!hit && doc.caretPositionFromPoint) {
+                const pos = doc.caretPositionFromPoint(x, y)
+                if (pos?.offsetNode) {
+                    hit = doc.createRange()
+                    hit.setStart(pos.offsetNode, pos.offset)
+                }
+            }
+            if (hit && !hit.startContainer) hit = null
+        }
+
+        const tail = doc.createRange()
+        tail.selectNodeContents(body)
+        if (hit?.startContainer) {
+            try {
+                tail.setStart(hit.startContainer, hit.startOffset)
+            } catch {
+                /* 点在边界外：整章朗读 */
+            }
+        }
+        return {
+            index: Number.isInteger(view.section?.index) ? view.section.index : 0,
+            text: domToText(tail.cloneContents()),
+        }
+    } catch {
+        return null
+    }
+}
+
+/** 已渲染视图里的章节正文 */
+function renderedSectionText(rendition, index) {
+    try {
+        const views = rendition?.manager?.views?.displayed?.() || []
+        const view = views.find(item => item.section?.index === index && item.contents?.document)
+        const doc = view?.contents?.document
+        return doc ? domToText(doc.body || doc.documentElement) : ''
+    } catch {
+        return ''
+    }
+}
+
+/** 章节正文：优先取渲染后的文档，未渲染时按章节文档兜底 */
+async function sectionSpeechText(epub, rendition, index) {
+    const rendered = renderedSectionText(rendition, index)
+    if (rendered.trim()) return rendered
+    try {
+        const section = epub.spine.get(index)
+        if (!section) return ''
+        if (!section.document) await section.load(epub.load.bind(epub))
+        const doc = section.document
+        return doc ? domToText(doc.body || doc.documentElement) : ''
+    } catch {
+        return ''
+    }
+}
+
+/** 章节第一个文字节点的 CFI，用于听书后台续读时记录阅读位置 */
+function sectionStartCfi(section) {
+    try {
+        const doc = section?.document
+        if (!doc) return null
+        const walker = doc.createTreeWalker(doc.body || doc.documentElement, 4)
+        let node = null
+        while (walker.nextNode()) {
+            if (String(walker.currentNode.nodeValue || '').trim()) {
+                node = walker.currentNode
+                break
+            }
+        }
+        if (!node) return null
+        const range = doc.createRange()
+        range.setStart(node, 0)
+        range.collapse(true)
+        return section.cfiFromRange(range) || null
+    } catch {
+        return null
+    }
+}
+
 function postJson(path, body) {
     return fetch(UrlUtils.contextPath('/' + path), {
         method: 'POST',
@@ -251,6 +370,7 @@ export default function BookReadPage({params}) {
     const [tocOpen, setTocOpen] = React.useState(false)
     const [settingsOpen, setSettingsOpen] = React.useState(false)
     const [autoSec, setAutoSec] = React.useState(0)
+    const [speechStatus, setSpeechStatus] = React.useState('idle')
 
     const viewRef = React.useRef(null)
     const renditionRef = React.useRef(null)
@@ -260,9 +380,16 @@ export default function BookReadPage({params}) {
     const prefsRef = React.useRef(prefs)
     const uiOpenRef = React.useRef(false)
     const reportersRef = React.useRef(null)
+    const playerRef = React.useRef(null)
+    const speechIndexRef = React.useRef(0)
+    const speechLabelRef = React.useRef('')
+    const tocRef = React.useRef([])
+    const speechPositionRef = React.useRef(null)
 
     prefsRef.current = prefs
     uiOpenRef.current = tocOpen || settingsOpen
+    speechLabelRef.current = chapter || ''
+    tocRef.current = toc
 
     React.useEffect(() => {
         savePrefs(prefs)
@@ -377,6 +504,7 @@ export default function BookReadPage({params}) {
         const savedPosition = readLocalPosition(id)
 
         let disposed = false
+        playerRef.current?.stop()
         let latestPosition = null
         let saveTimer = 0
         let paintTimer = 0
@@ -425,6 +553,20 @@ export default function BookReadPage({params}) {
                     (a, b) => a?.cfi === b?.cfi && a?.chapter === b?.chapter && a?.progress === b?.progress,
                 )
                 reportersRef.current = {position: positionReporter}
+                speechPositionRef.current = (index, href) => {
+                    const section = epubRef.current?.spine?.get(index)
+                    const cfi = sectionStartCfi(section)
+                    const total = totalSectionsRef.current
+                    const pct = total > 0 ? chapterProgress(index, 0, total) : 0
+                    if (cfi) {
+                        latestPosition = {v: version, cfi, chapter: href, progress: pct}
+                        writeLocalPosition(id, latestPosition)
+                        positionReporter.report({cfi, chapter: href, progress: pct})
+                    } else if (latestPosition) {
+                        // 拿不到 CFI 时至少把章节记下来，下次从章节开头继续
+                        latestPosition = {...latestPosition, chapter: href}
+                    }
+                }
 
                 const opfUrl = UrlUtils.contextPath(
                     `/admin/book/resource/${encodeURIComponent(id)}/${encodeURIComponent(version)}/${encodePathSegments(openData.opfPath)}`)
@@ -716,7 +858,20 @@ export default function BookReadPage({params}) {
         }
         const onPageHide = () => flushAll()
         const onVisibilityChange = () => {
-            if (document.visibilityState === 'hidden') flushAll()
+            if (document.visibilityState === 'hidden') {
+                flushAll()
+                return
+            }
+            // 听书在后台续读时没有翻页，回到前台后跟随到当前朗读的章节
+            if (!playerRef.current?.active) return
+            const section = epubRef.current?.spine?.get(speechIndexRef.current)
+            if (!renditionRef.current || !section) return
+            try {
+                renditionRef.current.display(section.href)?.catch?.(() => {
+                })
+            } catch {
+                /* 章节已不可用：保持当前位置 */
+            }
         }
         window.addEventListener('pagehide', onPageHide)
         document.addEventListener('visibilitychange', onVisibilityChange)
@@ -751,6 +906,7 @@ export default function BookReadPage({params}) {
             lastLocRef.current = null
             latestPosition = null
             reportersRef.current = null
+            speechPositionRef.current = null
         }
     }, [book, id, applyEpubStyle, applyContentStyle])
 
@@ -758,6 +914,7 @@ export default function BookReadPage({params}) {
 
     const openBookmark = href => {
         setTocOpen(false)
+        playerRef.current?.stop()
         try {
             renditionRef.current?.display(href)?.catch?.(() => {
             })
@@ -780,7 +937,104 @@ export default function BookReadPage({params}) {
         }, 120)
     }
 
-    /* ---------- 渲染 ---------- */    /* ---------- 渲染 ---------- */
+    /* ---------- 听书（Android 原生 TTS） ---------- */
+
+    const startSpeech = React.useCallback(() => {
+        const player = playerRef.current
+        const rendition = renditionRef.current
+        if (!player || !rendition) return
+        if (!player.supported) {
+            message.warning('当前客户端不支持语音朗读')
+            return
+        }
+        const start = visibleReadingText(rendition)
+        const chunks = splitSpeechText(start?.text)
+        if (!chunks.length) {
+            message.info('当前章节没有可朗读的文字')
+            return
+        }
+        speechIndexRef.current = Number.isInteger(start?.index) ? start.index : 0
+        player.start(chunks, speechLabelRef.current)
+    }, [])
+
+    /** 一章读完自动续读下一章，直到书末或被停止 */
+    const speakNextChapter = React.useCallback(async () => {
+        const player = playerRef.current
+        if (!player?.active) return
+        const rendition = renditionRef.current
+        const epub = epubRef.current
+        if (!rendition || !epub) {
+            player.stop()
+            return
+        }
+        const total = epub.spine?.spineItems?.length || 0
+        let index = speechIndexRef.current
+        while (player.active && index + 1 < total) {
+            index += 1
+            const section = epub.spine.get(index)
+            if (!section) break
+            speechIndexRef.current = index
+            // 锁屏/后台时 rendition.display 可能被浏览器的渲染节流卡住，
+            // 因此先直接解析章节文档取正文，再把翻页作为非阻塞的界面跟随。
+            const text = await sectionSpeechText(epub, rendition, index)
+            if (!player.active) return
+            speechPositionRef.current?.(index, section.href)
+            const chunks = splitSpeechText(text)
+            if (chunks.length) {
+                player.append(chunks, chapterLabelOf(tocRef.current, section.href) || `第 ${index + 1} 节`)
+                if (!document.hidden) {
+                    try {
+                        rendition.display(section.href)?.catch?.(() => {
+                        })
+                    } catch {
+                        /* 后台渲染失败：正文已经入队，界面等回到前台再跟随 */
+                    }
+                }
+                return
+            }
+            try {
+                await rendition.display(section.href)
+            } catch {
+                break
+            }
+            if (!player.active) return
+        }
+        player.stop()
+        message.info('已读完这本书')
+    }, [])
+
+    const toggleSpeech = React.useCallback(() => {
+        const player = playerRef.current
+        if (!player) return
+        if (player.active) player.toggle()
+        else startSpeech()
+    }, [startSpeech])
+
+    const stopSpeech = React.useCallback(() => {
+        playerRef.current?.stop()
+    }, [])
+
+    const changeSpeechRate = React.useCallback(rate => {
+        playerRef.current?.setRate(rate)
+    }, [])
+
+    React.useEffect(() => {
+        const player = new SpeechPlayer({
+            onState: setSpeechStatus,
+            onDrained: () => {
+                void speakNextChapter()
+            },
+            onNotice: msg => message.info(msg),
+            onError: msg => message.error(msg),
+        })
+        playerRef.current = player
+        return () => {
+            player.stop()
+            playerRef.current = null
+        }
+    }, [speakNextChapter])
+
+    /* ---------- 渲染 ---------- */
 
     const title = book?.title || book?.filename || '阅读'
     // 阅读时以章节名为主，作者不占顶栏空间
@@ -808,6 +1062,11 @@ export default function BookReadPage({params}) {
             上下滚动阅读：滚轮 / 触控板 / 触摸滑动，方向键上下或翻页键滚动一屏。<br/>
             阅读位置会自动保存，换设备可继续读。
         </>}
+        speechStatus={speechStatus}
+        speechLabel={chapter}
+        onSpeechToggle={toggleSpeech}
+        onSpeechStop={stopSpeech}
+        onSpeechRateChange={changeSpeechRate}
     >
         <div className='reader-stage'>
             <div className='reader-view' ref={viewRef}/>

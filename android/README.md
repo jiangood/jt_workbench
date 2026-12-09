@@ -53,6 +53,7 @@ Repository variable：`APP_URL`。
 
 ## 已实现
 
+- 听书：系统原生 TTS 朗读书籍 / 知识星球专栏，支持从当前段落开始、自动续读下一章、0.8x–2x 语速、暂停/继续/停止；前台服务保证锁屏后继续朗读，通知栏可暂停/继续/停止
 - Cookie 持久化登录，冷启动免登录；退出时 flush
 - `<input type=file>` 上传（笔记附件、知识星球文件、EPUB 等，支持多选）
 - 直链下载走系统 `DownloadManager`，自动带 Cookie 和 `X-Browser-Fingerprint`

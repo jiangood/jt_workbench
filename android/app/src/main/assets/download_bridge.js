@@ -91,6 +91,40 @@
         return origClick.apply(this, arguments);
     };
 
+    /*
+     * 听书：网页只检测 window.AndroidTTS 是否存在，命令通过应用同源的
+     * WebMessageListener（JTApp）转发给原生 TTS 服务，避免额外暴露 JS 接口。
+     */
+    function postTts(payload) {
+        try {
+            if (window.JTApp && typeof window.JTApp.postMessage === 'function') {
+                window.JTApp.postMessage(JSON.stringify(payload));
+            }
+        } catch (e) {
+        }
+    }
+
+    window.AndroidTTS = {
+        startQueue: function (chunksJson, title) {
+            postTts({type: 'tts-start', chunks: chunksJson, title: title || ''});
+        },
+        appendQueue: function (chunksJson, title) {
+            postTts({type: 'tts-append', chunks: chunksJson, title: title || ''});
+        },
+        pause: function () {
+            postTts({type: 'tts-pause'});
+        },
+        resume: function () {
+            postTts({type: 'tts-resume'});
+        },
+        stop: function () {
+            postTts({type: 'tts-stop'});
+        },
+        setRate: function (rate) {
+            postTts({type: 'tts-rate', rate: String(rate)});
+        }
+    };
+
     function sendFingerprint() {
         try {
             var fp = localStorage.getItem('oa-browser-fingerprint');

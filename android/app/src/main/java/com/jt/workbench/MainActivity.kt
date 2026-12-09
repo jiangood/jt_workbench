@@ -1,17 +1,24 @@
 package com.jt.workbench
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.net.http.SslError
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.IBinder
 import android.provider.MediaStore
 import android.util.Base64
 import android.view.Gravity
@@ -40,6 +47,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -48,6 +56,7 @@ import androidx.core.view.updatePadding
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.File
@@ -86,6 +95,35 @@ class MainActivity : ComponentActivity() {
     private val blobDownloads = HashMap<String, BlobDownload>()
 
     private data class BlobDownload(val uri: Uri, val out: OutputStream, val name: String)
+
+    /* ---------------- 原生听书（TTS） ---------------- */
+
+    private var ttsService: TtsService? = null
+    private var ttsBound = false
+    /** TTS 会话进行中（含暂停、章节间等待）：此时不暂停 WebView，保证后台能续读下一章 */
+    private var ttsSessionActive = false
+    private var activityResumed = false
+    private var notificationAsked = false
+
+    private val ttsConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            ttsService = (service as? TtsService.LocalBinder)?.service()
+            ttsService?.listener = object : TtsService.Listener {
+                override fun onEvent(event: String) = emitTtsEvent(event)
+            }
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            ttsService = null
+        }
+    }
+
+    private val notificationPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (!granted) {
+                toast("未开启通知权限，锁屏时看不到听书控制，可在系统设置中开启")
+            }
+        }
 
     private val fileChooser =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -172,6 +210,7 @@ class MainActivity : ComponentActivity() {
         })
 
         setupBridge()
+        bindTtsService()
 
         if (appUri.scheme != "https" || appHost.isBlank()) {
             showError("配置错误", "APP_URL 必须是有效的 https 地址：${BuildConfig.APP_URL}")
@@ -442,6 +481,87 @@ class MainActivity : ComponentActivity() {
     private fun loadInjectionScript(): String =
         assets.open("download_bridge.js").bufferedReader(Charsets.UTF_8).use { it.readText() }
 
+    /* ---------------- 原生听书（TTS） ---------------- */
+
+    private fun bindTtsService() {
+        if (ttsBound) return
+        ttsBound = bindService(
+            Intent(this, TtsService::class.java),
+            ttsConnection,
+            Context.BIND_AUTO_CREATE
+        )
+    }
+
+    private fun emitTtsEvent(event: String) {
+        when (event) {
+            "start", "resumed", "paused", "done" -> ttsSessionActive = true
+            "stopped", "error", "unsupported" -> ttsSessionActive = false
+        }
+        webView.post {
+            if (webViewDestroyed) return@post
+            try {
+                webView.evaluateJavascript(
+                    "window.__jtTtsEvent&&window.__jtTtsEvent('$event')",
+                    null
+                )
+            } catch (_: Exception) {
+            }
+        }
+        if (!ttsSessionActive && !activityResumed && !webViewDestroyed) {
+            // 听书在后台结束后恢复 WebView 的常规暂停状态
+            webView.post {
+                if (!webViewDestroyed && !ttsSessionActive && !activityResumed) {
+                    webView.onPause()
+                }
+            }
+        }
+    }
+
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            == PackageManager.PERMISSION_GRANTED) {
+            return
+        }
+        if (notificationAsked || prefs.getBoolean(KEY_NOTIFICATION_ASKED, false)) return
+        notificationAsked = true
+        prefs.edit().putBoolean(KEY_NOTIFICATION_ASKED, true).apply()
+        try {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun parseChunks(json: String?): List<String> {
+        if (json.isNullOrBlank()) return emptyList()
+        return try {
+            val array = JSONArray(json)
+            buildList {
+                for (index in 0 until array.length()) {
+                    val text = array.optString(index).trim()
+                    if (text.isNotEmpty()) add(text)
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /** 网页通过 WebMessage（仅主框架、仅应用同源）发来的听书控制 */
+    private fun startTts(obj: JSONObject) {
+        val chunks = parseChunks(obj.optString("chunks"))
+        if (chunks.isEmpty()) return
+        val title = obj.optString("title")
+        requestNotificationPermission()
+        ttsService?.startQueue(chunks, title)
+    }
+
+    private fun appendTts(obj: JSONObject) {
+        val chunks = parseChunks(obj.optString("chunks"))
+        if (chunks.isEmpty()) return
+        ttsService?.appendQueue(chunks, obj.optString("title"))
+    }
+
     private fun handleBridgeMessage(raw: String) {
         val obj = try {
             JSONObject(raw)
@@ -460,6 +580,14 @@ class MainActivity : ComponentActivity() {
             "download-start" -> startBlobDownload(obj)
             "download-chunk" -> writeBlobChunk(obj)
             "download-end" -> finishBlobDownload(obj)
+            "tts-start" -> runOnUiThread { startTts(obj) }
+            "tts-append" -> runOnUiThread { appendTts(obj) }
+            "tts-pause" -> runOnUiThread { ttsService?.pause() }
+            "tts-resume" -> runOnUiThread { ttsService?.resume() }
+            "tts-stop" -> runOnUiThread { ttsService?.stop() }
+            "tts-rate" -> runOnUiThread {
+                obj.optString("rate").toFloatOrNull()?.let { ttsService?.setRate(it) }
+            }
         }
     }
 
@@ -754,7 +882,9 @@ class MainActivity : ComponentActivity() {
         (value * resources.displayMetrics.density).toInt()
 
     override fun onPause() {
-        if (!webViewDestroyed) {
+        activityResumed = false
+        // 听书期间不暂停 WebView：锁屏/切后台后仍要靠网页续读下一章
+        if (!webViewDestroyed && !ttsSessionActive) {
             webView.onPause()
         }
         CookieManager.getInstance().flush()
@@ -763,6 +893,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        activityResumed = true
         if (!webViewDestroyed) {
             webView.onResume()
         }
@@ -771,6 +902,20 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
+        if (isFinishing) {
+            try {
+                ttsService?.stop()
+            } catch (_: Exception) {
+            }
+        }
+        if (ttsBound) {
+            try {
+                unbindService(ttsConnection)
+            } catch (_: Exception) {
+            }
+            ttsBound = false
+        }
+        ttsService = null
         io.shutdownNow()
         if (!webViewDestroyed) {
             webViewDestroyed = true
@@ -790,5 +935,6 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val KEY_FINGERPRINT = "fingerprint"
+        private const val KEY_NOTIFICATION_ASKED = "notification-asked"
     }
 }

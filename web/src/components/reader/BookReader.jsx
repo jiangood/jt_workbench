@@ -2,11 +2,17 @@ import React from 'react'
 import {Button, Drawer, Dropdown, Empty, Tooltip} from 'antd'
 import ArrowLeftOutlined from '@ant-design/icons/ArrowLeftOutlined';
 import BgColorsOutlined from '@ant-design/icons/BgColorsOutlined';
+import DashboardOutlined from '@ant-design/icons/DashboardOutlined';
 import MenuOutlined from '@ant-design/icons/MenuOutlined';
 import MoreOutlined from '@ant-design/icons/MoreOutlined';
+import PauseOutlined from '@ant-design/icons/PauseOutlined';
+import PlayCircleOutlined from '@ant-design/icons/PlayCircleOutlined';
 import SettingOutlined from '@ant-design/icons/SettingOutlined';
+import SoundOutlined from '@ant-design/icons/SoundOutlined';
+import StopOutlined from '@ant-design/icons/StopOutlined';
 import ReaderSettingsDrawer from './ReaderSettingsDrawer'
 import {THEMES, readerDrawerStyles, readerRootStyle} from './readerPrefs'
+import {SPEECH_RATES, formatSpeechRate, loadSpeechRate, saveSpeechRate, speechSupported} from './speech'
 
 /**
  * 阅读页公共外壳（书籍阅读 / 专栏阅读共用）。
@@ -37,15 +43,62 @@ export default function BookReader({
     autoSec,
     onAutoSecChange,
     settingsTip,
+    speechStatus = 'idle',
+    speechLabel = '',
+    onSpeechToggle,
+    onSpeechStop,
+    onSpeechRateChange,
     children,
 }) {
+    const [speechRate, setSpeechRate] = React.useState(loadSpeechRate)
+    const changeSpeechRate = rate => {
+        setSpeechRate(rate)
+        saveSpeechRate(rate)
+        onSpeechRateChange?.(rate)
+    }
+    const cycleSpeechRate = () => {
+        const index = SPEECH_RATES.indexOf(speechRate)
+        changeSpeechRate(SPEECH_RATES[(index + 1) % SPEECH_RATES.length])
+    }
+
     const cycleTheme = () => {
         const order = Object.keys(THEMES)
         const next = order[(order.indexOf(prefs.theme) + 1) % order.length]
         onChangePrefs?.({...prefs, theme: next})
     }
 
+    const speechItems = []
+    if (onSpeechToggle && speechSupported()) {
+        speechItems.push({
+            key: 'speech',
+            label: speechStatus === 'speaking' ? '暂停听书'
+                : speechStatus === 'paused' ? '继续听书' : '听书',
+            icon: speechStatus === 'speaking' ? <PauseOutlined/> : <SoundOutlined/>,
+            onClick: onSpeechToggle,
+        })
+        speechItems.push({
+            key: 'speech-rate',
+            label: `语速 ${formatSpeechRate(speechRate)}`,
+            icon: <DashboardOutlined/>,
+            children: SPEECH_RATES.map(rate => ({
+                key: `speech-rate-${rate}`,
+                label: `${formatSpeechRate(rate)}${rate === speechRate ? '（当前）' : ''}`,
+                onClick: () => changeSpeechRate(rate),
+            })),
+        })
+        if (speechStatus !== 'idle') {
+            speechItems.push({
+                key: 'speech-stop',
+                label: '停止听书',
+                icon: <StopOutlined/>,
+                onClick: onSpeechStop,
+            })
+        }
+    }
+
     const moreItems = [
+        ...speechItems,
+        ...(speechItems.length ? [{type: 'divider'}] : []),
         {
             key: 'settings',
             label: '阅读设置',
@@ -76,6 +129,13 @@ export default function BookReader({
                 </div>
             </div>
             <div className='reader-topbar-right'>
+                {onSpeechToggle && speechSupported() ? <Tooltip
+                    title={speechStatus === 'speaking' ? '暂停听书'
+                        : speechStatus === 'paused' ? '继续听书' : '听书'}>
+                    <Button type='text'
+                            icon={speechStatus === 'speaking' ? <PauseOutlined/> : <SoundOutlined/>}
+                            aria-label='听书' onClick={onSpeechToggle}/>
+                </Tooltip> : null}
                 <Tooltip title='目录'>
                     <Button type='text' icon={<MenuOutlined/>} onClick={onOpenToc}/>
                 </Tooltip>
@@ -84,6 +144,23 @@ export default function BookReader({
                 </Dropdown>
             </div>
         </header>
+
+        {speechStatus !== 'idle' ? <div className='reader-speech-bar'>
+            <Button type='text' size='small'
+                    icon={speechStatus === 'paused' ? <PlayCircleOutlined/> : <PauseOutlined/>}
+                    aria-label={speechStatus === 'paused' ? '继续听书' : '暂停听书'}
+                    onClick={onSpeechToggle}/>
+            <span className='reader-speech-bar-text'>
+                {speechStatus === 'paused' ? '已暂停' : '正在听书'}
+                {speechLabel ? <span className='reader-speech-bar-sub'> · {speechLabel}</span> : null}
+            </span>
+            <Button type='text' size='small' className='reader-speech-bar-rate'
+                    title='切换语速' onClick={cycleSpeechRate}>
+                {formatSpeechRate(speechRate)}
+            </Button>
+            <Button type='text' size='small' icon={<StopOutlined/>} aria-label='停止听书'
+                    onClick={onSpeechStop}/>
+        </div> : null}
 
         {children}
 

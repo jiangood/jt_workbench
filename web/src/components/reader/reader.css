@@ -75,6 +75,56 @@
     justify-content: center;
 }
 
+/* ---------- 听书悬浮条 ---------- */
+
+.reader-speech-bar {
+    position: absolute;
+    left: 50%;
+    bottom: 16px;
+    z-index: 8;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    max-width: calc(100vw - 32px);
+    padding: 4px 6px;
+    border: 1px solid var(--rd-border);
+    border-radius: 999px;
+    background: var(--rd-panel);
+    color: var(--rd-fg);
+    box-shadow: 0 6px 24px rgba(0, 0, 0, .18);
+}
+
+.reader-speech-bar .ant-btn {
+    color: var(--rd-fg);
+}
+
+.reader-speech-bar .ant-btn:hover {
+    color: #1677ff !important;
+    background: rgba(127, 127, 127, .12) !important;
+}
+
+.reader-speech-bar-text {
+    max-width: 44vw;
+    padding: 0 6px;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.reader-speech-bar-sub {
+    font-weight: 400;
+    color: var(--rd-sub);
+}
+
+.reader-speech-bar-rate {
+    min-width: 42px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
 .reader-view {
     position: relative;
     width: min(100%, var(--rd-width, 800px));

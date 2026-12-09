@@ -15,6 +15,7 @@ import {
     writeStorage,
 } from '../../../components/reader/readerPrefs'
 import '../../../components/reader/reader.css'
+import {domToText, splitSpeechText, SpeechPlayer} from '../../../components/reader/speech'
 import '../zsxq.css'
 import './reader.css'
 
@@ -43,6 +44,7 @@ export default class ZsxqColumnReaderPage extends React.Component {
         prefs: loadPrefs(),
         tocOpen: false,
         settingsOpen: false,
+        speechStatus: 'idle',
     }
 
     articleSeq = 0
@@ -56,6 +58,16 @@ export default class ZsxqColumnReaderPage extends React.Component {
     }
 
     componentDidMount() {
+        this.speech = new SpeechPlayer({
+            onState: status => {
+                if (!this.unmounted) this.setState({speechStatus: status})
+            },
+            onDrained: () => {
+                void this.speakNextArticle()
+            },
+            onNotice: msg => message.info(msg),
+            onError: msg => message.error(msg),
+        })
         this.loadColumn()
         this.loadToc()
     }
@@ -63,6 +75,7 @@ export default class ZsxqColumnReaderPage extends React.Component {
     componentDidUpdate(prevProps, prevState) {
         const prevId = prevProps.params?.id || prevProps.match?.params?.id
         if (prevId !== this.columnId) {
+            this.speech?.stop()
             this.articleSeq += 1
             this.tocRefs.clear()
             this.loadColumn()
@@ -80,6 +93,8 @@ export default class ZsxqColumnReaderPage extends React.Component {
         this.articleSeq += 1
         this.columnSeq += 1
         this.tocSeq += 1
+        this.speech?.stop()
+        this.speech = null
     }
 
     syncTitle = () => {
@@ -132,9 +147,10 @@ export default class ZsxqColumnReaderPage extends React.Component {
     }
 
     /** 选中一篇文章：目录高亮、记住位置，并按需加载正文/评论/附件 */
-    selectArticle = async (index, persist = true) => {
+    selectArticle = async (index, persist = true, keepSpeech = false) => {
         const entry = this.state.toc[index]
         if (!entry) return
+        if (!keepSpeech) this.speech?.stop()
 
         this.setState({
             currentIndex: index,
@@ -154,10 +170,12 @@ export default class ZsxqColumnReaderPage extends React.Component {
             const rs = await HttpClient.get(`admin/zsxq/info/${encodeURIComponent(entry.id)}`)
             if (seq !== this.articleSeq) return
             const article = rs.data || null
-            this.setState({
-                article,
-                articleLoading: false,
-                articleError: article ? '' : '文章不存在或已删除',
+            await new Promise(resolve => {
+                this.setState({
+                    article,
+                    articleLoading: false,
+                    articleError: article ? '' : '文章不存在或已删除',
+                }, resolve)
             })
             if (article) this.loadTopicExtras(article, seq)
         } catch (e) {
@@ -208,6 +226,73 @@ export default class ZsxqColumnReaderPage extends React.Component {
     changePrefs = (prefs) => {
         this.setState({prefs})
         savePrefs(prefs)
+    }
+
+    /* ---------- 听书（Android 原生 TTS） ---------- */
+
+    /** 当前文章的正文切块：去掉标题栏、图片、附件、评论等非正文内容 */
+    articleSpeechChunks = () => {
+        const view = this.scrollRef.current
+        const post = view?.querySelector('.zsxq-post')
+        if (!post) return []
+        const clone = post.cloneNode(true)
+        clone.querySelectorAll([
+            '.zsxq-post-head',
+            '.zsxq-post-meta',
+            '.zsxq-post-toggle',
+            '.zsxq-post-images',
+            '.zsxq-post-files',
+            '.zsxq-post-actions',
+            '.zsxq-post-comments',
+        ].join(',')).forEach(el => el.remove())
+
+        const title = this.state.toc[this.state.currentIndex]?.title || ''
+        const body = domToText(clone)
+        return splitSpeechText(title && !body.includes(title) ? `${title}\n${body}` : body)
+    }
+
+    startSpeech = () => {
+        if (!this.speech?.supported) {
+            message.warning('当前客户端不支持语音朗读')
+            return
+        }
+        const chunks = this.articleSpeechChunks()
+        if (!chunks.length) {
+            message.info('当前文章没有可朗读的文字')
+            return
+        }
+        const title = this.state.toc[this.state.currentIndex]?.title || ''
+        this.speech.start(chunks, title)
+    }
+
+    toggleSpeech = () => {
+        if (!this.speech) return
+        if (this.speech.active) this.speech.toggle()
+        else this.startSpeech()
+    }
+
+    stopSpeech = () => {
+        this.speech?.stop()
+    }
+
+    /** 一篇读完自动读下一篇，直到专栏末尾或被停止 */
+    speakNextArticle = async () => {
+        const player = this.speech
+        if (!player?.active) return
+        const index = this.state.currentIndex + 1
+        if (index >= this.state.toc.length) {
+            player.stop()
+            message.info('已读完这个专栏')
+            return
+        }
+        await this.selectArticle(index, true, true)
+        if (!player.active) return
+        const chunks = this.articleSpeechChunks()
+        if (chunks.length) {
+            player.append(chunks, this.state.toc[this.state.currentIndex]?.title || '')
+        } else {
+            void this.speakNextArticle()
+        }
     }
 
     openToc = () => {
@@ -308,7 +393,7 @@ export default class ZsxqColumnReaderPage extends React.Component {
     }
 
     render() {
-        const {column, toc, currentIndex, prefs, settingsOpen, tocOpen} = this.state
+        const {column, toc, currentIndex, prefs, settingsOpen, tocOpen, speechStatus} = this.state
         const current = toc[currentIndex]
         const subtitle = current?.title || ''
 
@@ -337,6 +422,11 @@ export default class ZsxqColumnReaderPage extends React.Component {
                 点击目录中的文章标题即可切换阅读，左右按钮或目录可前后翻篇。<br/>
                 阅读设置与书籍阅读共用：字号、主题、宽度改一次，两边都生效。
             </>}
+            speechStatus={speechStatus}
+            speechLabel={subtitle}
+            onSpeechToggle={this.toggleSpeech}
+            onSpeechStop={this.stopSpeech}
+            onSpeechRateChange={rate => this.speech?.setRate(rate)}
         >
             <div className='reader-stage'>
                 <div className='reader-view zsxq-reader-view' ref={this.scrollRef}>
