@@ -12,6 +12,11 @@ import org.quartz.JobDataMap;
 import org.slf4j.Logger;
 import org.springframework.stereotype.Component;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
@@ -59,6 +64,8 @@ public class MailSelfTestJob extends BaseJob {
         logger.info("邮件配置：provider={} username={} fromName={} defaultTo={} proxy={} passwordSet={}",
                 provider, username, fromName, defaultTo, proxy == null || proxy.isBlank() ? "" : proxy,
                 password != null && !password.isBlank());
+        logger.info("授权码特征：{}", describeSecret(password));
+        logger.info("服务器出口 IP：{}", egressInfo(logger));
 
         if (!mailService.isConfigured()) {
             logger.warn("邮件通道未配置：provider={} username={} passwordSet={}", provider, username,
@@ -89,6 +96,48 @@ public class MailSelfTestJob extends BaseJob {
             logger.warn("测试邮件发送异常", e);
             return JobResult.fail("发送异常：" + e.getMessage());
         }
+    }
+
+    /** 只输出长度和字符类型，不输出授权码内容。 */
+    private static String describeSecret(String value) {
+        if (value == null || value.isEmpty()) return "absent";
+        int len = value.length();
+        boolean ascii = value.chars().allMatch(c -> c >= 32 && c < 127);
+        boolean whitespace = value.chars().anyMatch(Character::isWhitespace);
+        boolean upper = value.chars().anyMatch(Character::isUpperCase);
+        long digits = value.chars().filter(Character::isDigit).count();
+        long letters = value.chars().filter(Character::isLetter).count();
+        long others = len - digits - letters;
+        boolean qqAuthCode = value.matches("[a-z]{16}");
+        return "len=" + len + " ascii=" + ascii + " whitespace=" + whitespace
+                + " upper=" + upper + " digits=" + digits + " letters=" + letters + " others=" + others
+                + " qqAuthCodePattern=" + qqAuthCode;
+    }
+
+    /** 出口 IP 用于判断是否被 SMTP 服务商按地区风控；失败不影响邮件发送。 */
+    private static String egressInfo(Logger logger) {
+        HttpClient client = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(4))
+                .followRedirects(HttpClient.Redirect.NORMAL)
+                .build();
+        String[] urls = {"https://ipinfo.io/json", "https://api.ipify.org", "https://ifconfig.me/ip"};
+        for (String url : urls) {
+            try {
+                HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                        .timeout(Duration.ofSeconds(5))
+                        .header("User-Agent", "curl/8")
+                        .GET()
+                        .build();
+                HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+                if (response.statusCode() == 200) {
+                    String body = response.body() == null ? "" : response.body().trim().replaceAll("\\s+", " ");
+                    if (!body.isEmpty()) return body.length() > 300 ? body.substring(0, 300) + "…" : body;
+                }
+            } catch (Exception e) {
+                logger.debug("获取出口 IP 失败 {}：{}", url, e.getMessage());
+            }
+        }
+        return "unknown";
     }
 
     private static String safe(String value) {
