@@ -13,9 +13,11 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -23,9 +25,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Android 自动检查更新：查询本站 /admin/public/android/latest，确认后下载并调起系统安装器。
+ * Android 自动检查更新：直接查询 GitHub Releases，下载 APK 并调起系统安装器。
  *
- * <p>APK 由服务端代理 GitHub Release 下载，手机只访问工作台域名；下载完成校验 SHA-256。</p>
+ * <p>不经过工作台后端；GitHub 接口与下载均使用应用直连，下载完成校验 SHA-256。</p>
  */
 class UpdateManager(private val activity: Activity) {
 
@@ -36,6 +38,7 @@ class UpdateManager(private val activity: Activity) {
         private const val ATTEMPT_KEY = "update:last-attempt"
         private const val CHECK_INTERVAL = 15 * 60 * 1000L
         private const val RETRY_INTERVAL = 5 * 60 * 1000L
+        private const val GITHUB_API = "https://api.github.com"
     }
 
     private val prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -112,28 +115,35 @@ class UpdateManager(private val activity: Activity) {
     private fun check(manual: Boolean = false) {
         prefs.edit().putLong(ATTEMPT_KEY, System.currentTimeMillis()).apply()
         try {
-            val connection = (URL(endpoint("/admin/public/android/latest")).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 10_000
+            val connection = openConnection(
+                "$GITHUB_API/repos/${BuildConfig.UPDATE_REPO}/releases?per_page=10",
+                "application/vnd.github+json",
                 readTimeout = 15_000
-                setRequestProperty("User-Agent", "JtWorkbenchAndroid/${BuildConfig.VERSION_NAME}")
-                setRequestProperty("Accept", "application/json")
-            }
+            )
+            val code = connection.responseCode
             val text = try {
+                if (code != 200) {
+                    val message = if (code == 403 || code == 429) {
+                        "GitHub 接口访问过于频繁，请稍后再试"
+                    } else {
+                        "GitHub HTTP $code"
+                    }
+                    Log.w(TAG, "检查更新失败：$message")
+                    if (manual) toast("检查更新失败：$message")
+                    return
+                }
                 connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             } finally {
                 connection.disconnect()
             }
-            val root = JSONObject(text)
-            val success = root.optBoolean("success") || root.optInt("code", -1) == 200
-            if (!success) {
-                Log.w(TAG, "检查更新失败：${root.optString("message")}")
-                if (manual) toast("检查更新失败：${root.optString("message").ifBlank { "请稍后重试" }}")
+            val releases = JSONArray(text)
+            val latest = latestRelease(releases)
+            prefs.edit().putLong(SUCCESS_KEY, System.currentTimeMillis()).apply()
+            if (latest == null) {
+                if (manual) toast("GitHub 上暂时没有可用的 Android 安装包")
                 return
             }
-            val data = root.optJSONObject("data") ?: return
-            val version = data.optString("version").trim()
-            if (version.isBlank()) return
-            prefs.edit().putLong(SUCCESS_KEY, System.currentTimeMillis()).apply()
+            val version = latest.optString("version")
             Log.i(TAG, "检查更新：最新=$version 当前=${BuildConfig.VERSION_NAME}")
             if (!isNewer(version, BuildConfig.VERSION_NAME)) {
                 if (manual) toast("当前已是最新版本 ${BuildConfig.VERSION_NAME}")
@@ -141,17 +151,78 @@ class UpdateManager(private val activity: Activity) {
             }
             val info = UpdateInfo(
                 version = version,
-                size = data.optLong("size", 0L),
-                sha256 = data.optString("sha256").trim(),
-                notes = data.optString("notes").trim(),
-                downloadUrl = absoluteUrl(data.optString("downloadUrl")),
-                releaseUrl = data.optString("releaseUrl").trim(),
+                size = latest.optLong("size", 0L),
+                sha256 = latest.optString("sha256").trim(),
+                notes = latest.optString("notes").trim(),
+                downloadUrl = latest.optString("downloadUrl"),
+                releaseUrl = latest.optString("releaseUrl").trim(),
             )
             activity.runOnUiThread { showUpdateDialog(info) }
         } catch (e: Exception) {
             Log.w(TAG, "检查更新失败", e)
-            if (manual) toast("检查更新失败：${e.message ?: "请稍后重试"}")
+            if (manual) toast("检查更新失败：${e.message ?: "请检查网络后重试"}")
         }
+    }
+
+    /** 从 GitHub Releases 列表中取最新一个带 APK 附件的正式版本 */
+    private fun latestRelease(releases: JSONArray): JSONObject? {
+        for (index in 0 until releases.length()) {
+            val release = releases.optJSONObject(index) ?: continue
+            if (release.optBoolean("draft") || release.optBoolean("prerelease")) continue
+            val assets = release.optJSONArray("assets") ?: continue
+            var apk: JSONObject? = null
+            for (assetIndex in 0 until assets.length()) {
+                val asset = assets.optJSONObject(assetIndex) ?: continue
+                if (asset.optString("name").endsWith(".apk", ignoreCase = true)) {
+                    apk = asset
+                    break
+                }
+            }
+            if (apk == null) continue
+            val tag = release.optString("tag_name").trim()
+            val version = tag.removePrefix("v").removePrefix("V").trim()
+            if (version.isBlank()) continue
+            val digest = apk.optString("digest").trim()
+                .removePrefix("sha256:")
+            return JSONObject()
+                .put("version", version)
+                .put("size", apk.optLong("size", 0L))
+                .put("sha256", digest)
+                .put("notes", release.optString("body"))
+                .put("downloadUrl", apk.optString("browser_download_url"))
+                .put("releaseUrl", release.optString("html_url"))
+        }
+        return null
+    }
+
+    /**
+     * 打开 URL 并手动跟随重定向；GitHub 下载会跳到 release-assets.githubusercontent.com。
+     * 返回的 connection 已完成重定向，调用方负责 disconnect。
+     */
+    private fun openConnection(
+        url: String,
+        accept: String,
+        readTimeout: Int = 30_000,
+    ): HttpURLConnection {
+        var target = URL(url)
+        repeat(6) {
+            val connection = target.openConnection() as HttpURLConnection
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = 15_000
+            connection.readTimeout = readTimeout
+            connection.setRequestProperty("User-Agent", "JtWorkbenchAndroid/${BuildConfig.VERSION_NAME}")
+            connection.setRequestProperty("Accept", accept)
+            val code = connection.responseCode
+            if (code in 300..399) {
+                val location = connection.getHeaderField("Location")
+                connection.disconnect()
+                if (location.isNullOrBlank()) throw IOException("重定向缺少 Location")
+                target = URL(target, location)
+            } else {
+                return connection
+            }
+        }
+        throw IOException("重定向次数过多")
     }
 
     private fun toast(message: String) {
@@ -255,11 +326,9 @@ class UpdateManager(private val activity: Activity) {
             val file = File(dir, "jt-workbench-${info.version}.apk")
             var connection: HttpURLConnection? = null
             try {
-                connection = (URL(info.downloadUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 15_000
-                    readTimeout = 60_000
-                    instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", "JtWorkbenchAndroid/${BuildConfig.VERSION_NAME}")
+                connection = openConnection(info.downloadUrl, "application/octet-stream", readTimeout = 60_000)
+                if (connection.responseCode !in 200..299) {
+                    throw IOException("下载 APK 失败：HTTP ${connection.responseCode}")
                 }
                 val total = connection.contentLengthLong.takeIf { it > 0 } ?: info.size
                 var downloaded = 0L
@@ -339,17 +408,6 @@ class UpdateManager(private val activity: Activity) {
         } catch (_: Exception) {
             true
         }
-
-    private fun endpoint(path: String): String {
-        val base = BuildConfig.APP_URL.trimEnd('/')
-        return if (path.startsWith("/")) base + path else "$base/$path"
-    }
-
-    private fun absoluteUrl(url: String): String {
-        val value = url.trim()
-        if (value.startsWith("http://") || value.startsWith("https://")) return value
-        return endpoint(value)
-    }
 
     private fun isNewer(remote: String, current: String): Boolean {
         val a = versionParts(remote)

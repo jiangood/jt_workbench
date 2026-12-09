@@ -56,10 +56,3 @@ sys:
   #     secret-key: ${R2_SECRET_KEY:}
   #     bucket-name: jt-workbench
   #     path-style-access: false
-
-# Android 客户端自动更新：服务端查询 GitHub Releases 并代理 APK 下载
-workbench:
-  android:
-    repo: ${ANDROID_UPDATE_REPO:jiangood/jt_workbench}
-    github-api: ${ANDROID_UPDATE_API:https://api.github.com}
-    cache-dir: ${ANDROID_UPDATE_CACHE:/tmp/jt-workbench-android-updates}

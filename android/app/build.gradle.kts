@@ -29,6 +29,11 @@ val appUrl = ((findProperty("appUrl") as String?)
     ?: System.getenv("APP_URL")?.takeIf { it.isNotBlank() }
     ?: "https://jt.soulsoup.cn").trimEnd('/')
 
+val updateRepo = ((findProperty("updateRepo") as String?)
+    ?.takeIf { it.isNotBlank() }
+    ?: System.getenv("UPDATE_REPO")?.takeIf { it.isNotBlank() }
+    ?: "jiangood/jt_workbench").trim().trim('/')
+
 val keystorePropsFile = rootProject.file("keystore.properties")
 val keystoreProps = Properties().apply {
     if (keystorePropsFile.isFile) {
@@ -48,6 +53,7 @@ android {
         versionCode = appVersionCode
         versionName = appVersionName
         buildConfigField("String", "APP_URL", "\"$appUrl\"")
+        buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
     }
 
     signingConfigs {
