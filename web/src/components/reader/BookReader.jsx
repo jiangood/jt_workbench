@@ -7,7 +7,6 @@ import DashboardOutlined from '@ant-design/icons/DashboardOutlined';
 import MenuOutlined from '@ant-design/icons/MenuOutlined';
 import MoreOutlined from '@ant-design/icons/MoreOutlined';
 import PauseOutlined from '@ant-design/icons/PauseOutlined';
-import PlayCircleOutlined from '@ant-design/icons/PlayCircleOutlined';
 import SettingOutlined from '@ant-design/icons/SettingOutlined';
 import SoundOutlined from '@ant-design/icons/SoundOutlined';
 import StopOutlined from '@ant-design/icons/StopOutlined';
@@ -46,7 +45,6 @@ export default function BookReader({
     onAutoSecChange,
     settingsTip,
     speechStatus = 'idle',
-    speechLabel = '',
     onSpeechToggle,
     onSpeechStop,
     onSpeechRateChange,
@@ -57,10 +55,6 @@ export default function BookReader({
         setSpeechRate(rate)
         saveSpeechRate(rate)
         onSpeechRateChange?.(rate)
-    }
-    const cycleSpeechRate = () => {
-        const index = SPEECH_RATES.indexOf(speechRate)
-        changeSpeechRate(SPEECH_RATES[(index + 1) % SPEECH_RATES.length])
     }
 
     const cycleTheme = () => {
@@ -154,23 +148,6 @@ export default function BookReader({
                 </Dropdown>
             </div>
         </header>
-
-        {speechStatus !== 'idle' ? <div className='reader-speech-bar'>
-            <Button type='text' size='small'
-                    icon={speechStatus === 'paused' ? <PlayCircleOutlined/> : <PauseOutlined/>}
-                    aria-label={speechStatus === 'paused' ? '继续听书' : '暂停听书'}
-                    onClick={onSpeechToggle}/>
-            <span className='reader-speech-bar-text'>
-                {speechStatus === 'paused' ? '已暂停' : '正在听书'}
-                {speechLabel ? <span className='reader-speech-bar-sub'> · {speechLabel}</span> : null}
-            </span>
-            <Button type='text' size='small' className='reader-speech-bar-rate'
-                    title='切换语速' onClick={cycleSpeechRate}>
-                {formatSpeechRate(speechRate)}
-            </Button>
-            <Button type='text' size='small' icon={<StopOutlined/>} aria-label='停止听书'
-                    onClick={onSpeechStop}/>
-        </div> : null}
 
         {children}
 

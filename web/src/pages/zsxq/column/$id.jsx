@@ -463,7 +463,6 @@ export default class ZsxqColumnReaderPage extends React.Component {
                 阅读设置与书籍阅读共用：字号、主题、宽度改一次，两边都生效。
             </>}
             speechStatus={speechStatus}
-            speechLabel={subtitle}
             onSpeechToggle={this.toggleSpeech}
             onSpeechStop={this.stopSpeech}
             onSpeechRateChange={rate => this.speech?.setRate(rate)}

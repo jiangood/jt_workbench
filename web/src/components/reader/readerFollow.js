@@ -2,7 +2,7 @@
  * 听书跟随：把正在朗读的句子在正文中标注出来，并自动滚动到可见区域。
  *
  * <p>书籍阅读的正文在 epub.js 的 iframe 里，专栏阅读在主页面的 .zsxq-post 里；
- * 两处共用这里的文本定位与滚动逻辑。标注使用覆盖层绘制当前句的背景色和下划线，
+ * 两处共用这里的文本定位与滚动逻辑。标注使用覆盖层绘制当前句的半透明背景，
  * 不改动正文 DOM，也不依赖 CSS Custom Highlight API。</p>
  */
 
@@ -72,7 +72,7 @@ export function findTextRange(doc, root, text, from = 0) {
 }
 
 /**
- * 在当前句的位置绘制覆盖层：半透明背景 + 底部实线，不改正文 DOM。
+ * 在当前句的位置绘制半透明背景覆盖层，不改正文 DOM。
  *
  * @param container 主文档阅读时传滚动容器（相对内容定位）；EPUB iframe 传 null（固定定位）
  */
@@ -108,7 +108,6 @@ export function setSpeechHighlight(doc, range, container = null) {
                 `height:${rect.height}px`,
                 'border-radius:3px',
                 'background:rgba(255,196,0,.30)',
-                'box-shadow:inset 0 -2px 0 rgba(255,152,0,.65)',
                 'pointer-events:none',
             ].join(';')
             layer.appendChild(mark)

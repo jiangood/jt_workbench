@@ -1126,7 +1126,6 @@ export default function BookReadPage({params}) {
             阅读位置会自动保存，换设备可继续读。
         </>}
         speechStatus={speechStatus}
-        speechLabel={chapter}
         onSpeechToggle={toggleSpeech}
         onSpeechStop={stopSpeech}
         onSpeechRateChange={changeSpeechRate}
