@@ -54,6 +54,8 @@ export default class ZsxqColumnReaderPage extends React.Component {
     scrollRef = React.createRef()
     tocRefs = new Map()
     followRef = {root: null, lastEnd: 0}
+    /** 最近朗读的句子：回到前台时用它重新定位一次 */
+    lastSpeechRef = {current: null}
 
     get columnId() {
         return this.props.params?.id || this.props.match?.params?.id || ''
@@ -85,6 +87,19 @@ export default class ZsxqColumnReaderPage extends React.Component {
         })
         this.loadColumn()
         this.loadToc()
+        document.addEventListener('visibilitychange', this.onVisibilityChange)
+    }
+
+    /** 从后台回到前台：听书仍在继续时，把正文重新定位到当前句并滚动一次 */
+    onVisibilityChange = () => {
+        if (document.visibilityState === 'hidden') return
+        if (!this.speech?.active) return
+        // 等前台布局稳定后再跟随，避免刚回到界面时尺寸/字体还在重排
+        window.setTimeout(() => {
+            if (!this.speech?.active) return
+            const text = this.lastSpeechRef.current
+            if (text) this.handleSpeechChunk(text)
+        }, 120)
     }
 
     componentDidUpdate(prevProps, prevState) {
@@ -105,6 +120,7 @@ export default class ZsxqColumnReaderPage extends React.Component {
 
     componentWillUnmount() {
         this.unmounted = true
+        document.removeEventListener('visibilitychange', this.onVisibilityChange)
         this.articleSeq += 1
         this.columnSeq += 1
         this.tocSeq += 1
@@ -295,6 +311,11 @@ export default class ZsxqColumnReaderPage extends React.Component {
 
     /** 高亮正在朗读的句子，并把专栏正文滚到它附近 */
     handleSpeechChunk = (text) => {
+        if (text) {
+            this.lastSpeechRef.current = text
+        } else {
+            this.lastSpeechRef.current = null
+        }
         const container = this.scrollRef.current
         if (!container) return
         if (!text) {

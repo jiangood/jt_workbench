@@ -13,7 +13,13 @@ import {
 } from '../../../components/reader/readerPrefs'
 import {chapterProgress} from '../../../components/reader/progress'
 import {domToText, openSpeechSettings, splitSpeechText, SpeechPlayer} from '../../../components/reader/speech'
-import {clearSpeechHighlight, findTextRange, scrollRangeIntoView, setSpeechHighlight} from '../../../components/reader/readerFollow'
+import {
+    clearSpeechHighlight,
+    findTextRange,
+    scrollRangeIntoView,
+    setSpeechHighlight,
+    textOffsetOf,
+} from '../../../components/reader/readerFollow'
 import '../../../components/reader/reader.css'
 
 export const pageMeta = {layout: 'blank', title: '阅读'}
@@ -243,6 +249,7 @@ function visibleReadingText(rendition) {
         return {
             index: Number.isInteger(view.section?.index) ? view.section.index : 0,
             text: domToText(tail.cloneContents()),
+            anchor: hit?.startContainer ? {node: hit.startContainer, offset: hit.startOffset} : null,
         }
     } catch {
         return null
@@ -396,6 +403,9 @@ export default function BookReadPage({params}) {
     const tocRef = React.useRef([])
     const speechPositionRef = React.useRef(null)
     const followRef = React.useRef({section: -1, lastEnd: 0, doc: null})
+    /** 最近朗读的句子 / 它的 CFI：回到前台时用它重新定位，避免跳回章首 */
+    const lastSpeechRef = React.useRef(null)
+    const lastCfiRef = React.useRef(null)
 
     prefsRef.current = prefs
     uiOpenRef.current = tocOpen || settingsOpen
@@ -877,13 +887,41 @@ export default function BookReadPage({params}) {
                 flushAll()
                 return
             }
-            // 听书在后台续读时没有翻页，回到前台后跟随到当前朗读的章节
-            if (!playerRef.current?.active) return
-            const section = epubRef.current?.spine?.get(speechIndexRef.current)
-            if (!renditionRef.current || !section) return
+            // 听书在后台续读时页面可能没有翻页，回到前台后跟随到当前朗读的句子
+            const player = playerRef.current
+            const rendition = renditionRef.current
+            if (!player?.active || !rendition) return
+            const sectionIndex = speechIndexRef.current
+            const section = epubRef.current?.spine?.get(sectionIndex)
+            if (!section) return
+            const shown = (rendition.manager?.views?.displayed?.() || [])
+                .some(view => view.section?.index === sectionIndex && view.contents?.document)
+            if (shown) {
+                // 同一章节：不要重新 display（会跳回章首再滚回来），等前台布局稳定后只把当前句重新定位一次
+                window.setTimeout(() => {
+                    if (!player.active) return
+                    const current = lastSpeechRef.current
+                    if (current?.text && current.section === speechIndexRef.current) {
+                        handleSpeechChunk(current.text)
+                    }
+                }, 120)
+                return
+            }
+            // 后台已续读到别的章节：直接定位到当前句所在的 CFI，没有就退回章节开头
+            const cfi = lastCfiRef.current?.section === sectionIndex ? lastCfiRef.current.cfi : null
             try {
-                renditionRef.current.display(section.href)?.catch?.(() => {
-                })
+                const displayed = rendition.display(cfi || section.href)
+                if (displayed?.then) {
+                    displayed.then(() => {
+                        if (!player.active) return
+                        const current = lastSpeechRef.current
+                        if (current?.text && current.section === speechIndexRef.current) {
+                            handleSpeechChunk(current.text)
+                        }
+                    }).catch(() => {
+                        /* 章节已不可用：保持当前位置 */
+                    })
+                }
             } catch {
                 /* 章节已不可用：保持当前位置 */
             }
@@ -969,6 +1007,22 @@ export default function BookReadPage({params}) {
             return
         }
         speechIndexRef.current = Number.isInteger(start?.index) ? start.index : 0
+        // 让第一句从视口位置往后找，避免命中章节里更早的同名句子而先滚错位置
+        const views = rendition.manager?.views?.displayed?.() || []
+        const view = views.find(item => item.section?.index === speechIndexRef.current && item.contents?.document)
+        const startDoc = view?.contents?.document
+        if (startDoc) {
+            const startRoot = startDoc.body || startDoc.documentElement
+            followRef.current = {
+                section: speechIndexRef.current,
+                lastEnd: start?.anchor
+                    ? textOffsetOf(startDoc, startRoot, start.anchor.node, start.anchor.offset)
+                    : 0,
+                doc: startDoc,
+            }
+        }
+        lastSpeechRef.current = null
+        lastCfiRef.current = null
         player.start(chunks, speechLabelRef.current)
     }, [])
 
@@ -1051,6 +1105,12 @@ export default function BookReadPage({params}) {
 
     /** 高亮正在朗读的句子，并把阅读视口滚到它附近 */
     const handleSpeechChunk = React.useCallback((text) => {
+        if (text) {
+            lastSpeechRef.current = {text, section: speechIndexRef.current}
+        } else {
+            lastSpeechRef.current = null
+            lastCfiRef.current = null
+        }
         const rendition = renditionRef.current
         if (!rendition) return
         const views = rendition.manager?.views?.displayed?.() || []
@@ -1078,6 +1138,11 @@ export default function BookReadPage({params}) {
         followRef.current.lastEnd = hit.end
         setSpeechHighlight(doc, hit.range)
         scrollRangeIntoView(rendition.manager?.container, hit.range, view.iframe || view.element)
+        try {
+            lastCfiRef.current = {section: sectionIndex, cfi: collapsedCfi(view.contents, hit.range)}
+        } catch {
+            lastCfiRef.current = null
+        }
     }, [])
 
     React.useEffect(() => {

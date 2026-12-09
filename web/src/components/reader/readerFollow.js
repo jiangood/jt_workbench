@@ -132,7 +132,32 @@ export function clearSpeechHighlight(doc) {
 }
 
 /**
+ * 文档中某个位置之前的字符数（忽略空白），与 findTextRange 使用的扁平下标一致。
+ * 用于从视口位置开始朗读时，让第一句从当前位置往后找，避免命中更早的同名句子。
+ */
+export function textOffsetOf(doc, root, node, offset) {
+    try {
+        const target = root || doc?.body || doc?.documentElement
+        if (!target || !node) return 0
+        const range = doc.createRange()
+        range.selectNodeContents(target)
+        range.setEnd(node, offset)
+        const chars = []
+        collectText(range.cloneContents(), chars, [])
+        return chars.length
+    } catch {
+        return 0
+    }
+}
+
+/** 容器 -> {timer, target, viewportHeight}：连续朗读时合并多次跟随 */
+const scrollJobs = new WeakMap()
+
+/**
  * 把 Range 滚动到容器可视区。
+ *
+ * <p>连续朗读时句子可能接连到达，这里合并短时间内的多次跟随，只在最后的目标上滚动一次；
+ * 距离较远时直接落位，避免长距离平滑滚动被打断；页面处于后台时暂不滚动，回到前台后再一次性跟随。</p>
  *
  * @param container 外层滚动容器（epub 的 manager.container 或专栏的 reader-view）
  * @param range     正文文档里的 Range
@@ -157,13 +182,37 @@ export function scrollRangeIntoView(container, range, frame = null) {
         const topBand = viewportHeight * 0.12
         const bottomBand = viewportHeight * 0.72
         if (relative >= topBand && relative <= bottomBand) return
-        const target = Math.max(0, offset - viewportHeight * 0.32)
-        if (typeof container.scrollTo === 'function') {
-            container.scrollTo({top: target, behavior: 'smooth'})
-        } else {
-            container.scrollTop = target
-        }
+        scheduleScroll(container, Math.max(0, offset - viewportHeight * 0.32), viewportHeight)
     } catch {
         /* 章节切换 / 文档已卸载 */
     }
+}
+
+function scheduleScroll(container, target, viewportHeight) {
+    let job = scrollJobs.get(container)
+    if (!job) {
+        job = {timer: 0, target: 0, viewportHeight: 0}
+        scrollJobs.set(container, job)
+    }
+    job.target = target
+    job.viewportHeight = viewportHeight
+    const apply = () => {
+        if (job.timer) {
+            window.clearTimeout(job.timer)
+            job.timer = 0
+        }
+        // 页面不可见时布局/滚动位置不可靠，等回到前台后再一次性跟随
+        if (container.ownerDocument?.hidden) return
+        const distance = Math.abs(job.target - container.scrollTop)
+        const instant = distance > job.viewportHeight * 1.2
+        if (typeof container.scrollTo === 'function') {
+            container.scrollTo({top: job.target, behavior: instant ? 'auto' : 'smooth'})
+        } else {
+            container.scrollTop = job.target
+        }
+    }
+    // 后台时不滚动：避免回到前台后补播一串滚动动画
+    if (container.ownerDocument?.hidden) return
+    if (job.timer) return
+    job.timer = window.setTimeout(apply, 90)
 }
