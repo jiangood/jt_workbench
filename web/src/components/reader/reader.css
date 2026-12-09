@@ -77,11 +77,6 @@
 
 /* ---------- 听书悬浮条 ---------- */
 
-::highlight(jt-speech) {
-    background-color: rgba(255, 196, 0, .55);
-    color: inherit;
-}
-
 .reader-speech-bar {
     position: absolute;
     left: 50%;

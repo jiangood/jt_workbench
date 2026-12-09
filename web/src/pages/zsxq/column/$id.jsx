@@ -311,7 +311,7 @@ export default class ZsxqColumnReaderPage extends React.Component {
         const hit = findTextRange(document, post, text, from)
         if (!hit) return
         this.followRef.lastEnd = hit.end
-        setSpeechHighlight(document, hit.range)
+        setSpeechHighlight(document, hit.range, container)
         scrollRangeIntoView(container, hit.range, null)
     }
 

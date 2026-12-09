@@ -1,17 +1,18 @@
 /**
- * 听书跟随：把正在朗读的句子在正文中高亮，并自动滚动到可见区域。
+ * 听书跟随：把正在朗读的句子在正文中标注出来，并自动滚动到可见区域。
  *
  * <p>书籍阅读的正文在 epub.js 的 iframe 里，专栏阅读在主页面的 .zsxq-post 里；
- * 两处共用这里的文本定位与滚动逻辑。高亮优先使用 CSS Custom Highlight API
- * （Android WebView / Chrome 105+），不可用时只滚动、不标注。</p>
+ * 两处共用这里的文本定位与滚动逻辑。标注使用覆盖层绘制当前句的背景色和下划线，
+ * 不改动正文 DOM，也不依赖 CSS Custom Highlight API。</p>
  */
 
-const HIGHLIGHT_NAME = 'jt-speech'
-const HIGHLIGHT_CSS = '::highlight(jt-speech){background-color:rgba(255,196,0,.55);color:inherit;}'
 const SKIP_TAGS = /^(?:SCRIPT|STYLE|NOSCRIPT|TEMPLATE|SVG)$/
 
 /** 根元素 -> {flat, points}；EPUB 章节正文静态，专栏换文章时根元素会变 */
 const mapCache = new WeakMap()
+
+/** 文档 -> 当前覆盖层；每句话更新时整体替换 */
+const layerByDoc = new WeakMap()
 
 function collectText(node, chars, points) {
     for (const child of Array.from(node.childNodes || [])) {
@@ -70,26 +71,49 @@ export function findTextRange(doc, root, text, from = 0) {
     }
 }
 
-function ensureHighlightStyle(doc) {
+/**
+ * 在当前句的位置绘制覆盖层：半透明背景 + 底部实线，不改正文 DOM。
+ *
+ * @param container 主文档阅读时传滚动容器（相对内容定位）；EPUB iframe 传 null（固定定位）
+ */
+export function setSpeechHighlight(doc, range, container = null) {
     try {
-        if (!doc || doc.getElementById('jt-speech-highlight-style')) return
-        const style = doc.createElement('style')
-        style.id = 'jt-speech-highlight-style'
-        style.textContent = HIGHLIGHT_CSS
-        ;(doc.head || doc.documentElement).appendChild(style)
-    } catch {
-        /* 文档已卸载 */
-    }
-}
+        if (!doc || !range) return false
+        const parent = container || doc.body || doc.documentElement
+        if (!parent) return false
+        clearSpeechHighlight(doc)
+        const rects = Array.from(range.getClientRects())
+            .filter(rect => rect.width > 0 && rect.height > 0)
+        if (!rects.length) return false
+        const fixed = !container
+        const containerRect = container ? container.getBoundingClientRect() : null
+        const scrollLeft = container ? container.scrollLeft : 0
+        const scrollTop = container ? container.scrollTop : 0
 
-export function setSpeechHighlight(doc, range) {
-    try {
-        const view = doc?.defaultView
-        const css = view?.CSS
-        const HighlightCtor = view?.Highlight || css?.Highlight
-        if (!css?.highlights || typeof HighlightCtor !== 'function') return false
-        ensureHighlightStyle(doc)
-        css.highlights.set(HIGHLIGHT_NAME, new HighlightCtor(range))
+        const layer = doc.createElement('div')
+        layer.setAttribute('data-jt-speech-layer', '1')
+        layer.style.cssText = 'position:absolute;left:0;top:0;width:0;height:0;' +
+            'z-index:2147483647;pointer-events:none;'
+        parent.appendChild(layer)
+
+        for (const rect of rects) {
+            const left = fixed ? rect.left : (rect.left - containerRect.left + scrollLeft)
+            const top = fixed ? rect.top : (rect.top - containerRect.top + scrollTop)
+            const mark = doc.createElement('div')
+            mark.style.cssText = [
+                `position:${fixed ? 'fixed' : 'absolute'}`,
+                `left:${left}px`,
+                `top:${top}px`,
+                `width:${rect.width}px`,
+                `height:${rect.height}px`,
+                'border-radius:3px',
+                'background:rgba(255,196,0,.30)',
+                'box-shadow:inset 0 -2px 0 rgba(255,152,0,.65)',
+                'pointer-events:none',
+            ].join(';')
+            layer.appendChild(mark)
+        }
+        layerByDoc.set(doc, layer)
         return true
     } catch {
         return false
@@ -97,11 +121,15 @@ export function setSpeechHighlight(doc, range) {
 }
 
 export function clearSpeechHighlight(doc) {
-    try {
-        doc?.defaultView?.CSS?.highlights?.delete(HIGHLIGHT_NAME)
-    } catch {
-        /* 忽略 */
+    const layer = doc ? layerByDoc.get(doc) : null
+    if (layer?.parentNode) {
+        try {
+            layer.parentNode.removeChild(layer)
+        } catch {
+            /* 文档已卸载 */
+        }
     }
+    if (doc) layerByDoc.delete(doc)
 }
 
 /**
