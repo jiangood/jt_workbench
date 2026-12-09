@@ -5,7 +5,10 @@ import jakarta.persistence.*;
 import lombok.Data;
 
 @Entity
-@Table(name = "zsxq_topic")
+@Table(name = "zsxq_topic", indexes = {
+        /** 首页/主信息流：按专栏归属、可见性过滤并按评论时间倒序取前几条。 */
+        @Index(name = "idx_zsxq_topic_home", columnList = "column_id, visible, last_comment_time")
+})
 @Data
 public class ZsxqTopic extends BaseEntity {
 

@@ -1,5 +1,6 @@
 package com.jt.workbench.modules.zsxq.repo;
 
+import com.jt.workbench.modules.zsxq.dto.ZsxqLatestTopic;
 import com.jt.workbench.modules.zsxq.dto.ZsxqTocItem;
 import com.jt.workbench.modules.zsxq.entity.ZsxqTopic;
 import org.springframework.data.domain.Page;
@@ -50,10 +51,16 @@ public interface ZsxqTopicRepository extends JpaRepository<ZsxqTopic, String> {
             """)
     List<ZsxqTocItem> findColumnToc(@Param("columnId") String columnId);
 
-    /** 星球话题（不含专栏文章与软删除）分页：首页卡片等只读展示用。 */
-    @Query("select t from ZsxqTopic t where (t.columnId is null or t.columnId = '') "
-            + "and (t.visible is null or t.visible = true)")
-    Page<ZsxqTopic> findMainTopics(Pageable pageable);
+    /** 首页卡片轻量版：只取摘要与时间，避免把 articleContent / images 等 CLOB 一起查出来。 */
+    @Query("""
+            select new com.jt.workbench.modules.zsxq.dto.ZsxqLatestTopic(
+                t.id, t.digest, t.lastCommentTime, t.sourceCreateTime)
+            from ZsxqTopic t
+            where (t.columnId is null or t.columnId = '')
+              and (t.visible is null or t.visible = true)
+            order by t.lastCommentTime desc, t.sourceCreateTime desc
+            """)
+    java.util.List<ZsxqLatestTopic> findLatestMainTopics(Pageable pageable);
 
     /** 星球话题（不含专栏文章与软删除）总数。 */
     @Query("select count(t) from ZsxqTopic t where (t.columnId is null or t.columnId = '') "

@@ -1,5 +1,6 @@
 package com.jt.workbench.modules.zsxq.repo;
 
+import com.jt.workbench.modules.zsxq.dto.ZsxqLatestTopic;
 import com.jt.workbench.modules.zsxq.entity.ZsxqTopic;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -12,6 +13,8 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.test.context.ContextConfiguration;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -128,6 +131,56 @@ class ZsxqTopicRepositoryTest {
         assertEquals("toc-later", toc.get(1).id());
         assertEquals("第二篇", toc.get(1).title());
         assertEquals("2025-02-01T08:00:00+0800", toc.get(1).sourceCreateTime());
+    }
+
+    /** 首页轻量投影：跳过专栏文章与软删除，按评论时间 / 发布时间倒序取前 N 条。 */
+    @Test
+    void findLatestMainTopicsFiltersAndOrdersLightProjection() {
+        ZsxqTopic older = new ZsxqTopic();
+        older.setId("home-older");
+        older.setTopicId("home-t1");
+        older.setGroupId("g1");
+        older.setDigest("较早的话题");
+        older.setLastCommentTime("2026-01-01T08:00:00+0800");
+        older.setSourceCreateTime("2025-12-01T08:00:00+0800");
+        entityManager.persistAndFlush(older);
+
+        ZsxqTopic newer = new ZsxqTopic();
+        newer.setId("home-newer");
+        newer.setTopicId("home-t2");
+        newer.setGroupId("g1");
+        newer.setDigest("较新的话题");
+        newer.setArticleContent("<p>" + "x".repeat(20_000) + "</p>");
+        newer.setLastCommentTime("2026-02-01T08:00:00+0800");
+        newer.setSourceCreateTime("2025-12-02T08:00:00+0800");
+        entityManager.persistAndFlush(newer);
+
+        ZsxqTopic column = new ZsxqTopic();
+        column.setId("home-column");
+        column.setTopicId("home-t3");
+        column.setGroupId("g1");
+        column.setColumnId("column-a");
+        column.setDigest("专栏文章");
+        column.setLastCommentTime("2026-03-01T08:00:00+0800");
+        entityManager.persistAndFlush(column);
+
+        ZsxqTopic hidden = new ZsxqTopic();
+        hidden.setId("home-hidden");
+        hidden.setTopicId("home-t4");
+        hidden.setGroupId("g1");
+        hidden.setDigest("已删除");
+        hidden.setVisible(false);
+        hidden.setLastCommentTime("2026-04-01T08:00:00+0800");
+        entityManager.persistAndFlush(hidden);
+        entityManager.clear();
+
+        List<ZsxqLatestTopic> latest = repository.findLatestMainTopics(PageRequest.of(0, 3));
+
+        assertEquals(2, latest.size());
+        assertEquals("home-newer", latest.get(0).id());
+        assertEquals("较新的话题", latest.get(0).digest());
+        assertEquals("2026-02-01T08:00:00+0800", latest.get(0).lastCommentTime());
+        assertEquals("home-older", latest.get(1).id());
     }
 
     /** 软删除：visible=false 的话题不再出现在列表查询结果中。 */

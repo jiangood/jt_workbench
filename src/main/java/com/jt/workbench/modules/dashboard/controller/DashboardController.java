@@ -1,18 +1,16 @@
 package com.jt.workbench.modules.dashboard.controller;
 
-import com.jt.workbench.modules.note.entity.Note;
-import com.jt.workbench.modules.note.repo.NoteRepository;
-import com.jt.workbench.modules.note.util.NoteMarkdown;
+import com.jt.workbench.modules.book.dto.RecentReadBook;
+import com.jt.workbench.modules.book.repo.BookRepository;
 import com.jt.workbench.modules.reminder.entity.Reminder;
 import com.jt.workbench.modules.reminder.repo.ReminderRepository;
-import com.jt.workbench.modules.zsxq.entity.ZsxqTopic;
+import com.jt.workbench.modules.zsxq.dto.ZsxqLatestTopic;
 import com.jt.workbench.modules.zsxq.repo.ZsxqTopicRepository;
 import com.nlf.calendar.Lunar;
 import com.nlf.calendar.Solar;
 import io.github.jiangood.openadmin.util.dto.AjaxResult;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Sort;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -24,8 +22,9 @@ import java.util.*;
 
 
 /**
- * 首页 Dashboard 汇总：提醒 / 笔记 / 知识星球。
- * 服务端仅做简单聚合与展示计算（如提醒下一次事件日期估算）。
+ * 首页 Dashboard 汇总：提醒 / 最近在读 / 知识星球。
+ * 服务端仅做简单聚合与展示计算（如提醒下一次事件日期估算）；
+ * 查询一律走轻量投影，避免把正文、阅读位置等大字段带进首页响应。
  */
 @RestController
 @RequestMapping("admin/dashboard")
@@ -37,7 +36,7 @@ public class DashboardController {
     @Autowired
     private ReminderRepository reminderRepository;
     @Autowired
-    private NoteRepository noteRepository;
+    private BookRepository bookRepository;
     @Autowired
     private ZsxqTopicRepository zsxqTopicRepository;
 
@@ -46,7 +45,7 @@ public class DashboardController {
         Map<String, Object> data = new LinkedHashMap<>();
 
         data.put("reminders", buildReminders());
-        data.put("notes", buildNotes());
+        data.put("books", buildBooks());
         data.put("zsxq", buildZsxq());
 
         return new AjaxResult().ok().data(data);
@@ -181,39 +180,34 @@ public class DashboardController {
         return list;
     }
 
-    private Map<String, Object> buildNotes() {
-        List<Note> list = noteRepository.findAll(
-                PageRequest.of(0, 4, Sort.by(Sort.Direction.DESC, "updateTime"))).getContent();
-        List<Map<String, Object>> latest = new ArrayList<>();
-        for (Note n : list) {
-            boolean encrypted = Boolean.TRUE.equals(n.getEncrypted());
+    private Map<String, Object> buildBooks() {
+        List<RecentReadBook> list = bookRepository.findRecentRead(PageRequest.of(0, 3));
+        List<Map<String, Object>> recent = new ArrayList<>();
+        for (RecentReadBook b : list) {
             Map<String, Object> m = new LinkedHashMap<>();
-            m.put("id", n.getId());
-            m.put("title", n.getTitle());
-            m.put("preview", encrypted ? "需输入密码后查看" : NoteMarkdown.summary(n.getContent(), 90));
-            m.put("encrypted", encrypted);
-            m.put("updateTime", n.getUpdateTime() == null ? null : String.valueOf(n.getUpdateTime()));
-            latest.add(m);
+            m.put("id", b.id());
+            m.put("title", b.title());
+            m.put("author", b.author());
+            m.put("coverUrl", b.coverUrl());
+            m.put("progress", b.progress());
+            m.put("status", b.status());
+            m.put("lastReadAt", b.lastReadAt());
+            recent.add(m);
         }
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("latest", latest);
-        out.put("total", noteRepository.count());
+        out.put("recent", recent);
         return out;
     }
 
     private Map<String, Object> buildZsxq() {
         // 只取星球话题：专栏文章只在专栏页展示，避免首页出现空壳条目
-        List<ZsxqTopic> list = zsxqTopicRepository.findMainTopics(
-                PageRequest.of(0, 3, Sort.by(Sort.Order.desc("lastCommentTime"),
-                        Sort.Order.desc("sourceCreateTime")))).getContent();
+        List<ZsxqLatestTopic> list = zsxqTopicRepository.findLatestMainTopics(PageRequest.of(0, 3));
         List<Map<String, Object>> latest = new ArrayList<>();
-        for (ZsxqTopic t : list) {
+        for (ZsxqLatestTopic t : list) {
             Map<String, Object> m = new LinkedHashMap<>();
-            String digest = t.getDigest();
-            m.put("id", t.getId());
-            m.put("preview", preview(digest, 120));
-            m.put("time", t.getLastCommentTime() != null ? t.getLastCommentTime()
-                    : (t.getSourceCreateTime() != null ? t.getSourceCreateTime() : null));
+            m.put("id", t.id());
+            m.put("preview", preview(t.digest(), 120));
+            m.put("time", t.lastCommentTime() != null ? t.lastCommentTime() : t.sourceCreateTime());
             latest.add(m);
         }
         Map<String, Object> out = new LinkedHashMap<>();

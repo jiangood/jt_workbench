@@ -33,6 +33,7 @@ import {
 } from 'antd'
 import React from 'react'
 import {FormModal, HttpClient, Page, PermUtils, UrlUtils, getModalApi, history} from '@jiangood/open-admin'
+import {coverSrc} from './cover'
 import './book.css'
 
 export const pageMeta = {title: '书架'}
@@ -64,23 +65,6 @@ function clampProgress(v) {
 
 function hasEditPerm() {
     return PermUtils.hasPermission('book:edit')
-}
-
-/** 豆瓣图片有防盗链，统一走后端代理；相对地址补上 contextPath */
-function coverSrc(url) {
-    const src = String(url || '').trim()
-    if (!src) return null
-    try {
-        const parsed = new URL(src, window.location.origin)
-        const host = parsed.hostname.toLowerCase()
-        if (host === 'douban.com' || host.endsWith('.douban.com')
-            || host === 'doubanio.com' || host.endsWith('.doubanio.com')) {
-            return UrlUtils.contextPath(`/admin/book/cover/proxy?url=${encodeURIComponent(src)}`)
-        }
-    } catch {
-        /* 非法 URL 交给 img 兜底 */
-    }
-    return src.startsWith('/') ? UrlUtils.contextPath(src) : src
 }
 
 function BookCover({record, hasFile}) {

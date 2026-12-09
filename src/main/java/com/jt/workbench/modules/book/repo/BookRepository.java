@@ -1,5 +1,6 @@
 package com.jt.workbench.modules.book.repo;
 
+import com.jt.workbench.modules.book.dto.RecentReadBook;
 import com.jt.workbench.modules.book.entity.Book;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -29,6 +30,16 @@ public interface BookRepository extends JpaRepository<Book, String> {
 
     @Query("select distinct b.category from Book b where b.category is not null and b.category <> '' order by b.category")
     java.util.List<String> findCategories();
+
+    /** 首页「最近在读」：按最后阅读时间倒序，只取展示字段，避免加载 LOB。 */
+    @Query("""
+            select new com.jt.workbench.modules.book.dto.RecentReadBook(
+                b.id, b.title, b.author, b.coverUrl, b.progress, b.status, b.lastReadAt)
+            from Book b
+            where b.lastReadAt is not null
+            order by b.lastReadAt desc
+            """)
+    java.util.List<RecentReadBook> findRecentRead(Pageable pageable);
 
     /** 书架顶部统计：按阅读状态计数（null 视为待读） */
     long countByStatus(String status);

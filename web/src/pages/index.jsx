@@ -22,6 +22,7 @@ import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
 import TeamOutlined from '@ant-design/icons/TeamOutlined';
 import {HttpClient, Page} from '@jiangood/open-admin';
 import {zsxqPlainText} from './zsxq/richText';
+import {coverSrc} from './book/cover';
 import ExchangeRateChart from './index/exchangeRateChart';
 
 const {Text, Title, Paragraph} = Typography;
@@ -121,6 +122,41 @@ function EmptyHint({text, href, action}) {
     );
 }
 
+const BOOK_STATUS = {
+    unread: '待读',
+    reading: '阅读中',
+    read: '已读',
+};
+
+function BookThumb({book}) {
+    const src = coverSrc(book?.coverUrl);
+    const [failed, setFailed] = React.useState(false);
+
+    React.useEffect(() => {
+        setFailed(false);
+    }, [src]);
+
+    const style = {flex: 'none', width: 42, height: 58, borderRadius: 4};
+    if (!src || failed) {
+        return (
+            <div aria-label='封面占位'
+                 style={{...style, background: '#f5f5f5', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#bfbfbf'}}>
+                <BookOutlined/>
+            </div>
+        );
+    }
+    return (
+        <img
+            src={src}
+            alt={`${book?.title || '图书'}封面`}
+            loading='lazy'
+            decoding='async'
+            onError={() => setFailed(true)}
+            style={{...style, objectFit: 'cover', background: '#f5f5f5'}}
+        />
+    );
+}
+
 export default class HomePage extends React.Component {
     state = {
         loading: true,
@@ -142,30 +178,21 @@ export default class HomePage extends React.Component {
         this.exchangeRequestId += 1;
     }
 
-    load = async () => {
-        this.setState({loading: true, exchangeLoading: true});
-        const [sumRs, exchangeRs] = await Promise.allSettled([
-            HttpClient.get('admin/dashboard/summary'),
-            HttpClient.get(`admin/exchange/usd-cny?range=${this.state.exchangeRange}`),
-        ]);
+    load = () => {
+        this.setState({loading: true, updatedAt: null});
+        // 两个接口互不阻塞：汇总数据先返回先渲染，汇率请求较慢时不影响首页主体
+        this.loadSummary();
+        this.loadExchangeRate(this.state.exchangeRange);
+    };
 
-        const next = {loading: false, exchangeLoading: false, updatedAt: new Date()};
-        if (sumRs.status === 'fulfilled') {
-            next.summary = sumRs.value?.data || null;
-        } else {
-            next.summary = null;
+    loadSummary = async () => {
+        try {
+            const response = await HttpClient.get('admin/dashboard/summary');
+            this.setState({summary: response?.data || null, loading: false, updatedAt: new Date()});
+        } catch (e) {
+            this.setState({summary: null, loading: false});
             message.error('首页数据加载失败');
         }
-
-        if (exchangeRs.status === 'fulfilled') {
-            next.exchangeRate = exchangeRs.value?.data || null;
-            next.exchangeFailed = !next.exchangeRate?.available;
-        } else {
-            next.exchangeRate = null;
-            next.exchangeFailed = true;
-        }
-
-        this.setState(next);
     };
 
     loadExchangeRate = async (range) => {
@@ -258,6 +285,46 @@ export default class HomePage extends React.Component {
         );
     }
 
+    renderBooksCard() {
+        const items = this.state.summary?.books?.recent || [];
+        return (
+            <Card bordered={false} style={{height: '100%'}} bodyStyle={{padding: 18}}>
+                <CardHead icon={<BookOutlined style={{color: '#1677ff'}}/>} title="最近在读" href="#/book"/>
+                {items.length ? (
+                    <div>
+                        {items.map((b) => {
+                            const pct = Math.max(0, Math.min(100, Number(b.progress) || 0));
+                            const done = b.status === 'read';
+                            return (
+                                <a key={b.id} href={`#/book/read/${b.id}`}
+                                   style={{display: 'flex', gap: 12, padding: '10px 0', borderBottom: '1px solid #f5f5f5', color: 'inherit'}}>
+                                    <BookThumb book={b}/>
+                                    <div style={{minWidth: 0, flex: 1}}>
+                                        <div style={{fontSize: 14, color: '#222', lineHeight: 1.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'}}>
+                                            {b.title || '(未命名)'}
+                                        </div>
+                                        <div style={{fontSize: 12, color: '#999', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'}}>
+                                            {b.author || '未知作者'}
+                                        </div>
+                                        <div style={{marginTop: 8, height: 3, borderRadius: 2, background: '#f0f0f0', overflow: 'hidden'}}>
+                                            <div style={{width: `${pct}%`, height: '100%', background: done ? '#16a34a' : '#1677ff'}}/>
+                                        </div>
+                                        <div style={{display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 12, color: '#999', marginTop: 4}}>
+                                            <span>{BOOK_STATUS[b.status] || '待读'}</span>
+                                            <span>{pct}%</span>
+                                        </div>
+                                    </div>
+                                </a>
+                            );
+                        })}
+                    </div>
+                ) : (
+                    <EmptyHint text="还没有阅读记录，去书架挑一本吧" href="#/book" action="去书架"/>
+                )}
+            </Card>
+        );
+    }
+
     renderReminderCard() {
         const reminders = this.state.summary?.reminders || {};
         const items = reminders.upcoming || [];
@@ -345,13 +412,16 @@ export default class HomePage extends React.Component {
                 ) : (
                     <Row className='jt-dashboard-grid'
                          gutter={[{xs: 0, sm: 0, md: 0, lg: 16, xl: 16, xxl: 16}, 16]}>
-                        <Col xs={24} lg={12} xl={8}>
+                        <Col xs={24} lg={12} xl={6}>
+                            {this.renderBooksCard()}
+                        </Col>
+                        <Col xs={24} lg={12} xl={6}>
                             {this.renderReminderCard()}
                         </Col>
-                        <Col xs={24} lg={12} xl={8}>
+                        <Col xs={24} lg={12} xl={6}>
                             {this.renderExchangeRateCard()}
                         </Col>
-                        <Col xs={24} lg={12} xl={8}>
+                        <Col xs={24} lg={12} xl={6}>
                             {this.renderZsxqCard()}
                         </Col>
                     </Row>

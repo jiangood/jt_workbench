@@ -1,5 +1,6 @@
 package com.jt.workbench.modules.book.repo;
 
+import com.jt.workbench.modules.book.dto.RecentReadBook;
 import com.jt.workbench.modules.book.entity.Book;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -8,8 +9,11 @@ import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabas
 import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
 import org.springframework.boot.persistence.autoconfigure.EntityScan;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.test.context.ContextConfiguration;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -58,6 +62,29 @@ class BookRepositoryTest {
         Book saved = repository.findById("book-2").orElseThrow();
         assertEquals(73, saved.getProgress());
         assertEquals("read", saved.getStatus());
+    }
+
+    /** 首页「最近在读」：按最后阅读时间倒序、跳过从未打开的书，并只取展示字段。 */
+    @Test
+    void findRecentReadOrdersByLastReadAtAndSkipsNeverReadBooks() {
+        Book neverRead = persist("book-never", "unread", 0);
+        neverRead.setLastReadAt(null);
+        Book older = persist("book-older", "reading", 30);
+        older.setLastReadAt(1000L);
+        older.setTitle("旧书");
+        Book newer = persist("book-newer", "reading", 80);
+        newer.setLastReadAt(2000L);
+        newer.setTitle("新书");
+        entityManager.flush();
+        entityManager.clear();
+
+        List<RecentReadBook> recent = repository.findRecentRead(PageRequest.of(0, 3));
+
+        assertEquals(2, recent.size());
+        assertEquals("book-newer", recent.get(0).id());
+        assertEquals("新书", recent.get(0).title());
+        assertEquals(80, recent.get(0).progress());
+        assertEquals("book-older", recent.get(1).id());
     }
 
     private Book persist(String id, String status, int progress) {
