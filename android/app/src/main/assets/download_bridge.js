@@ -128,6 +128,12 @@
         }
     };
 
+    window.AndroidApp = {
+        checkUpdate: function () {
+            postTts({type: 'check-update'});
+        }
+    };
+
     function sendFingerprint() {
         try {
             var fp = localStorage.getItem('oa-browser-fingerprint');

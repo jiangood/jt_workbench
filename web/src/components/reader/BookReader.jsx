@@ -2,6 +2,7 @@ import React from 'react'
 import {Button, Drawer, Dropdown, Empty, Tooltip} from 'antd'
 import ArrowLeftOutlined from '@ant-design/icons/ArrowLeftOutlined';
 import BgColorsOutlined from '@ant-design/icons/BgColorsOutlined';
+import CloudDownloadOutlined from '@ant-design/icons/CloudDownloadOutlined';
 import DashboardOutlined from '@ant-design/icons/DashboardOutlined';
 import MenuOutlined from '@ant-design/icons/MenuOutlined';
 import MoreOutlined from '@ant-design/icons/MoreOutlined';
@@ -13,6 +14,7 @@ import StopOutlined from '@ant-design/icons/StopOutlined';
 import ReaderSettingsDrawer from './ReaderSettingsDrawer'
 import {THEMES, readerDrawerStyles, readerRootStyle} from './readerPrefs'
 import {SPEECH_RATES, formatSpeechRate, loadSpeechRate, saveSpeechRate, speechSupported} from './speech'
+import {checkAppUpdate, nativeApp} from './nativeBridge'
 
 /**
  * 阅读页公共外壳（书籍阅读 / 专栏阅读共用）。
@@ -113,6 +115,14 @@ export default function BookReader({
         },
     ]
     if (menuItems.length) moreItems.push({type: 'divider'}, ...menuItems)
+    if (nativeApp()) {
+        moreItems.push({type: 'divider'}, {
+            key: 'check-update',
+            label: '检查更新',
+            icon: <CloudDownloadOutlined/>,
+            onClick: checkAppUpdate,
+        })
+    }
 
     return <div className={`reader-root${rootClassName ? ' ' + rootClassName : ''}`}
                 style={{...readerRootStyle(prefs), ...rootStyle}}>

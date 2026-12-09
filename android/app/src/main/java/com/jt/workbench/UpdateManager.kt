@@ -32,13 +32,16 @@ class UpdateManager(private val activity: Activity) {
     companion object {
         private const val TAG = "JtUpdate"
         private const val PREFS = "jt_app"
-        private const val CHECK_KEY = "update:last-check"
-        private const val CHECK_INTERVAL = 60 * 60 * 1000L
+        private const val SUCCESS_KEY = "update:last-success"
+        private const val ATTEMPT_KEY = "update:last-attempt"
+        private const val CHECK_INTERVAL = 15 * 60 * 1000L
+        private const val RETRY_INTERVAL = 5 * 60 * 1000L
     }
 
     private val prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val executor = Executors.newSingleThreadExecutor()
     private val busy = AtomicBoolean(false)
+    private var firstResume = true
 
     @Volatile
     private var cancelled = false
@@ -55,7 +58,7 @@ class UpdateManager(private val activity: Activity) {
         val releaseUrl: String,
     )
 
-    /** 应用回到前台时调用：每小时最多自动检查一次；从“未知来源”设置返回后继续安装 */
+    /** 应用回到前台时调用：冷启动必查；失败 5 分钟后重试；正常 15 分钟最多一次 */
     fun onResume() {
         if (BuildConfig.DEBUG) return
         if (busy.get()) return
@@ -67,18 +70,47 @@ class UpdateManager(private val activity: Activity) {
             }
             return
         }
+        val forced = firstResume
+        firstResume = false
         val now = System.currentTimeMillis()
-        val last = prefs.getLong(CHECK_KEY, 0L)
-        if (now - last < CHECK_INTERVAL) return
-        prefs.edit().putLong(CHECK_KEY, now).apply()
-        executor.execute { check() }
+        val lastSuccess = prefs.getLong(SUCCESS_KEY, 0L)
+        val lastAttempt = prefs.getLong(ATTEMPT_KEY, 0L)
+        if (!forced && now - lastSuccess < CHECK_INTERVAL) return
+        if (!forced && now - lastAttempt < RETRY_INTERVAL) return
+        if (!busy.compareAndSet(false, true)) return
+        executor.execute {
+            try {
+                check(false)
+            } finally {
+                busy.set(false)
+            }
+        }
+    }
+
+    /** 手动检查（网页 AndroidApp.checkUpdate 调用） */
+    fun checkNow() {
+        if (BuildConfig.DEBUG) return
+        if (!busy.compareAndSet(false, true)) return
+        activity.runOnUiThread {
+            if (!activity.isFinishing && !activity.isDestroyed) {
+                Toast.makeText(activity, "正在检查更新…", Toast.LENGTH_SHORT).show()
+            }
+        }
+        executor.execute {
+            try {
+                check(true)
+            } finally {
+                busy.set(false)
+            }
+        }
     }
 
     fun close() {
         executor.shutdownNow()
     }
 
-    private fun check() {
+    private fun check(manual: Boolean = false) {
+        prefs.edit().putLong(ATTEMPT_KEY, System.currentTimeMillis()).apply()
         try {
             val connection = (URL(endpoint("/admin/public/android/latest")).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 10_000
@@ -93,10 +125,20 @@ class UpdateManager(private val activity: Activity) {
             }
             val root = JSONObject(text)
             val success = root.optBoolean("success") || root.optInt("code", -1) == 200
-            if (!success) return
+            if (!success) {
+                Log.w(TAG, "检查更新失败：${root.optString("message")}")
+                if (manual) toast("检查更新失败：${root.optString("message").ifBlank { "请稍后重试" }}")
+                return
+            }
             val data = root.optJSONObject("data") ?: return
             val version = data.optString("version").trim()
-            if (version.isBlank() || !isNewer(version, BuildConfig.VERSION_NAME)) return
+            if (version.isBlank()) return
+            prefs.edit().putLong(SUCCESS_KEY, System.currentTimeMillis()).apply()
+            Log.i(TAG, "检查更新：最新=$version 当前=${BuildConfig.VERSION_NAME}")
+            if (!isNewer(version, BuildConfig.VERSION_NAME)) {
+                if (manual) toast("当前已是最新版本 ${BuildConfig.VERSION_NAME}")
+                return
+            }
             val info = UpdateInfo(
                 version = version,
                 size = data.optLong("size", 0L),
@@ -108,6 +150,15 @@ class UpdateManager(private val activity: Activity) {
             activity.runOnUiThread { showUpdateDialog(info) }
         } catch (e: Exception) {
             Log.w(TAG, "检查更新失败", e)
+            if (manual) toast("检查更新失败：${e.message ?: "请稍后重试"}")
+        }
+    }
+
+    private fun toast(message: String) {
+        activity.runOnUiThread {
+            if (!activity.isFinishing && !activity.isDestroyed) {
+                Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
