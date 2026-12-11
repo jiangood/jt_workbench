@@ -8,6 +8,7 @@ import SearchOutlined from '@ant-design/icons/SearchOutlined';
 import {
     AutoComplete,
     Button,
+    Checkbox,
     Col,
     Dropdown,
     Form,
@@ -18,11 +19,14 @@ import {
     Select,
     Switch,
     Tag,
+    Tooltip,
 } from 'antd'
 import React from 'react'
 import {DownloadModal, FormModal, HttpClient, Page, PermActions, PermUtils, ProTable} from '@jiangood/open-admin'
 
 const CODE_PATTERN = /^(sh|sz|bj)\d{6}$/i
+/** 「高息可入」快捷筛选的股息率下限（%） */
+const HIGH_DIVIDEND_MIN = 4
 
 function fmtNum(v, dec = 2) {
     if (v === null || v === undefined || v === '' || Number.isNaN(Number(v))) return null
@@ -90,6 +94,9 @@ export default class StockPage extends React.Component {
     downloadRef = React.createRef()
     refreshTimer = null
     clockTimer = null
+    latestPrices = {}
+    allStocks = []
+    highYieldCodes = new Set()
 
     componentDidMount() {
         this.loadPrices()
@@ -113,9 +120,21 @@ export default class StockPage extends React.Component {
 
     priceOf = (stock) => (stock?.code ? this.state.prices[stock.code] : null)
 
-    dividendYieldOf = (stock) => {
+    dividendYieldOf = (stock, prices = this.latestPrices) => {
         if (stock?.dividendYield != null) return stock.dividendYield
-        return stock?.code ? (this.priceOf(stock)?.dividendYield ?? null) : null
+        return stock?.code ? (prices[stock.code]?.dividendYield ?? null) : null
+    }
+
+    isHighYieldEntryFilter = () => {
+        const values = this.searchFormRef.current?.getFieldsValue?.() || {}
+        return values.highYieldEntry === true
+    }
+
+    qualifiesHighYieldEntry = (stock, prices = this.latestPrices) => {
+        const dy = this.dividendYieldOf(stock, prices)
+        if (dy == null || Number(dy) < HIGH_DIVIDEND_MIN) return false
+        const rank = getSignalRank(stock, stock?.code ? prices[stock.code]?.price : null)
+        return rank != null && rank <= 1
     }
 
     getSortValue = (stock, col) => {
@@ -183,6 +202,7 @@ export default class StockPage extends React.Component {
     request = async (params) => {
         const rs = await HttpClient.get('admin/stock/list')
         const all = Array.isArray(rs?.data) ? rs.data : []
+        this.allStocks = all
 
         const keyword = String(params.keyword || '').trim().toLowerCase()
         const groupName = params.groupName
@@ -193,6 +213,12 @@ export default class StockPage extends React.Component {
                 (s.name || '').toLowerCase().includes(keyword)
                 || (s.code || '').toLowerCase().includes(keyword)
             )
+        }
+        if (params.highYieldEntry === true) {
+            list = list.filter(s => this.qualifiesHighYieldEntry(s))
+            this.highYieldCodes = new Set(list.map(s => s.code || s.id))
+        } else {
+            this.highYieldCodes = new Set()
         }
         this.updateMeta(all, list.length)
 
@@ -217,7 +243,16 @@ export default class StockPage extends React.Component {
                     time: q.time || '',
                 }
             })
+            this.latestPrices = prices
             this.setState({prices, lastUpdate: new Date()})
+            if (this.isHighYieldEntryFilter()) {
+                const next = new Set((this.allStocks || []).filter(s => this.qualifiesHighYieldEntry(s, prices))
+                    .map(s => s.code || s.id))
+                const prev = this.highYieldCodes || new Set()
+                const changed = next.size !== prev.size || Array.from(next).some(c => !prev.has(c))
+                this.highYieldCodes = next
+                if (changed) this.reload()
+            }
         } catch (e) {
             // 行情失败不打断页面
         }
@@ -550,6 +585,12 @@ export default class StockPage extends React.Component {
                                             onChange={(value) => {
                                                 if (value) this.searchFormRef.current?.submit()
                                             }}/>
+                                </Form.Item>
+                                <Form.Item name="highYieldEntry" valuePropName="checked" noStyle>
+                                    <Tooltip title={`股息率≥${HIGH_DIVIDEND_MIN}% 且价格不高于入场价/重仓价`}>
+                                        <Checkbox onChange={() => this.searchFormRef.current?.submit()}
+                                                  style={{marginLeft: 4}}>高息可入</Checkbox>
+                                    </Tooltip>
                                 </Form.Item>
                             </>
                         )}
