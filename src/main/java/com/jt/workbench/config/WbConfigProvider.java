@@ -60,7 +60,12 @@ public class WbConfigProvider implements ConfigProvider {
                                 .hint("专栏列表与专栏话题的同步间隔，默认 24 小时；调小会增加接口请求量"))
                         .add(Configs.integer("zsxq.risk-cooldown-minutes", "风控冷却基数（分钟）")
                                 .defaultValue(240).min(30).max(720)
-                                .hint("触发风控（1059）或限流后暂停抓取的基数，默认 240；连续触发按 2/4/8 倍递增，最长 12 小时"))
+                                .hint("触发风控（1059）或限流后暂停抓取的基数，默认 240；连续触发按 2/4/8 倍递增，最长 12 小时")),
+                Configs.group("backup", "数据备份", 200)
+                        .description("数据库定时备份（jt.dbBackup）的保留策略")
+                        .add(Configs.integer("backup.keep-count", "备份保留份数")
+                                .defaultValue(14).min(0).max(365)
+                                .hint("每次备份成功后只保留最近 N 份，更早的自动删除；默认 14 份，0 表示不清理"))
         );
     }
 }
