@@ -113,6 +113,11 @@ export default class StockPage extends React.Component {
 
     priceOf = (stock) => (stock?.code ? this.state.prices[stock.code] : null)
 
+    dividendYieldOf = (stock) => {
+        if (stock?.dividendYield != null) return stock.dividendYield
+        return stock?.code ? (this.priceOf(stock)?.dividendYield ?? null) : null
+    }
+
     getSortValue = (stock, col) => {
         const price = this.priceOf(stock)?.price
         switch (col) {
@@ -141,7 +146,7 @@ export default class StockPage extends React.Component {
             case 'yearInit':
                 return stock.yearInit
             case 'dividendYield':
-                return stock.dividendYield
+                return this.dividendYieldOf(stock)
             case 'pe':
                 return this.priceOf(stock)?.pe
             case 'pb':
@@ -208,6 +213,7 @@ export default class StockPage extends React.Component {
                     preOpen: q.preOpen === true,
                     pe: q.pe == null ? null : Number(q.pe),
                     pb: q.pb == null ? null : Number(q.pb),
+                    dividendYield: q.dividendYield == null ? null : Number(q.dividendYield),
                     time: q.time || '',
                 }
             })
@@ -397,7 +403,7 @@ export default class StockPage extends React.Component {
     }
 
     renderDividend = (_, record) => {
-        const val = fmtNum(record.dividendYield)
+        const val = fmtNum(this.dividendYieldOf(record))
         return val ? <span className="dividend-col">{val}%</span> : <span className="no-data">—</span>
     }
 
@@ -628,8 +634,8 @@ export default class StockPage extends React.Component {
                             </Form.Item>
                         </Col>
                         <Col span={12}>
-                            <Form.Item label="股息率" name="dividendYield" tooltip="股息率(%)，如 3.5 表示 3.5%">
-                                <InputNumber style={{width: '100%'}} min={0} step={0.01} placeholder="%"/>
+                            <Form.Item label="股息率" name="dividendYield" tooltip="手工股息率(%)，如 3.5 表示 3.5%；留空则自动取行情源数据">
+                                <InputNumber style={{width: '100%'}} min={0} step={0.01} placeholder="留空自动获取"/>
                             </Form.Item>
                         </Col>
                     </Row>

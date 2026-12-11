@@ -31,7 +31,7 @@ public class StockWatch extends BaseEntity {
     /** 年初价 */
     private Double yearInit;
 
-    /** 股息率(%)，手工维护 */
+    /** 股息率(%)，手工维护；留空时页面与导出使用行情源自动值 */
     private Double dividendYield;
 
     /** 昨日涨跌幅(%)，手工维护 */

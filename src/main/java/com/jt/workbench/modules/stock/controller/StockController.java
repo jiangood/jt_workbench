@@ -40,6 +40,9 @@ public class StockController {
     @org.springframework.beans.factory.annotation.Autowired
     private StockWatchRepository stockWatchRepository;
 
+    /** 最近一次行情查询拿到的股息率，供导出时补全未手工维护的股票。 */
+    private volatile Map<String, Double> dividendYieldCache = Collections.emptyMap();
+
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(8))
             .followRedirects(HttpClient.Redirect.NORMAL)
@@ -75,7 +78,7 @@ public class StockController {
                 .filter(s -> kw.isEmpty()
                         || (s.getName() != null && s.getName().toLowerCase(Locale.ROOT).contains(kw))
                         || (s.getCode() != null && s.getCode().toLowerCase(Locale.ROOT).contains(kw)))
-                .map(StockExportRow::of)
+                .map(s -> StockExportRow.of(s, dividendYieldCache.get(s.getCode())))
                 .collect(Collectors.toList());
         String fileName = "鱼池-" + LocalDate.now() + ".xlsx";
         ExcelTool.exportExcelToResponse(StockExportRow.class, rows, response, fileName);
@@ -200,6 +203,7 @@ public class StockController {
                     Valuation valuation = valuations.get(code);
                     q.put("pe", valuation == null ? null : valuation.pe());
                     q.put("pb", valuation == null ? null : valuation.pb());
+                    q.put("dividendYield", valuation == null ? null : valuation.dividendYield());
                     quotes.add(q);
                 }
             }
@@ -210,7 +214,7 @@ public class StockController {
         return new AjaxResult().ok().data(Map.of("quotes", quotes));
     }
 
-    /** 腾讯行情补充市盈率(TTM, 第 39 项)与市净率(第 46 项)，失败时返回空表，不影响主行情。 */
+    /** 腾讯行情补充市盈率(TTM, 第 39 项)、市净率(第 46 项)与股息率(第 64 项)，失败时返回空表，不影响主行情。 */
     private Map<String, Valuation> fetchValuations(String codes) {
         Map<String, Valuation> out = new HashMap<>();
         try {
@@ -226,16 +230,24 @@ public class StockController {
             Matcher m = TENCENT_LINE.matcher(body);
             while (m.find()) {
                 String[] f = m.group(2).split("~", -1);
-                if (f.length <= 46) continue;
-                out.put(m.group(1), new Valuation(positiveOrNull(f[39]), positiveOrNull(f[46])));
+                if (f.length <= 64) continue;
+                out.put(m.group(1), new Valuation(positiveOrNull(f[39]), positiveOrNull(f[46]),
+                        nonNegativeOrNull(f[64])));
             }
         } catch (Exception ignored) {
-            // 估值源不可用时仅不显示市盈率/市净率
+            // 估值源不可用时仅不显示市盈率/市净率/股息率
+        }
+        if (!out.isEmpty()) {
+            Map<String, Double> dividendYields = new HashMap<>();
+            out.forEach((code, v) -> {
+                if (v.dividendYield() != null) dividendYields.put(code, v.dividendYield());
+            });
+            dividendYieldCache = dividendYields;
         }
         return out;
     }
 
-    private record Valuation(Double pe, Double pb) {
+    private record Valuation(Double pe, Double pb, Double dividendYield) {
     }
 
     private static final String VIX_YAHOO_URL = "https://query1.finance.yahoo.com/v8/finance/chart/%5EVIX?interval=1d&range=1mo&includePrePost=false";
@@ -491,6 +503,15 @@ public class StockController {
         try {
             double v = Double.parseDouble(s.trim());
             return v > 0 ? v : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static Double nonNegativeOrNull(String s) {
+        try {
+            double v = Double.parseDouble(s.trim());
+            return v >= 0 ? v : null;
         } catch (Exception e) {
             return null;
         }

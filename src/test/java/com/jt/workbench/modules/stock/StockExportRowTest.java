@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 class StockExportRowTest {
 
@@ -52,5 +53,18 @@ class StockExportRowTest {
             assertEquals("2026-12-04", row.getCell(9).getStringCellValue());
             assertEquals("停用", row.getCell(10).getStringCellValue());
         }
+    }
+
+    @Test
+    void dividendYieldFallsBackToMarketValueOnlyWhenManualValueMissing() {
+        StockWatch manual = new StockWatch();
+        manual.setCode("sh600000");
+        manual.setDividendYield(3.5);
+        assertEquals(3.5d, StockExportRow.of(manual, 5.0).getDividendYield(), 0.0001d);
+
+        StockWatch auto = new StockWatch();
+        auto.setCode("sh601398");
+        assertEquals(5.0d, StockExportRow.of(auto, 5.0).getDividendYield(), 0.0001d);
+        assertNull(StockExportRow.of(auto).getDividendYield());
     }
 }

@@ -45,6 +45,11 @@ public class StockExportRow {
     private String enabled;
 
     public static StockExportRow of(StockWatch s) {
+        return of(s, null);
+    }
+
+    /** autoDividendYield：行情源自动股息率，仅在手工值缺失时使用。 */
+    public static StockExportRow of(StockWatch s, Double autoDividendYield) {
         StockExportRow row = new StockExportRow();
         row.setCode(s.getCode());
         row.setName(s.getName());
@@ -54,7 +59,7 @@ public class StockExportRow {
         row.setTp1(s.getTp1());
         row.setTp2(s.getTp2());
         row.setYearInit(s.getYearInit());
-        row.setDividendYield(s.getDividendYield());
+        row.setDividendYield(s.getDividendYield() != null ? s.getDividendYield() : autoDividendYield);
         row.setUpdDate(s.getUpdDate());
         row.setEnabled(Boolean.FALSE.equals(s.getEnabled()) ? "停用" : "启用");
         return row;
