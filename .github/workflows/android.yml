@@ -28,7 +28,47 @@ env:
   APP_URL: ${{ inputs.app_url || vars.APP_URL || 'https://jt.soulsoup.cn' }}
 
 jobs:
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.detect.outputs.changed }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # 仅当当前 tag 相对上一个 v* tag 修改了 android/ 下文件时才构建 APK；
+      # 纯后端/前端发布不再重复出包。workflow_dispatch 始终构建。
+      - name: Detect Android changes since previous tag
+        id: detect
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] || [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "非 tag 触发，构建 APK"
+            exit 0
+          fi
+          PREV=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${GITHUB_REF_NAME}^" 2>/dev/null || true)
+          if [ -z "$PREV" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "未找到上一个 v* tag，构建 APK"
+            exit 0
+          fi
+          CHANGED=$(git diff --name-only "$PREV" "$GITHUB_REF_NAME" -- android)
+          if [ -n "$CHANGED" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "Android 文件有变更（$PREV..$GITHUB_REF_NAME）："
+            printf '%s\n' "$CHANGED"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Android 文件无变更（$PREV..$GITHUB_REF_NAME），跳过 APK 构建"
+          fi
+
   build:
+    needs: detect
+    if: needs.detect.outputs.changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
