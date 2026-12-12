@@ -14,6 +14,15 @@ public final class BookMediaTypes {
     private BookMediaTypes() {
     }
 
+    /** 是否按 XML/HTML 解析的内容（章节、OPF、NCX、SVG 等），下发前需要清理非法字符 */
+    public static boolean isXmlMarkup(MediaType type) {
+        if (type == null) return false;
+        String subtype = type.getSubtype();
+        return "html".equalsIgnoreCase(subtype)
+                || "xml".equalsIgnoreCase(subtype)
+                || (subtype != null && subtype.toLowerCase(Locale.ROOT).endsWith("+xml"));
+    }
+
     public static MediaType detect(Path file) {
         String name = file.getFileName() == null ? "" : file.getFileName().toString().toLowerCase(Locale.ROOT);
         String type = null;

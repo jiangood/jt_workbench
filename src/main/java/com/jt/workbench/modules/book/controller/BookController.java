@@ -6,7 +6,9 @@ import com.jt.workbench.modules.book.service.BookContentProvider;
 import com.jt.workbench.modules.book.service.BookContentProviders;
 import com.jt.workbench.modules.book.service.BookEpubCacheService;
 import com.jt.workbench.modules.book.service.BookEpubService;
+import com.jt.workbench.modules.book.service.BookMediaTypes;
 import com.jt.workbench.modules.book.service.BookResource;
+import com.jt.workbench.modules.book.service.BookXmlSanitizer;
 import com.jt.workbench.modules.book.service.DoubanBookService;
 import io.github.jiangood.openadmin.framework.perm.HasPermission;
 import io.github.jiangood.openadmin.framework.spi.FileOperator;
@@ -21,6 +23,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.web.PageableDefault;
+import org.springframework.util.StreamUtils;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.HandlerMapping;
@@ -364,13 +367,20 @@ public class BookController {
         }
         try {
             BookResource resource = provider.open(book, version, rel);
-            return ResponseEntity.ok()
+            ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
                     .contentType(resource.mediaType())
-                    .contentLength(resource.length())
                     .header(HttpHeaders.CACHE_CONTROL, resource.immutable()
                             ? "private, max-age=31536000, immutable"
-                            : "private, max-age=60")
-                    .body(resource.body());
+                            : "private, max-age=60");
+            // 章节等 XML 资源里若混入 0x00 等控制字符，浏览器按 XML 解析会整章报错，下发前清掉
+            if (BookMediaTypes.isXmlMarkup(resource.mediaType())) {
+                byte[] payload;
+                try (InputStream in = resource.body().getInputStream()) {
+                    payload = BookXmlSanitizer.sanitize(StreamUtils.copyToByteArray(in));
+                }
+                return builder.contentLength(payload.length).body(payload);
+            }
+            return builder.contentLength(resource.length()).body(resource.body());
         } catch (BookEpubCacheService.NoSuchFileExceptionSafe e) {
             return ResponseEntity.notFound().build();
         } catch (IllegalArgumentException e) {
