@@ -1,5 +1,6 @@
 import React from 'react'
 import {Button, Modal, Spin, message} from 'antd'
+import DownloadOutlined from '@ant-design/icons/DownloadOutlined'
 import ePub from 'epubjs'
 import {HttpClient, UrlUtils, history} from '@jiangood/open-admin'
 import BookReader from '../../../components/reader/BookReader'
@@ -21,6 +22,7 @@ import {
     textOffsetOf,
 } from '../../../components/reader/readerFollow'
 import '../../../components/reader/reader.css'
+import {downloadBook} from '../download'
 
 export const pageMeta = {layout: 'blank', title: '阅读'}
 
@@ -1180,6 +1182,12 @@ export default function BookReadPage({params}) {
         tocCurrent={tocCurrent}
         onSelectToc={item => openBookmark(item.href)}
         tocEmptyText='这本书没有目录信息，向上/向下滚动即可继续阅读'
+        menuItems={book?.r2Key ? [{
+            key: 'download',
+            label: '下载 EPUB',
+            icon: <DownloadOutlined/>,
+            onClick: () => downloadBook(book),
+        }] : []}
         prefs={prefs}
         onChangePrefs={applyPrefs}
         settingsOpen={settingsOpen}

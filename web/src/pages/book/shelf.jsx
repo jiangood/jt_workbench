@@ -1,5 +1,6 @@
 import BookOutlined from '@ant-design/icons/BookOutlined';
 import CloudUploadOutlined from '@ant-design/icons/CloudUploadOutlined';
+import DownloadOutlined from '@ant-design/icons/DownloadOutlined';
 import EditOutlined from '@ant-design/icons/EditOutlined';
 import EllipsisOutlined from '@ant-design/icons/EllipsisOutlined';
 import InboxOutlined from '@ant-design/icons/InboxOutlined';
@@ -34,6 +35,7 @@ import {
 import React from 'react'
 import {FormModal, HttpClient, Page, PermUtils, UrlUtils, getModalApi, history} from '@jiangood/open-admin'
 import {coverSrc} from './cover'
+import {downloadBook} from './download'
 import './book.css'
 
 export const pageMeta = {title: '书架'}
@@ -435,23 +437,34 @@ export default class BookPage extends React.Component {
 
     buildCardMenu(record) {
         const hasFile = !!record.r2Key
-        return [
+        const canEdit = hasEditPerm()
+        const items = [
             {
                 key: 'read',
                 icon: hasFile ? <BookOutlined/> : <CloudUploadOutlined/>,
                 label: hasFile ? '阅读' : '上传 EPUB',
             },
-            {key: 'upload', icon: <InboxOutlined/>, label: hasFile ? '更换 EPUB 文件' : '上传 EPUB 文件'},
-            {key: 'edit', icon: <EditOutlined/>, label: '编辑图书信息'},
-            {key: 'douban', icon: <SyncOutlined/>, label: '同步豆瓣信息'},
-            {type: 'divider'},
-            {
-                key: 'status',
-                label: record.status === 'read' ? '标记为待读' : '标记为已读',
-            },
-            {type: 'divider'},
-            {key: 'delete', label: '删除', danger: true},
         ]
+        if (canEdit) {
+            items.push({key: 'upload', icon: <InboxOutlined/>, label: hasFile ? '更换 EPUB 文件' : '上传 EPUB 文件'})
+        }
+        if (hasFile) {
+            items.push({key: 'download', icon: <DownloadOutlined/>, label: '下载 EPUB'})
+        }
+        if (canEdit) {
+            items.push(
+                {key: 'edit', icon: <EditOutlined/>, label: '编辑图书信息'},
+                {key: 'douban', icon: <SyncOutlined/>, label: '同步豆瓣信息'},
+                {type: 'divider'},
+                {
+                    key: 'status',
+                    label: record.status === 'read' ? '标记为待读' : '标记为已读',
+                },
+                {type: 'divider'},
+                {key: 'delete', label: '删除', danger: true},
+            )
+        }
+        return items
     }
 
     onCardMenu = (record, key) => {
@@ -461,6 +474,9 @@ export default class BookPage extends React.Component {
                 break
             case 'upload':
                 this.openUpload(record)
+                break
+            case 'download':
+                downloadBook(record)
                 break
             case 'edit':
                 this.openEdit(record)
@@ -500,7 +516,7 @@ export default class BookPage extends React.Component {
                     <span className='jt-book-hover-read'>{readable
                         ? (status === 'reading' ? '继续阅读' : status === 'read' ? '再读一次' : '开始阅读')
                         : '上传 EPUB'}</span>
-                    {canEdit && <Dropdown
+                    {(canEdit || readable) && <Dropdown
                         trigger={['click']}
                         placement='bottomRight'
                         menu={{

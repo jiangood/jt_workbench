@@ -43,7 +43,7 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * 书架：列表（阅读状态 / 分组 / 关键字过滤）、增删改、EPUB 文件上传与在线阅读。
+ * 书架：列表（阅读状态 / 分组 / 关键字过滤）、增删改、EPUB 文件上传、下载与在线阅读。
  * 阅读器（epub.js）经 file/{id} 取整本文件，进度 / 阅读位置按需回写。
  */
 @RestController
@@ -312,6 +312,34 @@ public class BookController {
         });
     }
 
+    /**
+     * 下载整本 EPUB（附件响应）：浏览器直接保存，App 端由 DownloadListener 接管。
+     * 与阅读器的 {@code file/{id}} 分开，避免 inline 响应被当作文本打开。
+     */
+    @HasPermission("book:read")
+    @GetMapping("download/{id}")
+    public ResponseEntity<StreamingResponseBody> download(@PathVariable String id) {
+        Book book = bookRepository.findById(id).orElse(null);
+        if (book == null || book.getR2Key() == null || book.getR2Key().isBlank()) {
+            return ResponseEntity.notFound().build();
+        }
+        String key = book.getR2Key();
+        ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType("application/epub+zip"))
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        ContentDisposition.attachment()
+                                .filename(downloadFilename(book), StandardCharsets.UTF_8)
+                                .build().toString());
+        if (book.getSize() != null && book.getSize() > 0) {
+            builder.contentLength(book.getSize());
+        }
+        return builder.body(out -> {
+            try (InputStream in = fileOperator.getFileStream(key)) {
+                in.transferTo(out);
+            }
+        });
+    }
+
     // ---------- 在线阅读：解包缓存 + 按需取资源 ----------
 
     /**
@@ -490,6 +518,25 @@ public class BookController {
         if (inner.find() && !inner.group(1).isBlank()) return inner.group(1).trim();
         String base = filename.replaceFirst("\\.[^.]+$", "").trim();
         return base.isBlank() ? filename : base;
+    }
+
+    /** 下载文件名：原始文件名优先；缺失时用书名补 .epub，并去掉路径分隔符等非法字符 */
+    static String downloadFilename(Book book) {
+        String name = sanitizeFilename(book == null ? null : book.getFilename());
+        if (!name.isBlank()) {
+            return name.toLowerCase(java.util.Locale.ROOT).endsWith(".epub") ? name : name + ".epub";
+        }
+        String title = sanitizeFilename(book == null ? null : book.getTitle());
+        if (title.isBlank() && book != null) title = sanitizeFilename(book.getId());
+        return (title.isBlank() ? "book" : title) + ".epub";
+    }
+
+    /** 去掉路径分隔符与控制字符，避免下载头注入或 App 端保存失败 */
+    private static String sanitizeFilename(String name) {
+        if (name == null) return "";
+        return name.replace('\\', '_').replace('/', '_')
+                .replaceAll("[\\p{Cntrl}\"<>|:*?]", "_")
+                .trim();
     }
 
     private static boolean isAllowedDoubanCoverUrl(String url) {
