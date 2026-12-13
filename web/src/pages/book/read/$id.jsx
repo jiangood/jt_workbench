@@ -1,7 +1,7 @@
 import React from 'react'
 import {Button, Modal, Spin, message} from 'antd'
 import DownloadOutlined from '@ant-design/icons/DownloadOutlined'
-import ePub from 'epubjs'
+import ePub, {EpubCFI} from 'epubjs'
 import {HttpClient, UrlUtils, history} from '@jiangood/open-admin'
 import BookReader from '../../../components/reader/BookReader'
 import {
@@ -23,6 +23,7 @@ import {
 } from '../../../components/reader/readerFollow'
 import '../../../components/reader/reader.css'
 import {downloadBook} from '../download'
+import {READING_FLOW_CSS, applyReadingFlow, buildChapterToc} from '../readerFlow'
 
 export const pageMeta = {layout: 'blank', title: '阅读'}
 
@@ -285,6 +286,33 @@ async function sectionSpeechText(epub, rendition, index) {
     }
 }
 
+/** 兜底目录：日期锚点按正文顺序排列，用 CFI 二分查找当前所在章节 */
+const cfiTool = new EpubCFI()
+
+function flowAnchorAt(anchors, cfi) {
+    if (!anchors?.length) return null
+    if (!cfi) return anchors[0]
+    let low = 0
+    let high = anchors.length - 1
+    let hit = 0
+    while (low <= high) {
+        const mid = (low + high) >> 1
+        let compared = 0
+        try {
+            compared = cfiTool.compare(anchors[mid].cfi, cfi)
+        } catch {
+            compared = 0
+        }
+        if (compared <= 0) {
+            hit = mid
+            low = mid + 1
+        } else {
+            high = mid - 1
+        }
+    }
+    return anchors[hit]
+}
+
 /** 章节第一个文字节点的 CFI，用于听书后台续读时记录阅读位置 */
 function sectionStartCfi(section) {
     try {
@@ -405,6 +433,8 @@ export default function BookReadPage({params}) {
     const tocRef = React.useRef([])
     const speechPositionRef = React.useRef(null)
     const followRef = React.useRef({section: -1, lastEnd: 0, doc: null})
+    /** 兜底排版（硬换行串段 + 日期目录）：{active, anchors, toc} */
+    const flowRef = React.useRef({active: false, anchors: [], toc: []})
     /** 最近朗读的句子 / 它的 CFI：回到前台时用它重新定位，避免跳回章首 */
     const lastSpeechRef = React.useRef(null)
     const lastCfiRef = React.useRef(null)
@@ -527,8 +557,10 @@ export default function BookReadPage({params}) {
         const savedPosition = readLocalPosition(id)
 
         let disposed = false
+        flowRef.current = {active: false, anchors: [], toc: []}
         playerRef.current?.stop()
         let latestPosition = null
+        let navTocCount = null
         let saveTimer = 0
         let paintTimer = 0
         let themeTimer = 0
@@ -700,6 +732,49 @@ export default function BookReadPage({params}) {
                     }
                 }
 
+                /** 自制 EPUB 兜底排版：硬换行串段，日期行作为章节锚点生成目录 */
+                const activateReadingFlow = (contents, flow) => {
+                    try {
+                        const section = epubRef.current?.spine?.get(contents.sectionIndex)
+                        if (!section) return
+                        const anchors = flow.markers.map(marker => {
+                            let cfi = null
+                            try {
+                                cfi = section.cfiFromElement(marker.node)
+                            } catch {
+                                cfi = null
+                            }
+                            return {id: marker.id, day: marker.day, month: marker.month, cfi}
+                        }).filter(marker => marker.cfi)
+                        flowRef.current = {
+                            active: true,
+                            sectionIndex: contents.sectionIndex,
+                            anchors,
+                            toc: [],
+                        }
+                        maybeBuildFlowToc()
+                    } catch {
+                        /* 兜底排版异常不影响正常阅读 */
+                    }
+                }
+
+                /**
+                 * 只有整本书一节、原目录几乎为空（自制 EPUB 常只有一条「正文」）时，
+                 * 才用日期行重建目录；正常分章的书继续用原书目录。
+                 */
+                const maybeBuildFlowToc = () => {
+                    const flow = flowRef.current
+                    if (!flow.active || flow.toc?.length) return
+                    if ((epubRef.current?.spine?.spineItems?.length || 0) > 1) return
+                    if ((flow.anchors?.length || 0) < 3) return
+                    if (navTocCount != null && navTocCount > 1) return
+                    const section = epubRef.current?.spine?.get(flow.sectionIndex)
+                    if (!section?.href) return
+                    const toc = buildChapterToc(flow.anchors, section.href)
+                    flowRef.current = {...flow, toc}
+                    setToc(toc)
+                }
+
                 const scheduleEpubStyle = () => {
                     if (themeTimer) return
                     themeTimer = window.setTimeout(() => {
@@ -723,12 +798,18 @@ export default function BookReadPage({params}) {
                     }
                     applyContentStyle(contents)
                     fixContentImages(contents)
+                    // 硬换行 / 单篇导出的 EPUB：串成正常段落，并从日期行生成章节锚点
+                    const flow = applyReadingFlow(doc)
+                    if (flow.wrapped) contents.addStylesheetCss?.(READING_FLOW_CSS, 'jt-reader-flow')
+                    if (flow.wrapped || flow.markers.length >= 3) activateReadingFlow(contents, flow)
                 })
 
                 /* ---- 目录：把 href 映射到 spine 序号，用于高亮当前章 ---- */
                 const nav = await Promise.race([epub.loaded.navigation.catch(() => null), openBroken])
                 const tocItems = flattenToc(nav?.toc)
-                setToc(tocItems)
+                navTocCount = tocItems.length
+                // 兜底目录已生成时不再用原书（往往只有一条「正文」）的目录覆盖
+                if (!flowRef.current.toc?.length) setToc(tocItems)
                 const spineIndex = href => {
                     if (!href) return -1
                     const clean = String(href).split('#')[0]
@@ -769,13 +850,21 @@ export default function BookReadPage({params}) {
                         let pct = 0
                         if (total > 0) pct = chapterProgress(index, fraction, total)
 
-                        let hit = null
-                        for (const item of tocIndexed) {
-                            if (item.index <= index) hit = item
-                            else break
+                        const flow = flowRef.current
+                        if (flow?.active && flow.anchors?.length && flow.toc?.length) {
+                            // 单篇导出的书：同一章节里还有日期分节，按 CFI 找当前所在日期
+                            const flowAnchor = flowAnchorAt(flow.anchors, cfi)
+                            setChapter(flowAnchor?.day || '')
+                            setTocCurrent(flowAnchor ? (flowAnchor.tocIndex ?? 0) : 0)
+                        } else {
+                            let hit = null
+                            for (const item of tocIndexed) {
+                                if (item.index <= index) hit = item
+                                else break
+                            }
+                            setChapter(hit?.label || (totalSectionsRef.current ? `第 ${index + 1} 节` : ''))
+                            setTocCurrent(hit ? tocIndexed.indexOf(hit) : -1)
                         }
-                        setChapter(hit?.label || (totalSectionsRef.current ? `第 ${index + 1} 节` : ''))
-                        setTocCurrent(hit ? tocIndexed.indexOf(hit) : -1)
 
                         if (cfi) {
                             const sectionHref = epubRef.current?.spine?.get(index)?.href || null
