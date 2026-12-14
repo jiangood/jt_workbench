@@ -27,8 +27,9 @@ import java.util.stream.Collectors;
 /**
  * 盘中买卖点提示：全部按当前行情 + 日 K 即时计算，不保存持仓状态。
  *
- * <p>买点：观察中的信号回踩到起涨点；卖点：信号已触及起涨点后，相对起涨点 +10%、
- * 出现 3 根以上阳线、或跌破止损位。仅作提示，不涉及实际交易。</p>
+ * <p>按 2026-12-09 主题及评论（江南化工案例）：首板放量涨停后先冲高 ≥12%，
+ * 2~7 个交易日内回踩起涨点买入（尽量低一点）；卖出按 3~4 根阳线冲高约 +25% 或到期，
+ * 跌破涨停前一根 K 线最低点止损。仅作提示，不涉及实际交易。</p>
  */
 @Service
 public class ShortSignalService {
@@ -53,8 +54,9 @@ public class ShortSignalService {
     private volatile long statsCachedAt = 0;
     private volatile Map<String, SignalStat> statsCache = Map.of();
 
-    /** 单个信号的即时统计：是否已回踩、模拟入场价、阳线数、MA60。 */
-    private record SignalStat(boolean touched, double entryPrice, int yang, double ma60) {
+    /** 单个信号的即时统计：是否已回踩、是否满足入场过滤、模拟入场价、阳线数、MA60。 */
+    private record SignalStat(boolean touched, boolean valid, double entryPrice, int yang, double ma60,
+                              int daysAfterSignal, double highAfterSignal, double prevClose, String prevDay) {
     }
 
     public Map<String, Object> signals() {
@@ -78,20 +80,21 @@ public class ShortSignalService {
             boolean touched = stat != null && stat.touched();
 
             if (!touched) {
-                if (price <= t.getStartPrice()) {
+                if (price <= t.getStartPrice() && stat != null && buyReady(t, stat, q, price)) {
                     alerts.add(alert(t, "BUY", "success", price,
                             String.format("%s 回到起涨点 %.2f（现价 %.2f），买点提示", t.getName(), t.getStartPrice(), price)));
                 }
                 continue;
             }
+            if (!stat.valid() || stat.entryPrice() <= 0) continue;
 
-            // 已触及起涨点：按模拟入场价给出卖点提示
+            // 已触及起涨点：按模拟入场价给出卖点提示（T+1 后）
             if (t.getPrevLow() != null && price <= t.getPrevLow()) {
                 alerts.add(alert(t, "STOP", "error", price,
                         String.format("%s 跌破止损位 %.2f（现价 %.2f），若已买入应止损", t.getName(), t.getPrevLow(), price)));
-            } else if (price >= stat.entryPrice() * 1.10) {
+            } else if (price >= stat.entryPrice() * 1.25) {
                 alerts.add(alert(t, "SELL", "warning", price,
-                        String.format("%s 较起涨点 %+.1f%%，达到 10%% 目标，卖点提示", t.getName(),
+                        String.format("%s 较买点 %+.1f%%，达到 +25%% 目标，卖点提示", t.getName(),
                                 (price - stat.entryPrice()) / stat.entryPrice() * 100)));
             } else if (stat.yang() >= 3) {
                 alerts.add(alert(t, "SELL", "warning", price,
@@ -119,7 +122,7 @@ public class ShortSignalService {
         Map<String, SignalStat> out = new HashMap<>();
         String today = LocalDate.now(SHANGHAI).toString();
         for (ShortTrade t : active) {
-            if (t.getSignalDate() == null || t.getStartPrice() == null) continue;
+            if (t.getSignalDate() == null || t.getStartPrice() == null || t.getPrevLow() == null) continue;
             String body = get(String.format(KLINE_URL, URLEncoder.encode(t.getCode(), StandardCharsets.UTF_8)));
             if (body == null || body.isBlank()) continue;
             try {
@@ -127,15 +130,25 @@ public class ShortSignalService {
                 int size = arr.size();
                 int idx = -1;
                 for (int i = size - 1; i >= 0; i--) {
-                    if (today.equals(arr.get(i).path("day").asText(""))
-                            || t.getSignalDate().equals(arr.get(i).path("day").asText(""))) {
-                        if (t.getSignalDate().equals(arr.get(i).path("day").asText(""))) {
-                            idx = i;
-                            break;
-                        }
+                    if (t.getSignalDate().equals(arr.get(i).path("day").asText(""))) {
+                        idx = i;
+                        break;
                     }
                 }
                 if (idx < 0) continue;
+
+                // 昨日及之前（不含今天未收盘的 K 线）的状态，用于盘中判断买点条件
+                int lastCompleted = size - 1;
+                while (lastCompleted > idx && today.equals(arr.get(lastCompleted).path("day").asText(""))) {
+                    lastCompleted--;
+                }
+                int priorDays = Math.max(0, lastCompleted - idx);
+                double highAfter = 0;
+                for (int i = idx + 1; i <= lastCompleted; i++) {
+                    highAfter = Math.max(highAfter, number(arr.get(i).path("high").asDouble()));
+                }
+                double prevClose = lastCompleted > idx ? number(arr.get(lastCompleted).path("close").asDouble()) : 0;
+                String prevDay = lastCompleted > idx ? arr.get(lastCompleted).path("day").asText("") : "";
 
                 int touchIdx = -1;
                 for (int i = idx + 1; i <= Math.min(size - 1, idx + ENTRY_WINDOW); i++) {
@@ -147,14 +160,20 @@ public class ShortSignalService {
 
                 int yang = 0;
                 double entryPrice = 0;
+                boolean touched = false;
+                boolean valid = false;
                 if (touchIdx > 0) {
+                    touched = true;
                     entryPrice = Math.min(number(arr.get(touchIdx).path("open").asDouble()), t.getStartPrice());
-                    String entryDay = arr.get(touchIdx).path("day").asText("");
-                    for (int i = touchIdx; i < size; i++) {
-                        if (arr.get(i).path("day").asText("").compareTo(today) > 0) continue;
-                        if (arr.get(i).path("day").asText("").compareTo(entryDay) >= 0
-                                && number(arr.get(i).path("close").asDouble()) > number(arr.get(i).path("open").asDouble())) {
-                            yang++;
+                    valid = entryFiltersPass(t, arr, idx, touchIdx, entryPrice);
+                    if (valid) {
+                        String entryDay = arr.get(touchIdx).path("day").asText("");
+                        for (int i = touchIdx; i < size; i++) {
+                            if (arr.get(i).path("day").asText("").compareTo(today) > 0) continue;
+                            if (arr.get(i).path("day").asText("").compareTo(entryDay) >= 0
+                                    && number(arr.get(i).path("close").asDouble()) > number(arr.get(i).path("open").asDouble())) {
+                                yang++;
+                            }
                         }
                     }
                 }
@@ -166,7 +185,9 @@ public class ShortSignalService {
                     n60++;
                 }
                 double ma60 = n60 > 0 ? sum60 / n60 : 0;
-                out.put(t.getCode() + "@" + t.getSignalDate(), new SignalStat(touchIdx > 0, entryPrice, yang, ma60));
+                out.put(t.getCode() + "@" + t.getSignalDate(),
+                        new SignalStat(touched, valid, entryPrice, yang, ma60,
+                                priorDays, highAfter, prevClose, prevDay));
             } catch (Exception ignored) {
                 // 单只失败不影响其他标的
             }
@@ -174,6 +195,78 @@ public class ShortSignalService {
         statsCache = out;
         statsCachedAt = now;
         return out;
+    }
+
+    /** 与回测一致的入场过滤：涨停后冲高≥12%，2~7 日回踩起涨点且企稳。 */
+    private boolean entryFiltersPass(ShortTrade t, JsonNode arr, int idx, int entryIdx, double entryPrice) {
+        if (entryIdx - idx < 2) return false;
+        double start = t.getStartPrice();
+        double stop = t.getPrevLow();
+        if (start <= 0 || stop <= 0) return false;
+        double maxHigh = 0;
+        for (int k = idx + 1; k < entryIdx; k++) {
+            maxHigh = Math.max(maxHigh, number(arr.get(k).path("high").asDouble()));
+        }
+        if ((maxHigh / start - 1) * 100 < 12.0) return false;
+        double prevClose = number(arr.get(entryIdx - 1).path("close").asDouble());
+        if ((prevClose / start - 1) * 100 < 1.143) return false;
+        double open = number(arr.get(entryIdx).path("open").asDouble());
+        if (prevClose > 0 && (open / prevClose - 1) * 100 < -4.847) return false;
+        if (t.getLimitPrice() != null && t.getLimitPrice() > 0
+                && (entryPrice / t.getLimitPrice() - 1) * 100 > -9.057) return false;
+        if ((open / start - 1) * 100 > 6.373) return false;
+        if (entryPrice <= stop) return false;
+        if ((entryPrice - stop) / entryPrice * 100 < 0.6667) return false;
+        Double ir = indexRet5(arr.get(entryIdx - 1).path("day").asText(""));
+        return ir == null || ir <= 1.075;
+    }
+
+    /** 盘中当日起涨点买点是否满足过滤（用昨日及之前 K 线 + 今日行情 open）。 */
+    private boolean buyReady(ShortTrade t, SignalStat stat, Map<String, Object> q, double price) {
+        if (stat.daysAfterSignal() < 1) return false; // 含今天至少是信号后第 2 个交易日
+        double start = t.getStartPrice();
+        double stop = t.getPrevLow() == null ? 0 : t.getPrevLow();
+        if (start <= 0 || stop <= 0) return false;
+        if ((stat.highAfterSignal() / start - 1) * 100 < 12.0) return false;
+        if (stat.prevClose() <= 0 || (stat.prevClose() / start - 1) * 100 < 1.143) return false;
+        double open = number(q.get("open"));
+        if (open <= 0) open = price;
+        if ((open / stat.prevClose() - 1) * 100 < -4.847) return false;
+        double entryPrice = Math.min(open, start);
+        if (t.getLimitPrice() != null && t.getLimitPrice() > 0
+                && (entryPrice / t.getLimitPrice() - 1) * 100 > -9.057) return false;
+        if ((open / start - 1) * 100 > 6.373) return false;
+        if (entryPrice <= stop) return false;
+        if ((entryPrice - stop) / entryPrice * 100 < 0.6667) return false;
+        Double ir = indexRet5(stat.prevDay());
+        return ir == null || ir <= 1.075;
+    }
+
+    private volatile long idxRet5At = 0;
+    private volatile Map<String, Double> idxRet5Cache = Map.of();
+
+    private Double indexRet5(String day) {
+        long now = System.currentTimeMillis();
+        if (idxRet5Cache.isEmpty() || now - idxRet5At > 1_800_000L) {
+            try {
+                String body = get(String.format(KLINE_URL, "sh000001").replace("datalen=90", "datalen=700"));
+                if (body != null && !body.isBlank()) {
+                    JsonNode arr = objectMapper.readTree(body);
+                    Map<String, Double> m = new HashMap<>();
+                    for (int i = 5; i < arr.size(); i++) {
+                        double prev5 = number(arr.get(i - 5).path("close").asDouble());
+                        double close = number(arr.get(i).path("close").asDouble());
+                        if (prev5 > 0) m.put(arr.get(i).path("day").asText(""), (close / prev5 - 1) * 100);
+                    }
+                    if (!m.isEmpty()) {
+                        idxRet5Cache = m;
+                        idxRet5At = now;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return idxRet5Cache.get(day);
     }
 
     private String get(String url) {

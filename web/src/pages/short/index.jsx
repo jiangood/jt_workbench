@@ -59,14 +59,14 @@ function clockText(now = new Date()) {
     return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`
 }
 
-/** 规则速查（来源：星主 2026-11-05 评论区 + 2026-12-09 精华帖） */
+/** 规则速查（主要依据：星主 2026-12-09 短线形态主题及评论 / 江南化工案例） */
 const RULES = [
-    ['位置', '底部/低位，长期横盘'],
-    ['形态', '第一根放量涨停（盘整突破，不是双底/三底）'],
-    ['盘整', '40 日箱体振幅 ≤ 20%，且回归趋势 |≤ 8%|（不是单边通道）'],
-    ['乖离', '（现价 − MA60）÷ MA60 × 100%，≥ 30% 视为高位'],
-    ['买点', '回踩到起涨点附近，越低越好；回调常见 3/5/7 天'],
-    ['卖点', '3~4 根阳线之后卖出（约 +10~15%）'],
+    ['位置', '底部/短期盘整（30 个交易日），盘整突破形态'],
+    ['形态', '首根放量涨停并突破平台（不是双底/三底）'],
+    ['盘整', '30 日箱体振幅 ≤ 14.8%，回归趋势 |≤ 8%|'],
+    ['量能', '涨停日成交量 ≥ 前 5 日均量 1.5 倍，换手率 ≥ 3.2%'],
+    ['买点', '涨停后先冲高 ≥12%，2~7 个交易日内回踩起涨点，尽量低一点'],
+    ['卖点', '3~4 根阳线之后卖出（目标约 +25%，最长持有 10 个交易日）'],
     ['止损', '跌破涨停前一根 K 线最低点，无条件止损'],
     ['仓位', '资金分 4 等份，每份一只，最少买 4 只'],
     ['选股', '不看基本面，不套选股八条；只做这一种形态'],
@@ -457,7 +457,7 @@ export default class ShortPage extends React.Component {
     renderRules() {
         return (
             <Card size='small' title={<Space><LineChartOutlined/><span>规则速查</span></Space>} className='st-card'>
-                <div className='st-rule-head'>底部盘整 + 放量涨停 + 回踩起涨点</div>
+                <div className='st-rule-head'>短期盘整 + 放量涨停 + 回踩起涨点（2026-12-09 版）</div>
                 <div className='st-rules'>
                     {RULES.map(([k, v]) => (
                         <div className='st-rule' key={k}>
@@ -469,8 +469,8 @@ export default class ShortPage extends React.Component {
                 <Text type='secondary' className='st-rule-foot'>
                     只做这一种形态，赚的是短期市场情绪的钱；跌破止损位当天就走。
                     <br/>
-                    指标口径：40 日箱体 =（信号日前 40 个交易日最高 − 最低）÷ 最低 × 100%；
-                    40 日趋势 = 收盘价线性回归斜率 × 40 ÷ 均价 × 100%，绝对值越小越接近横盘；
+                    指标口径：30 日箱体 =（信号日前 30 个交易日最高 − 最低）÷ 最低 × 100%；
+                    30 日趋势 = 收盘价线性回归斜率 × 30 ÷ 均价 × 100%，绝对值越小越接近横盘；
                     MA60 乖离率 =（现价 − MA60）÷ MA60 × 100%，MA60 取最近 60 个交易日收盘均价。
                 </Text>
             </Card>
@@ -523,7 +523,7 @@ export default class ShortPage extends React.Component {
             ),
         },
         {
-            title: '40日走势', dataIndex: 'mini', width: 150,
+            title: '30日走势', dataIndex: 'mini', width: 150,
             render: (_, record) => (
                 <Sparkline
                     points={this.state.mini[record.code]}
@@ -597,8 +597,8 @@ export default class ShortPage extends React.Component {
                 const start = Number(record.startPrice)
                 if (!start) return '—'
                 return (
-                    <Tooltip title={`+10% = ${fmt(start * 1.1)}；+15% = ${fmt(start * 1.15)}`}>
-                        <span>{fmt(start * 1.1)} / {fmt(start * 1.15)}</span>
+                    <Tooltip title={`按起涨点估算 +25% = ${fmt(start * 1.25)}`}>
+                        <span>{fmt(start * 1.25)}</span>
                     </Tooltip>
                 )
             },
@@ -620,7 +620,7 @@ export default class ShortPage extends React.Component {
                 <div className='st-head'>
                     <div>
                         <div className='st-title'>短线形态</div>
-                        <Text type='secondary'>底部盘整 → 放量涨停 → 回踩起涨点 → 3~4 根阳线卖出 · 仅提示，不涉及实际交易</Text>
+                        <Text type='secondary'>短期盘整 → 放量涨停冲高 → 回踩起涨点 → 三四根阳线卖出 · 仅提示，不涉及实际交易</Text>
                     </div>
                     <Space size={12} wrap>
                         <span className='st-quote-meta'>{
@@ -738,18 +738,9 @@ export default class ShortPage extends React.Component {
                         <Button type='primary' loading={this.state.backtestLoading} onClick={this.startBacktest}>
                             开始回测
                         </Button>
-                        <Segmented
-                            value={this.state.backtestVariant}
-                            options={[
-                                {label: '默认', value: 'default'},
-                                {label: '严格', value: 'strict'},
-                                {label: 'B 放量2倍+3阳线', value: 'b'},
-                            ]}
-                            onChange={(v) => this.setState({backtestVariant: v})}
-                        />
                         <Text type='secondary'>
-                            回踩起涨点买入，+10% 或持有 4 日卖出，跌破前低止损
-                            {this.state.backtestMode === 'full' ? '；全市场遍历约 5~10 分钟' : '；涨停池约保留近一个月'}
+                            回踩起涨点买入，目标 +25% 或最长持有 10 日卖出，跌破前低止损；4 等份滚动年化（扣 0.12% 交易成本）
+                            {this.state.backtestMode === 'full' ? '；有日K缓存约 20 秒，首次约 5 分钟' : '；涨停池约保留近一个月'}
                         </Text>
                     </Space>
 
@@ -775,6 +766,11 @@ export default class ShortPage extends React.Component {
                             <Descriptions.Item label='止损次数'>{this.state.backtest.summary.stops}</Descriptions.Item>
                             <Descriptions.Item label='盈亏比'>{this.state.backtest.summary.profitFactor}</Descriptions.Item>
                             <Descriptions.Item label='平均持有'>{this.state.backtest.summary.avgHoldDays} 天</Descriptions.Item>
+                            <Descriptions.Item label='年化收益率（4 等份）'>
+                                <b className={Number(this.state.backtest.summary.annualReturn) >= 30 ? 'st-up' : ''}>
+                                    {this.state.backtest.summary.annualReturn}%
+                                </b>
+                            </Descriptions.Item>
                         </Descriptions>
                     ) : null}
 
@@ -877,15 +873,15 @@ export default class ShortPage extends React.Component {
                             {title: '止损', dataIndex: 'prevLow', width: 80, render: (v) => fmt(v)},
                             {title: '放量', dataIndex: 'volumeRatio', width: 70, render: (v) => `${fmt(v, 1)} 倍`},
                             {
-                                title: <Tooltip title='信号日前 40 个交易日（最高 − 最低）÷ 最低'>
-                                    40日箱体
+                                title: <Tooltip title='信号日前 30 个交易日（最高 − 最低）÷ 最低'>
+                                    30日箱体
                                 </Tooltip>,
                                 dataIndex: 'box40', width: 92,
                                 render: (v) => `${fmt(v, 1)}%`,
                             },
                             {
-                                title: <Tooltip title='收盘价线性回归斜率 × 40 ÷ 均价 × 100%，越接近 0 越平'>
-                                    40日趋势
+                                title: <Tooltip title='收盘价线性回归斜率 × 30 ÷ 均价 × 100%，越接近 0 越平'>
+                                    30日趋势
                                 </Tooltip>,
                                 dataIndex: 'trend40', width: 92,
                                 render: (v) => `${v > 0 ? '+' : ''}${fmt(v, 1)}%`,
