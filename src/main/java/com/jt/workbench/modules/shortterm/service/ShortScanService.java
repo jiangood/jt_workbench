@@ -188,6 +188,47 @@ public class ShortScanService {
         return toLookupRow(symbol, displayName, bars, idx, date);
     }
 
+    /**
+     * 过期清理：观察中的信号若 7 个交易日内没有回踩到起涨点，标记为已放弃。
+     *
+     * <p>星主原话是「迅速回调，一般 3、5、7 天」；窗口走完还没回踩，说明不符合形态，不应继续占着观察池，
+     * 否则几周后价格回落还会被误判成买点。</p>
+     */
+    public int expireStale() {
+        int changed = 0;
+        for (ShortTrade t : repository.findAll()) {
+            if (!ShortTrade.STATUS_WATCHING.equals(t.getStatus())) continue;
+            if (t.getCode() == null || t.getSignalDate() == null || t.getStartPrice() == null) continue;
+            try {
+                List<Bar> bars = fetchBars(t.getCode(), 300);
+                int idx = indexOfDay(bars, t.getSignalDate());
+                if (idx < 0 || idx + ENTRY_WINDOW >= bars.size()) {
+                    pause();
+                    continue;
+                }
+                boolean touched = false;
+                for (int i = idx + 1; i <= idx + ENTRY_WINDOW; i++) {
+                    if (bars.get(i).low() <= t.getStartPrice()) {
+                        touched = true;
+                        break;
+                    }
+                }
+                pause();
+                if (touched) continue;
+                t.setStatus(ShortTrade.STATUS_DROPPED);
+                String note = t.getNote() == null ? "" : t.getNote();
+                if (!note.contains("超时未回踩")) {
+                    t.setNote((note.isBlank() ? "" : note + "；") + "7 个交易日内未回踩起涨点，已过期");
+                }
+                repository.save(t);
+                changed++;
+            } catch (Exception e) {
+                log.warn("过期清理失败 {}：{}", t.getCode(), e.getMessage());
+            }
+        }
+        return changed;
+    }
+
     public BacktestState backtestStatus() {
         return backtestState;
     }
@@ -438,8 +479,10 @@ public class ShortScanService {
             added++;
         }
 
+        int expired = expireStale();
         state = new ScanState(false, state.startedAt(), now(), limitUp, candidates.size(), added,
-                String.format("涨停 %d 只，符合形态 %d 只，新增 %d 只", limitUp, candidates.size(), added));
+                String.format("涨停 %d 只，符合形态 %d 只，新增 %d 只，过期清理 %d 只",
+                        limitUp, candidates.size(), added, expired));
     }
 
     /** 全市场列表里筛出当日涨停（按板块/ST 的涨停幅度计算）。 */

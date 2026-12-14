@@ -140,6 +140,13 @@ public class ShortTradeController {
         }
     }
 
+    /** 手动清理过期信号（7 个交易日未回踩起涨点）。 */
+    @HasPermission("short:manage")
+    @PostMapping("expire")
+    public AjaxResult expire() {
+        return new AjaxResult().ok().data(Map.of("expired", scanService.expireStale()));
+    }
+
     /** 开始区间回测（异步）：逐日找首板形态并模拟买卖。 */
     @HasPermission("short:read")
     @PostMapping("backtest")

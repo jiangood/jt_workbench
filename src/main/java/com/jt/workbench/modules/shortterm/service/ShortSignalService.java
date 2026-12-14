@@ -70,6 +70,8 @@ public class ShortSignalService {
             if (price <= 0) continue;
 
             if (ShortTrade.STATUS_WATCHING.equals(t.getStatus())) {
+                // 保险：超过回调窗口的旧信号不再提示（正常应已被过期清理标记为放弃）
+                if (daysSince(t.getSignalDate()) > 12) continue;
                 if (t.getStartPrice() != null && price <= t.getStartPrice()) {
                     alerts.add(alert(t, "BUY", "success", price,
                             String.format("%s 回到起涨点 %.2f（现价 %.2f），可考虑买入", t.getName(), t.getStartPrice(), price)));
@@ -155,6 +157,15 @@ public class ShortSignalService {
         m.put("price", price);
         m.put("text", text);
         return m;
+    }
+
+    private static long daysSince(String date) {
+        try {
+            return Math.max(0, java.time.temporal.ChronoUnit.DAYS.between(
+                    LocalDate.parse(date), LocalDate.now(SHANGHAI)));
+        } catch (Exception e) {
+            return 0;
+        }
     }
 
     private static double number(Object v) {
