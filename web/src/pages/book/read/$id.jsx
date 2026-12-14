@@ -77,6 +77,51 @@ const CONTENT_FIT_RULES = {
 const NARROW_INSET_CSS =
     '@media (max-width: 599px){body{padding-left:18px !important;padding-right:18px !important;}}'
 
+/**
+ * 图片（含整页封面）的高度上限，必须按阅读区（外层容器）高度算成像素。
+ *
+ * 连续滚动模式下 iframe 高度是跟着内容长出来的：在 iframe 里写 `100vh` 会自反馈
+ * ——整页封面越高 → iframe 越高 → 上限反而越小，最后把封面压成一条细线（桌面和手机都中招）。
+ */
+const IMG_LIMIT_FALLBACK = 600
+
+function imageLimitPx(rendition) {
+    const stage = rendition?.manager?.container
+    const height = Number(stage?.clientHeight || stage?.getBoundingClientRect?.().height)
+    if (!Number.isFinite(height) || height <= 0) return IMG_LIMIT_FALLBACK
+    return Math.max(160, Math.round(height * 0.95) - 8)
+}
+
+/** 把上限写成章节文档上的 CSS 变量，窗口尺寸变化时只刷新变量即可 */
+function applyImageLimit(doc, rendition) {
+    const limit = `${imageLimitPx(rendition)}px`
+    try {
+        const root = doc?.documentElement
+        if (!root || root.style.getPropertyValue('--rd-img-max') === limit) return
+        root.style.setProperty('--rd-img-max', limit)
+    } catch {
+        /* iframe 尚未就绪：下次渲染再设 */
+    }
+}
+
+/**
+ * 整页封面常写成 `<svg width="100%" height="100%" preserveAspectRatio="none"><image/></svg>`，
+ * 按高度收窄后会被拉扁变形。只对「整页仅此一张图」的页面改成等比缩放（居中留白）。
+ */
+function keepCoverAspect(doc) {
+    try {
+        const body = doc?.body
+        const svg = body?.querySelector('svg')
+        if (!svg?.getAttribute('viewBox')) return
+        if (String(body.textContent || '').trim()) return
+        if (doc.querySelectorAll('img, svg, table, p, h1, h2, h3').length !== 1) return
+        if (String(svg.getAttribute('preserveAspectRatio') || '').trim().toLowerCase() !== 'none') return
+        svg.setAttribute('preserveAspectRatio', 'xMidYMid meet')
+    } catch {
+        /* 结构异常：保持原书样式 */
+    }
+}
+
 /** 阅读位置本地兜底：{v: 文件版本, cfi} */
 function readLocalPosition(id) {
     try {
@@ -699,10 +744,11 @@ export default function BookReadPage({params}) {
                 const fixContentImages = contents => {
                     const doc = contents?.document
                     if (!doc) return
+                    applyImageLimit(doc, rendition)
                     try {
                         contents.addStylesheetRules?.({
-                            img: {'max-height': 'calc(100vh - 16px) !important', 'object-fit': 'contain'},
-                            svg: {'max-height': 'calc(100vh - 16px) !important'},
+                            img: {'max-height': 'var(--rd-img-max, none) !important', 'object-fit': 'contain'},
+                            svg: {'max-height': 'var(--rd-img-max, none) !important'},
                             'img[data-rd-img="missing"]': {
                                 'min-height': '64px',
                                 'min-width': '64px',
@@ -713,6 +759,7 @@ export default function BookReadPage({params}) {
                     } catch {
                         /* 老版本没有 addStylesheetRules */
                     }
+                    keepCoverAspect(doc)
                     const chapterHref = epubRef.current?.spine?.get(contents.sectionIndex)?.href || ''
                     for (const el of Array.from(doc.querySelectorAll('img, image'))) {
                         const isSvg = el.tagName.toLowerCase() === 'image'
@@ -889,7 +936,18 @@ export default function BookReadPage({params}) {
                     paintLocation(loc)
                     scheduleEpubStyle()
                 })
-                rendition.on('resized', () => paintLocation(lastLocRef.current))
+                rendition.on('resized', () => {
+                    // 阅读区高度变了：图片上限跟着变，避免沿用旧的像素上限
+                    try {
+                        rendition.views().forEach(view => {
+                            applyImageLimit(view?.document, rendition)
+                            keepCoverAspect(view?.document)
+                        })
+                    } catch {
+                        /* 视图还没渲染 */
+                    }
+                    paintLocation(lastLocRef.current)
+                })
 
                 // 手机触摸滚动不一定会触发 epub.js 的 relocated；直接监听外层滚动容器补算视口锚点。
                 const scroller = rendition.manager?.container
