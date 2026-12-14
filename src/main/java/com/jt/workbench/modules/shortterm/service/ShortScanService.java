@@ -190,6 +190,37 @@ public class ShortScanService {
         return toLookupRow(symbol, displayName, bars, idx, date);
     }
 
+    private volatile long calendarCachedAt = 0;
+    private volatile List<String> calendarCache = List.of();
+
+    /** 最近交易日的日期列表（以上证指数日 K 为准），用于按交易日计算回调天数。 */
+    public List<String> tradingDays(int days) {
+        long now = System.currentTimeMillis();
+        List<String> cached = calendarCache;
+        if (!cached.isEmpty() && now - calendarCachedAt < 3_600_000L) {
+            return tail(cached, days);
+        }
+        try {
+            List<Bar> index = fetchBars("sh000001", 120);
+            List<String> list = new ArrayList<>();
+            for (Bar b : index) list.add(b.day());
+            if (!list.isEmpty()) {
+                calendarCache = list;
+                calendarCachedAt = now;
+                return tail(list, days);
+            }
+        } catch (Exception e) {
+            log.warn("获取交易日历失败：{}", e.getMessage());
+        }
+        return tail(cached, days);
+    }
+
+    private static List<String> tail(List<String> list, int days) {
+        if (list.isEmpty()) return List.of();
+        int from = Math.max(0, list.size() - Math.max(1, days));
+        return new ArrayList<>(list.subList(from, list.size()));
+    }
+
     /** K 线数据：最近 N 个交易日（多取 60 根用于 MA60 预热），附带 MA40/MA60。 */
     public Map<String, Object> kline(String code, int days) throws Exception {
         String symbol = normalizeSymbol(code);

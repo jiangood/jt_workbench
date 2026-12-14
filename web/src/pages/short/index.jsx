@@ -56,13 +56,6 @@ function normalizeCode(input) {
     return raw
 }
 
-function daysSince(dateStr) {
-    if (!dateStr) return null
-    const start = dayjs(dateStr)
-    if (!start.isValid()) return null
-    return dayjs().startOf('day').diff(start.startOf('day'), 'day')
-}
-
 function marketOpen(now = new Date()) {
     const day = now.getDay()
     if (day === 0 || day === 6) return false
@@ -94,6 +87,7 @@ export default class ShortPage extends React.Component {
         quotesAt: null,
         stats: {},
         signals: [],
+        calendar: [],
         signalsAt: null,
         scanState: null,
         lookupOpen: false,
@@ -127,6 +121,7 @@ export default class ShortPage extends React.Component {
 
     componentDidMount() {
         this.loadStats()
+        this.loadCalendar()
         this.loadScanStatus().then((st) => this.maybeAutoScan(st))
         this.loadSignals()
         this.timer = setInterval(() => {
@@ -139,6 +134,24 @@ export default class ShortPage extends React.Component {
     componentWillUnmount() {
         if (this.timer) clearInterval(this.timer)
         if (this.scanTimer) clearInterval(this.scanTimer)
+    }
+
+    loadCalendar = async () => {
+        try {
+            const rs = await HttpClient.get('admin/short/calendar', {days: 120})
+            this.setState({calendar: rs?.data || []})
+        } catch (e) {
+            // 日历失败时回退为自然日估算
+        }
+    }
+
+    /** 信号日之后已经过的交易日数（信号日当天为 0）。 */
+    tradingDaysSince = (dateStr) => {
+        if (!dateStr) return 0
+        const cal = this.state.calendar || []
+        if (!cal.length) return Math.max(0, dayjs().diff(dayjs(dateStr), 'day'))
+        const today = dayjs().format('YYYY-MM-DD')
+        return cal.filter((d) => d > dateStr && d <= today).length
     }
 
     loadStats = async () => {
@@ -487,7 +500,7 @@ export default class ShortPage extends React.Component {
         this.state.rows.forEach(r => {
             const q = this.quoteOf(r)
             const d = this.distance(r)
-            const days = daysSince(r.signalDate)
+            const days = this.tradingDaysSince(r.signalDate)
             if (r.status === 'BOUGHT' && q && r.prevLow && Number(q.price) <= Number(r.prevLow)) {
                 list.push({key: r.id + '-stop', type: 'risk', text: `${r.name} 已跌破止损位 ${fmt(r.prevLow)}，按规则卖出`})
             } else if (r.status === 'WATCHING' && d != null && d <= 0) {
@@ -679,7 +692,7 @@ export default class ShortPage extends React.Component {
         {
             title: '涨停日', dataIndex: 'signalDate', width: 130,
             render: (v) => {
-                const days = daysSince(v)
+                const days = this.tradingDaysSince(v)
                 const window = [3, 5, 7].includes(days)
                 return (
                     <div>

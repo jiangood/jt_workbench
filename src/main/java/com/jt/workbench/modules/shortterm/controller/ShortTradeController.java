@@ -140,6 +140,13 @@ public class ShortTradeController {
         }
     }
 
+    /** 最近交易日列表，前端按交易日计算“第 N 天”。 */
+    @HasPermission("short:read")
+    @GetMapping("calendar")
+    public AjaxResult calendar(@RequestParam(defaultValue = "90") int days) {
+        return new AjaxResult().ok().data(scanService.tradingDays(Math.max(10, Math.min(days, 300))));
+    }
+
     /** K 线数据（含 MA40/MA60），用于页面内嵌图表。 */
     @HasPermission("short:read")
     @GetMapping("kline")
