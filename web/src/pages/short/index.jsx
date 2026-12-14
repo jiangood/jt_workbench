@@ -63,7 +63,7 @@ function clockText(now = new Date()) {
 const RULES = [
     ['位置', '底部/低位，长期横盘'],
     ['形态', '第一根放量涨停（盘整突破，不是双底/三底）'],
-    ['盘整', 'MA40 近 10 日斜率 ≤ 3%（走平）'],
+    ['盘整', 'MA40 近 10 日斜率 ≤ 3%，且近 20 日振幅 ≤ 15%'],
     ['乖离', '（现价 − MA60）÷ MA60 × 100%，≥ 30% 视为高位'],
     ['买点', '回踩到起涨点附近，越低越好；回调常见 3/5/7 天'],
     ['卖点', '3~4 根阳线之后卖出（约 +10~15%）'],
@@ -829,7 +829,7 @@ export default class ShortPage extends React.Component {
                         loading={this.state.lookupLoading}
                         dataSource={this.state.lookupRows || []}
                         pagination={false}
-                        scroll={{x: 1100}}
+                        scroll={{x: 1180}}
                         locale={{emptyText: this.state.lookupRows ? '当天没有符合条件的形态' : '选择日期后点击查询'}}
                         columns={[
                             {
@@ -848,6 +848,13 @@ export default class ShortPage extends React.Component {
                             {
                                 title: 'MA40 斜率', dataIndex: 'slope40', width: 92,
                                 render: (v) => `${v > 0 ? '+' : ''}${fmt(v, 1)}%`,
+                            },
+                            {
+                                title: <Tooltip title='信号日前 20 个交易日（最高 − 最低）÷ 最低'>
+                                    20日振幅
+                                </Tooltip>,
+                                dataIndex: 'range20', width: 92,
+                                render: (v) => `${fmt(v, 1)}%`,
                             },
                             {
                                 title: <Tooltip title='（信号日收盘 − MA60）÷ MA60 × 100%，MA60 为最近 60 个交易日收盘均价'>

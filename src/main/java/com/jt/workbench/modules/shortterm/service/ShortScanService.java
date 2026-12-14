@@ -54,6 +54,9 @@ public class ShortScanService {
     /** 盘整判定：MA40 在 10 个交易日内的变化幅度上限（%），衡量长期走平。 */
     private static final int MA_SLOPE_SPAN = 10;
     private static final double MA40_SLOPE_MAX = 3.0;
+    /** 盘整收敛：信号日前 20 个交易日的振幅上限（高-低）/低。 */
+    private static final int RANGE_DAYS = 20;
+    private static final double RANGE_MAX = 0.15;
     /** 放量倍数：涨停日成交量 / 前 5 日均量。 */
     private static final double VOLUME_RATIO = 1.5;
     /** 行情请求间隔（毫秒），仅用于避免触发数据源限频。 */
@@ -145,7 +148,7 @@ public class ShortScanService {
     /** 倒查结果：某日入选形态的候选与后续走势。 */
     public record LookupRow(String code, String name, String signalDate, double limitPrice,
                             double startPrice, double prevLow, double volumeRatio,
-                            double slope40, double bias60,
+                            double slope40, double range20, double bias60,
                             boolean touchedStart, Double maxGainPct, boolean stopped,
                             String entryDate, Double entryPrice, String exitDate, Double exitPrice,
                             String exitReason, Double returnPct, Integer holdDays) {
@@ -542,7 +545,7 @@ public class ShortScanService {
         return new LookupRow(symbol, name == null ? symbol : name, date.toString(),
                 round2(c.bar().close()), round2(c.prev().close()), round2(c.prev().low()),
                 Math.round(c.volumeRatio() * 10) / 10.0,
-                c.slope40(), round1(bias60),
+                c.slope40(), c.range20(), round1(bias60),
                 touched, maxGain == null ? null : Math.round(maxGain * 10) / 10.0, stopped,
                 trade.entryDate(), trade.entryPrice(), trade.exitDate(), trade.exitPrice(),
                 trade.exitReason(), trade.returnPct(), trade.holdDays());
@@ -680,6 +683,16 @@ public class ShortScanService {
         double slope40 = slope(bars, n - 2, 40, MA_SLOPE_SPAN);
         if (Math.abs(slope40) > MA40_SLOPE_MAX) return null;
 
+        // 近期收敛：近 20 日振幅不超过 15%，排除“均线走平但实际是 V 形/宽幅震荡”的情况
+        int rangeFrom = Math.max(0, n - 1 - RANGE_DAYS);
+        double rangeHi = Double.MIN_VALUE;
+        double rangeLo = Double.MAX_VALUE;
+        for (int i = rangeFrom; i <= n - 2; i++) {
+            rangeHi = Math.max(rangeHi, bars.get(i).high());
+            rangeLo = Math.min(rangeLo, bars.get(i).low());
+        }
+        if (rangeLo <= 0 || (rangeHi - rangeLo) / rangeLo > RANGE_MAX) return null;
+
         // 平台高点：盘整窗口内最高收盘价
         int from = Math.max(0, n - 1 - CONSOLIDATION_DAYS);
         double platformHigh = 0;
@@ -691,7 +704,8 @@ public class ShortScanService {
         if (todayBar.close() < platformHigh) return null;
 
         double volumeRatioActual = todayBar.volume() / avg5;
-        return new Candidate(row, todayBar, prev, platformHigh, volumeRatioActual, round1(slope40));
+        double range20 = (rangeHi - rangeLo) / rangeLo * 100;
+        return new Candidate(row, todayBar, prev, platformHigh, volumeRatioActual, round1(slope40), round1(range20));
     }
 
     private List<Bar> fetchBars(String symbol, int len) throws Exception {
@@ -795,7 +809,7 @@ public class ShortScanService {
     }
 
     private record Candidate(Row row, Bar bar, Bar prev, double platformHigh, double volumeRatio,
-                             double slope40) {
+                             double slope40, double range20) {
         ShortTrade toEntity() {
             ShortTrade t = new ShortTrade();
             t.setCode(row.symbol());
@@ -807,8 +821,8 @@ public class ShortScanService {
             t.setStatus(ShortTrade.STATUS_WATCHING);
             t.setSource("AUTO");
             t.setNote(String.format(Locale.ROOT,
-                    "自动扫描：MA40 10日斜率 %+.1f%%，放量 %.1f 倍，突破平台 %.2f",
-                    slope40, volumeRatio, platformHigh));
+                    "自动扫描：MA40 10日斜率 %+.1f%%，20日振幅 %.1f%%，放量 %.1f 倍，突破平台 %.2f",
+                    slope40, range20, volumeRatio, platformHigh));
             return t;
         }
     }
