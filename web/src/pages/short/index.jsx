@@ -64,7 +64,7 @@ const RULES = [
     ['位置', '底部/低位，长期横盘'],
     ['形态', '第一根放量涨停（盘整突破，不是双底/三底）'],
     ['盘整', 'MA40 近 10 日斜率 ≤ 3%（走平）'],
-    ['乖离', 'MA60 乖离率 ≥ 30% 视为高位，参考减仓'],
+    ['乖离', '（现价 − MA60）÷ MA60 × 100%，≥ 30% 视为高位'],
     ['买点', '回踩到起涨点附近，越低越好；回调常见 3/5/7 天'],
     ['卖点', '3~4 根阳线之后卖出（约 +10~15%）'],
     ['止损', '跌破涨停前一根 K 线最低点，无条件止损'],
@@ -457,6 +457,9 @@ export default class ShortPage extends React.Component {
                 </div>
                 <Text type='secondary' className='st-rule-foot'>
                     只做这一种形态，赚的是短期市场情绪的钱；跌破止损位当天就走。
+                    <br/>
+                    指标口径：MA40 斜率 =（今日 MA40 − 10 个交易日前 MA40）÷ 前值 × 100%，用来判断是否走平；
+                    MA60 乖离率 =（现价 − MA60）÷ MA60 × 100%，MA60 取最近 60 个交易日收盘均价。
                 </Text>
             </Card>
         )
@@ -846,7 +849,10 @@ export default class ShortPage extends React.Component {
                                 render: (v) => `${v > 0 ? '+' : ''}${fmt(v, 1)}%`,
                             },
                             {
-                                title: '60日乖离', dataIndex: 'bias60', width: 92,
+                                title: <Tooltip title='（信号日收盘 − MA60）÷ MA60 × 100%，MA60 为最近 60 个交易日收盘均价'>
+                                    60日乖离
+                                </Tooltip>,
+                                dataIndex: 'bias60', width: 92,
                                 render: (v) => (v == null ? '—'
                                     : <span className={v >= 30 ? 'st-up' : ''}>{v > 0 ? '+' : ''}{fmt(v, 1)}%</span>),
                             },
