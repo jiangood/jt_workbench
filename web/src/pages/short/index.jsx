@@ -63,7 +63,7 @@ function clockText(now = new Date()) {
 const RULES = [
     ['位置', '底部/低位，长期横盘'],
     ['形态', '第一根放量涨停（盘整突破，不是双底/三底）'],
-    ['盘整', '信号日前 40 个交易日维持箱体，振幅 ≤ 20%'],
+    ['盘整', '40 日箱体振幅 ≤ 20%，且回归趋势 |≤ 8%|（不是单边通道）'],
     ['乖离', '（现价 − MA60）÷ MA60 × 100%，≥ 30% 视为高位'],
     ['买点', '回踩到起涨点附近，越低越好；回调常见 3/5/7 天'],
     ['卖点', '3~4 根阳线之后卖出（约 +10~15%）'],
@@ -458,7 +458,8 @@ export default class ShortPage extends React.Component {
                 <Text type='secondary' className='st-rule-foot'>
                     只做这一种形态，赚的是短期市场情绪的钱；跌破止损位当天就走。
                     <br/>
-                    指标口径：40 日箱体 =（信号日前 40 个交易日最高 − 最低）÷ 最低 × 100%，用于判断是否横盘；
+                    指标口径：40 日箱体 =（信号日前 40 个交易日最高 − 最低）÷ 最低 × 100%；
+                    40 日趋势 = 收盘价线性回归斜率 × 40 ÷ 均价 × 100%，绝对值越小越接近横盘；
                     MA60 乖离率 =（现价 − MA60）÷ MA60 × 100%，MA60 取最近 60 个交易日收盘均价。
                 </Text>
             </Card>
@@ -829,7 +830,7 @@ export default class ShortPage extends React.Component {
                         loading={this.state.lookupLoading}
                         dataSource={this.state.lookupRows || []}
                         pagination={false}
-                        scroll={{x: 1100}}
+                        scroll={{x: 1180}}
                         locale={{emptyText: this.state.lookupRows ? '当天没有符合条件的形态' : '选择日期后点击查询'}}
                         columns={[
                             {
@@ -851,6 +852,13 @@ export default class ShortPage extends React.Component {
                                 </Tooltip>,
                                 dataIndex: 'box40', width: 92,
                                 render: (v) => `${fmt(v, 1)}%`,
+                            },
+                            {
+                                title: <Tooltip title='收盘价线性回归斜率 × 40 ÷ 均价 × 100%，越接近 0 越平'>
+                                    40日趋势
+                                </Tooltip>,
+                                dataIndex: 'trend40', width: 92,
+                                render: (v) => `${v > 0 ? '+' : ''}${fmt(v, 1)}%`,
                             },
                             {
                                 title: <Tooltip title='（信号日收盘 − MA60）÷ MA60 × 100%，MA60 为最近 60 个交易日收盘均价'>

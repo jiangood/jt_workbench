@@ -53,6 +53,8 @@ public class ShortScanService {
     private static final int CONSOLIDATION_DAYS = 40;
     /** 箱体振幅上限：（区间最高 − 最低）÷ 最低。 */
     private static final double BOX_MAX = 0.20;
+    /** 箱体趋势上限：40 日收盘价线性回归斜率归一化后的绝对值，避免下降/上升通道被当成横盘。 */
+    private static final double TREND_MAX = 8.0;
     /** 放量倍数：涨停日成交量 / 前 5 日均量。 */
     private static final double VOLUME_RATIO = 1.5;
     /** 行情请求间隔（毫秒），仅用于避免触发数据源限频。 */
@@ -144,7 +146,7 @@ public class ShortScanService {
     /** 倒查结果：某日入选形态的候选与后续走势。 */
     public record LookupRow(String code, String name, String signalDate, double limitPrice,
                             double startPrice, double prevLow, double volumeRatio,
-                            double box40, double bias60,
+                            double box40, double trend40, double bias60,
                             boolean touchedStart, Double maxGainPct, boolean stopped,
                             String entryDate, Double entryPrice, String exitDate, Double exitPrice,
                             String exitReason, Double returnPct, Integer holdDays) {
@@ -541,7 +543,7 @@ public class ShortScanService {
         return new LookupRow(symbol, name == null ? symbol : name, date.toString(),
                 round2(c.bar().close()), round2(c.prev().close()), round2(c.prev().low()),
                 Math.round(c.volumeRatio() * 10) / 10.0,
-                c.boxPct(), round1(bias60),
+                c.boxPct(), c.trend40(), round1(bias60),
                 touched, maxGain == null ? null : Math.round(maxGain * 10) / 10.0, stopped,
                 trade.entryDate(), trade.entryPrice(), trade.exitDate(), trade.exitPrice(),
                 trade.exitReason(), trade.returnPct(), trade.holdDays());
@@ -670,12 +672,16 @@ public class ShortScanService {
         }
         if (boxLo <= 0 || (boxHi - boxLo) / boxLo > BOX_MAX) return null;
 
+        // 箱体是否水平：40 日收盘价线性回归趋势，排除单边下跌/上涨通道
+        double trend40 = trendPct(bars, from, n - 2);
+        if (Math.abs(trend40) > TREND_MAX) return null;
+
         // 突破平台：涨停收盘站上箱体最高收盘价
         if (todayBar.close() < platformHigh) return null;
 
         double volumeRatioActual = todayBar.volume() / avg5;
         double boxPct = (boxHi - boxLo) / boxLo * 100;
-        return new Candidate(row, todayBar, prev, platformHigh, volumeRatioActual, round1(boxPct));
+        return new Candidate(row, todayBar, prev, platformHigh, volumeRatioActual, round1(boxPct), round1(trend40));
     }
 
     private List<Bar> fetchBars(String symbol, int len) throws Exception {
@@ -730,6 +736,29 @@ public class ShortScanService {
         double sum = 0;
         for (int i = end - window + 1; i <= end; i++) sum += bars.get(i).close();
         return sum / window;
+    }
+
+    /** 收盘价线性回归趋势：把 40 日斜率归一到均值上的百分比。 */
+    private static double trendPct(List<Bar> bars, int from, int to) {
+        int n = to - from + 1;
+        if (n < 2) return 0;
+        double sx = 0;
+        double sy = 0;
+        double sxx = 0;
+        double sxy = 0;
+        for (int i = 0; i < n; i++) {
+            double x = i;
+            double y = bars.get(from + i).close();
+            sx += x;
+            sy += y;
+            sxx += x * x;
+            sxy += x * y;
+        }
+        double denom = n * sxx - sx * sx;
+        if (denom == 0) return 0;
+        double slope = (n * sxy - sx * sy) / denom;
+        double mean = sy / n;
+        return mean == 0 ? 0 : slope * 40 / mean * 100;
     }
 
     private static double round1(double v) {
@@ -790,7 +819,7 @@ public class ShortScanService {
     }
 
     private record Candidate(Row row, Bar bar, Bar prev, double platformHigh, double volumeRatio,
-                             double boxPct) {
+                             double boxPct, double trend40) {
         ShortTrade toEntity() {
             ShortTrade t = new ShortTrade();
             t.setCode(row.symbol());
@@ -802,8 +831,8 @@ public class ShortScanService {
             t.setStatus(ShortTrade.STATUS_WATCHING);
             t.setSource("AUTO");
             t.setNote(String.format(Locale.ROOT,
-                    "自动扫描：40日箱体 %.1f%%，放量 %.1f 倍，突破平台 %.2f",
-                    boxPct, volumeRatio, platformHigh));
+                    "自动扫描：40日箱体 %.1f%%、趋势 %+.1f%%，放量 %.1f 倍，突破平台 %.2f",
+                    boxPct, trend40, volumeRatio, platformHigh));
             return t;
         }
     }
