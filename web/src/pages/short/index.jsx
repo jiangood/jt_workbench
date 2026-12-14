@@ -93,6 +93,7 @@ export default class ShortPage extends React.Component {
         backtestRange: [dayjs().subtract(30, 'day'), dayjs()],
         backtestLoading: false,
         backtest: null,
+        backtestMode: 'pool',
         klineOpen: false,
         klineLoading: false,
         klineData: null,
@@ -233,7 +234,9 @@ export default class ShortPage extends React.Component {
 
     loadBacktestStatus = async () => {
         try {
-            const rs = await HttpClient.get('admin/short/backtest-status')
+            const url = this.state.backtestMode === 'full'
+                ? 'admin/short/backtest-full-status' : 'admin/short/backtest-status'
+            const rs = await HttpClient.get(url)
             const st = rs?.data || null
             this.setState({backtest: st, backtestLoading: !!st?.running})
             if (st?.running) this.pollBacktest()
@@ -248,9 +251,13 @@ export default class ShortPage extends React.Component {
             message.warning('请选择回测区间')
             return
         }
+        if (this.state.backtestMode === 'full') {
+            message.info('全市场回测需要 5~10 分钟，可以关闭窗口，进度会自动保存')
+        }
         this.setState({backtestLoading: true})
         try {
-            const rs = await HttpClient.post('admin/short/backtest', null, {
+            const url = this.state.backtestMode === 'full' ? 'admin/short/backtest-full' : 'admin/short/backtest'
+            const rs = await HttpClient.post(url, null, {
                 from: dayjs(from).format('YYYY-MM-DD'),
                 to: dayjs(to).format('YYYY-MM-DD'),
             })
@@ -265,7 +272,9 @@ export default class ShortPage extends React.Component {
         if (this.backtestTimer) return
         this.backtestTimer = setInterval(async () => {
             try {
-                const rs = await HttpClient.get('admin/short/backtest-status')
+                const url = this.state.backtestMode === 'full'
+                    ? 'admin/short/backtest-full-status' : 'admin/short/backtest-status'
+                const rs = await HttpClient.get(url)
                 const st = rs?.data || null
                 this.setState({backtest: st, backtestLoading: !!st?.running})
                 if (st && !st.running) {
@@ -710,6 +719,14 @@ export default class ShortPage extends React.Component {
                     destroyOnHidden
                 >
                     <Space wrap style={{marginBottom: 12}}>
+                        <Segmented
+                            value={this.state.backtestMode}
+                            options={[
+                                {label: '近一月（涨停池）', value: 'pool'},
+                                {label: '全市场（慢）', value: 'full'},
+                            ]}
+                            onChange={(v) => this.setState({backtestMode: v, backtest: null})}
+                        />
                         <RangePicker
                             value={this.state.backtestRange}
                             allowClear={false}
@@ -720,14 +737,16 @@ export default class ShortPage extends React.Component {
                             开始回测
                         </Button>
                         <Text type='secondary'>
-                            回踩起涨点买入，+10% 或持有 4 日卖出，跌破前低止损；涨停池约保留近一个月
+                            回踩起涨点买入，+10% 或持有 4 日卖出，跌破前低止损
+                            {this.state.backtestMode === 'full' ? '；全市场遍历约 5~10 分钟' : '；涨停池约保留近一个月'}
                         </Text>
                     </Space>
 
                     {this.state.backtest?.running ? (
                         <Progress
                             percent={this.state.backtest.total
-                                ? Math.round(this.state.backtest.progress * 100 / this.state.backtest.total)
+                                ? Math.round(((this.state.backtest.progress ?? this.state.backtest.processed) || 0)
+                                    * 100 / this.state.backtest.total)
                                 : 0}
                             status='active'
                             style={{marginBottom: 12}}

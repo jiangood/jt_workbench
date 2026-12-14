@@ -168,6 +168,33 @@ public class ShortTradeController {
         return new AjaxResult().ok().data(Map.of("expired", scanService.expireStale()));
     }
 
+    /** 全市场回测（异步）：遍历全部 A 股日 K，适合跨月区间。 */
+    @HasPermission("short:read")
+    @PostMapping("backtest-full")
+    public AjaxResult backtestFull(@RequestParam String from, @RequestParam String to,
+                                   @RequestParam(defaultValue = "0") int limit,
+                                   @RequestParam(required = false) String codes) {
+        try {
+            LocalDate start = LocalDate.parse(from);
+            LocalDate end = LocalDate.parse(to);
+            if (start.isAfter(end)) return AjaxResult.err("开始日期不能晚于结束日期");
+            if (end.isAfter(LocalDate.now(ZoneId.of("Asia/Shanghai")))) return AjaxResult.err("结束日期不能是未来");
+            List<String> codeList = codes == null || codes.isBlank()
+                    ? List.of() : Arrays.stream(codes.split(",")).map(String::trim).filter(x -> !x.isEmpty()).toList();
+            return new AjaxResult().ok().data(scanService.startFullBacktest(start, end, limit, codeList));
+        } catch (DateTimeParseException e) {
+            return AjaxResult.err("日期格式应为 yyyy-MM-dd");
+        } catch (Exception e) {
+            return AjaxResult.err("回测失败：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+        }
+    }
+
+    @HasPermission("short:read")
+    @GetMapping("backtest-full-status")
+    public AjaxResult backtestFullStatus() {
+        return new AjaxResult().ok().data(scanService.fullBacktestStatus());
+    }
+
     /** 开始区间回测（异步）：逐日找首板形态并模拟买卖。 */
     @HasPermission("short:read")
     @PostMapping("backtest")

@@ -86,6 +86,7 @@ public class ShortScanService {
 
     private volatile ScanState state = ScanState.idle();
     private volatile BacktestState backtestState = BacktestState.idle();
+    private volatile FullBacktestState fullBacktestState = FullBacktestState.idle();
 
     public record ScanState(boolean running, String startedAt, String finishedAt,
                             int limitUp, int matched, int added, String message) {
@@ -109,6 +110,17 @@ public class ShortScanService {
         static BacktestState idle() {
             return new BacktestState(false, null, null, 0, 0, "尚未回测", null, List.of());
         }
+    }
+
+    public record FullBacktestState(boolean running, String startedAt, String finishedAt, int processed,
+                                    int total, int failed, String message, BacktestSummary summary,
+                                    List<TradeRow> trades) {
+        static FullBacktestState idle() {
+            return new FullBacktestState(false, null, null, 0, 0, 0, "尚未回测", null, List.of());
+        }
+    }
+
+    private record Symbol(String symbol, String name) {
     }
 
     public ScanState status() {
@@ -367,6 +379,128 @@ public class ShortScanService {
             }
         }
         return changed;
+    }
+
+    public FullBacktestState fullBacktestStatus() {
+        return fullBacktestState;
+    }
+
+    /** 全市场回测：遍历全部 A 股日 K，适合跨月/跨年区间（比涨停池回测慢得多）。 */
+    public FullBacktestState startFullBacktest(LocalDate from, LocalDate to, int limit, List<String> codes) {
+        if (!running.compareAndSet(false, true)) return fullBacktestState;
+        fullBacktestState = new FullBacktestState(true, now(), null, 0, 0, 0, "回测中…", null, List.of());
+        executor.submit(() -> {
+            try {
+                doFullBacktest(from, to, limit, codes);
+            } catch (Exception e) {
+                log.warn("全市场回测失败", e);
+                fullBacktestState = new FullBacktestState(false, fullBacktestState.startedAt(), now(),
+                        fullBacktestState.processed(), fullBacktestState.total(), fullBacktestState.failed(),
+                        "回测失败：" + friendly(e), null, List.of());
+            } finally {
+                running.set(false);
+            }
+        });
+        return fullBacktestState;
+    }
+
+    private void doFullBacktest(LocalDate from, LocalDate to, int limit, List<String> codes) throws Exception {
+        List<Symbol> symbols;
+        if (codes != null && !codes.isEmpty()) {
+            symbols = new ArrayList<>();
+            for (String raw : codes) {
+                String symbol = normalizeSymbol(raw);
+                if (symbol != null) symbols.add(new Symbol(symbol, symbol));
+            }
+        } else {
+            symbols = fetchAllSymbols();
+            if (limit > 0 && symbols.size() > limit) symbols = symbols.subList(0, limit);
+        }
+        int total = symbols.size();
+        fullBacktestState = new FullBacktestState(true, fullBacktestState.startedAt(), null, 0, total, 0,
+                "回测中…", null, List.of());
+
+        List<TradeRow> all = java.util.Collections.synchronizedList(new ArrayList<>());
+        java.util.concurrent.atomic.AtomicInteger done = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger failed = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(4);
+        List<java.util.concurrent.Future<?>> futures = new ArrayList<>();
+        for (Symbol symbol : symbols) {
+            futures.add(pool.submit(() -> {
+                try {
+                    List<Bar> bars = fetchBarsRange(symbol.symbol(), from.minusDays(120), to);
+                    if (bars.isEmpty()) failed.incrementAndGet();
+                    else all.addAll(scanSymbol(symbol, bars, from, to));
+                } catch (Exception ignored) {
+                    // 单只失败跳过
+                } finally {
+                    int n = done.incrementAndGet();
+                    if (n % 100 == 0 || n == total) {
+                        fullBacktestState = new FullBacktestState(true, fullBacktestState.startedAt(), null,
+                                n, total, failed.get(), "回测中…", null, List.of());
+                    }
+                }
+            }));
+        }
+        pool.shutdown();
+        pool.awaitTermination(2, java.util.concurrent.TimeUnit.HOURS);
+        for (var f : futures) f.get();
+
+        int days = tradingDays(from, to).size();
+        BacktestSummary summary = summarize(from, to, days, all);
+        List<TradeRow> trades = new ArrayList<>(all);
+        trades.sort(Comparator.comparing(TradeRow::signalDate).reversed());
+        if (trades.size() > 2000) trades = new ArrayList<>(trades.subList(0, 2000));
+        fullBacktestState = new FullBacktestState(false, fullBacktestState.startedAt(), now(), total, total,
+                failed.get(), failed.get() > 0 ? "回测完成（" + failed.get() + " 只行情获取失败）" : "回测完成",
+                summary, trades);
+    }
+
+    private List<TradeRow> scanSymbol(Symbol symbol, List<Bar> bars, LocalDate from, LocalDate to) {
+        List<TradeRow> trades = new ArrayList<>();
+        for (int i = 45; i < bars.size(); i++) {
+            String day = bars.get(i).day();
+            if (day.compareTo(from.toString()) < 0) continue;
+            if (day.compareTo(to.toString()) > 0) break;
+            Row row = new Row(symbol.symbol(), symbol.name(), bars.get(i).close(), bars.get(i - 1).close());
+            Candidate c = evaluate(row, bars.subList(0, i + 1), LocalDate.parse(day));
+            if (c == null) continue;
+            TradeRow trade = simulateTrade(c, bars, i, LocalDate.parse(day), symbol.symbol(), symbol.name());
+            if (trade != null) trades.add(trade);
+        }
+        return trades;
+    }
+
+    /** 全市场代码（沪深，含名称）。 */
+    private List<Symbol> fetchAllSymbols() throws Exception {
+        List<Symbol> out = new ArrayList<>();
+        for (int page = 1; page <= 80; page++) {
+            String body = get(String.format(MARKET_URL, page));
+            if (body == null || body.isBlank()) break;
+            JsonNode arr = objectMapper.readTree(body);
+            if (arr == null || !arr.isArray() || arr.isEmpty()) break;
+            for (JsonNode n : arr) {
+                String symbol = n.path("symbol").asText("");
+                if (!symbol.startsWith("sh") && !symbol.startsWith("sz")) continue;
+                out.add(new Symbol(symbol, n.path("name").asText("")));
+            }
+            pause();
+        }
+        return out;
+    }
+
+    /** 全市场回测用的日 K：新浪接口取最近约 15 个月，再裁剪到区间。 */
+    private List<Bar> fetchBarsRange(String symbol, LocalDate beg, LocalDate end) throws Exception {
+        List<Bar> all = fetchBars(symbol, 320);
+        pause();
+        if (all.isEmpty()) return all;
+        List<Bar> out = new ArrayList<>();
+        for (Bar b : all) {
+            if (b.day().compareTo(beg.toString()) < 0) continue;
+            if (b.day().compareTo(end.toString()) > 0) break;
+            out.add(b);
+        }
+        return out;
     }
 
     public BacktestState backtestStatus() {
