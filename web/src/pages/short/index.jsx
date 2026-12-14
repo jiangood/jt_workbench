@@ -511,6 +511,17 @@ export default class ShortPage extends React.Component {
             ),
         },
         {
+            title: '40日走势', dataIndex: 'mini', width: 150,
+            render: (_, record) => (
+                <Sparkline
+                    points={this.state.mini[record.code]}
+                    startPrice={record.startPrice}
+                    prevLow={record.prevLow}
+                    signalDate={record.signalDate}
+                />
+            ),
+        },
+        {
             title: '状态', dataIndex: 'status', width: 88,
             render: (v) => {
                 const meta = STATUS_META[v] || STATUS_META.WATCHING
@@ -558,16 +569,6 @@ export default class ShortPage extends React.Component {
                     </div>
                 )
             },
-        },
-        {
-            title: '40日走势', dataIndex: 'mini', width: 150,
-            render: (_, record) => (
-                <Sparkline
-                    points={this.state.mini[record.code]}
-                    startPrice={record.startPrice}
-                    prevLow={record.prevLow}
-                />
-            ),
         },
         {
             title: '距起涨点', dataIndex: 'distance', width: 120,

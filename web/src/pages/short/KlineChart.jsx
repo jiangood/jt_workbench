@@ -14,12 +14,16 @@ export default function KlineChart({data, startPrice, prevLow, signalDate}) {
 
     const ma40 = data?.ma40 || []
     const ma60 = data?.ma60 || []
+    const start = startPrice ? Number(startPrice) : null
+    const stop = prevLow ? Number(prevLow) : null
+    const target = start ? start * 1.1 : null
     const values = []
     bars.forEach(b => {
         values.push(Number(b.high), Number(b.low))
     })
     if (startPrice) values.push(Number(startPrice))
     if (prevLow) values.push(Number(prevLow))
+    if (target) values.push(target)
     const rawMin = Math.min(...values)
     const rawMax = Math.max(...values)
     const pad = (rawMax - rawMin) * 0.04 || 0.1
@@ -51,6 +55,37 @@ export default function KlineChart({data, startPrice, prevLow, signalDate}) {
     const labelEvery = Math.max(1, Math.round(bars.length / 7))
     const signalIdx = signalDate ? bars.findIndex(b => b.day === signalDate) : -1
 
+    // 模拟入场/离场点：信号后 7 日内触及起涨点买入，+10% 或 4 日到期离场
+    let entryIdx = -1
+    let exitIdx = -1
+    let exitReason = ''
+    if (signalIdx >= 0 && start) {
+        for (let i = signalIdx + 1; i <= Math.min(bars.length - 1, signalIdx + 7); i++) {
+            if (Number(bars[i].low) <= start) {
+                entryIdx = i
+                break
+            }
+        }
+    }
+    if (entryIdx >= 0) {
+        for (let i = entryIdx; i <= Math.min(bars.length - 1, entryIdx + 4); i++) {
+            if (stop && Number(bars[i].low) <= stop) {
+                exitIdx = i
+                exitReason = '止损'
+                break
+            }
+            if (target && Number(bars[i].high) >= target) {
+                exitIdx = i
+                exitReason = '目标'
+                break
+            }
+            if (i === Math.min(bars.length - 1, entryIdx + 4)) {
+                exitIdx = i
+                exitReason = '到期'
+            }
+        }
+    }
+
     return (
         <div className='st-kline'>
             <div className='st-kline-legend'>
@@ -76,12 +111,27 @@ export default function KlineChart({data, startPrice, prevLow, signalDate}) {
                     <g>
                         <line x1={PAD.left} x2={W - PAD.right} y1={y(Number(startPrice))} y2={y(Number(startPrice))}
                               stroke='#1677ff' strokeDasharray='4 4' strokeWidth='1'/>
+                        <text x={W - PAD.right + 6} y={y(Number(startPrice)) + 4} fontSize='10' fill='#1677ff'>
+                            起涨 {Number(startPrice).toFixed(2)}
+                        </text>
                     </g>
                 ) : null}
                 {prevLow ? (
                     <g>
                         <line x1={PAD.left} x2={W - PAD.right} y1={y(Number(prevLow))} y2={y(Number(prevLow))}
                               stroke='#cf1322' strokeDasharray='4 4' strokeWidth='1'/>
+                        <text x={W - PAD.right + 6} y={y(Number(prevLow)) + 4} fontSize='10' fill='#cf1322'>
+                            止损 {Number(prevLow).toFixed(2)}
+                        </text>
+                    </g>
+                ) : null}
+                {target ? (
+                    <g>
+                        <line x1={PAD.left} x2={W - PAD.right} y1={y(target)} y2={y(target)}
+                              stroke='#52c41a' strokeDasharray='4 4' strokeWidth='1'/>
+                        <text x={W - PAD.right + 6} y={y(target) + 4} fontSize='10' fill='#389e0d'>
+                            目标 {target.toFixed(2)}
+                        </text>
                     </g>
                 ) : null}
 
@@ -114,6 +164,25 @@ export default function KlineChart({data, startPrice, prevLow, signalDate}) {
                 <path d={maPath(ma40)} fill='none' stroke='#fa8c16' strokeWidth='1.4'/>
                 <path d={maPath(ma60)} fill='none' stroke='#2f54eb' strokeWidth='1.4'/>
 
+                {entryIdx >= 0 ? (
+                    <g>
+                        <polygon
+                            points={`${x(entryIdx)},${y(Number(bars[entryIdx].low)) + 12} ${x(entryIdx) - 5},${y(Number(bars[entryIdx].low)) + 21} ${x(entryIdx) + 5},${y(Number(bars[entryIdx].low)) + 21}`}
+                            fill='#1677ff'/>
+                        <text x={x(entryIdx)} y={y(Number(bars[entryIdx].low)) + 34} fontSize='10'
+                              fill='#1677ff' textAnchor='middle'>买</text>
+                    </g>
+                ) : null}
+                {exitIdx >= 0 ? (
+                    <g>
+                        <polygon
+                            points={`${x(exitIdx)},${y(Number(bars[exitIdx].high)) - 12} ${x(exitIdx) - 5},${y(Number(bars[exitIdx].high)) - 21} ${x(exitIdx) + 5},${y(Number(bars[exitIdx].high)) - 21}`}
+                            fill={exitReason === '止损' ? '#cf1322' : '#fa8c16'}/>
+                        <text x={x(exitIdx)} y={y(Number(bars[exitIdx].high)) - 26} fontSize='10'
+                              fill={exitReason === '止损' ? '#cf1322' : '#d46b08'} textAnchor='middle'>卖</text>
+                    </g>
+                ) : null}
+
                 {bars.map((b, i) => (i % labelEvery === 0 ? (
                     <text key={b.day} x={x(i)} y={H - 6} fontSize='10' fill='#8c8c8c' textAnchor='middle'>
                         {b.day?.slice(5)}
@@ -125,7 +194,7 @@ export default function KlineChart({data, startPrice, prevLow, signalDate}) {
 }
 
 /** 表格单元格迷你走势：收盘线 + MA40 + 起涨/止损参考线。 */
-export function Sparkline({points, startPrice, prevLow}) {
+export function Sparkline({points, startPrice, prevLow, signalDate}) {
     const list = (points || []).filter((p) => p && p.close != null)
     if (list.length < 2) return <span className='st-sub'>—</span>
 
@@ -138,6 +207,7 @@ export function Sparkline({points, startPrice, prevLow}) {
     })
     if (startPrice) values.push(Number(startPrice))
     if (prevLow) values.push(Number(prevLow))
+    if (start) values.push(start * 1.1)
     const min = Math.min(...values)
     const max = Math.max(...values)
     const pad = (max - min) * 0.08 || 0.05
@@ -151,6 +221,16 @@ export function Sparkline({points, startPrice, prevLow}) {
         return `${d}${d ? 'L' : 'M'}${x(i).toFixed(1)},${y(p[key]).toFixed(1)}`
     }, '')
 
+    const signalIdx = signalDate ? list.findIndex((p) => p.day === signalDate) : -1
+    let entryIdx = -1
+    if (signalIdx >= 0 && startPrice) {
+        for (let i = signalIdx + 1; i <= Math.min(list.length - 1, signalIdx + 7); i++) {
+            if (Number(list[i].close) <= Number(startPrice)) {
+                entryIdx = i
+                break
+            }
+        }
+    }
     const rising = Number(list[list.length - 1].close) >= Number(list[0].close)
     const lineColor = rising ? '#cf1322' : '#389e0d'
 
@@ -161,8 +241,13 @@ export function Sparkline({points, startPrice, prevLow}) {
                                 stroke='#91caff' strokeDasharray='3 3' strokeWidth='0.8'/> : null}
             {prevLow ? <line x1='0' x2={w} y1={y(prevLow)} y2={y(prevLow)}
                             stroke='#ffa39e' strokeDasharray='3 3' strokeWidth='0.8'/> : null}
+            {startPrice ? <line x1='0' x2={w} y1={y(Number(startPrice) * 1.1)} y2={y(Number(startPrice) * 1.1)}
+                                stroke='#b7eb8f' strokeDasharray='3 3' strokeWidth='0.8'/> : null}
             <path d={path('ma40')} fill='none' stroke='#fa8c16' strokeWidth='1'/>
             <path d={path('close')} fill='none' stroke={lineColor} strokeWidth='1.3'/>
+            {entryIdx >= 0 ? (
+                <circle cx={x(entryIdx)} cy={y(list[entryIdx].close)} r='2.2' fill='#1677ff'/>
+            ) : null}
         </svg>
     )
 }
