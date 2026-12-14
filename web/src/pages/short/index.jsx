@@ -12,12 +12,13 @@ import ExperimentOutlined from '@ant-design/icons/ExperimentOutlined';
 import ThunderboltOutlined from '@ant-design/icons/ThunderboltOutlined';
 import {
     Alert, Button, Card, Col, DatePicker, Descriptions, Dropdown, Form, Input, InputNumber,
-    Modal, Progress, Row, Segmented, Select, Space, Table, Tag, Tooltip, Typography,
+    Modal, Progress, Row, Segmented, Select, Space, Spin, Table, Tag, Tooltip, Typography,
 } from 'antd'
 const {RangePicker} = DatePicker
 import dayjs from 'dayjs'
 import React from 'react'
 import {FormModal, HttpClient, Page, PermActions, PermUtils, ProTable} from '@jiangood/open-admin'
+import KlineChart from './KlineChart';
 import './short.css'
 
 const {Text} = Typography
@@ -105,6 +106,11 @@ export default class ShortPage extends React.Component {
         backtestRange: [dayjs().subtract(30, 'day'), dayjs()],
         backtestLoading: false,
         backtest: null,
+        klineOpen: false,
+        klineLoading: false,
+        klineData: null,
+        klineRecord: null,
+        klineDays: 120,
         capital: 100000,
         calcStart: null,
         calcStop: null,
@@ -187,6 +193,32 @@ export default class ShortPage extends React.Component {
         } catch (e) {
             // 信号失败时保留上一次结果
         }
+    }
+
+    openKline = (record, days) => {
+        const d = days || this.state.klineDays || 120
+        this.setState({klineOpen: true, klineRecord: record, klineDays: d, klineLoading: true, klineData: null})
+        this.loadKline(record.code, d)
+    }
+
+    closeKline = () => {
+        this.setState({klineOpen: false})
+    }
+
+    loadKline = async (code, days) => {
+        try {
+            const rs = await HttpClient.get('admin/short/kline', {code, days})
+            this.setState({klineData: rs?.data || null})
+        } catch (e) {
+            this.setState({klineData: null})
+        } finally {
+            this.setState({klineLoading: false})
+        }
+    }
+
+    changeKlineDays = (days) => {
+        this.setState({klineDays: days, klineLoading: true})
+        this.loadKline(this.state.klineRecord?.code, days)
     }
 
     openBacktest = () => {
@@ -626,7 +658,7 @@ export default class ShortPage extends React.Component {
             title: '标的', dataIndex: 'name', width: 150,
             render: (v, record) => (
                 <div>
-                    <div className='st-name'>{v || '—'}</div>
+                    <a className='st-name st-link' onClick={() => this.openKline(record)}>{v || '—'}</a>
                     <div className='st-code'>{record.code}</div>
                 </div>
             ),
@@ -870,6 +902,38 @@ export default class ShortPage extends React.Component {
                     ) : null}
                 </FormModal>
                 <Modal
+                    title={this.state.klineRecord
+                        ? `${this.state.klineRecord.name || ''} ${this.state.klineRecord.code || ''}`
+                        : 'K线'}
+                    open={this.state.klineOpen}
+                    onCancel={this.closeKline}
+                    footer={null}
+                    width={1040}
+                    destroyOnHidden
+                >
+                    <Space style={{marginBottom: 10}}>
+                        <Segmented
+                            value={this.state.klineDays}
+                            options={[60, 120, 240]}
+                            onChange={this.changeKlineDays}
+                        />
+                        <Text type='secondary'>日 K · MA40 判盘整，MA60 看乖离</Text>
+                    </Space>
+                    <Spin spinning={this.state.klineLoading}>
+                        {this.state.klineData ? (
+                            <KlineChart
+                                data={this.state.klineData}
+                                startPrice={this.state.klineRecord?.startPrice}
+                                prevLow={this.state.klineRecord?.prevLow}
+                                signalDate={this.state.klineRecord?.signalDate}
+                            />
+                        ) : (
+                            <div className='st-empty'>行情加载中…</div>
+                        )}
+                    </Spin>
+                </Modal>
+
+                <Modal
                     title='策略回测'
                     open={this.state.backtestOpen}
                     onCancel={this.closeBacktest}
@@ -930,7 +994,7 @@ export default class ShortPage extends React.Component {
                                 title: '标的', dataIndex: 'name', width: 130,
                                 render: (v, r) => (
                                     <div>
-                                        <div className='st-name'>{v}</div>
+                                        <a className='st-name st-link' onClick={() => this.openKline(r)}>{v}</a>
                                         <div className='st-code'>{r.code}</div>
                                     </div>
                                 ),
@@ -1005,7 +1069,7 @@ export default class ShortPage extends React.Component {
                                 title: '标的', dataIndex: 'name', width: 130,
                                 render: (v, r) => (
                                     <div>
-                                        <div className='st-name'>{v}</div>
+                                        <a className='st-name st-link' onClick={() => this.openKline(r)}>{v}</a>
                                         <div className='st-code'>{r.code}</div>
                                     </div>
                                 ),

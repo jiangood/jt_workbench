@@ -190,6 +190,45 @@ public class ShortScanService {
         return toLookupRow(symbol, displayName, bars, idx, date);
     }
 
+    /** K 线数据：最近 N 个交易日（多取 60 根用于 MA60 预热），附带 MA40/MA60。 */
+    public Map<String, Object> kline(String code, int days) throws Exception {
+        String symbol = normalizeSymbol(code);
+        if (symbol == null) throw new IllegalArgumentException("代码格式应为 sh600000 / sz000001 / bj430047");
+        int want = Math.max(20, Math.min(days, 300));
+        List<Bar> all = fetchBars(symbol, Math.min(want + 60, 500));
+        if (all.isEmpty()) throw new IllegalArgumentException("没有取到行情数据");
+
+        int from = Math.max(0, all.size() - want);
+        List<Map<String, Object>> bars = new ArrayList<>();
+        List<Double> ma40 = new ArrayList<>();
+        List<Double> ma60 = new ArrayList<>();
+        for (int i = from; i < all.size(); i++) {
+            Bar b = all.get(i);
+            Map<String, Object> item = new java.util.LinkedHashMap<>();
+            item.put("day", b.day());
+            item.put("open", b.open());
+            item.put("high", b.high());
+            item.put("low", b.low());
+            item.put("close", b.close());
+            item.put("volume", b.volume());
+            bars.add(item);
+            ma40.add(i >= 39 ? round2(ma(all, i, 40)) : null);
+            ma60.add(i >= 59 ? round2(ma(all, i, 60)) : null);
+        }
+        String name = symbol;
+        List<Map<String, Object>> quotes = quoteService.quotes(List.of(symbol));
+        if (!quotes.isEmpty() && quotes.get(0).get("name") != null) {
+            name = String.valueOf(quotes.get(0).get("name"));
+        }
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("code", symbol);
+        out.put("name", name);
+        out.put("bars", bars);
+        out.put("ma40", ma40);
+        out.put("ma60", ma60);
+        return out;
+    }
+
     /**
      * 过期清理：观察中的信号若 7 个交易日内没有回踩到起涨点，标记为已放弃。
      *

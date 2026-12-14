@@ -140,6 +140,19 @@ public class ShortTradeController {
         }
     }
 
+    /** K 线数据（含 MA40/MA60），用于页面内嵌图表。 */
+    @HasPermission("short:read")
+    @GetMapping("kline")
+    public AjaxResult kline(@RequestParam String code, @RequestParam(defaultValue = "120") int days) {
+        try {
+            return new AjaxResult().ok().data(scanService.kline(code, days));
+        } catch (IllegalArgumentException e) {
+            return AjaxResult.err(e.getMessage());
+        } catch (Exception e) {
+            return AjaxResult.err("行情获取失败：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+        }
+    }
+
     /** 手动清理过期信号（7 个交易日未回踩起涨点）。 */
     @HasPermission("short:manage")
     @PostMapping("expire")
