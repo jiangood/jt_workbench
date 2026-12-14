@@ -7,43 +7,47 @@
  *
  * <p>专业护眼底色按「低饱和 + 中对比度」选取：底色明度落在 78%~90%（浅色）或 2%~4%（深色），
  * 正文对比度保持在 8:1 以上，避免纯白/纯黑带来的眩光与光晕；副文字对比度不低于 3:1。</p>
+ *
+ * <p>顺序即专业程度（色点、切换背景的循环顺序都按此排列）：
+ * 经典护眼底色（豆沙绿、护眼）→ 中性/冷色纸感（暖灰、雾蓝）→ 暖色纸（米黄）
+ * → 深色低光晕（石墨、夜间）→ 纯白（对比度最高，最刺眼，仅作兼容保留）。</p>
  */
 export const THEMES = {
-    paper: {
-        label: '白', bg: '#ffffff', fg: '#1f1f1f', sub: '#8c8c8c', border: '#ededed', panel: '#ffffff',
-        epub: {},
-    },
-    sepia: {
-        label: '米黄', bg: '#f6f0e0', fg: '#38301f', sub: '#8a7d60', border: '#e4dcc6', panel: '#faf5e6',
-        epub: {color: '#38301f', background: '#f6f0e0'},
-    },
-    green: {
-        label: '护眼', bg: '#dfe9da', fg: '#23321f', sub: '#6d7d66', border: '#cbd8c4', panel: '#e7efe2',
-        epub: {color: '#23321f', background: '#dfe9da'},
-    },
     /* 豆沙绿：中文阅读软件经典护眼底色，绿相柔和、久看不累 */
     bean: {
         label: '豆沙绿', bg: '#cfe6d3', fg: '#1f2d22', sub: '#647b6b', border: '#bbd9c1', panel: '#d9ebdc',
         epub: {color: '#1f2d22', background: '#cfe6d3'},
     },
-    /* 雾蓝：冷色低刺激，白天强光下比暖色更少反射眩光 */
-    mist: {
-        label: '雾蓝', bg: '#dde6ef', fg: '#22303d', sub: '#6c7986', border: '#c8d5e2', panel: '#e6edf5',
-        epub: {color: '#22303d', background: '#dde6ef'},
+    green: {
+        label: '护眼', bg: '#dfe9da', fg: '#23321f', sub: '#6d7d66', border: '#cbd8c4', panel: '#e7efe2',
+        epub: {color: '#23321f', background: '#dfe9da'},
     },
     /* 暖灰：中性低反射纸感，比纯白柔和且不偏色 */
     stone: {
         label: '暖灰', bg: '#e9e7e2', fg: '#302e2a', sub: '#7d7a73', border: '#d8d5ce', panel: '#f0eee9',
         epub: {color: '#302e2a', background: '#e9e7e2'},
     },
-    dark: {
-        label: '夜间', bg: '#1c1c1d', fg: '#d0d3d8', sub: '#8a8d92', border: '#2c2c2e', panel: '#242426',
-        epub: {color: '#d0d3d8', background: '#1c1c1d'},
+    /* 雾蓝：冷色低刺激，白天强光下比暖色更少反射眩光 */
+    mist: {
+        label: '雾蓝', bg: '#dde6ef', fg: '#22303d', sub: '#6c7986', border: '#c8d5e2', panel: '#e6edf5',
+        epub: {color: '#22303d', background: '#dde6ef'},
+    },
+    sepia: {
+        label: '米黄', bg: '#f6f0e0', fg: '#38301f', sub: '#8a7d60', border: '#e4dcc6', panel: '#faf5e6',
+        epub: {color: '#38301f', background: '#f6f0e0'},
     },
     /* 石墨：低对比深灰，弱光环境下比纯黑夜间底色光晕更小 */
     graphite: {
         label: '石墨', bg: '#26292c', fg: '#c6cbd1', sub: '#8a9096', border: '#34383b', panel: '#2d3033',
         epub: {color: '#c6cbd1', background: '#26292c'},
+    },
+    dark: {
+        label: '夜间', bg: '#1c1c1d', fg: '#d0d3d8', sub: '#8a8d92', border: '#2c2c2e', panel: '#242426',
+        epub: {color: '#d0d3d8', background: '#1c1c1d'},
+    },
+    paper: {
+        label: '白', bg: '#ffffff', fg: '#1f1f1f', sub: '#8c8c8c', border: '#ededed', panel: '#ffffff',
+        epub: {},
     },
 }
 
