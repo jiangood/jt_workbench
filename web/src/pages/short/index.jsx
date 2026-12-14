@@ -77,6 +77,8 @@ function clockText(now = new Date()) {
 const RULES = [
     ['位置', '底部/低位，长期横盘'],
     ['形态', '第一根放量涨停（盘整突破，不是双底/三底）'],
+    ['盘整', 'MA40 近 10 日斜率 ≤ 3%（走平）'],
+    ['乖离', 'MA60 乖离率 ≥ 30% 视为高位，参考减仓'],
     ['买点', '回踩到起涨点附近，越低越好；回调常见 3/5/7 天'],
     ['卖点', '3~4 根阳线之后卖出（约 +10~15%）'],
     ['止损', '跌破涨停前一根 K 线最低点，无条件止损'],
@@ -1012,7 +1014,15 @@ export default class ShortPage extends React.Component {
                             {title: '起涨点', dataIndex: 'startPrice', width: 80, render: (v) => fmt(v)},
                             {title: '止损', dataIndex: 'prevLow', width: 80, render: (v) => fmt(v)},
                             {title: '放量', dataIndex: 'volumeRatio', width: 70, render: (v) => `${fmt(v, 1)} 倍`},
-                            {title: '盘整振幅', dataIndex: 'rangePct', width: 84, render: (v) => `${fmt(v, 1)}%`},
+                            {
+                                title: 'MA40 斜率', dataIndex: 'slope40', width: 92,
+                                render: (v) => `${v > 0 ? '+' : ''}${fmt(v, 1)}%`,
+                            },
+                            {
+                                title: '60日乖离', dataIndex: 'bias60', width: 92,
+                                render: (v) => (v == null ? '—'
+                                    : <span className={v >= 30 ? 'st-up' : ''}>{v > 0 ? '+' : ''}{fmt(v, 1)}%</span>),
+                            },
                             {title: '买入日', dataIndex: 'entryDate', width: 96, render: (v) => v || <Tag>未触发</Tag>},
                             {title: '买入价', dataIndex: 'entryPrice', width: 76, render: (v) => fmt(v)},
                             {title: '卖出日', dataIndex: 'exitDate', width: 96, render: (v) => v || '—'},

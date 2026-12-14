@@ -36,7 +36,7 @@ public class ShortSignalService {
     private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
     private static final DateTimeFormatter TS = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final String KLINE_URL = "https://quotes.sina.cn/cn/api/json_v2.php/"
-            + "CN_MarketDataService.getKLineData?symbol=%s&scale=240&ma=no&datalen=30";
+            + "CN_MarketDataService.getKLineData?symbol=%s&scale=240&ma=no&datalen=80";
 
     @Autowired
     private ShortTradeRepository repository;
@@ -50,7 +50,11 @@ public class ShortSignalService {
     private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(6)).build();
 
     private volatile long candlesCachedAt = 0;
-    private volatile Map<String, Integer> candlesCache = Map.of();
+    private volatile Map<String, CandleStat> candlesCache = Map.of();
+
+    /** 买入后的阳线根数与 MA60（用于乖离率）。 */
+    private record CandleStat(int yang, double ma60) {
+    }
 
     public Map<String, Object> signals() {
         List<ShortTrade> active = repository.findAll().stream()
@@ -60,7 +64,7 @@ public class ShortSignalService {
         Map<String, Map<String, Object>> quotes = quoteService.quotes(codes).stream()
                 .collect(Collectors.toMap(q -> String.valueOf(q.get("code")), q -> q, (a, b) -> a));
 
-        Map<String, Integer> candles = candleCounts(active);
+        Map<String, CandleStat> candles = candleStats(active);
 
         List<Map<String, Object>> alerts = new ArrayList<>();
         for (ShortTrade t : active) {
@@ -81,15 +85,27 @@ public class ShortSignalService {
                     alerts.add(alert(t, "STOP", "error", price,
                             String.format("%s 跌破止损位 %.2f（现价 %.2f），按规则止损", t.getName(), t.getPrevLow(), price)));
                 } else {
-                    int yang = candles.getOrDefault(t.getCode(), 0);
+                    CandleStat stat = candles.get(t.getCode());
+                    int yang = stat == null ? 0 : stat.yang();
                     boolean target = t.getBuyPrice() != null && t.getBuyPrice() > 0 && price >= t.getBuyPrice() * 1.10;
+                    boolean sellAlert = false;
                     if (target) {
                         alerts.add(alert(t, "SELL", "warning", price,
                                 String.format("%s 较买入价 %+.1f%%，达到 10%% 目标，考虑卖出", t.getName(),
                                         (price - t.getBuyPrice()) / t.getBuyPrice() * 100)));
+                        sellAlert = true;
                     } else if (yang >= 3) {
                         alerts.add(alert(t, "SELL", "warning", price,
                                 String.format("%s 买入后已出现 %d 根阳线，按规则 3~4 根阳线卖出", t.getName(), yang)));
+                        sellAlert = true;
+                    }
+                    // 60 日均线乖离率（星球里提到的 30%/50% 高位参考）
+                    if (!sellAlert && stat != null && stat.ma60() > 0) {
+                        double bias = (price - stat.ma60()) / stat.ma60() * 100;
+                        if (bias >= 30) {
+                            alerts.add(alert(t, "BIAS", "warning", price,
+                                    String.format("%s 60 日乖离率 %+.1f%%，处于高位，参考减仓", t.getName(), bias)));
+                        }
                     }
                 }
             }
@@ -102,11 +118,11 @@ public class ShortSignalService {
         return out;
     }
 
-    private Map<String, Integer> candleCounts(List<ShortTrade> active) {
+    private Map<String, CandleStat> candleStats(List<ShortTrade> active) {
         long now = System.currentTimeMillis();
         if (now - candlesCachedAt < 300_000) return candlesCache;
 
-        Map<String, Integer> out = new HashMap<>();
+        Map<String, CandleStat> out = new HashMap<>();
         String today = LocalDate.now(SHANGHAI).toString();
         for (ShortTrade t : active) {
             if (!ShortTrade.STATUS_BOUGHT.equals(t.getStatus()) || t.getBuyDate() == null) continue;
@@ -115,14 +131,22 @@ public class ShortSignalService {
             try {
                 JsonNode arr = objectMapper.readTree(body);
                 int count = 0;
-                for (JsonNode n : arr) {
+                int size = arr.size();
+                double sum60 = 0;
+                int n60 = 0;
+                for (int i = 0; i < size; i++) {
+                    JsonNode n = arr.get(i);
                     String day = n.path("day").asText("");
-                    if (day.compareTo(t.getBuyDate()) < 0 || day.compareTo(today) > 0) continue;
                     double open = number(n.path("open").asDouble());
                     double close = number(n.path("close").asDouble());
-                    if (close > open) count++;
+                    if (day.compareTo(t.getBuyDate()) >= 0 && day.compareTo(today) <= 0 && close > open) count++;
+                    if (i >= size - 60) {
+                        sum60 += close;
+                        n60++;
+                    }
                 }
-                out.put(t.getCode(), count);
+                double ma60 = n60 > 0 ? sum60 / n60 : 0;
+                out.put(t.getCode(), new CandleStat(count, ma60));
             } catch (Exception ignored) {
                 // 单只失败不影响其他标的
             }
