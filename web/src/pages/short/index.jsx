@@ -63,7 +63,7 @@ function clockText(now = new Date()) {
 const RULES = [
     ['位置', '底部/低位，长期横盘'],
     ['形态', '第一根放量涨停（盘整突破，不是双底/三底）'],
-    ['盘整', 'MA40 近 10 日斜率 ≤ 3%，且近 20 日振幅 ≤ 15%'],
+    ['盘整', '信号日前 40 个交易日维持箱体，振幅 ≤ 20%'],
     ['乖离', '（现价 − MA60）÷ MA60 × 100%，≥ 30% 视为高位'],
     ['买点', '回踩到起涨点附近，越低越好；回调常见 3/5/7 天'],
     ['卖点', '3~4 根阳线之后卖出（约 +10~15%）'],
@@ -458,7 +458,7 @@ export default class ShortPage extends React.Component {
                 <Text type='secondary' className='st-rule-foot'>
                     只做这一种形态，赚的是短期市场情绪的钱；跌破止损位当天就走。
                     <br/>
-                    指标口径：MA40 斜率 =（今日 MA40 − 10 个交易日前 MA40）÷ 前值 × 100%，用来判断是否走平；
+                    指标口径：40 日箱体 =（信号日前 40 个交易日最高 − 最低）÷ 最低 × 100%，用于判断是否横盘；
                     MA60 乖离率 =（现价 − MA60）÷ MA60 × 100%，MA60 取最近 60 个交易日收盘均价。
                 </Text>
             </Card>
@@ -829,7 +829,7 @@ export default class ShortPage extends React.Component {
                         loading={this.state.lookupLoading}
                         dataSource={this.state.lookupRows || []}
                         pagination={false}
-                        scroll={{x: 1180}}
+                        scroll={{x: 1100}}
                         locale={{emptyText: this.state.lookupRows ? '当天没有符合条件的形态' : '选择日期后点击查询'}}
                         columns={[
                             {
@@ -846,14 +846,10 @@ export default class ShortPage extends React.Component {
                             {title: '止损', dataIndex: 'prevLow', width: 80, render: (v) => fmt(v)},
                             {title: '放量', dataIndex: 'volumeRatio', width: 70, render: (v) => `${fmt(v, 1)} 倍`},
                             {
-                                title: 'MA40 斜率', dataIndex: 'slope40', width: 92,
-                                render: (v) => `${v > 0 ? '+' : ''}${fmt(v, 1)}%`,
-                            },
-                            {
-                                title: <Tooltip title='信号日前 20 个交易日（最高 − 最低）÷ 最低'>
-                                    20日振幅
+                                title: <Tooltip title='信号日前 40 个交易日（最高 − 最低）÷ 最低'>
+                                    40日箱体
                                 </Tooltip>,
-                                dataIndex: 'range20', width: 92,
+                                dataIndex: 'box40', width: 92,
                                 render: (v) => `${fmt(v, 1)}%`,
                             },
                             {
