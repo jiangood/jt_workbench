@@ -35,8 +35,7 @@ import java.util.Set;
 public class ShortTradeController {
 
     private static final Set<String> STATUSES = Set.of(
-            ShortTrade.STATUS_WATCHING, ShortTrade.STATUS_BOUGHT,
-            ShortTrade.STATUS_SOLD, ShortTrade.STATUS_DROPPED);
+            ShortTrade.STATUS_WATCHING, ShortTrade.STATUS_DROPPED);
 
     @Autowired
     private ShortTradeRepository repository;
@@ -59,20 +58,12 @@ public class ShortTradeController {
         return new AjaxResult().ok().data(page);
     }
 
-    @HasPermission("short:read")
-    @GetMapping("info/{id}")
-    public AjaxResult info(@PathVariable String id) {
-        ShortTrade item = repository.findById(id).orElse(null);
-        return item != null ? new AjaxResult().ok().data(item) : new AjaxResult();
-    }
-
     /** 各状态数量，用于页面顶部的观察池概览。 */
     @HasPermission("short:read")
     @GetMapping("stats")
     public AjaxResult stats() {
         Map<String, Long> counts = new LinkedHashMap<>();
-        Arrays.asList(ShortTrade.STATUS_WATCHING, ShortTrade.STATUS_BOUGHT,
-                ShortTrade.STATUS_SOLD, ShortTrade.STATUS_DROPPED)
+        Arrays.asList(ShortTrade.STATUS_WATCHING, ShortTrade.STATUS_DROPPED)
                 .forEach(status -> counts.put(status, 0L));
         repository.findAll().forEach(item -> {
             String status = STATUSES.contains(item.getStatus()) ? item.getStatus() : ShortTrade.STATUS_WATCHING;
@@ -138,6 +129,16 @@ public class ShortTradeController {
         } catch (Exception e) {
             return AjaxResult.err("倒查失败：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
         }
+    }
+
+    /** 批量迷你走势（表格单元格用）。 */
+    @HasPermission("short:read")
+    @GetMapping("kline-batch")
+    public AjaxResult klineBatch(@RequestParam(required = false) String codes,
+                                 @RequestParam(defaultValue = "40") int days) {
+        List<String> list = codes == null || codes.isBlank()
+                ? List.of() : Arrays.stream(codes.split(",")).map(String::trim).filter(s -> !s.isEmpty()).toList();
+        return new AjaxResult().ok().data(scanService.klineBatch(list, days));
     }
 
     /** 最近交易日列表，前端按交易日计算“第 N 天”。 */
@@ -206,67 +207,12 @@ public class ShortTradeController {
     }
 
     @HasPermission("short:manage")
-    @PostMapping("create")
-    public AjaxResult create(@RequestBody ShortTrade input) {
-        if (input == null) return AjaxResult.err("参数错误");
-        String check = validate(input);
-        if (check != null) return AjaxResult.err(check);
-        input.setId(null);
-        normalize(input);
-        return new AjaxResult().ok().data(repository.save(input));
-    }
-
-    @HasPermission("short:manage")
-    @PostMapping("update")
-    public AjaxResult update(@RequestBody ShortTrade input) {
-        if (input == null || input.getId() == null) return AjaxResult.err("参数错误");
-        ShortTrade old = repository.findById(input.getId()).orElse(null);
-        if (old == null) return AjaxResult.err("记录不存在");
-        String check = validate(input);
-        if (check != null) return AjaxResult.err(check);
-
-        old.setCode(input.getCode());
-        old.setName(input.getName());
-        old.setSignalDate(input.getSignalDate());
-        old.setLimitPrice(input.getLimitPrice());
-        old.setStartPrice(input.getStartPrice());
-        old.setPrevLow(input.getPrevLow());
-        old.setStatus(input.getStatus());
-        old.setBuyPrice(input.getBuyPrice());
-        old.setBuyDate(input.getBuyDate());
-        old.setSellPrice(input.getSellPrice());
-        old.setSellDate(input.getSellDate());
-        old.setShares(input.getShares());
-        old.setNote(input.getNote());
-        normalize(old);
-        return new AjaxResult().ok().data(repository.save(old));
-    }
-
-    @HasPermission("short:manage")
     @PostMapping("delete")
     public AjaxResult delete(@RequestBody IdReq req) {
         String id = req == null ? null : blankToNull(req.getId());
         if (id == null) return AjaxResult.err("参数错误");
         if (repository.existsById(id)) repository.deleteById(id);
         return new AjaxResult();
-    }
-
-    private String validate(ShortTrade input) {
-        if (blankToNull(input.getCode()) == null) return "请填写代码";
-        if (!input.getCode().trim().toLowerCase().matches("^(sh|sz|bj)\\d{6}$")) return "代码格式应为 sh600000 / sz000001 / bj430047";
-        if (blankToNull(input.getName()) == null) return "请填写名称";
-        if (blankToNull(input.getSignalDate()) == null) return "请选择涨停日";
-        if (input.getStartPrice() == null || input.getStartPrice() <= 0) return "请填写起涨点";
-        return null;
-    }
-
-    private static void normalize(ShortTrade item) {
-        item.setCode(item.getCode().trim().toLowerCase());
-        item.setName(item.getName().trim());
-        item.setSignalDate(item.getSignalDate().trim());
-        item.setStatus(STATUSES.contains(item.getStatus()) ? item.getStatus() : ShortTrade.STATUS_WATCHING);
-        if (item.getSource() == null || item.getSource().isBlank()) item.setSource("MANUAL");
-        if (item.getNote() != null) item.setNote(item.getNote().trim());
     }
 
     private static String blankToNull(String value) {

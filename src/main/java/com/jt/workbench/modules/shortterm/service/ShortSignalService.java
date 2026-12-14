@@ -25,10 +25,10 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 /**
- * 盘中信号：回踩到起涨点、跌破止损位、出现 3 根以上阳线或达到目标涨幅。
+ * 盘中买卖点提示：全部按当前行情 + 日 K 即时计算，不保存持仓状态。
  *
- * <p>只做简单比较与展示，不写库；阳线根数按买入日之后的日 K 统计，
- * 5 分钟内复用缓存，避免页面轮询频繁请求行情源。</p>
+ * <p>买点：观察中的信号回踩到起涨点；卖点：信号已触及起涨点后，相对起涨点 +10%、
+ * 出现 3 根以上阳线、或跌破止损位。仅作提示，不涉及实际交易。</p>
  */
 @Service
 public class ShortSignalService {
@@ -36,7 +36,8 @@ public class ShortSignalService {
     private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
     private static final DateTimeFormatter TS = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final String KLINE_URL = "https://quotes.sina.cn/cn/api/json_v2.php/"
-            + "CN_MarketDataService.getKLineData?symbol=%s&scale=240&ma=no&datalen=80";
+            + "CN_MarketDataService.getKLineData?symbol=%s&scale=240&ma=no&datalen=90";
+    private static final int ENTRY_WINDOW = 7;
 
     @Autowired
     private ShortTradeRepository repository;
@@ -45,71 +46,61 @@ public class ShortSignalService {
     private ShortQuoteService quoteService;
 
     @Autowired
-    private ShortScanService scanService;
-
-    @Autowired
     private ObjectMapper objectMapper;
 
     private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(6)).build();
 
-    private volatile long candlesCachedAt = 0;
-    private volatile Map<String, CandleStat> candlesCache = Map.of();
+    private volatile long statsCachedAt = 0;
+    private volatile Map<String, SignalStat> statsCache = Map.of();
 
-    /** 买入后的阳线根数与 MA60（用于乖离率）。 */
-    private record CandleStat(int yang, double ma60) {
+    /** 单个信号的即时统计：是否已回踩、模拟入场价、阳线数、MA60。 */
+    private record SignalStat(boolean touched, double entryPrice, int yang, double ma60) {
     }
 
     public Map<String, Object> signals() {
         List<ShortTrade> active = repository.findAll().stream()
-                .filter(t -> ShortTrade.STATUS_WATCHING.equals(t.getStatus()) || ShortTrade.STATUS_BOUGHT.equals(t.getStatus()))
+                .filter(t -> ShortTrade.STATUS_WATCHING.equals(t.getStatus()))
                 .collect(Collectors.toList());
         List<String> codes = active.stream().map(ShortTrade::getCode).filter(c -> c != null && !c.isBlank()).toList();
         Map<String, Map<String, Object>> quotes = quoteService.quotes(codes).stream()
                 .collect(Collectors.toMap(q -> String.valueOf(q.get("code")), q -> q, (a, b) -> a));
 
-        Map<String, CandleStat> candles = candleStats(active);
+        Map<String, SignalStat> stats = stats(active);
 
         List<Map<String, Object>> alerts = new ArrayList<>();
         for (ShortTrade t : active) {
             Map<String, Object> q = quotes.get(t.getCode());
             if (q == null) continue;
             double price = number(q.get("price"));
-            if (price <= 0) continue;
+            if (price <= 0 || t.getStartPrice() == null) continue;
 
-            if (ShortTrade.STATUS_WATCHING.equals(t.getStatus())) {
-                // 保险：超过回调窗口（7 个交易日）的旧信号不再提示（正常应已被过期清理标记为放弃）
-                if (tradingDaysSince(t.getSignalDate()) > 7) continue;
-                if (t.getStartPrice() != null && price <= t.getStartPrice()) {
+            SignalStat stat = stats.get(t.getCode() + "@" + t.getSignalDate());
+            boolean touched = stat != null && stat.touched();
+
+            if (!touched) {
+                if (price <= t.getStartPrice()) {
                     alerts.add(alert(t, "BUY", "success", price,
-                            String.format("%s 回到起涨点 %.2f（现价 %.2f），可考虑买入", t.getName(), t.getStartPrice(), price)));
+                            String.format("%s 回到起涨点 %.2f（现价 %.2f），买点提示", t.getName(), t.getStartPrice(), price)));
                 }
-            } else {
-                if (t.getPrevLow() != null && price <= t.getPrevLow()) {
-                    alerts.add(alert(t, "STOP", "error", price,
-                            String.format("%s 跌破止损位 %.2f（现价 %.2f），按规则止损", t.getName(), t.getPrevLow(), price)));
-                } else {
-                    CandleStat stat = candles.get(t.getCode());
-                    int yang = stat == null ? 0 : stat.yang();
-                    boolean target = t.getBuyPrice() != null && t.getBuyPrice() > 0 && price >= t.getBuyPrice() * 1.10;
-                    boolean sellAlert = false;
-                    if (target) {
-                        alerts.add(alert(t, "SELL", "warning", price,
-                                String.format("%s 较买入价 %+.1f%%，达到 10%% 目标，考虑卖出", t.getName(),
-                                        (price - t.getBuyPrice()) / t.getBuyPrice() * 100)));
-                        sellAlert = true;
-                    } else if (yang >= 3) {
-                        alerts.add(alert(t, "SELL", "warning", price,
-                                String.format("%s 买入后已出现 %d 根阳线，按规则 3~4 根阳线卖出", t.getName(), yang)));
-                        sellAlert = true;
-                    }
-                    // 60 日均线乖离率（星球里提到的 30%/50% 高位参考）
-                    if (!sellAlert && stat != null && stat.ma60() > 0) {
-                        double bias = (price - stat.ma60()) / stat.ma60() * 100;
-                        if (bias >= 30) {
-                            alerts.add(alert(t, "BIAS", "warning", price,
-                                    String.format("%s 60 日乖离率 %+.1f%%，处于高位，参考减仓", t.getName(), bias)));
-                        }
-                    }
+                continue;
+            }
+
+            // 已触及起涨点：按模拟入场价给出卖点提示
+            if (t.getPrevLow() != null && price <= t.getPrevLow()) {
+                alerts.add(alert(t, "STOP", "error", price,
+                        String.format("%s 跌破止损位 %.2f（现价 %.2f），若已买入应止损", t.getName(), t.getPrevLow(), price)));
+            } else if (price >= stat.entryPrice() * 1.10) {
+                alerts.add(alert(t, "SELL", "warning", price,
+                        String.format("%s 较起涨点 %+.1f%%，达到 10%% 目标，卖点提示", t.getName(),
+                                (price - stat.entryPrice()) / stat.entryPrice() * 100)));
+            } else if (stat.yang() >= 3) {
+                alerts.add(alert(t, "SELL", "warning", price,
+                        String.format("%s 触发后已出现 %d 根阳线，按规则 3~4 根阳线卖出", t.getName(), stat.yang())));
+            } else if (stat.ma60() > 0) {
+                double bias = (price - stat.ma60()) / stat.ma60() * 100;
+                if (bias >= 30) {
+                    alerts.add(alert(t, "BIAS", "warning", price,
+                            String.format("%s 60 日乖离率 %+.1f%%，处于高位，参考减仓", t.getName(), bias)));
                 }
             }
         }
@@ -121,41 +112,67 @@ public class ShortSignalService {
         return out;
     }
 
-    private Map<String, CandleStat> candleStats(List<ShortTrade> active) {
+    private Map<String, SignalStat> stats(List<ShortTrade> active) {
         long now = System.currentTimeMillis();
-        if (now - candlesCachedAt < 300_000) return candlesCache;
+        if (now - statsCachedAt < 300_000 && !statsCache.isEmpty()) return statsCache;
 
-        Map<String, CandleStat> out = new HashMap<>();
+        Map<String, SignalStat> out = new HashMap<>();
         String today = LocalDate.now(SHANGHAI).toString();
         for (ShortTrade t : active) {
-            if (!ShortTrade.STATUS_BOUGHT.equals(t.getStatus()) || t.getBuyDate() == null) continue;
+            if (t.getSignalDate() == null || t.getStartPrice() == null) continue;
             String body = get(String.format(KLINE_URL, URLEncoder.encode(t.getCode(), StandardCharsets.UTF_8)));
             if (body == null || body.isBlank()) continue;
             try {
                 JsonNode arr = objectMapper.readTree(body);
-                int count = 0;
                 int size = arr.size();
-                double sum60 = 0;
-                int n60 = 0;
-                for (int i = 0; i < size; i++) {
-                    JsonNode n = arr.get(i);
-                    String day = n.path("day").asText("");
-                    double open = number(n.path("open").asDouble());
-                    double close = number(n.path("close").asDouble());
-                    if (day.compareTo(t.getBuyDate()) >= 0 && day.compareTo(today) <= 0 && close > open) count++;
-                    if (i >= size - 60) {
-                        sum60 += close;
-                        n60++;
+                int idx = -1;
+                for (int i = size - 1; i >= 0; i--) {
+                    if (today.equals(arr.get(i).path("day").asText(""))
+                            || t.getSignalDate().equals(arr.get(i).path("day").asText(""))) {
+                        if (t.getSignalDate().equals(arr.get(i).path("day").asText(""))) {
+                            idx = i;
+                            break;
+                        }
                     }
                 }
+                if (idx < 0) continue;
+
+                int touchIdx = -1;
+                for (int i = idx + 1; i <= Math.min(size - 1, idx + ENTRY_WINDOW); i++) {
+                    if (number(arr.get(i).path("low").asDouble()) <= t.getStartPrice()) {
+                        touchIdx = i;
+                        break;
+                    }
+                }
+
+                int yang = 0;
+                double entryPrice = 0;
+                if (touchIdx > 0) {
+                    entryPrice = Math.min(number(arr.get(touchIdx).path("open").asDouble()), t.getStartPrice());
+                    String entryDay = arr.get(touchIdx).path("day").asText("");
+                    for (int i = touchIdx; i < size; i++) {
+                        if (arr.get(i).path("day").asText("").compareTo(today) > 0) continue;
+                        if (arr.get(i).path("day").asText("").compareTo(entryDay) >= 0
+                                && number(arr.get(i).path("close").asDouble()) > number(arr.get(i).path("open").asDouble())) {
+                            yang++;
+                        }
+                    }
+                }
+
+                double sum60 = 0;
+                int n60 = 0;
+                for (int i = Math.max(0, size - 60); i < size; i++) {
+                    sum60 += number(arr.get(i).path("close").asDouble());
+                    n60++;
+                }
                 double ma60 = n60 > 0 ? sum60 / n60 : 0;
-                out.put(t.getCode(), new CandleStat(count, ma60));
+                out.put(t.getCode() + "@" + t.getSignalDate(), new SignalStat(touchIdx > 0, entryPrice, yang, ma60));
             } catch (Exception ignored) {
                 // 单只失败不影响其他标的
             }
         }
-        candlesCache = out;
-        candlesCachedAt = now;
+        statsCache = out;
+        statsCachedAt = now;
         return out;
     }
 
@@ -184,12 +201,6 @@ public class ShortSignalService {
         m.put("price", price);
         m.put("text", text);
         return m;
-    }
-
-    /** 信号日之后已经过的交易日数（信号日当天为 0）。 */
-    private long tradingDaysSince(String date) {
-        if (date == null) return 0;
-        return scanService.tradingDays(120).stream().filter(d -> d.compareTo(date) > 0).count();
     }
 
     private static double number(Object v) {

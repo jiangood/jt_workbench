@@ -1,9 +1,5 @@
-import CheckCircleOutlined from '@ant-design/icons/CheckCircleOutlined';
 import DeleteOutlined from '@ant-design/icons/DeleteOutlined';
-import EditOutlined from '@ant-design/icons/EditOutlined';
-import EllipsisOutlined from '@ant-design/icons/EllipsisOutlined';
 import LineChartOutlined from '@ant-design/icons/LineChartOutlined';
-import PlusOutlined from '@ant-design/icons/PlusOutlined';
 import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
 import SearchOutlined from '@ant-design/icons/SearchOutlined';
 import SyncOutlined from '@ant-design/icons/SyncOutlined';
@@ -11,14 +7,14 @@ import HistoryOutlined from '@ant-design/icons/HistoryOutlined';
 import ExperimentOutlined from '@ant-design/icons/ExperimentOutlined';
 import ThunderboltOutlined from '@ant-design/icons/ThunderboltOutlined';
 import {
-    Alert, Button, Card, Col, DatePicker, Descriptions, Dropdown, Form, Input, InputNumber,
-    Modal, Progress, Row, Segmented, Select, Space, Spin, Table, Tag, Tooltip, Typography,
+    Alert, Button, Card, DatePicker, Descriptions, Form, Input,
+    Modal, Progress, Segmented, Select, Space, Spin, Table, Tag, Tooltip, Typography,
 } from 'antd'
 const {RangePicker} = DatePicker
 import dayjs from 'dayjs'
 import React from 'react'
-import {FormModal, HttpClient, Page, PermActions, PermUtils, ProTable} from '@jiangood/open-admin'
-import KlineChart from './KlineChart';
+import {HttpClient, Page, PermUtils, ProTable} from '@jiangood/open-admin'
+import KlineChart, {Sparkline} from './KlineChart';
 import './short.css'
 
 const {Text} = Typography
@@ -26,14 +22,10 @@ const {Text} = Typography
 const CODE_PATTERN = /^(sh|sz|bj)\d{6}$/i
 const STATUS_OPTIONS = [
     {value: 'WATCHING', label: '观察中'},
-    {value: 'BOUGHT', label: '已买入'},
-    {value: 'SOLD', label: '已卖出'},
     {value: 'DROPPED', label: '已放弃'},
 ]
 const STATUS_META = {
     WATCHING: {label: '观察中', color: 'blue'},
-    BOUGHT: {label: '已买入', color: 'gold'},
-    SOLD: {label: '已卖出', color: 'default'},
     DROPPED: {label: '已放弃', color: 'red'},
 }
 
@@ -88,6 +80,7 @@ export default class ShortPage extends React.Component {
         stats: {},
         signals: [],
         calendar: [],
+        mini: {},
         signalsAt: null,
         scanState: null,
         lookupOpen: false,
@@ -105,18 +98,9 @@ export default class ShortPage extends React.Component {
         klineData: null,
         klineRecord: null,
         klineDays: 120,
-        capital: 100000,
-        calcStart: null,
-        calcStop: null,
-        calcTarget: 12,
-        editing: null,
-        tradeMode: null,
-        tradeRecord: null,
     }
 
     tableRef = React.createRef()
-    formRef = React.createRef()
-    tradeRef = React.createRef()
     timer = null
 
     componentDidMount() {
@@ -389,7 +373,19 @@ export default class ShortPage extends React.Component {
         const rows = rs?.data?.content || []
         this.setState({rows})
         this.loadQuotes(rows.map(r => r.code))
+        this.loadMini(rows.map(r => r.code))
         return rs
+    }
+
+    loadMini = async (codes) => {
+        const valid = [...new Set((codes || []).filter(Boolean))]
+        if (!valid.length) return
+        try {
+            const rs = await HttpClient.get('admin/short/kline-batch', {codes: valid.join(','), days: 40})
+            this.setState({mini: rs?.data || {}})
+        } catch (e) {
+            // 迷你走势失败不影响主表
+        }
     }
 
     refresh = () => {
@@ -399,74 +395,7 @@ export default class ShortPage extends React.Component {
 
     // ---------- 新增 / 编辑 ----------
 
-    openAdd = () => {
-        this.setState({editing: null})
-        this.formRef.current?.open({
-            code: '', name: '', signalDate: dayjs(),
-            limitPrice: null, startPrice: null, prevLow: null,
-            status: 'WATCHING', note: null,
-        })
-    }
-
-    openEdit = (record) => {
-        this.setState({editing: record})
-        this.formRef.current?.open({
-            ...record,
-            signalDate: record.signalDate ? dayjs(record.signalDate) : null,
-        })
-    }
-
-    submitForm = async (values) => {
-        const editing = this.state.editing
-        const body = {
-            ...(editing?.id ? editing : {}),
-            ...values,
-            code: normalizeCode(values.code),
-            signalDate: values.signalDate ? dayjs(values.signalDate).format('YYYY-MM-DD') : null,
-        }
-        if (editing?.id) {
-            body.id = editing.id
-            await HttpClient.post('admin/short/update', body)
-        } else {
-            await HttpClient.post('admin/short/create', body)
-        }
-        this.refresh()
-    }
-
     // ---------- 交易状态 ----------
-
-    openBuy = (record) => {
-        this.setState({tradeMode: 'BUY', tradeRecord: record})
-        this.tradeRef.current?.open({
-            price: record.startPrice,
-            date: dayjs(),
-            shares: record.shares,
-        })
-    }
-
-    openSell = (record) => {
-        const quote = this.state.prices[record.code]
-        this.setState({tradeMode: 'SELL', tradeRecord: record})
-        this.tradeRef.current?.open({price: quote?.price ?? null, date: dayjs()})
-    }
-
-    submitTrade = async (values) => {
-        const {tradeMode, tradeRecord} = this.state
-        if (!tradeRecord?.id) return
-        const body = {...tradeRecord}
-        if (tradeMode === 'BUY') {
-            body.status = 'BOUGHT'
-            body.buyPrice = values.price
-            body.buyDate = values.date ? dayjs(values.date).format('YYYY-MM-DD') : null
-            body.shares = values.shares ?? tradeRecord.shares
-        } else {
-            body.status = 'SOLD'
-            body.sellPrice = values.price
-            body.sellDate = values.date ? dayjs(values.date).format('YYYY-MM-DD') : null
-        }
-        await HttpClient.post('admin/short/update', body)
-        this.refresh()
-    }
 
     updateStatus = async (record, status) => {
         await HttpClient.post('admin/short/update', {...record, status})
@@ -512,21 +441,6 @@ export default class ShortPage extends React.Component {
         return list
     }
 
-    calc = () => {
-        const capital = Number(this.state.capital) || 0
-        const start = Number(this.state.calcStart) || 0
-        const stop = Number(this.state.calcStop) || 0
-        const targetPct = Number(this.state.calcTarget) || 0
-        const perSlot = capital / 4
-        const lots = start > 0 ? Math.floor(perSlot / start / 100) * 100 : 0
-        const stopPct = start > 0 && stop > 0 ? (stop - start) / start * 100 : null
-        const risk = lots > 0 && stop > 0 ? (start - stop) * lots : null
-        const target = start > 0 ? start * (1 + targetPct / 100) : null
-        const profit = target != null && lots > 0 ? (target - start) * lots : null
-        const ratio = start > stop && stop > 0 && targetPct > 0 ? (start * targetPct / 100) / (start - stop) : null
-        return {perSlot, lots, stopPct, risk, target, profit, ratio}
-    }
-
     // ---------- 渲染 ----------
 
     renderRules() {
@@ -543,63 +457,6 @@ export default class ShortPage extends React.Component {
                 </div>
                 <Text type='secondary' className='st-rule-foot'>
                     只做这一种形态，赚的是短期市场情绪的钱；跌破止损位当天就走。
-                </Text>
-            </Card>
-        )
-    }
-
-    renderCalculator() {
-        const c = this.calc()
-        return (
-            <Card size='small' title={<Space><ThunderboltOutlined/><span>仓位与止损计算器</span></Space>} className='st-card'>
-                <Row gutter={12}>
-                    <Col xs={12} md={6}>
-                        <div className='st-field-label'>本金（元）</div>
-                        <InputNumber className='st-field' min={0} step={10000} value={this.state.capital}
-                                     onChange={v => this.setState({capital: v})}/>
-                    </Col>
-                    <Col xs={12} md={6}>
-                        <div className='st-field-label'>起涨点</div>
-                        <InputNumber className='st-field' min={0} step={0.01} value={this.state.calcStart}
-                                     placeholder='买入参考价'
-                                     onChange={v => this.setState({calcStart: v})}/>
-                    </Col>
-                    <Col xs={12} md={6}>
-                        <div className='st-field-label'>止损价</div>
-                        <InputNumber className='st-field' min={0} step={0.01} value={this.state.calcStop}
-                                     placeholder='涨停前一根K线最低点'
-                                     onChange={v => this.setState({calcStop: v})}/>
-                    </Col>
-                    <Col xs={12} md={6}>
-                        <div className='st-field-label'>目标涨幅 %</div>
-                        <InputNumber className='st-field' min={1} max={50} step={1} value={this.state.calcTarget}
-                                     onChange={v => this.setState({calcTarget: v})}/>
-                    </Col>
-                </Row>
-                <Descriptions size='small' column={{xs: 1, sm: 2, md: 3}} className='st-calc'>
-                    <Descriptions.Item label='每份资金'>
-                        <Text strong>¥{fmt(c.perSlot, 0)}</Text>
-                    </Descriptions.Item>
-                    <Descriptions.Item label='每份股数'>
-                        <Text strong>{c.lots > 0 ? `${c.lots} 股` : '—'}</Text>
-                    </Descriptions.Item>
-                    <Descriptions.Item label='止损幅度'>
-                        <Text type={c.stopPct != null && c.stopPct < 0 ? 'danger' : 'secondary'}>
-                            {c.stopPct == null ? '—' : `${c.stopPct.toFixed(1)}%`}
-                        </Text>
-                    </Descriptions.Item>
-                    <Descriptions.Item label='单笔最大亏损'>
-                        <Text type='danger'>{c.risk == null ? '—' : `¥${fmt(c.risk, 0)}`}</Text>
-                    </Descriptions.Item>
-                    <Descriptions.Item label={`目标价（+${this.state.calcTarget}%）`}>
-                        <Text strong>{c.target == null ? '—' : fmt(c.target)}</Text>
-                    </Descriptions.Item>
-                    <Descriptions.Item label='盈亏比'>
-                        <Text>{c.ratio == null ? '—' : `${c.ratio.toFixed(1)} : 1`}</Text>
-                    </Descriptions.Item>
-                </Descriptions>
-                <Text type='secondary' className='st-rule-foot'>
-                    按「分 4 等份、最少 4 只」计算每份资金；股数按 A 股 100 股一手向下取整。
                 </Text>
             </Card>
         )
@@ -635,34 +492,8 @@ export default class ShortPage extends React.Component {
 
     renderActions = (record) => {
         if (!PermUtils.hasPermission('short:manage')) return null
-        const items = [
-            {key: 'edit', icon: <EditOutlined/>, label: '编辑'},
-            {key: 'drop', label: record.status === 'DROPPED' ? '恢复观察' : '放弃', disabled: record.status === 'SOLD'},
-            {type: 'divider'},
-            {key: 'delete', icon: <DeleteOutlined/>, label: '删除', danger: true},
-        ]
         return (
-            <Space size={4}>
-                {record.status === 'WATCHING' ? (
-                    <Button size='small' type='primary' ghost icon={<CheckCircleOutlined/>}
-                            onClick={() => this.openBuy(record)}>买入</Button>
-                ) : null}
-                {record.status === 'BOUGHT' ? (
-                    <Button size='small' icon={<CheckCircleOutlined/>} onClick={() => this.openSell(record)}>卖出</Button>
-                ) : null}
-                <Dropdown
-                    menu={{
-                        items,
-                        onClick: ({key}) => {
-                            if (key === 'edit') this.openEdit(record)
-                            if (key === 'drop') this.updateStatus(record, record.status === 'DROPPED' ? 'WATCHING' : 'DROPPED')
-                            if (key === 'delete') this.remove(record)
-                        },
-                    }}
-                >
-                    <Button size='small' icon={<EllipsisOutlined/>}/>
-                </Dropdown>
-            </Space>
+            <Button size='small' danger icon={<DeleteOutlined/>} onClick={() => this.remove(record)}>删除</Button>
         )
     }
 
@@ -682,12 +513,6 @@ export default class ShortPage extends React.Component {
                 const meta = STATUS_META[v] || STATUS_META.WATCHING
                 return <Tag color={meta.color}>{meta.label}</Tag>
             },
-        },
-        {
-            title: '来源', dataIndex: 'source', width: 72,
-            render: (v) => (v === 'AUTO'
-                ? <Tag color='geekblue'>自动</Tag>
-                : <span className='st-sub'>手工</span>),
         },
         {
             title: '涨停日', dataIndex: 'signalDate', width: 130,
@@ -732,6 +557,16 @@ export default class ShortPage extends React.Component {
             },
         },
         {
+            title: '40日走势', dataIndex: 'mini', width: 150,
+            render: (_, record) => (
+                <Sparkline
+                    points={this.state.mini[record.code]}
+                    startPrice={record.startPrice}
+                    prevLow={record.prevLow}
+                />
+            ),
+        },
+        {
             title: '距起涨点', dataIndex: 'distance', width: 120,
             render: (_, record) => {
                 const d = this.distance(record)
@@ -753,15 +588,6 @@ export default class ShortPage extends React.Component {
             },
         },
         {
-            title: '买入 / 卖出', dataIndex: 'buyPrice', width: 140,
-            render: (v, record) => (
-                <div>
-                    <div className='st-sub'>买 {fmt(v)}{record.buyDate ? ` · ${record.buyDate.slice(5)}` : ''}</div>
-                    <div className='st-sub'>卖 {fmt(record.sellPrice)}{record.sellDate ? ` · ${record.sellDate.slice(5)}` : ''}</div>
-                </div>
-            ),
-        },
-        {
             title: '操作', dataIndex: 'actions', width: 140,
             render: (_, record) => this.renderActions(record),
         },
@@ -772,13 +598,13 @@ export default class ShortPage extends React.Component {
         // 框架会把 Long 序列化成字符串，这里统一转成数字再展示
         const stat = (key) => Number(this.state.stats?.[key] || 0)
         const scan = this.state.scanState
-        const total = stat('WATCHING') + stat('BOUGHT') + stat('SOLD') + stat('DROPPED')
+        const total = stat('WATCHING') + stat('DROPPED')
         return (
             <Page>
                 <div className='st-head'>
                     <div>
                         <div className='st-title'>短线形态</div>
-                        <Text type='secondary'>底部盘整 → 放量涨停 → 回踩起涨点 → 3~4 根阳线卖出</Text>
+                        <Text type='secondary'>底部盘整 → 放量涨停 → 回踩起涨点 → 3~4 根阳线卖出 · 仅提示，不涉及实际交易</Text>
                     </div>
                     <Space size={12} wrap>
                         <span className='st-quote-meta'>{
@@ -804,18 +630,13 @@ export default class ShortPage extends React.Component {
 
                 {this.renderSignals()}
 
-                <Row gutter={[16, 16]} className='st-top'>
-                    <Col xs={24} xl={9}>{this.renderRules()}</Col>
-                    <Col xs={24} xl={15}>{this.renderCalculator()}</Col>
-                </Row>
+                <div className='st-top'>{this.renderRules()}</div>
 
                 <div className='st-table-card'>
                     <div className='st-stats'>
                         <Space size={16} wrap>
                             <span>候选合计 <b>{total}</b></span>
                             <span>观察中 <b>{stat('WATCHING')}</b></span>
-                            <span>已买入 <b>{stat('BOUGHT')}</b></span>
-                            <span>已卖出 <b>{stat('SOLD')}</b></span>
                             <span>已放弃 <b>{stat('DROPPED')}</b></span>
                         </Space>
                     </div>
@@ -823,8 +644,8 @@ export default class ShortPage extends React.Component {
                         actionRef={this.tableRef}
                         rowKey='id'
                         searchInline
-                        scrollX={1280}
-                        emptyText={<div className='st-empty'>还没有候选，点右上角「新建候选」录入第一个首板。</div>}
+                        scrollX={1420}
+                        emptyText={<div className='st-empty'>还没有候选，收盘后打开页面会自动扫描，或点右上角「自动扫描」。</div>}
                         searchFormRender={() => (
                             <>
                                 <Form.Item name='keyword' noStyle>
@@ -837,83 +658,12 @@ export default class ShortPage extends React.Component {
                                 </Form.Item>
                             </>
                         )}
-                        toolBarRightRender={() => (
-                            <PermActions actions={[
-                                {label: '新建候选', type: 'primary', icon: <PlusOutlined/>, perm: 'short:manage', onClick: this.openAdd},
-                            ]}/>
-                        )}
                         request={this.request}
                         columns={this.columns()}
                     />
                 </div>
 
-                <FormModal ref={this.formRef} title={this.state.editing ? '编辑候选' : '新建候选'}
-                           onFinish={this.submitForm} width={620} labelCol={{flex: '96px'}}>
-                    <Row gutter={12}>
-                        <Col span={12}>
-                            <Form.Item label='代码' name='code' rules={[{required: true, message: '请输入代码'}]}>
-                                <Input placeholder='sh600000 / 600000'/>
-                            </Form.Item>
-                        </Col>
-                        <Col span={12}>
-                            <Form.Item label='名称' name='name' rules={[{required: true, message: '请输入名称'}]}>
-                                <Input placeholder='股票名称'/>
-                            </Form.Item>
-                        </Col>
-                    </Row>
-                    <Row gutter={12}>
-                        <Col span={12}>
-                            <Form.Item label='涨停日' name='signalDate' rules={[{required: true, message: '请选择涨停日'}]}>
-                                <DatePicker style={{width: '100%'}}/>
-                            </Form.Item>
-                        </Col>
-                        <Col span={12}>
-                            <Form.Item label='状态' name='status'>
-                                <Select options={STATUS_OPTIONS}/>
-                            </Form.Item>
-                        </Col>
-                    </Row>
-                    <Row gutter={12}>
-                        <Col span={8}>
-                            <Form.Item label='涨停价' name='limitPrice'>
-                                <InputNumber style={{width: '100%'}} min={0} step={0.01}/>
-                            </Form.Item>
-                        </Col>
-                        <Col span={8}>
-                            <Form.Item label='起涨点' name='startPrice'
-                                       rules={[{required: true, message: '请填写起涨点'}]}>
-                                <InputNumber style={{width: '100%'}} min={0} step={0.01}/>
-                            </Form.Item>
-                        </Col>
-                        <Col span={8}>
-                            <Form.Item label='前低' name='prevLow'>
-                                <InputNumber style={{width: '100%'}} min={0} step={0.01}/>
-                            </Form.Item>
-                        </Col>
-                    </Row>
-                    <Text type='secondary' className='st-form-tip'>
-                        前低 = 涨停前一根 K 线的最低点，跌破即止损；起涨点 = 涨停前横盘平台的位置。
-                    </Text>
-                    <Form.Item label='备注' name='note'>
-                        <Input.TextArea rows={2} placeholder='可选，如：横盘 4 个月、上方无套牢盘'/>
-                    </Form.Item>
-                </FormModal>
 
-                <FormModal ref={this.tradeRef}
-                           title={this.state.tradeMode === 'SELL' ? '标记卖出' : '标记买入'}
-                           onFinish={this.submitTrade} width={420} labelCol={{flex: '80px'}}>
-                    <Form.Item label='成交价' name='price' rules={[{required: true, message: '请输入成交价'}]}>
-                        <InputNumber style={{width: '100%'}} min={0} step={0.01}/>
-                    </Form.Item>
-                    <Form.Item label='日期' name='date' rules={[{required: true, message: '请选择日期'}]}>
-                        <DatePicker style={{width: '100%'}}/>
-                    </Form.Item>
-                    {this.state.tradeMode === 'BUY' ? (
-                        <Form.Item label='股数' name='shares'>
-                            <InputNumber style={{width: '100%'}} min={0} step={100}/>
-                        </Form.Item>
-                    ) : null}
-                </FormModal>
                 <Modal
                     title={this.state.klineRecord
                         ? `${this.state.klineRecord.name || ''} ${this.state.klineRecord.code || ''}`

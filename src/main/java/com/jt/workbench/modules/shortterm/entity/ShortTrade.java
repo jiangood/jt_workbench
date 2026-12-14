@@ -19,10 +19,6 @@ public class ShortTrade extends BaseEntity {
 
     /** 观察中 */
     public static final String STATUS_WATCHING = "WATCHING";
-    /** 已买入 */
-    public static final String STATUS_BOUGHT = "BOUGHT";
-    /** 已卖出 */
-    public static final String STATUS_SOLD = "SOLD";
     /** 已放弃 */
     public static final String STATUS_DROPPED = "DROPPED";
 
@@ -48,17 +44,6 @@ public class ShortTrade extends BaseEntity {
 
     /** 来源：MANUAL 手工录入 / AUTO 收盘后自动扫描 */
     private String source = "MANUAL";
-
-    private Double buyPrice;
-
-    private String buyDate;
-
-    private Double sellPrice;
-
-    private String sellDate;
-
-    /** 买入股数（可选） */
-    private Integer shares;
 
     @Column(columnDefinition = "TEXT")
     private String note;

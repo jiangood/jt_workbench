@@ -221,6 +221,52 @@ public class ShortScanService {
         return new ArrayList<>(list.subList(from, list.size()));
     }
 
+    private final Map<String, CachedSeries> seriesCache = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private record CachedSeries(long at, List<Map<String, Object>> bars) {
+    }
+
+    /** 批量迷你走势：每只股票最近 N 个交易日的收盘价，5 分钟内复用缓存。 */
+    public Map<String, Object> klineBatch(List<String> codes, int days) {
+        int want = Math.max(10, Math.min(days, 60));
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        if (codes == null) return out;
+        long now = System.currentTimeMillis();
+        for (String raw : codes) {
+            String symbol = normalizeSymbol(raw);
+            if (symbol == null) continue;
+            CachedSeries cached = seriesCache.get(symbol);
+            if (cached == null || now - cached.at() > 300_000L) {
+                try {
+                    // 多取 40 根给 MA40 预热，再截取最近 60 个点缓存
+                    List<Bar> all = fetchBars(symbol, 100);
+                    if (all.size() < 45) {
+                        pause();
+                        continue;
+                    }
+                    List<Map<String, Object>> points = new ArrayList<>();
+                    for (int i = 0; i < all.size(); i++) {
+                        if (all.size() - i > 60) continue;
+                        Map<String, Object> p = new java.util.LinkedHashMap<>();
+                        p.put("day", all.get(i).day());
+                        p.put("close", all.get(i).close());
+                        p.put("ma40", i >= 39 ? round2(ma(all, i, 40)) : null);
+                        points.add(p);
+                    }
+                    cached = new CachedSeries(now, points);
+                    seriesCache.put(symbol, cached);
+                    pause();
+                } catch (Exception e) {
+                    continue;
+                }
+            }
+            List<?> points = cached.bars();
+            int from = Math.max(0, points.size() - want);
+            out.put(symbol, points.subList(from, points.size()));
+        }
+        return out;
+    }
+
     /** K 线数据：最近 N 个交易日（多取 60 根用于 MA60 预热），附带 MA40/MA60。 */
     public Map<String, Object> kline(String code, int days) throws Exception {
         String symbol = normalizeSymbol(code);

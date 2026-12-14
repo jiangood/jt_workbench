@@ -123,3 +123,46 @@ export default function KlineChart({data, startPrice, prevLow, signalDate}) {
         </div>
     )
 }
+
+/** 表格单元格迷你走势：收盘线 + MA40 + 起涨/止损参考线。 */
+export function Sparkline({points, startPrice, prevLow}) {
+    const list = (points || []).filter((p) => p && p.close != null)
+    if (list.length < 2) return <span className='st-sub'>—</span>
+
+    const w = 140
+    const h = 40
+    const values = []
+    list.forEach((p) => {
+        values.push(Number(p.close))
+        if (p.ma40 != null) values.push(Number(p.ma40))
+    })
+    if (startPrice) values.push(Number(startPrice))
+    if (prevLow) values.push(Number(prevLow))
+    const min = Math.min(...values)
+    const max = Math.max(...values)
+    const pad = (max - min) * 0.08 || 0.05
+    const lo = min - pad
+    const hi = max + pad
+    const x = (i) => (i + 0.5) / list.length * w
+    const y = (v) => h - (Number(v) - lo) / (hi - lo) * h
+
+    const path = (key) => list.reduce((d, p, i) => {
+        if (p[key] == null) return d
+        return `${d}${d ? 'L' : 'M'}${x(i).toFixed(1)},${y(p[key]).toFixed(1)}`
+    }, '')
+
+    const rising = Number(list[list.length - 1].close) >= Number(list[0].close)
+    const lineColor = rising ? '#cf1322' : '#389e0d'
+
+    return (
+        <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} className='st-spark'
+             role='img' aria-label='迷你走势'>
+            {startPrice ? <line x1='0' x2={w} y1={y(startPrice)} y2={y(startPrice)}
+                                stroke='#91caff' strokeDasharray='3 3' strokeWidth='0.8'/> : null}
+            {prevLow ? <line x1='0' x2={w} y1={y(prevLow)} y2={y(prevLow)}
+                            stroke='#ffa39e' strokeDasharray='3 3' strokeWidth='0.8'/> : null}
+            <path d={path('ma40')} fill='none' stroke='#fa8c16' strokeWidth='1'/>
+            <path d={path('close')} fill='none' stroke={lineColor} strokeWidth='1.3'/>
+        </svg>
+    )
+}
