@@ -31,7 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 收盘后自动扫描：找出「长期盘整 → 首根放量涨停突破」的候选，直接写入观察池。
  *
  * <p>只实现星主原话里的四个判定：首板、放量、长期盘整、突破平台；
- * 不再附加市值、成交额、板块、单次数量等额外过滤。判定所需的最小量化口径
+ * 额外只排除 ST（不做 ST 股），不再附加市值、成交额、单次数量等过滤。判定所需的最小量化口径
  * 固定写在下面常量里（长期盘整 60 日、区间振幅 35%、量比 1.5 倍），
  * 仅用于把「长期盘整 / 放量」落成可计算的条件，不作为可调参数暴露。</p>
  */
@@ -148,7 +148,9 @@ public class ShortScanService {
             for (JsonNode n : arr) {
                 Row row = Row.from(n);
                 if (row == null) continue;
-                double limit = round2(row.prevClose() * (1 + limitPct(row.symbol(), row.name())));
+                // 不做 ST（星主规则未提，但 ST 涨停幅度 5%、风险更高）
+                if (row.name().toUpperCase(Locale.ROOT).contains("ST")) continue;
+                double limit = round2(row.prevClose() * (1 + limitPct(row.symbol())));
                 if (Math.abs(row.close() - limit) <= 0.011) out.add(row);
             }
             pause();
@@ -165,7 +167,7 @@ public class ShortScanService {
         int n = bars.size();
         Bar prev = bars.get(n - 2);
         Bar prevPrev = bars.get(n - 3);
-        double pct = limitPct(row.symbol(), row.name());
+        double pct = limitPct(row.symbol());
 
         // 首板：前一日未涨停
         if (prev.close() >= round2(prevPrev.close() * (1 + pct)) - 0.005) return null;
@@ -234,10 +236,9 @@ public class ShortScanService {
         }
     }
 
-    /** 涨停幅度：ST 5%，创业板/科创板 20%，北交所 30%，其余 10%。 */
-    private static double limitPct(String symbol, String name) {
+    /** 涨停幅度：创业板/科创板 20%，北交所 30%，其余 10%（ST 已在列表阶段排除）。 */
+    private static double limitPct(String symbol) {
         String code = symbol.length() > 2 ? symbol.substring(2) : symbol;
-        if (name != null && name.toUpperCase(Locale.ROOT).contains("ST")) return 0.05;
         if (symbol.startsWith("bj") || code.startsWith("4") || code.startsWith("8")) return 0.30;
         if (code.startsWith("300") || code.startsWith("301") || code.startsWith("688")) return 0.20;
         return 0.10;
