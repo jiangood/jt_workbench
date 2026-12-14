@@ -322,8 +322,6 @@ export default class ShortPage extends React.Component {
                 list.push({key: r.id + '-stop', type: 'risk', text: `${r.name} 已跌破止损位 ${fmt(r.prevLow)}，按规则卖出`})
             } else if (r.status === 'WATCHING' && d != null && d <= 0) {
                 list.push({key: r.id + '-buy', type: 'buy', text: `${r.name} 已回到起涨点（${fmt(r.startPrice)}），现价 ${fmt(q.price)}`})
-            } else if (r.status === 'WATCHING' && d != null && d <= 3) {
-                list.push({key: r.id + '-near', type: 'near', text: `${r.name} 距起涨点 +${d.toFixed(1)}%，接近买点`})
             } else if (r.status === 'WATCHING' && [3, 5, 7].includes(days)) {
                 list.push({key: r.id + '-day', type: 'day', text: `${r.name} 涨停后第 ${days} 天，进入常见回调窗口`})
             }
@@ -556,7 +554,6 @@ export default class ShortPage extends React.Component {
                 const d = this.distance(record)
                 if (d == null) return <Text type='secondary'>—</Text>
                 if (d <= 0) return <Tag color='green'>已到买点</Tag>
-                if (d <= 3) return <Tag color='orange'>{d.toFixed(1)}%</Tag>
                 return <span>{d.toFixed(1)}%</span>
             },
         },

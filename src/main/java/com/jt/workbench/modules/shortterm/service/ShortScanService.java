@@ -7,7 +7,6 @@ import com.jt.workbench.modules.shortterm.repo.ShortTradeRepository;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.net.URI;
@@ -31,9 +30,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * 收盘后自动扫描：找出「长期盘整 → 首根放量涨停突破」的候选，直接写入观察池。
  *
- * <p>数据源为新浪公开行情（全市场列表 + 日 K），只做简单规则计算：
- * 首板、放量、盘整区间、突破平台；起涨点取涨停前一根 K 线的收盘价，
- * 止损位取其最低点。扫描结果以 {@code source=AUTO} 入库，同一代码同一涨停日只入一次。</p>
+ * <p>只实现星主原话里的四个判定：首板、放量、长期盘整、突破平台；
+ * 不再附加市值、成交额、板块、单次数量等额外过滤。判定所需的最小量化口径
+ * 固定写在下面常量里（长期盘整 60 日、区间振幅 35%、量比 1.5 倍），
+ * 仅用于把「长期盘整 / 放量」落成可计算的条件，不作为可调参数暴露。</p>
  */
 @Slf4j
 @Service
@@ -46,18 +46,14 @@ public class ShortScanService {
     private static final String KLINE_URL = "https://quotes.sina.cn/cn/api/json_v2.php/"
             + "CN_MarketDataService.getKLineData?symbol=%s&scale=240&ma=no&datalen=%d";
 
-    @Value("${short.scan.min-amount:0}")
-    private double minAmount;
-    @Value("${short.scan.consolidation-days:60}")
-    private int consolidationDays;
-    @Value("${short.scan.consolidation-range:0.35}")
-    private double consolidationRange;
-    @Value("${short.scan.volume-ratio:1.5}")
-    private double volumeRatio;
-    @Value("${short.scan.max-insert:30}")
-    private int maxInsert;
-    @Value("${short.scan.request-pause-ms:120}")
-    private long requestPauseMs;
+    /** 盘整观察窗口（交易日）：把「长期盘整」落成可计算条件。 */
+    private static final int CONSOLIDATION_DAYS = 60;
+    /** 盘整区间振幅上限：窗口内最高/最低的波动范围。 */
+    private static final double CONSOLIDATION_RANGE = 0.35;
+    /** 放量倍数：涨停日成交量 / 前 5 日均量。 */
+    private static final double VOLUME_RATIO = 1.5;
+    /** 行情请求间隔（毫秒），仅用于避免触发数据源限频。 */
+    private static final long REQUEST_PAUSE_MS = 120;
 
     @Autowired
     private ShortTradeRepository repository;
@@ -123,7 +119,7 @@ public class ShortScanService {
 
         List<Candidate> candidates = new ArrayList<>();
         for (Row row : limitUps) {
-            List<Bar> bars = fetchBars(row.symbol(), consolidationDays + 20);
+            List<Bar> bars = fetchBars(row.symbol(), CONSOLIDATION_DAYS + 20);
             Candidate c = evaluate(row, bars, today);
             if (c != null) candidates.add(c);
             pause();
@@ -132,9 +128,8 @@ public class ShortScanService {
         candidates.sort(Comparator.comparingDouble(Candidate::volumeRatio).reversed());
         int added = 0;
         for (Candidate c : candidates) {
-            if (added >= maxInsert) break;
             if (repository.existsByCodeAndSignalDate(c.row().symbol(), c.bar().day())) continue;
-            repository.save(c.toEntity(consolidationDays, consolidationRange));
+            repository.save(c.toEntity(CONSOLIDATION_DAYS, CONSOLIDATION_RANGE));
             added++;
         }
 
@@ -142,7 +137,7 @@ public class ShortScanService {
                 String.format("涨停 %d 只，符合形态 %d 只，新增 %d 只", limitUp, candidates.size(), added));
     }
 
-    /** 全市场列表里筛出当日涨停（按板块涨停幅度计算），并排除 ST、退市、北交所。 */
+    /** 全市场列表里筛出当日涨停（按板块/ST 的涨停幅度计算）。 */
     private List<Row> fetchLimitUps() throws Exception {
         List<Row> out = new ArrayList<>();
         for (int page = 1; page <= 80; page++) {
@@ -150,20 +145,12 @@ public class ShortScanService {
             if (body == null || body.isBlank()) break;
             JsonNode arr = objectMapper.readTree(body);
             if (arr == null || !arr.isArray() || arr.isEmpty()) break;
-            double minPctOnPage = 100;
             for (JsonNode n : arr) {
                 Row row = Row.from(n);
                 if (row == null) continue;
-                minPctOnPage = Math.min(minPctOnPage, row.changePct());
-                String name = row.name().toUpperCase(Locale.ROOT);
-                if (name.contains("ST") || name.contains("退")) continue;
-                if (!row.symbol().startsWith("sh") && !row.symbol().startsWith("sz")) continue;
-                if (row.amount() < minAmount) continue;
-                double limit = round2(row.prevClose() * (1 + limitPct(row.symbol())));
+                double limit = round2(row.prevClose() * (1 + limitPct(row.symbol(), row.name())));
                 if (Math.abs(row.close() - limit) <= 0.011) out.add(row);
             }
-            // 列表按涨幅倒序，整页都低于 9.4% 时后面不会再有涨停
-            if (minPctOnPage < 9.4) break;
             pause();
         }
         return out;
@@ -171,14 +158,14 @@ public class ShortScanService {
 
     /** 结构过滤：首板、放量、长期盘整、突破平台。 */
     private Candidate evaluate(Row row, List<Bar> bars, LocalDate today) {
-        if (bars.size() < consolidationDays + 6) return null;
+        if (bars.size() < CONSOLIDATION_DAYS + 6) return null;
         Bar todayBar = bars.get(bars.size() - 1);
         if (!todayBar.day().equals(today.toString())) return null;
 
         int n = bars.size();
         Bar prev = bars.get(n - 2);
         Bar prevPrev = bars.get(n - 3);
-        double pct = limitPct(row.symbol());
+        double pct = limitPct(row.symbol(), row.name());
 
         // 首板：前一日未涨停
         if (prev.close() >= round2(prevPrev.close() * (1 + pct)) - 0.005) return null;
@@ -187,10 +174,10 @@ public class ShortScanService {
         double avg5 = 0;
         for (int i = n - 6; i <= n - 2; i++) avg5 += bars.get(i).volume();
         avg5 /= 5;
-        if (avg5 <= 0 || todayBar.volume() < avg5 * volumeRatio) return null;
+        if (avg5 <= 0 || todayBar.volume() < avg5 * VOLUME_RATIO) return null;
 
         // 长期盘整：涨停前 N 日振幅不超过阈值
-        int from = Math.max(0, n - 1 - consolidationDays);
+        int from = Math.max(0, n - 1 - CONSOLIDATION_DAYS);
         double hi = Double.MIN_VALUE;
         double lo = Double.MAX_VALUE;
         double platformHigh = 0;
@@ -199,7 +186,7 @@ public class ShortScanService {
             lo = Math.min(lo, bars.get(i).low());
             platformHigh = Math.max(platformHigh, bars.get(i).close());
         }
-        if (lo <= 0 || (hi - lo) / lo > consolidationRange) return null;
+        if (lo <= 0 || (hi - lo) / lo > CONSOLIDATION_RANGE) return null;
 
         // 突破平台：涨停收盘站上盘整区间最高收盘价
         if (todayBar.close() < platformHigh) return null;
@@ -239,16 +226,19 @@ public class ShortScanService {
     }
 
     private void pause() {
-        if (requestPauseMs <= 0) return;
+        if (REQUEST_PAUSE_MS <= 0) return;
         try {
-            Thread.sleep(requestPauseMs);
+            Thread.sleep(REQUEST_PAUSE_MS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
     }
 
-    private static double limitPct(String symbol) {
+    /** 涨停幅度：ST 5%，创业板/科创板 20%，北交所 30%，其余 10%。 */
+    private static double limitPct(String symbol, String name) {
         String code = symbol.length() > 2 ? symbol.substring(2) : symbol;
+        if (name != null && name.toUpperCase(Locale.ROOT).contains("ST")) return 0.05;
+        if (symbol.startsWith("bj") || code.startsWith("4") || code.startsWith("8")) return 0.30;
         if (code.startsWith("300") || code.startsWith("301") || code.startsWith("688")) return 0.20;
         return 0.10;
     }
@@ -271,8 +261,7 @@ public class ShortScanService {
         executor.shutdownNow();
     }
 
-    private record Row(String symbol, String name, double close, double prevClose,
-                       double amount, double changePct) {
+    private record Row(String symbol, String name, double close, double prevClose) {
         static Row from(JsonNode n) {
             try {
                 String symbol = n.path("symbol").asText("");
@@ -280,9 +269,7 @@ public class ShortScanService {
                 return new Row(symbol,
                         n.path("name").asText(""),
                         parse(n.path("trade").asText("0")),
-                        parse(n.path("settlement").asText("0")),
-                        parse(n.path("amount").asText("0")),
-                        parse(n.path("changepercent").asText("0")));
+                        parse(n.path("settlement").asText("0")));
             } catch (Exception e) {
                 return null;
             }

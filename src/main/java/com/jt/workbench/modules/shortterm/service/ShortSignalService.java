@@ -73,10 +73,6 @@ public class ShortSignalService {
                 if (t.getStartPrice() != null && price <= t.getStartPrice()) {
                     alerts.add(alert(t, "BUY", "success", price,
                             String.format("%s 回到起涨点 %.2f（现价 %.2f），可考虑买入", t.getName(), t.getStartPrice(), price)));
-                } else if (t.getStartPrice() != null && price <= t.getStartPrice() * 1.03) {
-                    alerts.add(alert(t, "NEAR", "info", price,
-                            String.format("%s 距起涨点仅 %.1f%%，接近买点", t.getName(),
-                                    (price - t.getStartPrice()) / t.getStartPrice() * 100)));
                 }
             } else {
                 if (t.getPrevLow() != null && price <= t.getPrevLow()) {
