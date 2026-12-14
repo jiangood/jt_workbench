@@ -489,9 +489,9 @@ public class ShortScanService {
         return out;
     }
 
-    /** 全市场回测用的日 K：新浪接口取最近约 15 个月，再裁剪到区间。 */
+    /** 全市场回测用的日 K：新浪接口取最近约 2.8 年，再裁剪到区间。 */
     private List<Bar> fetchBarsRange(String symbol, LocalDate beg, LocalDate end) throws Exception {
-        List<Bar> all = fetchBars(symbol, 320);
+        List<Bar> all = fetchBars(symbol, 700);
         pause();
         if (all.isEmpty()) return all;
         List<Bar> out = new ArrayList<>();
