@@ -25,7 +25,7 @@ menus:
       - {name: 读取, code: stock:read}
       - {name: 管理, code: stock:manage}
   jt-short:
-    name: 短线形态
+    name: 短线
     seq: 35
     icon: LineChartOutlined
     path: /short
