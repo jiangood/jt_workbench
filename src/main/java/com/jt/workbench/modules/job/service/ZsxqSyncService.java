@@ -60,10 +60,10 @@ public class ZsxqSyncService {
     /** 新增话题的插入语句：列清单与 SELECT 值清单必须一一对应（改字段时同步调整占位符）。 */
     static final String TOPIC_INSERT_SQL =
             "INSERT INTO zsxq_topic (id, topic_id, topic_uid, group_id, column_id, digest, "
-                    + "comment_count, likes_count, source_create_time, cover, images, image_synced_at, "
+                    + "comment_count, has_owner_comment, likes_count, source_create_time, cover, images, image_synced_at, "
                     + "image_fail_count, article_title, article_url, article_content, article_synced_at, "
                     + "article_fail_count, visible, create_time, update_time) "
-                    + "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, TRUE, ?, ? WHERE NOT EXISTS "
+                    + "SELECT ?, ?, ?, ?, ?, ?, ?, FALSE, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, TRUE, ?, ? WHERE NOT EXISTS "
                     + "(SELECT 1 FROM zsxq_topic WHERE topic_id = ?)";
 
     /** 头部增量默认 2 页（40 条/星球），碰到已同步帖子即提前停止。 */
@@ -1471,6 +1471,7 @@ public class ZsxqSyncService {
                 }
             }
             pause(topicPauseMs);
+            refreshHasOwnerComment(topicId);
             jdbc.update("UPDATE zsxq_topic SET comment_synced_at = ? WHERE topic_id = ?",
                     System.currentTimeMillis(), topicId);
             return n;
@@ -1484,6 +1485,24 @@ public class ZsxqSyncService {
             }
             logger.warn("评论抓取失败 topicId={} error={}", topicId, e.getMessage());
             return 0;
+        }
+    }
+
+    /**
+     * 重算话题「评论区是否含星主发言」：按星球星主昵称匹配评论作者，口径与阅读页评论标记一致。
+     * 评论抓取成功后调用；查询/更新失败只记日志，不影响评论入库。
+     */
+    void refreshHasOwnerComment(String topicId) {
+        if (topicId == null || topicId.isBlank()) return;
+        try {
+            Integer count = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM zsxq_comment c JOIN zsxq_group g ON g.id = c.group_id "
+                            + "WHERE c.topic_id = ? AND g.owner IS NOT NULL AND g.owner <> '' AND c.author = g.owner",
+                    Integer.class, topicId);
+            jdbc.update("UPDATE zsxq_topic SET has_owner_comment = ? WHERE topic_id = ?",
+                    count != null && count > 0, topicId);
+        } catch (Exception e) {
+            log.warn("评论星主标记更新失败 topicId={} error={}", topicId, e.getMessage());
         }
     }
 
@@ -1631,10 +1650,28 @@ public class ZsxqSyncService {
     }
 
     private void upsertGroup(String gid, String name, String ownerId, String ownerName) {
+        List<String> previous = jdbc.queryForList("SELECT owner FROM zsxq_group WHERE id = ?", String.class, gid);
+        String previousOwner = previous.isEmpty() || previous.get(0) == null ? "" : previous.get(0);
         jdbc.update("MERGE INTO zsxq_group (id, name, owner_id, owner, enabled, create_time, update_time) "
                         + "KEY(id) VALUES (?, ?, ?, ?, TRUE, ?, ?)",
                 gid, name.isEmpty() ? gid : name, ownerId, ownerName,
                 LocalDateTime.now(), LocalDateTime.now());
+        // 星主信息首次补齐/改名后，已有评论的星主标记需要重算
+        if (!ownerName.isEmpty() && !ownerName.equals(previousOwner)) {
+            refreshGroupHasOwnerComment(gid, ownerName);
+        }
+    }
+
+    /** 按已知星主昵称重算某个星球全部话题的「评论区是否含星主发言」。 */
+    private void refreshGroupHasOwnerComment(String groupId, String ownerName) {
+        try {
+            jdbc.update("UPDATE zsxq_topic t SET t.has_owner_comment = CASE WHEN EXISTS ("
+                    + "SELECT 1 FROM zsxq_comment c WHERE c.topic_id = t.topic_id "
+                    + "AND c.group_id = ? AND c.author = ?) THEN TRUE ELSE FALSE END WHERE t.group_id = ?",
+                    groupId, ownerName, groupId);
+        } catch (Exception e) {
+            log.warn("话题评论星主标记重算失败 groupId={} error={}", groupId, e.getMessage());
+        }
     }
 
     /** 取话题里的长文章元数据：部分接口放在顶层，部分放在 talk.article。 */

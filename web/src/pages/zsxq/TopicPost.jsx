@@ -132,6 +132,8 @@ export default class TopicPost extends React.Component {
         const answerText = item.answerText || ''
         const answered = !!item.answered
         const ownerComments = distinguishOwner ? comments.filter(c => c.owner) : []
+        // 话题上的 hasOwnerComment 在同步评论时维护，评论尚未加载时也能判断是否折叠
+        const hasOwnerComment = item.hasOwnerComment === true || ownerComments.length > 0
         const shownComments = distinguishOwner && ownerCommentOnly ? ownerComments : comments
         // 楼中楼回复：parent 在本次结果里时挂到父评论下，父评论缺失（超出同步范围）时退化为顶层展示
         const commentIds = new Set(comments.map(c => String(c.id || c.commentId || '')))
@@ -145,7 +147,7 @@ export default class TopicPost extends React.Component {
         })
         const commentTotal = comments.length || Number(item.commentCount) || 0
         const shouldCollapseComments = distinguishOwner && collapseCommentsWithoutOwner
-            && comments.length > 0 && ownerComments.length === 0
+            && commentTotal > 0 && !hasOwnerComment
         const commentsCollapsed = shouldCollapseComments && !commentsExpanded
         const commentsListId = `zsxq-comments-${String(item.topicId || item.id || 'post').replace(/[^a-zA-Z0-9_-]/g, '-')}`
         const textParts = parseZsxqText(item.digest || '')
@@ -170,6 +172,7 @@ export default class TopicPost extends React.Component {
                                                   rel='noreferrer' title='点击查看原文'>原文链接</a> : null}
                 {Number(item.likesCount) > 0 ? <span>赞 {item.likesCount}</span> : null}
                 {commentTotal > 0 ? <span>评论 {commentTotal}</span> : null}
+                {item.hasOwnerComment === true ? <span className='zsxq-post-owner-comment'>星主评论过</span> : null}
                 {item.lastCommentTime ? <span>最近回复 {fmtTime(item.lastCommentTime)}</span> : null}
                 {this.renderSyncToggle()}
                 {this.renderMoreMenu()}

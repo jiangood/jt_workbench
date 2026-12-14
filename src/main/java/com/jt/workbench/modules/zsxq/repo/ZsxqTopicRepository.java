@@ -16,6 +16,8 @@ public interface ZsxqTopicRepository extends JpaRepository<ZsxqTopic, String> {
     /**
      * 关键字匹配摘要、标题和专栏正文，可按专栏过滤、只看星主。
      *
+     * <p>“只看星主”命中星主发帖，或评论区含星主发言的帖子（{@code hasOwnerComment}）。</p>
+     *
      * <p>不指定 {@code columnId} 时只返回星球话题，排除归档到专栏的文章
      * （专栏内容只在专栏页展示，避免混入主信息流）。</p>
      *
@@ -33,7 +35,8 @@ public interface ZsxqTopicRepository extends JpaRepository<ZsxqTopic, String> {
               and (t.visible is null or t.visible = true)
               and (:ownerOnly = false
                    or t.authorId = (select g.ownerId from ZsxqGroup g where g.id = t.groupId)
-                   or t.author = (select g.owner from ZsxqGroup g where g.id = t.groupId))
+                   or t.author = (select g.owner from ZsxqGroup g where g.id = t.groupId)
+                   or coalesce(t.hasOwnerComment, false) = true)
             """)
     Page<ZsxqTopic> search(@Param("keyword") String keyword,
                            @Param("columnId") String columnId,

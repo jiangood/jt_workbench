@@ -38,6 +38,7 @@ public class ZsxqColumnLengthMigration implements ApplicationRunner {
             ensureLength("zsxq_column", "description", 2048);
             ensureLength("zsxq_column", "cover_url", 2048);
             ensureCommentColumns();
+            backfillHasOwnerComment();
             resetQaImageBackfillOnce();
             log.info("zsxq 表字段长度对齐完成");
         } catch (Exception e) {
@@ -73,6 +74,21 @@ public class ZsxqColumnLengthMigration implements ApplicationRunner {
             }
         }
         // 已存在（两条语句都会失败）属于正常情况，不打断启动
+    }
+
+    /**
+     * 回填话题「评论区是否含星主发言」。只处理尚未计算（列值为 null）的存量数据；
+     * 之后由同步在评论抓取成功后维护。评论表不存在（尚未同步过）时跳过，下次启动重试。
+     */
+    private void backfillHasOwnerComment() {
+        try {
+            jdbc.update("UPDATE zsxq_topic t SET t.has_owner_comment = CASE WHEN EXISTS ("
+                    + "SELECT 1 FROM zsxq_comment c JOIN zsxq_group g ON g.id = c.group_id "
+                    + "WHERE c.topic_id = t.topic_id AND g.owner IS NOT NULL AND g.owner <> '' AND c.author = g.owner"
+                    + ") THEN TRUE ELSE FALSE END WHERE t.has_owner_comment IS NULL");
+        } catch (Exception e) {
+            log.warn("话题评论星主标记回填跳过：{}", e.getMessage());
+        }
     }
 
     /**

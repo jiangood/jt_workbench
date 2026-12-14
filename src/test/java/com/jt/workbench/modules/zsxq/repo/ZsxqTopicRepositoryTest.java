@@ -1,6 +1,7 @@
 package com.jt.workbench.modules.zsxq.repo;
 
 import com.jt.workbench.modules.zsxq.dto.ZsxqLatestTopic;
+import com.jt.workbench.modules.zsxq.entity.ZsxqGroup;
 import com.jt.workbench.modules.zsxq.entity.ZsxqTopic;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -228,8 +229,48 @@ class ZsxqTopicRepositoryTest {
         assertEquals(Boolean.FALSE, repository.findById("digested-2").orElseThrow().getDigested());
     }
 
-    /** 问答帖新增列：实体映射 round-trip。 */
+    /** 只看星主：星主发帖或评论区含星主发言（hasOwnerComment）的话题都命中。 */
     @Test
+    void searchOwnerOnlyIncludesOwnerTopicsAndTopicsWithOwnerComments() {
+        ZsxqGroup group = new ZsxqGroup();
+        group.setId("g-owner");
+        group.setOwnerId("owner-id");
+        group.setOwner("星主");
+        entityManager.persistAndFlush(group);
+
+        ZsxqTopic ownerTopic = new ZsxqTopic();
+        ownerTopic.setId("owner-post");
+        ownerTopic.setTopicId("t-owner");
+        ownerTopic.setGroupId("g-owner");
+        ownerTopic.setAuthor("星主");
+        ownerTopic.setAuthorId("owner-id");
+        ownerTopic.setHasOwnerComment(false);
+        entityManager.persistAndFlush(ownerTopic);
+
+        ZsxqTopic ownerCommentTopic = new ZsxqTopic();
+        ownerCommentTopic.setId("owner-comment");
+        ownerCommentTopic.setTopicId("t-comment");
+        ownerCommentTopic.setGroupId("g-owner");
+        ownerCommentTopic.setAuthor("成员");
+        ownerCommentTopic.setHasOwnerComment(true);
+        entityManager.persistAndFlush(ownerCommentTopic);
+
+        ZsxqTopic plain = new ZsxqTopic();
+        plain.setId("plain");
+        plain.setTopicId("t-plain");
+        plain.setGroupId("g-owner");
+        plain.setAuthor("成员");
+        entityManager.persistAndFlush(plain);
+        entityManager.clear();
+
+        Page<ZsxqTopic> result = repository.search(null, null, true, PageRequest.of(0, 10));
+
+        assertEquals(2, result.getTotalElements());
+        assertEquals(java.util.Set.of("owner-post", "owner-comment"),
+                java.util.Set.copyOf(result.getContent().stream().map(ZsxqTopic::getId).toList()));
+    }
+
+    /** 问答帖新增列：实体映射 round-trip。 */    @Test
     void qaFieldsRoundTrip() {
         ZsxqTopic topic = new ZsxqTopic();
         topic.setId("qa-1");

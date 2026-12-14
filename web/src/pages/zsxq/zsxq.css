@@ -137,6 +137,12 @@
 
 .zsxq-post-meta a:hover { text-decoration: underline; }
 
+/* 评论区含星主发言：与星主发帖的粉色强调保持一致 */
+.zsxq-post-meta .zsxq-post-owner-comment {
+    color: #eb2f96;
+    font-weight: 600;
+}
+
 .zsxq-post-text {
     margin-top: 12px;
     font-size: 15px;

@@ -27,6 +27,15 @@ public class ZsxqTopic extends BaseEntity {
     private String lastCommentTime;
 
     private Integer commentCount;
+
+    /**
+     * 评论区是否含星主发言（星主昵称与评论作者一致）。
+     *
+     * <p>评论抓取成功后重算；{@code null} 表示尚未计算（历史数据由启动回填补齐），
+     * 查询与前端一律按 {@code false} 处理。</p>
+     */
+    private Boolean hasOwnerComment = Boolean.FALSE;
+
     /** 评论（含楼中楼回复、评论图片）最近一次成功抓取时间（epoch 毫秒；null 表示待回填） */
     private Long commentSyncedAt;
 
