@@ -7,7 +7,7 @@ import HistoryOutlined from '@ant-design/icons/HistoryOutlined';
 import ExperimentOutlined from '@ant-design/icons/ExperimentOutlined';
 import ThunderboltOutlined from '@ant-design/icons/ThunderboltOutlined';
 import {
-    Alert, Button, Card, Checkbox, DatePicker, Descriptions, Form, Input,
+    Alert, Button, Card, DatePicker, Descriptions, Form, Input,
     Modal, Progress, Segmented, Select, Space, Spin, Table, Tag, Tooltip, Typography,
 } from 'antd'
 const {RangePicker} = DatePicker
@@ -94,7 +94,7 @@ export default class ShortPage extends React.Component {
         backtestLoading: false,
         backtest: null,
         backtestMode: 'pool',
-        backtestStrict: false,
+        backtestVariant: 'default',
         klineOpen: false,
         klineLoading: false,
         klineData: null,
@@ -261,7 +261,7 @@ export default class ShortPage extends React.Component {
             const rs = await HttpClient.post(url, null, {
                 from: dayjs(from).format('YYYY-MM-DD'),
                 to: dayjs(to).format('YYYY-MM-DD'),
-                strict: this.state.backtestStrict,
+                variant: this.state.backtestVariant,
             })
             this.setState({backtest: rs?.data || null})
             this.pollBacktest()
@@ -738,12 +738,15 @@ export default class ShortPage extends React.Component {
                         <Button type='primary' loading={this.state.backtestLoading} onClick={this.startBacktest}>
                             开始回测
                         </Button>
-                        <Checkbox
-                            checked={this.state.backtestStrict}
-                            onChange={(e) => this.setState({backtestStrict: e.target.checked})}
-                        >
-                            严格版（箱体≤18%、趋势≤5%、250日低位≤50%）
-                        </Checkbox>
+                        <Segmented
+                            value={this.state.backtestVariant}
+                            options={[
+                                {label: '默认', value: 'default'},
+                                {label: '严格', value: 'strict'},
+                                {label: 'B 放量2倍+3阳线', value: 'b'},
+                            ]}
+                            onChange={(v) => this.setState({backtestVariant: v})}
+                        />
                         <Text type='secondary'>
                             回踩起涨点买入，+10% 或持有 4 日卖出，跌破前低止损
                             {this.state.backtestMode === 'full' ? '；全市场遍历约 5~10 分钟' : '；涨停池约保留近一个月'}

@@ -68,12 +68,14 @@ public class ShortScanService {
     private static final double STRICT_TREND_MAX = 5.0;
     private static final double STRICT_POS_MAX = 0.50;
 
-    /** 形态判定参数。 */
-    private record Rule(double boxMax, double trendMax, double posMax) {
+    /** 形态判定参数：盘整阈值 + 放量倍数 + 是否按“3 根阳线”卖出。 */
+    private record Rule(double boxMax, double trendMax, double posMax, double volumeMin, boolean sellYang3) {
     }
 
-    private static final Rule RULE_DEFAULT = new Rule(BOX_MAX, TREND_MAX, 1.0);
-    private static final Rule RULE_STRICT = new Rule(STRICT_BOX_MAX, STRICT_TREND_MAX, STRICT_POS_MAX);
+    private static final Rule RULE_DEFAULT = new Rule(BOX_MAX, TREND_MAX, 1.0, 1.5, false);
+    private static final Rule RULE_STRICT = new Rule(STRICT_BOX_MAX, STRICT_TREND_MAX, STRICT_POS_MAX, 1.5, false);
+    /** 方案 B：盘整见默认，放量 ≥2 倍，卖出改为“触发后出现 3 根阳线”。 */
+    private static final Rule RULE_B = new Rule(BOX_MAX, TREND_MAX, 1.0, 2.0, true);
     /** 放量倍数：涨停日成交量 / 前 5 日均量。 */
     private static final double VOLUME_RATIO = 1.5;
     /** 行情请求间隔（毫秒），仅用于避免触发数据源限频。 */
@@ -411,12 +413,13 @@ public class ShortScanService {
     }
 
     /** 全市场回测：遍历全部 A 股日 K，适合跨月/跨年区间（比涨停池回测慢得多）。 */
-    public FullBacktestState startFullBacktest(LocalDate from, LocalDate to, int limit, List<String> codes, boolean strict) {
+    public FullBacktestState startFullBacktest(LocalDate from, LocalDate to, int limit, List<String> codes, boolean strict, String variant) {
         if (!running.compareAndSet(false, true)) return fullBacktestState;
         fullBacktestState = new FullBacktestState(true, now(), null, 0, 0, 0, "回测中…", null, List.of());
         executor.submit(() -> {
             try {
-                doFullBacktest(from, to, limit, codes, strict ? RULE_STRICT : RULE_DEFAULT);
+                Rule rule = "b".equalsIgnoreCase(variant) ? RULE_B : ("strict".equalsIgnoreCase(variant) || strict ? RULE_STRICT : RULE_DEFAULT);
+                doFullBacktest(from, to, limit, codes, rule);
             } catch (Exception e) {
                 log.warn("全市场回测失败", e);
                 fullBacktestState = new FullBacktestState(false, fullBacktestState.startedAt(), now(),
@@ -490,7 +493,7 @@ public class ShortScanService {
             Row row = new Row(symbol.symbol(), symbol.name(), bars.get(i).close(), bars.get(i - 1).close());
             Candidate c = evaluate(row, bars.subList(0, i + 1), LocalDate.parse(day), rule);
             if (c == null) continue;
-            TradeRow trade = simulateTrade(c, bars, i, LocalDate.parse(day), symbol.symbol(), symbol.name());
+            TradeRow trade = simulateTrade(c, bars, i, LocalDate.parse(day), symbol.symbol(), symbol.name(), rule);
             if (trade != null) trades.add(trade);
         }
         return trades;
@@ -666,6 +669,10 @@ public class ShortScanService {
     }
 
     private TradeRow simulateTrade(Candidate c, List<Bar> bars, int idx, LocalDate date, String symbol, String name) {
+        return simulateTrade(c, bars, idx, date, symbol, name, RULE_DEFAULT);
+    }
+
+    private TradeRow simulateTrade(Candidate c, List<Bar> bars, int idx, LocalDate date, String symbol, String name, Rule rule) {
         double start = c.prev().close();
         double stop = c.prev().low();
         int end = Math.min(bars.size() - 1, idx + ENTRY_WINDOW);
@@ -688,6 +695,7 @@ public class ShortScanService {
         int exitIdx = -1;
         double exitPrice = 0;
         String reason = null;
+        int yangCount = 0;
         for (int i = entryIdx; i <= Math.min(bars.size() - 1, entryIdx + MAX_HOLD_DAYS); i++) {
             Bar b = bars.get(i);
             if (b.low() <= stop) {
@@ -702,6 +710,15 @@ public class ShortScanService {
                 exitPrice = Math.max(b.open(), target);
                 reason = "目标";
                 break;
+            }
+            if (rule != null && rule.sellYang3() && b.close() > b.open()) {
+                yangCount++;
+                if (yangCount >= 3) {
+                    exitIdx = i;
+                    exitPrice = b.close();
+                    reason = "三阳";
+                    break;
+                }
             }
             if (i == Math.min(bars.size() - 1, entryIdx + MAX_HOLD_DAYS)) {
                 exitIdx = i;
@@ -882,7 +899,7 @@ public class ShortScanService {
         double avg5 = 0;
         for (int i = n - 6; i <= n - 2; i++) avg5 += bars.get(i).volume();
         avg5 /= 5;
-        if (avg5 <= 0 || todayBar.volume() < avg5 * VOLUME_RATIO) return null;
+        if (avg5 <= 0 || todayBar.volume() < avg5 * rule.volumeMin()) return null;
 
         // 盘整：信号日前 40 个交易日维持箱体，振幅不超过 20%
         if (n - 2 - CONSOLIDATION_DAYS < 0) return null;
