@@ -6,10 +6,10 @@ import {HttpClient, UrlUtils, history} from '@jiangood/open-admin'
 import BookReader from '../../../components/reader/BookReader'
 import {
     FONT_STACKS,
-    THEMES,
     loadPrefs,
     readStorage,
     savePrefs,
+    themeOf,
     writeStorage,
 } from '../../../components/reader/readerPrefs'
 import {chapterProgress} from '../../../components/reader/progress'
@@ -475,7 +475,7 @@ export default function BookReadPage({params}) {
         const doc = contents?.document
         if (!doc) return
         const p = prefsRef.current
-        const t = THEMES[p.theme] || THEMES.sepia
+        const t = themeOf(p)
         try {
             doc.documentElement.style.fontSize = `${p.size}px`
             const paint = (prop, value) => {
@@ -496,7 +496,7 @@ export default function BookReadPage({params}) {
     const applyEpubStyle = React.useCallback((rendition = renditionRef.current) => {
         if (!rendition) return
         const p = prefsRef.current
-        const t = THEMES[p.theme] || THEMES.sepia
+        const t = themeOf(p)
         try {
             rendition.themes.override('color', t.epub.color || '')
             rendition.themes.override('background', t.epub.background || '')

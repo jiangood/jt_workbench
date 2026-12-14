@@ -84,7 +84,7 @@ export const FONT_STACKS = {
 }
 
 export const DEFAULT_PREFS = {
-    theme: 'sepia',
+    theme: 'bean',
     size: 21,
     family: 'default',
     weight: 400,
@@ -95,7 +95,7 @@ export const DEFAULT_PREFS = {
 const PREFS_KEY = 'book:reader:prefs'
 
 export function themeOf(prefs) {
-    return THEMES[prefs?.theme] || THEMES.sepia
+    return THEMES[prefs?.theme] || THEMES[DEFAULT_PREFS.theme]
 }
 
 export function readStorage(key) {
