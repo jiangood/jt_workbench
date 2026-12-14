@@ -65,6 +65,14 @@ public class BookEpubCacheService {
         return cacheRoot().resolve(safeSegment(bookId)).resolve(safeSegment(version));
     }
 
+    /** 原始 EPUB 缓存文件：阅读解包时保留，整本下载时直接流式返回（文件名/速度都不受直链影响） */
+    public Path sourceFile(Book book) {
+        if (book == null || book.getId() == null || book.getR2Key() == null || book.getR2Key().isBlank()) {
+            return null;
+        }
+        return versionDir(book.getId(), versionOf(book)).resolve("source.epub");
+    }
+
     /**
      * 确保指定版本的 EPUB 已解包到本地缓存，返回缓存目录。
      * 首次会从对象存储下载并解压；同版本并发请求只解包一次。
@@ -174,7 +182,8 @@ public class BookEpubCacheService {
                     Files.copy(in, tmpZip, StandardCopyOption.REPLACE_EXISTING);
                 }
                 unzip(tmpZip, tmpDir);
-                Files.deleteIfExists(tmpZip);
+                // 保留原始 EPUB：整本下载时直接从本地流式返回，文件名/速度都不受对象存储直链影响
+                // （source.epub 随版本目录一起原子就位，清理缓存时一并删除）
                 Files.writeString(tmpDir.resolve(READY_MARKER), "1", StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
 
                 // 清理可能的残留半成品目录，再原子就位

@@ -40,6 +40,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Map;
 import java.util.UUID;
@@ -329,6 +331,30 @@ public class BookController {
         }
         String key = book.getR2Key();
         String filename = downloadFilename(book);
+        // 阅读时已把原始 EPUB 缓存到本地：优先本地流式返回，文件名正确且不受对象存储直链影响
+        Path source = bookEpubCacheService.sourceFile(book);
+        if (source != null) {
+            try {
+                if (Files.isRegularFile(source)) {
+                    long size = Files.size(source);
+                    ResponseEntity.BodyBuilder local = ResponseEntity.ok()
+                            .contentType(MediaType.parseMediaType("application/epub+zip"))
+                            .header(HttpHeaders.CONTENT_DISPOSITION,
+                                    ContentDisposition.attachment()
+                                            .filename(filename, StandardCharsets.UTF_8)
+                                            .build().toString());
+                    if (size > 0) local.contentLength(size);
+                    Path localFile = source;
+                    return local.body(out -> {
+                        try (InputStream in = Files.newInputStream(localFile)) {
+                            in.transferTo(out);
+                        }
+                    });
+                }
+            } catch (IOException ignored) {
+                // 本地缓存不可读时回退到对象存储
+            }
+        }
         try {
             if (fileOperator.supportsPresignedGet()) {
                 String url = fileOperator.presignGetUrl(key, Duration.ofMinutes(10));
