@@ -3,10 +3,13 @@ package com.jt.workbench.modules.shortterm.service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import com.jt.workbench.modules.shortterm.entity.ShortTrade;
+import com.jt.workbench.modules.shortterm.entity.ShortKlineCache;
+import com.jt.workbench.modules.shortterm.repo.ShortKlineCacheRepository;
 import com.jt.workbench.modules.shortterm.repo.ShortTradeRepository;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.net.URI;
@@ -27,6 +30,11 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.util.Base64;
 
 /**
  * 收盘后自动扫描：找出「长期盘整 → 首根放量涨停突破」的候选，直接写入观察池。
@@ -78,6 +86,12 @@ public class ShortScanService {
 
     @Autowired
     private ShortTradeRepository repository;
+
+    @Autowired
+    private ShortKlineCacheRepository klineCacheRepository;
+
+    @Value("${short.kline-cache-hours:12}")
+    private long klineCacheHours;
 
     @Autowired
     private ObjectMapper objectMapper;
@@ -500,11 +514,67 @@ public class ShortScanService {
         return out;
     }
 
-    /** 全市场回测用的日 K：取最近约 2.8 年完整序列（不裁剪，保留 250 日位置所需历史）。 */
+    /** 全市场回测用的日 K：优先读数据库缓存（gzip JSON），过期或缺失时从新浪拉取并写入缓存。 */
     private List<Bar> fetchBarsRange(String symbol, LocalDate beg, LocalDate end) throws Exception {
+        List<Bar> cached = loadCachedBars(symbol);
+        if (cached != null && !cached.isEmpty()) return cached;
         List<Bar> all = fetchBars(symbol, 700);
         pause();
+        if (!all.isEmpty()) saveCachedBars(symbol, all);
         return all;
+    }
+
+    private List<Bar> loadCachedBars(String symbol) {
+        ShortKlineCache cached = klineCacheRepository.findById(symbol).orElse(null);
+        if (cached == null || cached.getFetchedAt() == null) return null;
+        if (System.currentTimeMillis() - cached.getFetchedAt() > klineCacheHours * 3_600_000L) return null;
+        try {
+            byte[] raw = gunzip(Base64.getDecoder().decode(cached.getPayload()));
+            String text = new String(raw, StandardCharsets.UTF_8);
+            List<Bar> bars = new ArrayList<>();
+            for (String line : text.split("\n")) {
+                if (line.isBlank()) continue;
+                String[] f = line.split(",");
+                if (f.length < 6) continue;
+                bars.add(new Bar(f[0], parse(f[1]), parse(f[2]), parse(f[3]), parse(f[4]), parse(f[5])));
+            }
+            return bars.isEmpty() ? null : bars;
+        } catch (Exception e) {
+            log.warn("读取日K缓存失败 {}：{}", symbol, e.getMessage());
+            return null;
+        }
+    }
+
+    private void saveCachedBars(String symbol, List<Bar> bars) {
+        try {
+            StringBuilder sb = new StringBuilder(bars.size() * 48);
+            for (Bar b : bars) {
+                sb.append(b.day()).append(',').append(b.open()).append(',').append(b.high()).append(',')
+                        .append(b.low()).append(',').append(b.close()).append(',').append(b.volume()).append('\n');
+            }
+            byte[] gz = gzip(sb.toString().getBytes(StandardCharsets.UTF_8));
+            ShortKlineCache entity = klineCacheRepository.findById(symbol).orElseGet(ShortKlineCache::new);
+            entity.setSymbol(symbol);
+            entity.setFetchedAt(System.currentTimeMillis());
+            entity.setPayload(Base64.getEncoder().encodeToString(gz));
+            klineCacheRepository.save(entity);
+        } catch (Exception e) {
+            log.warn("写入日K缓存失败 {}：{}", symbol, e.getMessage());
+        }
+    }
+
+    private static byte[] gzip(byte[] data) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (GZIPOutputStream gz = new GZIPOutputStream(out)) {
+            gz.write(data);
+        }
+        return out.toByteArray();
+    }
+
+    private static byte[] gunzip(byte[] data) throws Exception {
+        try (GZIPInputStream in = new GZIPInputStream(new ByteArrayInputStream(data))) {
+            return in.readAllBytes();
+        }
     }
 
     public BacktestState backtestStatus() {
