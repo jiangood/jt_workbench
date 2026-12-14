@@ -164,24 +164,30 @@ export default function KlineChart({data, startPrice, prevLow, signalDate}) {
                 <path d={maPath(ma40)} fill='none' stroke='#fa8c16' strokeWidth='1.4'/>
                 <path d={maPath(ma60)} fill='none' stroke='#2f54eb' strokeWidth='1.4'/>
 
-                {entryIdx >= 0 ? (
-                    <g>
-                        <polygon
-                            points={`${x(entryIdx)},${y(Number(bars[entryIdx].low)) + 12} ${x(entryIdx) - 5},${y(Number(bars[entryIdx].low)) + 21} ${x(entryIdx) + 5},${y(Number(bars[entryIdx].low)) + 21}`}
-                            fill='#1677ff'/>
-                        <text x={x(entryIdx)} y={y(Number(bars[entryIdx].low)) + 34} fontSize='10'
-                              fill='#1677ff' textAnchor='middle'>买</text>
-                    </g>
-                ) : null}
-                {exitIdx >= 0 ? (
-                    <g>
-                        <polygon
-                            points={`${x(exitIdx)},${y(Number(bars[exitIdx].high)) - 12} ${x(exitIdx) - 5},${y(Number(bars[exitIdx].high)) - 21} ${x(exitIdx) + 5},${y(Number(bars[exitIdx].high)) - 21}`}
-                            fill={exitReason === '止损' ? '#cf1322' : '#fa8c16'}/>
-                        <text x={x(exitIdx)} y={y(Number(bars[exitIdx].high)) - 26} fontSize='10'
-                              fill={exitReason === '止损' ? '#cf1322' : '#d46b08'} textAnchor='middle'>卖</text>
-                    </g>
-                ) : null}
+                {entryIdx >= 0 ? (() => {
+                    const base = Math.min(H - PAD.bottom - 30, y(Number(bars[entryIdx].low)))
+                    return (
+                        <g>
+                            <polygon
+                                points={`${x(entryIdx)},${base + 8} ${x(entryIdx) - 5},${base + 17} ${x(entryIdx) + 5},${base + 17}`}
+                                fill='#1677ff'/>
+                            <text x={x(entryIdx)} y={base + 30} fontSize='10'
+                                  fill='#1677ff' textAnchor='middle'>买</text>
+                        </g>
+                    )
+                })() : null}
+                {exitIdx >= 0 ? (() => {
+                    const base = Math.max(PAD.top + 30, y(Number(bars[exitIdx].high)))
+                    return (
+                        <g>
+                            <polygon
+                                points={`${x(exitIdx)},${base - 8} ${x(exitIdx) - 5},${base - 17} ${x(exitIdx) + 5},${base - 17}`}
+                                fill={exitReason === '止损' ? '#cf1322' : '#fa8c16'}/>
+                            <text x={x(exitIdx)} y={base - 22} fontSize='10'
+                                  fill={exitReason === '止损' ? '#cf1322' : '#d46b08'} textAnchor='middle'>卖</text>
+                        </g>
+                    )
+                })() : null}
 
                 {bars.map((b, i) => (i % labelEvery === 0 ? (
                     <text key={b.day} x={x(i)} y={H - 6} fontSize='10' fill='#8c8c8c' textAnchor='middle'>
