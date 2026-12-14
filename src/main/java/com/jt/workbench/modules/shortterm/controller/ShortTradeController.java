@@ -15,6 +15,9 @@ import org.springframework.data.domain.Sort;
 import org.springframework.data.web.PageableDefault;
 import org.springframework.web.bind.annotation.*;
 
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.format.DateTimeParseException;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -92,6 +95,73 @@ public class ShortTradeController {
     @GetMapping("signals")
     public AjaxResult signals() {
         return new AjaxResult().ok().data(signalService.signals());
+    }
+
+    /** 倒查：复算某个历史交易日的首板形态，并给出随后 10 个交易日的走势。 */
+    @HasPermission("short:read")
+    @PostMapping("lookup")
+    public AjaxResult lookup(@RequestParam String date) {
+        try {
+            LocalDate day = LocalDate.parse(date);
+            if (day.isAfter(LocalDate.now(ZoneId.of("Asia/Shanghai")))) {
+                return AjaxResult.err("不能倒查未来日期");
+            }
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("date", date);
+            data.put("rows", scanService.lookup(day));
+            return new AjaxResult().ok().data(data);
+        } catch (DateTimeParseException e) {
+            return AjaxResult.err("日期格式应为 yyyy-MM-dd");
+        } catch (Exception e) {
+            return AjaxResult.err("倒查失败：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+        }
+    }
+
+    /** 按个股倒查：给定代码与日期，用日 K 复核形态并统计随后走势。 */
+    @HasPermission("short:read")
+    @PostMapping("lookup-stock")
+    public AjaxResult lookupStock(@RequestParam String code, @RequestParam String date) {
+        try {
+            LocalDate day = LocalDate.parse(date);
+            if (day.isAfter(LocalDate.now(ZoneId.of("Asia/Shanghai")))) {
+                return AjaxResult.err("不能倒查未来日期");
+            }
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("code", code);
+            data.put("date", date);
+            data.put("row", scanService.lookupStock(code, day));
+            return new AjaxResult().ok().data(data);
+        } catch (DateTimeParseException e) {
+            return AjaxResult.err("日期格式应为 yyyy-MM-dd");
+        } catch (IllegalArgumentException e) {
+            return AjaxResult.err(e.getMessage());
+        } catch (Exception e) {
+            return AjaxResult.err("倒查失败：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+        }
+    }
+
+    /** 开始区间回测（异步）：逐日找首板形态并模拟买卖。 */
+    @HasPermission("short:read")
+    @PostMapping("backtest")
+    public AjaxResult backtest(@RequestParam String from, @RequestParam String to) {
+        try {
+            LocalDate start = LocalDate.parse(from);
+            LocalDate end = LocalDate.parse(to);
+            if (start.isAfter(end)) return AjaxResult.err("开始日期不能晚于结束日期");
+            if (end.isAfter(LocalDate.now(ZoneId.of("Asia/Shanghai")))) return AjaxResult.err("结束日期不能是未来");
+            if (start.plusDays(180).isBefore(end)) return AjaxResult.err("回测区间最长 180 天");
+            return new AjaxResult().ok().data(scanService.startBacktest(start, end));
+        } catch (DateTimeParseException e) {
+            return AjaxResult.err("日期格式应为 yyyy-MM-dd");
+        } catch (Exception e) {
+            return AjaxResult.err("回测失败：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+        }
+    }
+
+    @HasPermission("short:read")
+    @GetMapping("backtest-status")
+    public AjaxResult backtestStatus() {
+        return new AjaxResult().ok().data(scanService.backtestStatus());
     }
 
     /** 触发一次收盘后自动扫描（异步，立即返回当前状态）。 */

@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -45,6 +46,8 @@ public class ShortScanService {
             + "Market_Center.getHQNodeData?page=%d&num=100&sort=changepercent&asc=0&node=hs_a&symbol=&_s_r_a=page";
     private static final String KLINE_URL = "https://quotes.sina.cn/cn/api/json_v2.php/"
             + "CN_MarketDataService.getKLineData?symbol=%s&scale=240&ma=no&datalen=%d";
+    private static final String ZT_POOL_URL = "https://push2ex.eastmoney.com/getTopicZTPool?"
+            + "ut=7eea3edcaed734bea9cbfc24409ed989&dpt=wz.ztzt&Pageindex=%d&pagesize=200&sort=fbt%%3Aasc&date=%s";
 
     /** 盘整观察窗口（交易日）：把「长期盘整」落成可计算条件。 */
     private static final int CONSOLIDATION_DAYS = 60;
@@ -54,12 +57,20 @@ public class ShortScanService {
     private static final double VOLUME_RATIO = 1.5;
     /** 行情请求间隔（毫秒），仅用于避免触发数据源限频。 */
     private static final long REQUEST_PAUSE_MS = 120;
+    /** 回测入场窗口：信号后 N 个交易日内回踩起涨点视为触发。 */
+    private static final int ENTRY_WINDOW = 7;
+    /** 回测目标涨幅与最长持有交易日。 */
+    private static final double TARGET_PCT = 10;
+    private static final int MAX_HOLD_DAYS = 4;
 
     @Autowired
     private ShortTradeRepository repository;
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private ShortQuoteService quoteService;
 
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(8))
@@ -72,11 +83,29 @@ public class ShortScanService {
     private final AtomicBoolean running = new AtomicBoolean(false);
 
     private volatile ScanState state = ScanState.idle();
+    private volatile BacktestState backtestState = BacktestState.idle();
 
     public record ScanState(boolean running, String startedAt, String finishedAt,
                             int limitUp, int matched, int added, String message) {
         static ScanState idle() {
             return new ScanState(false, null, null, 0, 0, 0, "尚未扫描");
+        }
+    }
+
+    public record TradeRow(String signalDate, String code, String name, double limitPrice,
+                           double startPrice, double prevLow, String entryDate, Double entryPrice,
+                           String exitDate, Double exitPrice, String exitReason, Double returnPct, Integer holdDays) {
+    }
+
+    public record BacktestSummary(String from, String to, int days, int signals, int entries,
+                                  double entryRate, int wins, double winRate, double avgReturn,
+                                  int stops, double profitFactor, double avgHoldDays) {
+    }
+
+    public record BacktestState(boolean running, String startedAt, String finishedAt, int progress,
+                                int total, String message, BacktestSummary summary, List<TradeRow> trades) {
+        static BacktestState idle() {
+            return new BacktestState(false, null, null, 0, 0, "尚未回测", null, List.of());
         }
     }
 
@@ -110,6 +139,282 @@ public class ShortScanService {
         } finally {
             running.set(false);
         }
+    }
+
+    /** 倒查结果：某日入选形态的候选与后续走势。 */
+    public record LookupRow(String code, String name, String signalDate, double limitPrice,
+                            double startPrice, double prevLow, double volumeRatio, double rangePct,
+                            boolean touchedStart, Double maxGainPct, boolean stopped,
+                            String entryDate, Double entryPrice, String exitDate, Double exitPrice,
+                            String exitReason, Double returnPct, Integer holdDays) {
+    }
+
+    /**
+     * 倒查指定日期的首板形态：用东方财富涨停池取当日首板，再用日 K 复核同一套条件，
+     * 并统计之后 10 个交易日内是否回踩起涨点、最大涨幅、是否跌破止损。
+     */
+    public List<LookupRow> lookup(LocalDate date) throws Exception {
+        List<PoolRow> pool = fetchZtPool(date);
+        List<LookupRow> out = new ArrayList<>();
+        for (PoolRow p : pool) {
+            if (p.lbc() != 1) continue;
+            if (p.name() != null && p.name().toUpperCase(Locale.ROOT).contains("ST")) continue;
+            List<Bar> bars = fetchBars(p.symbol(), 260);
+            int idx = indexOfDay(bars, date.toString());
+            if (idx < CONSOLIDATION_DAYS + 6) {
+                pause();
+                continue;
+            }
+            LookupRow row = toLookupRow(p.symbol(), p.name(), bars, idx, date);
+            pause();
+            if (row != null) out.add(row);
+        }
+        return out;
+    }
+
+    /** 按个股倒查：指定代码与日期，复核形态并给出随后走势（不依赖涨停池）。 */
+    public LookupRow lookupStock(String code, LocalDate date) throws Exception {
+        String symbol = normalizeSymbol(code);
+        if (symbol == null) throw new IllegalArgumentException("代码格式应为 sh600000 / sz000001 / bj430047");
+        List<Bar> bars = fetchBars(symbol, 260);
+        int idx = indexOfDay(bars, date.toString());
+        if (idx < 0) throw new IllegalArgumentException("该日期没有交易数据（停牌或非交易日）");
+        if (idx < CONSOLIDATION_DAYS + 6) throw new IllegalArgumentException("该日期之前的历史数据不足，无法判断盘整");
+        String displayName = null;
+        List<Map<String, Object>> quotes = quoteService.quotes(List.of(symbol));
+        if (!quotes.isEmpty() && quotes.get(0).get("name") != null) {
+            displayName = String.valueOf(quotes.get(0).get("name"));
+        }
+        return toLookupRow(symbol, displayName, bars, idx, date);
+    }
+
+    public BacktestState backtestStatus() {
+        return backtestState;
+    }
+
+    /** 异步回测：逐日找信号，按「回踩起涨点买入、+10% 或持有 4 日卖出、跌破前低止损」模拟。 */
+    public BacktestState startBacktest(LocalDate from, LocalDate to) {
+        if (!running.compareAndSet(false, true)) return backtestState;
+        backtestState = new BacktestState(true, now(), null, 0, 0, "回测中…", null, List.of());
+        executor.submit(() -> {
+            try {
+                doBacktest(from, to);
+            } catch (Exception e) {
+                log.warn("短线回测失败", e);
+                backtestState = new BacktestState(false, backtestState.startedAt(), now(),
+                        backtestState.progress(), backtestState.total(), "回测失败：" + friendly(e), null, List.of());
+            } finally {
+                running.set(false);
+            }
+        });
+        return backtestState;
+    }
+
+    private void doBacktest(LocalDate from, LocalDate to) throws Exception {
+        List<String> days = tradingDays(from, to);
+        List<TradeRow> trades = new ArrayList<>();
+        Map<String, List<Bar>> barCache = new java.util.HashMap<>();
+        int dayIndex = 0;
+        for (String day : days) {
+            dayIndex++;
+            LocalDate date = LocalDate.parse(day);
+            List<PoolRow> pool = fetchZtPool(date);
+            for (PoolRow p : pool) {
+                if (p.lbc() != 1) continue;
+                if (p.name() != null && p.name().toUpperCase(Locale.ROOT).contains("ST")) continue;
+                List<Bar> bars = barCache.get(p.symbol());
+                if (bars == null) {
+                    bars = fetchBars(p.symbol(), 300);
+                    barCache.put(p.symbol(), bars);
+                    pause();
+                }
+                int idx = indexOfDay(bars, day);
+                if (idx < CONSOLIDATION_DAYS + 6) continue;
+                TradeRow t = simulate(p.symbol(), p.name(), bars, idx, date);
+                if (t != null) trades.add(t);
+            }
+            backtestState = new BacktestState(true, backtestState.startedAt(), null,
+                    dayIndex, days.size(), "回测中…", null, List.of());
+            pause();
+        }
+
+        BacktestSummary summary = summarize(from, to, days.size(), trades);
+        trades.sort(Comparator.comparing(TradeRow::signalDate).reversed());
+        backtestState = new BacktestState(false, backtestState.startedAt(), now(),
+                days.size(), days.size(), "回测完成", summary, trades);
+    }
+
+    private List<String> tradingDays(LocalDate from, LocalDate to) throws Exception {
+        List<Bar> index = fetchBars("sh000001", 160);
+        List<String> days = new ArrayList<>();
+        for (Bar b : index) {
+            if (b.day().compareTo(from.toString()) >= 0 && b.day().compareTo(to.toString()) <= 0) {
+                days.add(b.day());
+            }
+        }
+        return days;
+    }
+
+    /** 对单个信号模拟交易；不符合形态返回 null。 */
+    private TradeRow simulate(String symbol, String name, List<Bar> bars, int idx, LocalDate date) {
+        Row row = new Row(symbol, name, bars.get(idx).close(), bars.get(idx - 1).close());
+        Candidate c = evaluate(row, bars.subList(0, idx + 1), date);
+        if (c == null) return null;
+        return simulateTrade(c, bars, idx, date, symbol, name);
+    }
+
+    private TradeRow simulateTrade(Candidate c, List<Bar> bars, int idx, LocalDate date, String symbol, String name) {
+        double start = c.prev().close();
+        double stop = c.prev().low();
+        int end = Math.min(bars.size() - 1, idx + ENTRY_WINDOW);
+
+        int entryIdx = -1;
+        double entryPrice = 0;
+        for (int i = idx + 1; i <= end; i++) {
+            Bar b = bars.get(i);
+            if (b.low() <= start) {
+                entryIdx = i;
+                entryPrice = Math.min(b.open(), start);
+                break;
+            }
+        }
+        if (entryIdx < 0) {
+            return new TradeRow(date.toString(), symbol, name, round2(c.bar().close()), round2(start),
+                    round2(stop), null, null, null, null, "未触发", null, null);
+        }
+
+        int exitIdx = -1;
+        double exitPrice = 0;
+        String reason = null;
+        for (int i = entryIdx; i <= Math.min(bars.size() - 1, entryIdx + MAX_HOLD_DAYS); i++) {
+            Bar b = bars.get(i);
+            if (b.low() <= stop) {
+                exitIdx = i;
+                exitPrice = Math.min(b.open(), stop);
+                reason = "止损";
+                break;
+            }
+            double target = start * (1 + TARGET_PCT / 100);
+            if (b.high() >= target) {
+                exitIdx = i;
+                exitPrice = Math.max(b.open(), target);
+                reason = "目标";
+                break;
+            }
+            if (i == Math.min(bars.size() - 1, entryIdx + MAX_HOLD_DAYS)) {
+                exitIdx = i;
+                exitPrice = b.close();
+                reason = "到期";
+            }
+        }
+        if (exitIdx < 0) {
+            exitIdx = bars.size() - 1;
+            exitPrice = bars.get(exitIdx).close();
+            reason = "未平仓";
+        }
+        double ret = (exitPrice - entryPrice) / entryPrice * 100;
+        int hold = exitIdx - entryIdx + 1;
+        return new TradeRow(date.toString(), symbol, name, round2(c.bar().close()), round2(start), round2(stop),
+                bars.get(entryIdx).day(), round2(entryPrice), bars.get(exitIdx).day(), round2(exitPrice),
+                reason, Math.round(ret * 100) / 100.0, hold);
+    }
+
+    private BacktestSummary summarize(LocalDate from, LocalDate to, int days, List<TradeRow> trades) {
+        int signals = trades.size();
+        List<TradeRow> entered = trades.stream().filter(t -> t.returnPct() != null).toList();
+        int entries = entered.size();
+        int wins = (int) entered.stream().filter(t -> t.returnPct() > 0).count();
+        int stops = (int) entered.stream().filter(t -> "止损".equals(t.exitReason())).count();
+        double avg = entered.stream().mapToDouble(TradeRow::returnPct).average().orElse(0);
+        double avgHold = entered.stream().filter(t -> t.holdDays() != null)
+                .mapToInt(TradeRow::holdDays).average().orElse(0);
+        double winSum = entered.stream().filter(t -> t.returnPct() > 0).mapToDouble(TradeRow::returnPct).sum();
+        double lossSum = entered.stream().filter(t -> t.returnPct() < 0).mapToDouble(t -> -t.returnPct()).sum();
+        double pf = lossSum > 0 ? winSum / lossSum : (winSum > 0 ? 99 : 0);
+        return new BacktestSummary(from.toString(), to.toString(), days, signals, entries,
+                signals > 0 ? Math.round(entries * 1000.0 / signals) / 10.0 : 0,
+                wins, entries > 0 ? Math.round(wins * 1000.0 / entries) / 10.0 : 0,
+                Math.round(avg * 100) / 100.0, stops, Math.round(pf * 100) / 100.0,
+                Math.round(avgHold * 10) / 10.0);
+    }
+
+    /** 形态复核 + 之后 10 个交易日的回踩/涨幅/止损统计。 */
+    private LookupRow toLookupRow(String symbol, String name, List<Bar> bars, int idx, LocalDate date) {
+        Row row = new Row(symbol, name, bars.get(idx).close(), bars.get(idx - 1).close());
+        Candidate c = evaluate(row, bars.subList(0, idx + 1), date);
+        if (c == null) return null;
+
+        boolean touched = false;
+        boolean stopped = false;
+        double maxHigh = 0;
+        for (int i = idx + 1; i < Math.min(bars.size(), idx + 11); i++) {
+            Bar b = bars.get(i);
+            if (b.low() <= c.prev().close()) touched = true;
+            if (b.low() <= c.prev().low()) stopped = true;
+            maxHigh = Math.max(maxHigh, b.high());
+        }
+        Double maxGain = touched && c.prev().close() > 0
+                ? (maxHigh - c.prev().close()) / c.prev().close() * 100 : null;
+
+        TradeRow trade = simulateTrade(c, bars, idx, date, symbol, name == null ? symbol : name);
+        return new LookupRow(symbol, name == null ? symbol : name, date.toString(),
+                round2(c.bar().close()), round2(c.prev().close()), round2(c.prev().low()),
+                Math.round(c.volumeRatio() * 10) / 10.0,
+                Math.round(consolidationRangePct(bars, idx) * 10) / 10.0,
+                touched, maxGain == null ? null : Math.round(maxGain * 10) / 10.0, stopped,
+                trade.entryDate(), trade.entryPrice(), trade.exitDate(), trade.exitPrice(),
+                trade.exitReason(), trade.returnPct(), trade.holdDays());
+    }
+
+    private static String normalizeSymbol(String code) {
+        if (code == null) return null;
+        String v = code.trim().toLowerCase();
+        if (v.matches("^(sh|sz|bj)\\d{6}$")) return v;
+        if (v.matches("\\d{6}")) {
+            if (v.startsWith("6")) return "sh" + v;
+            if (v.startsWith("0") || v.startsWith("3")) return "sz" + v;
+            if (v.startsWith("4") || v.startsWith("8")) return "bj" + v;
+        }
+        return null;
+    }
+
+    private double consolidationRangePct(List<Bar> bars, int idx) {
+        int from = Math.max(0, idx - CONSOLIDATION_DAYS);
+        double hi = Double.MIN_VALUE;
+        double lo = Double.MAX_VALUE;
+        for (int i = from; i <= idx - 1; i++) {
+            hi = Math.max(hi, bars.get(i).high());
+            lo = Math.min(lo, bars.get(i).low());
+        }
+        return lo > 0 ? (hi - lo) / lo * 100 : 0;
+    }
+
+    private int indexOfDay(List<Bar> bars, String day) {
+        for (int i = bars.size() - 1; i >= 0; i--) {
+            if (bars.get(i).day().equals(day)) return i;
+        }
+        return -1;
+    }
+
+    private List<PoolRow> fetchZtPool(LocalDate date) throws Exception {
+        List<PoolRow> out = new ArrayList<>();
+        String ymd = date.toString().replace("-", "");
+        for (int page = 0; page < 5; page++) {
+            String body = get(String.format(ZT_POOL_URL, page, ymd));
+            if (body == null || body.isBlank()) break;
+            JsonNode root = objectMapper.readTree(body);
+            JsonNode pool = root.path("data").path("pool");
+            if (!pool.isArray() || pool.isEmpty()) break;
+            for (JsonNode n : pool) {
+                String code = n.path("c").asText("");
+                if (code.isBlank()) continue;
+                int market = n.path("m").asInt(0);
+                out.add(new PoolRow((market == 1 ? "sh" : "sz") + code, n.path("n").asText(""),
+                        n.path("lbc").asInt(0)));
+            }
+            if (pool.size() < 200) break;
+        }
+        return out;
     }
 
     private void doScan() throws Exception {
@@ -260,6 +565,9 @@ public class ShortScanService {
     @PreDestroy
     public void shutdown() {
         executor.shutdownNow();
+    }
+
+    private record PoolRow(String symbol, String name, int lbc) {
     }
 
     private record Row(String symbol, String name, double close, double prevClose) {

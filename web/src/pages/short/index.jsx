@@ -7,11 +7,14 @@ import PlusOutlined from '@ant-design/icons/PlusOutlined';
 import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
 import SearchOutlined from '@ant-design/icons/SearchOutlined';
 import SyncOutlined from '@ant-design/icons/SyncOutlined';
+import HistoryOutlined from '@ant-design/icons/HistoryOutlined';
+import ExperimentOutlined from '@ant-design/icons/ExperimentOutlined';
 import ThunderboltOutlined from '@ant-design/icons/ThunderboltOutlined';
 import {
     Alert, Button, Card, Col, DatePicker, Descriptions, Dropdown, Form, Input, InputNumber,
-    Modal, Row, Select, Space, Tag, Tooltip, Typography,
+    Modal, Progress, Row, Segmented, Select, Space, Table, Tag, Tooltip, Typography,
 } from 'antd'
+const {RangePicker} = DatePicker
 import dayjs from 'dayjs'
 import React from 'react'
 import {FormModal, HttpClient, Page, PermActions, PermUtils, ProTable} from '@jiangood/open-admin'
@@ -90,6 +93,16 @@ export default class ShortPage extends React.Component {
         signals: [],
         signalsAt: null,
         scanState: null,
+        lookupOpen: false,
+        lookupDate: dayjs().subtract(1, 'day'),
+        lookupLoading: false,
+        lookupRows: null,
+        lookupMode: 'date',
+        lookupCode: '',
+        backtestOpen: false,
+        backtestRange: [dayjs().subtract(30, 'day'), dayjs()],
+        backtestLoading: false,
+        backtest: null,
         capital: 100000,
         calcStart: null,
         calcStop: null,
@@ -149,6 +162,105 @@ export default class ShortPage extends React.Component {
             })
         } catch (e) {
             // 信号失败时保留上一次结果
+        }
+    }
+
+    openBacktest = () => {
+        this.setState({backtestOpen: true})
+        if (!this.state.backtest) this.loadBacktestStatus()
+    }
+
+    closeBacktest = () => {
+        this.setState({backtestOpen: false})
+        if (this.backtestTimer) {
+            clearInterval(this.backtestTimer)
+            this.backtestTimer = null
+        }
+    }
+
+    loadBacktestStatus = async () => {
+        try {
+            const rs = await HttpClient.get('admin/short/backtest-status')
+            const st = rs?.data || null
+            this.setState({backtest: st, backtestLoading: !!st?.running})
+            if (st?.running) this.pollBacktest()
+        } catch (e) {
+            // ignore
+        }
+    }
+
+    startBacktest = async () => {
+        const [from, to] = this.state.backtestRange || []
+        if (!from || !to) {
+            message.warning('请选择回测区间')
+            return
+        }
+        this.setState({backtestLoading: true})
+        try {
+            const rs = await HttpClient.post('admin/short/backtest', null, {
+                from: dayjs(from).format('YYYY-MM-DD'),
+                to: dayjs(to).format('YYYY-MM-DD'),
+            })
+            this.setState({backtest: rs?.data || null})
+            this.pollBacktest()
+        } catch (e) {
+            this.setState({backtestLoading: false})
+        }
+    }
+
+    pollBacktest = () => {
+        if (this.backtestTimer) return
+        this.backtestTimer = setInterval(async () => {
+            try {
+                const rs = await HttpClient.get('admin/short/backtest-status')
+                const st = rs?.data || null
+                this.setState({backtest: st, backtestLoading: !!st?.running})
+                if (st && !st.running) {
+                    clearInterval(this.backtestTimer)
+                    this.backtestTimer = null
+                }
+            } catch (e) {
+                clearInterval(this.backtestTimer)
+                this.backtestTimer = null
+                this.setState({backtestLoading: false})
+            }
+        }, 2000)
+    }
+
+    openLookup = () => {
+        this.setState({lookupOpen: true})
+    }
+
+    closeLookup = () => {
+        this.setState({lookupOpen: false})
+    }
+
+    runLookup = async () => {
+        const d = this.state.lookupDate ? dayjs(this.state.lookupDate).format('YYYY-MM-DD') : null
+        if (!d) {
+            message.warning('请选择日期')
+            return
+        }
+        this.setState({lookupLoading: true})
+        try {
+            if (this.state.lookupMode === 'stock') {
+                const code = String(this.state.lookupCode || '').trim()
+                if (!code) {
+                    message.warning('请输入股票代码')
+                    return
+                }
+                const rs = await HttpClient.post('admin/short/lookup-stock', null, {code, date: d})
+                const row = rs?.data?.row
+                this.setState({lookupRows: row ? [row] : []})
+                if (!row) message.info('该日期不符合形态')
+            } else {
+                const rs = await HttpClient.post('admin/short/lookup', null, {date: d})
+                this.setState({lookupRows: rs?.data?.rows || []})
+            }
+        } catch (e) {
+            // 错误提示由 HttpClient 统一处理
+        } finally {
+            this.setState({lookupLoading: false})
         }
     }
 
@@ -609,6 +721,8 @@ export default class ShortPage extends React.Component {
                             {quotesAt ? `行情 ${clockText(quotesAt)}` : '行情未加载'}
                             {marketOpen() ? ' · 交易中' : ' · 非交易时段'}
                         </span>
+                        <Button icon={<HistoryOutlined/>} onClick={this.openLookup}>倒查</Button>
+                        <Button icon={<ExperimentOutlined/>} onClick={this.openBacktest}>回测</Button>
                         {PermUtils.hasPermission('short:manage') ? (
                             <Button icon={<SyncOutlined/>} loading={!!scan?.running} onClick={this.startScan}>自动扫描</Button>
                         ) : null}
@@ -728,6 +842,172 @@ export default class ShortPage extends React.Component {
                         </Form.Item>
                     ) : null}
                 </FormModal>
+                <Modal
+                    title='策略回测'
+                    open={this.state.backtestOpen}
+                    onCancel={this.closeBacktest}
+                    footer={null}
+                    width={1040}
+                    destroyOnHidden
+                >
+                    <Space wrap style={{marginBottom: 12}}>
+                        <RangePicker
+                            value={this.state.backtestRange}
+                            allowClear={false}
+                            disabledDate={(d) => d && d.isAfter(dayjs(), 'day')}
+                            onChange={(v) => this.setState({backtestRange: v})}
+                        />
+                        <Button type='primary' loading={this.state.backtestLoading} onClick={this.startBacktest}>
+                            开始回测
+                        </Button>
+                        <Text type='secondary'>
+                            回踩起涨点买入，+10% 或持有 4 日卖出，跌破前低止损；涨停池约保留近一个月
+                        </Text>
+                    </Space>
+
+                    {this.state.backtest?.running ? (
+                        <Progress
+                            percent={this.state.backtest.total
+                                ? Math.round(this.state.backtest.progress * 100 / this.state.backtest.total)
+                                : 0}
+                            status='active'
+                            style={{marginBottom: 12}}
+                        />
+                    ) : null}
+
+                    {this.state.backtest?.summary ? (
+                        <Descriptions size='small' bordered column={{xs: 2, md: 4}} style={{marginBottom: 12}}>
+                            <Descriptions.Item label='交易日'>{this.state.backtest.summary.days}</Descriptions.Item>
+                            <Descriptions.Item label='信号数'>{this.state.backtest.summary.signals}</Descriptions.Item>
+                            <Descriptions.Item label='触发买入'>{this.state.backtest.summary.entries}</Descriptions.Item>
+                            <Descriptions.Item label='触发率'>{this.state.backtest.summary.entryRate}%</Descriptions.Item>
+                            <Descriptions.Item label='胜率'>{this.state.backtest.summary.winRate}%</Descriptions.Item>
+                            <Descriptions.Item label='平均收益'>{this.state.backtest.summary.avgReturn}%</Descriptions.Item>
+                            <Descriptions.Item label='止损次数'>{this.state.backtest.summary.stops}</Descriptions.Item>
+                            <Descriptions.Item label='盈亏比'>{this.state.backtest.summary.profitFactor}</Descriptions.Item>
+                            <Descriptions.Item label='平均持有'>{this.state.backtest.summary.avgHoldDays} 天</Descriptions.Item>
+                        </Descriptions>
+                    ) : null}
+
+                    <Table
+                        size='small'
+                        rowKey={(r) => `${r.signalDate}-${r.code}`}
+                        loading={this.state.backtestLoading && !this.state.backtest?.running}
+                        dataSource={this.state.backtest?.trades || []}
+                        pagination={{pageSize: 20, showSizeChanger: false}}
+                        scroll={{x: 980}}
+                        locale={{emptyText: this.state.backtest?.running ? '回测中…' : '选择区间后点击开始回测'}}
+                        columns={[
+                            {title: '信号日', dataIndex: 'signalDate', width: 100},
+                            {
+                                title: '标的', dataIndex: 'name', width: 130,
+                                render: (v, r) => (
+                                    <div>
+                                        <div className='st-name'>{v}</div>
+                                        <div className='st-code'>{r.code}</div>
+                                    </div>
+                                ),
+                            },
+                            {title: '起涨点', dataIndex: 'startPrice', width: 76, render: (v) => fmt(v)},
+                            {title: '止损', dataIndex: 'prevLow', width: 72, render: (v) => fmt(v)},
+                            {title: '买入日', dataIndex: 'entryDate', width: 96, render: (v) => v || '—'},
+                            {title: '买入价', dataIndex: 'entryPrice', width: 76, render: (v) => fmt(v)},
+                            {title: '卖出日', dataIndex: 'exitDate', width: 96, render: (v) => v || '—'},
+                            {title: '卖出价', dataIndex: 'exitPrice', width: 76, render: (v) => fmt(v)},
+                            {
+                                title: '原因', dataIndex: 'exitReason', width: 76,
+                                render: (v) => {
+                                    const color = v === '止损' ? 'red' : (v === '目标' ? 'green' : 'default')
+                                    return v ? <Tag color={color}>{v}</Tag> : '—'
+                                },
+                            },
+                            {
+                                title: '收益', dataIndex: 'returnPct', width: 80,
+                                render: (v) => (v == null ? '—'
+                                    : <span className={v >= 0 ? 'st-up' : 'st-down'}>{v > 0 ? '+' : ''}{v}%</span>),
+                            },
+                            {title: '持有', dataIndex: 'holdDays', width: 64, render: (v) => (v == null ? '—' : `${v} 天`)},
+                        ]}
+                    />
+                </Modal>
+
+                <Modal
+                    title='倒查历史形态'
+                    open={this.state.lookupOpen}
+                    onCancel={this.closeLookup}
+                    footer={null}
+                    width={1140}
+                    destroyOnHidden
+                >
+                    <Space wrap style={{marginBottom: 12}}>
+                        <Segmented
+                            value={this.state.lookupMode}
+                            options={[{label: '按日期', value: 'date'}, {label: '按个股', value: 'stock'}]}
+                            onChange={(v) => this.setState({lookupMode: v, lookupRows: null})}
+                        />
+                        {this.state.lookupMode === 'stock' ? (
+                            <Input
+                                style={{width: 160}}
+                                placeholder='代码，如 002226'
+                                value={this.state.lookupCode}
+                                onChange={(e) => this.setState({lookupCode: e.target.value})}
+                                onPressEnter={this.runLookup}
+                            />
+                        ) : null}
+                        <DatePicker
+                            value={this.state.lookupDate}
+                            allowClear={false}
+                            disabledDate={(d) => d && d.isAfter(dayjs(), 'day')}
+                            onChange={(v) => this.setState({lookupDate: v})}
+                        />
+                        <Button type='primary' loading={this.state.lookupLoading} onClick={this.runLookup}>查询</Button>
+                        <Text type='secondary'>
+                            {this.state.lookupMode === 'stock' ? '纯 K 线判断，任意历史日期可用' : '只做复盘，不写入观察池（涨停池约保留近一个月）'}
+                        </Text>
+                    </Space>
+                    <Table
+                        size='small'
+                        rowKey='code'
+                        loading={this.state.lookupLoading}
+                        dataSource={this.state.lookupRows || []}
+                        pagination={false}
+                        scroll={{x: 1100}}
+                        locale={{emptyText: this.state.lookupRows ? '当天没有符合条件的形态' : '选择日期后点击查询'}}
+                        columns={[
+                            {
+                                title: '标的', dataIndex: 'name', width: 130,
+                                render: (v, r) => (
+                                    <div>
+                                        <div className='st-name'>{v}</div>
+                                        <div className='st-code'>{r.code}</div>
+                                    </div>
+                                ),
+                            },
+                            {title: '涨停价', dataIndex: 'limitPrice', width: 80, render: (v) => fmt(v)},
+                            {title: '起涨点', dataIndex: 'startPrice', width: 80, render: (v) => fmt(v)},
+                            {title: '止损', dataIndex: 'prevLow', width: 80, render: (v) => fmt(v)},
+                            {title: '放量', dataIndex: 'volumeRatio', width: 70, render: (v) => `${fmt(v, 1)} 倍`},
+                            {title: '盘整振幅', dataIndex: 'rangePct', width: 84, render: (v) => `${fmt(v, 1)}%`},
+                            {title: '买入日', dataIndex: 'entryDate', width: 96, render: (v) => v || <Tag>未触发</Tag>},
+                            {title: '买入价', dataIndex: 'entryPrice', width: 76, render: (v) => fmt(v)},
+                            {title: '卖出日', dataIndex: 'exitDate', width: 96, render: (v) => v || '—'},
+                            {title: '卖出价', dataIndex: 'exitPrice', width: 76, render: (v) => fmt(v)},
+                            {
+                                title: '原因', dataIndex: 'exitReason', width: 72,
+                                render: (v) => {
+                                    if (!v) return '—'
+                                    const color = v === '止损' ? 'red' : (v === '目标' ? 'green' : 'default')
+                                    return <Tag color={color}>{v}</Tag>
+                                },
+                            },
+                            {
+                                title: '收益', dataIndex: 'returnPct', width: 76,
+                                render: (v) => (v == null ? '—'
+                                    : <span className={v >= 0 ? 'st-up' : 'st-down'}>{v > 0 ? '+' : ''}{v}%</span>),
+                            },
+                        ]}
+                    />
+                </Modal>
             </Page>
         )
     }
