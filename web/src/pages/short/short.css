@@ -1,0 +1,170 @@
+.st-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 16px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+}
+
+.st-title {
+    font-size: 20px;
+    font-weight: 600;
+    color: #1f2329;
+    line-height: 1.3;
+}
+
+.st-quote-meta {
+    font-size: 12px;
+    color: #8c8c8c;
+    font-variant-numeric: tabular-nums;
+}
+
+.st-hints {
+    margin-bottom: 14px;
+}
+
+.st-top {
+    margin-bottom: 14px;
+}
+
+.st-card {
+    height: 100%;
+}
+
+.st-rule-head {
+    padding: 8px 10px;
+    margin-bottom: 10px;
+    border-radius: 6px;
+    background: #f6f9ff;
+    color: #1d39c4;
+    font-weight: 500;
+    font-size: 13px;
+}
+
+.st-rules {
+    display: grid;
+    grid-template-columns: repeat(1, minmax(0, 1fr));
+    gap: 6px;
+}
+
+.st-rule {
+    display: flex;
+    gap: 10px;
+    font-size: 13px;
+    line-height: 1.6;
+}
+
+.st-rule-key {
+    flex: none;
+    width: 38px;
+    color: #8c8c8c;
+}
+
+.st-rule-value {
+    color: #262626;
+}
+
+.st-rule-foot {
+    display: block;
+    margin-top: 10px;
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.st-field-label {
+    font-size: 12px;
+    color: #8c8c8c;
+    margin-bottom: 4px;
+}
+
+.st-field {
+    width: 100%;
+}
+
+.st-calc {
+    margin-top: 12px;
+}
+
+.st-table-card {
+    background: #fff;
+    border-radius: 8px;
+    padding: 12px 14px 4px;
+}
+
+.st-stats {
+    font-size: 13px;
+    color: #595959;
+    padding: 2px 2px 10px;
+    border-bottom: 1px solid #f0f0f0;
+    margin-bottom: 8px;
+}
+
+.st-stats b {
+    color: #1f2329;
+    font-variant-numeric: tabular-nums;
+}
+
+.st-empty {
+    padding: 28px 0;
+    color: #999;
+}
+
+.st-name {
+    font-size: 14px;
+    color: #1f2329;
+    line-height: 1.4;
+}
+
+.st-code {
+    font-size: 12px;
+    color: #8c8c8c;
+    font-family: monospace;
+}
+
+.st-sub {
+    font-size: 12px;
+    color: #8c8c8c;
+    line-height: 1.5;
+}
+
+.st-start {
+    color: #1d39c4;
+    font-weight: 500;
+}
+
+.st-up {
+    color: #cf1322;
+}
+
+.st-down {
+    color: #389e0d;
+}
+
+.st-day-window {
+    font-size: 12px;
+    color: #d46b08;
+    line-height: 1.5;
+}
+
+.st-form-tip {
+    display: block;
+    margin: -4px 0 12px;
+    font-size: 12px;
+}
+
+@media (min-width: 1200px) {
+    .st-rules {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 768px) {
+    .st-head {
+        align-items: flex-start;
+    }
+
+    .st-table-card {
+        padding: 8px 8px 0;
+    }
+}
