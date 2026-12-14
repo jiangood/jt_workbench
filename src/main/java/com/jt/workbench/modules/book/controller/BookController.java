@@ -320,40 +320,22 @@ public class BookController {
     /**
      * 下载整本 EPUB（附件响应）：浏览器直接保存，App 端由 DownloadListener 接管。
      * 与阅读器的 {@code file/{id}} 分开，避免 inline 响应被当作文本打开。
-     * 对象存储支持预签名时直接 302 到 R2，避免大文件经应用转发被网关超时中断。
+     * 默认优先 302 到对象存储预签名直链（大文件不经应用转发，避免网关超时）；
+     * {@code local=true} 或直链不可用时，回退到阅读时缓存的本地原始文件。
      */
     @HasPermission("book:read")
     @GetMapping("download/{id}")
-    public ResponseEntity<StreamingResponseBody> download(@PathVariable String id) {
+    public ResponseEntity<StreamingResponseBody> download(@PathVariable String id,
+                                                          @RequestParam(required = false) Boolean local) {
         Book book = bookRepository.findById(id).orElse(null);
         if (book == null || book.getR2Key() == null || book.getR2Key().isBlank()) {
             return ResponseEntity.notFound().build();
         }
         String key = book.getR2Key();
         String filename = downloadFilename(book);
-        // 阅读时已把原始 EPUB 缓存到本地：优先本地流式返回，文件名正确且不受对象存储直链影响
-        Path source = bookEpubCacheService.sourceFile(book);
-        if (source != null) {
-            try {
-                if (Files.isRegularFile(source)) {
-                    long size = Files.size(source);
-                    ResponseEntity.BodyBuilder local = ResponseEntity.ok()
-                            .contentType(MediaType.parseMediaType("application/epub+zip"))
-                            .header(HttpHeaders.CONTENT_DISPOSITION,
-                                    ContentDisposition.attachment()
-                                            .filename(filename, StandardCharsets.UTF_8)
-                                            .build().toString());
-                    if (size > 0) local.contentLength(size);
-                    Path localFile = source;
-                    return local.body(out -> {
-                        try (InputStream in = Files.newInputStream(localFile)) {
-                            in.transferTo(out);
-                        }
-                    });
-                }
-            } catch (IOException ignored) {
-                // 本地缓存不可读时回退到对象存储
-            }
+        if (Boolean.TRUE.equals(local)) {
+            ResponseEntity<StreamingResponseBody> cached = localSourceResponse(book, filename);
+            if (cached != null) return cached;
         }
         try {
             if (fileOperator.supportsPresignedGet()) {
@@ -369,6 +351,8 @@ public class BookController {
         } catch (Exception e) {
             log.warn("生成预签名下载地址失败，回退流式下载：{}", e.getMessage());
         }
+        ResponseEntity<StreamingResponseBody> cached = localSourceResponse(book, filename);
+        if (cached != null) return cached;
         ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType("application/epub+zip"))
                 .header(HttpHeaders.CONTENT_DISPOSITION,
@@ -383,6 +367,29 @@ public class BookController {
                 in.transferTo(out);
             }
         });
+    }
+
+    /** 阅读解包时缓存的原始 EPUB；不存在或不可读时返回 null，由调用方回退 */
+    private ResponseEntity<StreamingResponseBody> localSourceResponse(Book book, String filename) {
+        Path source = bookEpubCacheService.sourceFile(book);
+        if (source == null) return null;
+        try {
+            if (!Files.isRegularFile(source)) return null;
+            long size = Files.size(source);
+            ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
+                    .contentType(MediaType.parseMediaType("application/epub+zip"))
+                    .header(HttpHeaders.CONTENT_DISPOSITION,
+                            ContentDisposition.attachment().filename(filename, StandardCharsets.UTF_8).build().toString());
+            if (size > 0) builder.contentLength(size);
+            Path localFile = source;
+            return builder.body(out -> {
+                try (InputStream in = Files.newInputStream(localFile)) {
+                    in.transferTo(out);
+                }
+            });
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     // ---------- 在线阅读：解包缓存 + 按需取资源 ----------
