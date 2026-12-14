@@ -173,7 +173,8 @@ public class ShortTradeController {
     @PostMapping("backtest-full")
     public AjaxResult backtestFull(@RequestParam String from, @RequestParam String to,
                                    @RequestParam(defaultValue = "0") int limit,
-                                   @RequestParam(required = false) String codes) {
+                                   @RequestParam(required = false) String codes,
+                                   @RequestParam(defaultValue = "false") boolean strict) {
         try {
             LocalDate start = LocalDate.parse(from);
             LocalDate end = LocalDate.parse(to);
@@ -181,7 +182,7 @@ public class ShortTradeController {
             if (end.isAfter(LocalDate.now(ZoneId.of("Asia/Shanghai")))) return AjaxResult.err("结束日期不能是未来");
             List<String> codeList = codes == null || codes.isBlank()
                     ? List.of() : Arrays.stream(codes.split(",")).map(String::trim).filter(x -> !x.isEmpty()).toList();
-            return new AjaxResult().ok().data(scanService.startFullBacktest(start, end, limit, codeList));
+            return new AjaxResult().ok().data(scanService.startFullBacktest(start, end, limit, codeList, strict));
         } catch (DateTimeParseException e) {
             return AjaxResult.err("日期格式应为 yyyy-MM-dd");
         } catch (Exception e) {

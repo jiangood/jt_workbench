@@ -55,6 +55,17 @@ public class ShortScanService {
     private static final double BOX_MAX = 0.20;
     /** 箱体趋势上限：40 日收盘价线性回归斜率归一化后的绝对值，避免下降/上升通道被当成横盘。 */
     private static final double TREND_MAX = 8.0;
+    /** 严格版：箱体 ≤18%、趋势 ≤5%、250 日区间位置 ≤50%（低位）。 */
+    private static final double STRICT_BOX_MAX = 0.18;
+    private static final double STRICT_TREND_MAX = 5.0;
+    private static final double STRICT_POS_MAX = 0.50;
+
+    /** 形态判定参数。 */
+    private record Rule(double boxMax, double trendMax, double posMax) {
+    }
+
+    private static final Rule RULE_DEFAULT = new Rule(BOX_MAX, TREND_MAX, 1.0);
+    private static final Rule RULE_STRICT = new Rule(STRICT_BOX_MAX, STRICT_TREND_MAX, STRICT_POS_MAX);
     /** 放量倍数：涨停日成交量 / 前 5 日均量。 */
     private static final double VOLUME_RATIO = 1.5;
     /** 行情请求间隔（毫秒），仅用于避免触发数据源限频。 */
@@ -386,12 +397,12 @@ public class ShortScanService {
     }
 
     /** 全市场回测：遍历全部 A 股日 K，适合跨月/跨年区间（比涨停池回测慢得多）。 */
-    public FullBacktestState startFullBacktest(LocalDate from, LocalDate to, int limit, List<String> codes) {
+    public FullBacktestState startFullBacktest(LocalDate from, LocalDate to, int limit, List<String> codes, boolean strict) {
         if (!running.compareAndSet(false, true)) return fullBacktestState;
         fullBacktestState = new FullBacktestState(true, now(), null, 0, 0, 0, "回测中…", null, List.of());
         executor.submit(() -> {
             try {
-                doFullBacktest(from, to, limit, codes);
+                doFullBacktest(from, to, limit, codes, strict ? RULE_STRICT : RULE_DEFAULT);
             } catch (Exception e) {
                 log.warn("全市场回测失败", e);
                 fullBacktestState = new FullBacktestState(false, fullBacktestState.startedAt(), now(),
@@ -404,7 +415,7 @@ public class ShortScanService {
         return fullBacktestState;
     }
 
-    private void doFullBacktest(LocalDate from, LocalDate to, int limit, List<String> codes) throws Exception {
+    private void doFullBacktest(LocalDate from, LocalDate to, int limit, List<String> codes, Rule rule) throws Exception {
         List<Symbol> symbols;
         if (codes != null && !codes.isEmpty()) {
             symbols = new ArrayList<>();
@@ -430,7 +441,7 @@ public class ShortScanService {
                 try {
                     List<Bar> bars = fetchBarsRange(symbol.symbol(), from.minusDays(120), to);
                     if (bars.isEmpty()) failed.incrementAndGet();
-                    else all.addAll(scanSymbol(symbol, bars, from, to));
+                    else all.addAll(scanSymbol(symbol, bars, from, to, rule));
                 } catch (Exception ignored) {
                     // 单只失败跳过
                 } finally {
@@ -446,7 +457,7 @@ public class ShortScanService {
         pool.awaitTermination(2, java.util.concurrent.TimeUnit.HOURS);
         for (var f : futures) f.get();
 
-        int days = tradingDays(from, to).size();
+        int days = tradingDaysBetween(from, to);
         BacktestSummary summary = summarize(from, to, days, all);
         List<TradeRow> trades = new ArrayList<>(all);
         trades.sort(Comparator.comparing(TradeRow::signalDate).reversed());
@@ -456,14 +467,14 @@ public class ShortScanService {
                 summary, trades);
     }
 
-    private List<TradeRow> scanSymbol(Symbol symbol, List<Bar> bars, LocalDate from, LocalDate to) {
+    private List<TradeRow> scanSymbol(Symbol symbol, List<Bar> bars, LocalDate from, LocalDate to, Rule rule) {
         List<TradeRow> trades = new ArrayList<>();
         for (int i = 45; i < bars.size(); i++) {
             String day = bars.get(i).day();
             if (day.compareTo(from.toString()) < 0) continue;
             if (day.compareTo(to.toString()) > 0) break;
             Row row = new Row(symbol.symbol(), symbol.name(), bars.get(i).close(), bars.get(i - 1).close());
-            Candidate c = evaluate(row, bars.subList(0, i + 1), LocalDate.parse(day));
+            Candidate c = evaluate(row, bars.subList(0, i + 1), LocalDate.parse(day), rule);
             if (c == null) continue;
             TradeRow trade = simulateTrade(c, bars, i, LocalDate.parse(day), symbol.symbol(), symbol.name());
             if (trade != null) trades.add(trade);
@@ -489,18 +500,11 @@ public class ShortScanService {
         return out;
     }
 
-    /** 全市场回测用的日 K：新浪接口取最近约 2.8 年，再裁剪到区间。 */
+    /** 全市场回测用的日 K：取最近约 2.8 年完整序列（不裁剪，保留 250 日位置所需历史）。 */
     private List<Bar> fetchBarsRange(String symbol, LocalDate beg, LocalDate end) throws Exception {
         List<Bar> all = fetchBars(symbol, 700);
         pause();
-        if (all.isEmpty()) return all;
-        List<Bar> out = new ArrayList<>();
-        for (Bar b : all) {
-            if (b.day().compareTo(beg.toString()) < 0) continue;
-            if (b.day().compareTo(end.toString()) > 0) break;
-            out.add(b);
-        }
-        return out;
+        return all;
     }
 
     public BacktestState backtestStatus() {
@@ -557,6 +561,19 @@ public class ShortScanService {
         trades.sort(Comparator.comparing(TradeRow::signalDate).reversed());
         backtestState = new BacktestState(false, backtestState.startedAt(), now(),
                 days.size(), days.size(), "回测完成", summary, trades);
+    }
+
+    private int tradingDaysBetween(LocalDate from, LocalDate to) {
+        try {
+            List<Bar> index = fetchBars("sh000001", 700);
+            int count = 0;
+            for (Bar b : index) {
+                if (b.day().compareTo(from.toString()) >= 0 && b.day().compareTo(to.toString()) <= 0) count++;
+            }
+            return count;
+        } catch (Exception e) {
+            return 0;
+        }
     }
 
     private List<String> tradingDays(LocalDate from, LocalDate to) throws Exception {
@@ -773,8 +790,12 @@ public class ShortScanService {
         return out;
     }
 
-    /** 结构过滤：首板、放量、长期盘整、突破平台。 */
     private Candidate evaluate(Row row, List<Bar> bars, LocalDate today) {
+        return evaluate(row, bars, today, RULE_DEFAULT);
+    }
+
+    /** 结构过滤：首板、放量、长期盘整、突破平台。 */
+    private Candidate evaluate(Row row, List<Bar> bars, LocalDate today, Rule rule) {
         if (bars.size() < CONSOLIDATION_DAYS + 6) return null;
         Bar todayBar = bars.get(bars.size() - 1);
         if (!todayBar.day().equals(today.toString())) return null;
@@ -804,11 +825,26 @@ public class ShortScanService {
             boxLo = Math.min(boxLo, bars.get(i).low());
             platformHigh = Math.max(platformHigh, bars.get(i).close());
         }
-        if (boxLo <= 0 || (boxHi - boxLo) / boxLo > BOX_MAX) return null;
+        if (boxLo <= 0 || (boxHi - boxLo) / boxLo > rule.boxMax()) return null;
 
         // 箱体是否水平：40 日收盘价线性回归趋势，排除单边下跌/上涨通道
         double trend40 = trendPct(bars, from, n - 2);
-        if (Math.abs(trend40) > TREND_MAX) return null;
+        if (Math.abs(trend40) > rule.trendMax()) return null;
+
+        // 低位：收盘价在 250 日区间中的位置（严格版启用）
+        if (rule.posMax() < 1.0) {
+            if (n - 2 < 250) return null;
+            int posFrom = n - 1 - 250;
+            double hi250 = Double.MIN_VALUE;
+            double lo250 = Double.MAX_VALUE;
+            for (int i = posFrom; i <= n - 2; i++) {
+                hi250 = Math.max(hi250, bars.get(i).high());
+                lo250 = Math.min(lo250, bars.get(i).low());
+            }
+            if (hi250 <= lo250) return null;
+            double pos = (prev.close() - lo250) / (hi250 - lo250);
+            if (pos > rule.posMax()) return null;
+        }
 
         // 突破平台：涨停收盘站上箱体最高收盘价
         if (todayBar.close() < platformHigh) return null;
