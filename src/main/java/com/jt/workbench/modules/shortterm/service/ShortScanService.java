@@ -469,7 +469,8 @@ public class ShortScanService {
     }
 
     private List<PoolRow> fetchZtPool(LocalDate date) throws Exception {
-        List<PoolRow> out = new ArrayList<>();
+        // 涨停池分页可能返回重复记录，按代码去重
+        Map<String, PoolRow> unique = new java.util.LinkedHashMap<>();
         String ymd = date.toString().replace("-", "");
         for (int page = 0; page < 5; page++) {
             String body = get(String.format(ZT_POOL_URL, page, ymd));
@@ -481,12 +482,13 @@ public class ShortScanService {
                 String code = n.path("c").asText("");
                 if (code.isBlank()) continue;
                 int market = n.path("m").asInt(0);
-                out.add(new PoolRow((market == 1 ? "sh" : "sz") + code, n.path("n").asText(""),
+                String symbol = (market == 1 ? "sh" : "sz") + code;
+                unique.putIfAbsent(symbol, new PoolRow(symbol, n.path("n").asText(""),
                         n.path("lbc").asInt(0)));
             }
             if (pool.size() < 200) break;
         }
-        return out;
+        return new ArrayList<>(unique.values());
     }
 
     private void doScan() throws Exception {
