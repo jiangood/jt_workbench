@@ -14,9 +14,11 @@ import io.github.jiangood.openadmin.framework.perm.HasPermission;
 import io.github.jiangood.openadmin.framework.spi.FileOperator;
 import io.github.jiangood.openadmin.util.dto.AjaxResult;
 import jakarta.servlet.http.HttpServletRequest;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.data.domain.Page;
@@ -46,6 +48,7 @@ import java.util.UUID;
  * 书架：列表（阅读状态 / 分组 / 关键字过滤）、增删改、EPUB 文件上传、下载与在线阅读。
  * 阅读器（epub.js）经 file/{id} 取整本文件，进度 / 阅读位置按需回写。
  */
+@Slf4j
 @RestController
 @RequestMapping("admin/book")
 public class BookController {
@@ -315,6 +318,7 @@ public class BookController {
     /**
      * 下载整本 EPUB（附件响应）：浏览器直接保存，App 端由 DownloadListener 接管。
      * 与阅读器的 {@code file/{id}} 分开，避免 inline 响应被当作文本打开。
+     * 对象存储支持预签名时直接 302 到 R2，避免大文件经应用转发被网关超时中断。
      */
     @HasPermission("book:read")
     @GetMapping("download/{id}")
@@ -324,11 +328,26 @@ public class BookController {
             return ResponseEntity.notFound().build();
         }
         String key = book.getR2Key();
+        String filename = downloadFilename(book);
+        try {
+            if (fileOperator.supportsPresignedGet()) {
+                String url = fileOperator.presignGetUrl(key, Duration.ofMinutes(10));
+                if (url != null && !url.isBlank()) {
+                    return ResponseEntity.status(HttpStatus.FOUND)
+                            .header(HttpHeaders.CONTENT_DISPOSITION,
+                                    ContentDisposition.attachment().filename(filename, StandardCharsets.UTF_8).build().toString())
+                            .location(URI.create(url))
+                            .build();
+                }
+            }
+        } catch (Exception e) {
+            log.warn("生成预签名下载地址失败，回退流式下载：{}", e.getMessage());
+        }
         ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType("application/epub+zip"))
                 .header(HttpHeaders.CONTENT_DISPOSITION,
                         ContentDisposition.attachment()
-                                .filename(downloadFilename(book), StandardCharsets.UTF_8)
+                                .filename(filename, StandardCharsets.UTF_8)
                                 .build().toString());
         if (book.getSize() != null && book.getSize() > 0) {
             builder.contentLength(book.getSize());
