@@ -19,6 +19,8 @@
     overscroll-behavior: contain;
     scrollbar-width: none;
     -ms-overflow-style: none;
+    /* 评论/图片晚到会改高度，关掉滚动锚定，避免正文在用户手动滚动后被自己带走 */
+    overflow-anchor: none;
 }
 
 .zsxq-reader-view::-webkit-scrollbar {

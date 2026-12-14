@@ -93,6 +93,13 @@
     overflow-x: hidden;
     scrollbar-width: none;
     -ms-overflow-style: none;
+    /*
+     * 关掉浏览器的滚动锚定：epub.js 连续滚动时上一章是“后插进来”的，
+     * 章节 iframe 的高度要分几次才量准（正文排版、图片地址异步解析）。
+     * 浏览器锚定会把 scrollTop 往上补一次，epub.js 自己又补偿一次，
+     * 结果就是往回翻章时过一会儿又被拽回去；这里只让 epub.js 负责补偿。
+     */
+    overflow-anchor: none;
 }
 
 .reader-view .epub-container::-webkit-scrollbar {

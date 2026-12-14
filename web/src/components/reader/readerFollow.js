@@ -188,6 +188,23 @@ export function scrollRangeIntoView(container, range, frame = null) {
     }
 }
 
+/**
+ * 取消还没执行的跟随滚动。
+ *
+ * <p>跟随滚动是延迟 90ms 才落位的：停止听书（或用户自己滚走）时如果正好有一次在排队，
+ * 它会按上一次朗读的位置把视口拽回去，看起来就像“停下来了还会自己滚”。</p>
+ */
+export function cancelScroll(container) {
+    const job = container ? scrollJobs.get(container) : null
+    if (!job) return
+    if (job.timer) {
+        window.clearTimeout(job.timer)
+        job.timer = 0
+    }
+    // 目标对齐到当前位置：即使有残留的动画也不会继续往旧目标滚
+    job.target = container.scrollTop
+}
+
 function scheduleScroll(container, target, viewportHeight) {
     let job = scrollJobs.get(container)
     if (!job) {

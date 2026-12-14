@@ -16,7 +16,7 @@ import {
 } from '../../../components/reader/readerPrefs'
 import '../../../components/reader/reader.css'
 import {domToText, openSpeechSettings, splitSpeechText, SpeechPlayer} from '../../../components/reader/speech'
-import {clearSpeechHighlight, findTextRange, scrollRangeIntoView, setSpeechHighlight} from '../../../components/reader/readerFollow'
+import {cancelScroll, clearSpeechHighlight, findTextRange, scrollRangeIntoView, setSpeechHighlight} from '../../../components/reader/readerFollow'
 import '../zsxq.css'
 import './reader.css'
 
@@ -319,6 +319,7 @@ export default class ZsxqColumnReaderPage extends React.Component {
         const container = this.scrollRef.current
         if (!container) return
         if (!text) {
+            cancelScroll(container)
             clearSpeechHighlight(document)
             this.followRef = {root: null, lastEnd: 0}
             return

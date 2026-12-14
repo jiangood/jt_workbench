@@ -15,6 +15,7 @@ import {
 import {chapterProgress} from '../../../components/reader/progress'
 import {domToText, openSpeechSettings, splitSpeechText, SpeechPlayer} from '../../../components/reader/speech'
 import {
+    cancelScroll,
     clearSpeechHighlight,
     findTextRange,
     scrollRangeIntoView,
@@ -34,12 +35,16 @@ const POS_PREFIX = 'book:reader:pos:'
 /**
  * 正文自适应规则：宽表格、长代码、超长链接在窄屏不得撑出横向滚动，
  * 否则右侧边距会被撑破，左右滑动还会把正文带偏。
+ *
+ * `overflow-anchor: none` 关掉 iframe 内的滚动锚定，避免和 epub.js 的高度补偿叠加
+ * （书页往回翻时表现为“过一会儿自己又滚动”）。
  */
 const CONTENT_FIT_RULES = {
     'html, body': {
         'overflow-x': 'hidden !important',
         'max-width': '100%',
         'touch-action': 'pan-y',
+        'overflow-anchor': 'none',
     },
     'body': {
         'overflow-wrap': 'break-word',
@@ -1206,6 +1211,7 @@ export default function BookReadPage({params}) {
         if (!rendition) return
         const views = rendition.manager?.views?.displayed?.() || []
         if (!text) {
+            cancelScroll(rendition.manager?.container)
             views.forEach(view => clearSpeechHighlight(view.contents?.document))
             if (followRef.current.doc) clearSpeechHighlight(followRef.current.doc)
             followRef.current = {section: -1, lastEnd: 0, doc: null}
