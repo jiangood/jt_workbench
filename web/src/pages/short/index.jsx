@@ -621,7 +621,7 @@ export default class ShortPage extends React.Component {
 
     columns = () => [
         {
-            title: '标的', dataIndex: 'name', width: 150, fixed: 'left',
+            title: '标的', dataIndex: 'name', width: 150,
             render: (v, record) => (
                 <div>
                     <div className='st-name'>{v || '—'}</div>
@@ -715,7 +715,7 @@ export default class ShortPage extends React.Component {
             ),
         },
         {
-            title: '操作', dataIndex: 'actions', width: 140, fixed: 'right',
+            title: '操作', dataIndex: 'actions', width: 140,
             render: (_, record) => this.renderActions(record),
         },
     ]
