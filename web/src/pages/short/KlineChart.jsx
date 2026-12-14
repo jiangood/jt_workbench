@@ -213,7 +213,7 @@ export function Sparkline({points, startPrice, prevLow, signalDate}) {
     })
     if (startPrice) values.push(Number(startPrice))
     if (prevLow) values.push(Number(prevLow))
-    if (start) values.push(start * 1.1)
+    if (startPrice) values.push(Number(startPrice) * 1.1)
     const min = Math.min(...values)
     const max = Math.max(...values)
     const pad = (max - min) * 0.08 || 0.05
