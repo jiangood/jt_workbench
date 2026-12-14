@@ -243,18 +243,44 @@
     font-variant-numeric: tabular-nums;
 }
 
+/* 色点较多：允许换行，窄屏抽屉内不溢出 */
+.reader-theme-picker {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+
 .reader-theme-dots {
     display: flex;
-    gap: 10px;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.reader-theme-name {
+    font-size: 12px;
+    line-height: 1;
+    color: var(--rd-sub);
 }
 
 .reader-theme-dot {
-    width: 28px;
-    height: 28px;
+    width: 26px;
+    height: 26px;
     border-radius: 50%;
-    border: 2px solid var(--rd-border);
+    /* 中性描边：深色主题下也能看清深色色点 */
+    border: 2px solid rgba(127, 127, 127, .35);
     cursor: pointer;
     padding: 0;
+    transition: transform .15s, border-color .15s, box-shadow .15s;
+}
+
+.reader-theme-dot:hover {
+    transform: scale(1.08);
+}
+
+.reader-theme-dot:focus-visible {
+    outline: 2px solid #1677ff;
+    outline-offset: 2px;
 }
 
 .reader-theme-dot[aria-pressed='true'] {

@@ -26,11 +26,14 @@ export default function ReaderSettingsDrawer({open, onClose, prefs, onChange, au
     return <Drawer title='阅读设置' size={Math.min(window.innerWidth * 0.92, 400)}
                    open={open} onClose={onClose} styles={readerDrawerStyles(prefs)}>
         <SettingRow label='背景'>
-            <div className='reader-theme-dots'>
-                {Object.entries(THEMES).map(([key, item]) => <button
-                    key={key} type='button' className='reader-theme-dot' title={item.label}
-                    aria-label={item.label} aria-pressed={prefs.theme === key}
-                    style={{background: item.bg}} onClick={() => change({theme: key})}/>)}
+            <div className='reader-theme-picker'>
+                <div className='reader-theme-dots'>
+                    {Object.entries(THEMES).map(([key, item]) => <button
+                        key={key} type='button' className='reader-theme-dot' title={item.label}
+                        aria-label={item.label} aria-pressed={prefs.theme === key}
+                        style={{background: item.bg}} onClick={() => change({theme: key})}/>)}
+                </div>
+                <span className='reader-theme-name'>{THEMES[prefs.theme]?.label || ''}</span>
             </div>
         </SettingRow>
         <SettingRow label='字号'>
