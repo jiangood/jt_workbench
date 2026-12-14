@@ -34,9 +34,22 @@ spring:
     hibernate:
       ddl-auto: update
 
+short:
+  scan:
+    # 成交额下限（元）；0 = 不按成交额过滤（星主规则本身不含流动性条件）
+    min-amount: 0
+    # 盘整观察窗口（交易日）与区间振幅上限
+    consolidation-days: 60
+    consolidation-range: 0.35
+    # 涨停日成交量 >= 前 5 日均量的倍数
+    volume-ratio: 1.5
+    # 每次最多写入观察池的候选数
+    max-insert: 30
+    # 行情请求间隔（毫秒），避免触发数据源限频
+    request-pause-ms: 120
+
 sys:
   title: 个人工作台
-
   # 同一账号最多 10 个会话同时在线（多人并发登录共用账号），第 11 次登录被阻止并提示先退出
   maximum-sessions: 10
 

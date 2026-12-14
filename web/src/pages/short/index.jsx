@@ -6,6 +6,7 @@ import LineChartOutlined from '@ant-design/icons/LineChartOutlined';
 import PlusOutlined from '@ant-design/icons/PlusOutlined';
 import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
 import SearchOutlined from '@ant-design/icons/SearchOutlined';
+import SyncOutlined from '@ant-design/icons/SyncOutlined';
 import ThunderboltOutlined from '@ant-design/icons/ThunderboltOutlined';
 import {
     Alert, Button, Card, Col, DatePicker, Descriptions, Dropdown, Form, Input, InputNumber,
@@ -86,6 +87,9 @@ export default class ShortPage extends React.Component {
         prices: {},
         quotesAt: null,
         stats: {},
+        signals: [],
+        signalsAt: null,
+        scanState: null,
         capital: 100000,
         calcStart: null,
         calcStop: null,
@@ -102,13 +106,18 @@ export default class ShortPage extends React.Component {
 
     componentDidMount() {
         this.loadStats()
+        this.loadScanStatus()
+        this.loadSignals()
         this.timer = setInterval(() => {
-            if (marketOpen()) this.tableRef.current?.reload()
+            if (!marketOpen()) return
+            this.tableRef.current?.reload()
+            this.loadSignals()
         }, 30000)
     }
 
     componentWillUnmount() {
         if (this.timer) clearInterval(this.timer)
+        if (this.scanTimer) clearInterval(this.scanTimer)
     }
 
     loadStats = async () => {
@@ -118,6 +127,60 @@ export default class ShortPage extends React.Component {
         } catch (e) {
             // 统计失败不影响列表
         }
+    }
+
+    loadScanStatus = async () => {
+        try {
+            const rs = await HttpClient.get('admin/short/scan-status')
+            const st = rs?.data || null
+            this.setState({scanState: st})
+            if (st?.running) this.pollScan()
+        } catch (e) {
+            // 扫描状态失败不影响页面
+        }
+    }
+
+    loadSignals = async () => {
+        try {
+            const rs = await HttpClient.get('admin/short/signals')
+            this.setState({
+                signals: rs?.data?.alerts || [],
+                signalsAt: rs?.data?.updatedAt || null,
+            })
+        } catch (e) {
+            // 信号失败时保留上一次结果
+        }
+    }
+
+    startScan = async () => {
+        try {
+            const rs = await HttpClient.post('admin/short/scan', null)
+            this.setState({scanState: rs?.data || null})
+            message.info('扫描已开始，完成后会自动刷新候选池')
+            this.pollScan()
+        } catch (e) {
+            // 错误提示由 HttpClient 统一处理
+        }
+    }
+
+    pollScan = () => {
+        if (this.scanTimer) return
+        this.scanTimer = setInterval(async () => {
+            try {
+                const rs = await HttpClient.get('admin/short/scan-status')
+                const st = rs?.data || null
+                this.setState({scanState: st})
+                if (st && !st.running) {
+                    clearInterval(this.scanTimer)
+                    this.scanTimer = null
+                    message.success(st.message || '扫描完成')
+                    this.refresh()
+                }
+            } catch (e) {
+                clearInterval(this.scanTimer)
+                this.scanTimer = null
+            }
+        }, 3000)
     }
 
     loadQuotes = async (codes) => {
@@ -361,17 +424,30 @@ export default class ShortPage extends React.Component {
         )
     }
 
-    renderHints() {
-        const hints = this.hints()
-        if (!hints.length) return null
-        const type = hints.some(h => h.type === 'risk') ? 'error' : (hints.some(h => h.type === 'buy') ? 'success' : 'info')
+    renderSignals() {
+        const alerts = (this.state.signals || []).map(a => ({
+            key: `${a.id}-${a.type}-${a.text}`,
+            level: a.level || 'info',
+            text: a.text,
+        }))
+        // 服务端信号为空时回退到本地计算（例如行情源暂不可用）
+        const local = this.hints().map((h, i) => ({
+            key: h.key || `local-${i}`,
+            level: h.type === 'risk' ? 'error' : (h.type === 'buy' ? 'success' : 'info'),
+            text: h.text,
+        }))
+        const list = alerts.length ? alerts : local
+        if (!list.length) return null
+        const rank = {error: 0, warning: 1, success: 2, info: 3}
+        const type = list.reduce((acc, x) => (rank[x.level] < rank[acc] ? x.level : acc), 'info')
+        const at = this.state.signalsAt
         return (
             <Alert
                 className='st-hints'
                 type={type}
                 showIcon
-                message={`今日提示（${hints.length}）`}
-                description={hints.map(h => <div key={h.key}>{h.text}</div>)}
+                message={`盘中提示（${list.length}）${at ? ` · ${at.slice(11, 16)}` : ''}`}
+                description={list.map(h => <div key={h.key}>{h.text}</div>)}
             />
         )
     }
@@ -425,6 +501,12 @@ export default class ShortPage extends React.Component {
                 const meta = STATUS_META[v] || STATUS_META.WATCHING
                 return <Tag color={meta.color}>{meta.label}</Tag>
             },
+        },
+        {
+            title: '来源', dataIndex: 'source', width: 72,
+            render: (v) => (v === 'AUTO'
+                ? <Tag color='geekblue'>自动</Tag>
+                : <span className='st-sub'>手工</span>),
         },
         {
             title: '涨停日', dataIndex: 'signalDate', width: 130,
@@ -509,6 +591,7 @@ export default class ShortPage extends React.Component {
         const {quotesAt} = this.state
         // 框架会把 Long 序列化成字符串，这里统一转成数字再展示
         const stat = (key) => Number(this.state.stats?.[key] || 0)
+        const scan = this.state.scanState
         const total = stat('WATCHING') + stat('BOUGHT') + stat('SOLD') + stat('DROPPED')
         return (
             <Page>
@@ -517,16 +600,26 @@ export default class ShortPage extends React.Component {
                         <div className='st-title'>短线形态</div>
                         <Text type='secondary'>底部盘整 → 放量涨停 → 回踩起涨点 → 3~4 根阳线卖出</Text>
                     </div>
-                    <Space size={12}>
+                    <Space size={12} wrap>
+                        <span className='st-quote-meta'>{
+                            scan?.running
+                                ? '自动扫描中…'
+                                : (scan?.finishedAt
+                                    ? `上次扫描 ${scan.finishedAt.slice(5, 16)} · ${scan.message}`
+                                    : '尚未自动扫描')
+                        }</span>
                         <span className='st-quote-meta'>
                             {quotesAt ? `行情 ${clockText(quotesAt)}` : '行情未加载'}
                             {marketOpen() ? ' · 交易中' : ' · 非交易时段'}
                         </span>
+                        {PermUtils.hasPermission('short:manage') ? (
+                            <Button icon={<SyncOutlined/>} loading={!!scan?.running} onClick={this.startScan}>自动扫描</Button>
+                        ) : null}
                         <Button icon={<ReloadOutlined/>} onClick={this.refresh}>刷新</Button>
                     </Space>
                 </div>
 
-                {this.renderHints()}
+                {this.renderSignals()}
 
                 <Row gutter={[16, 16]} className='st-top'>
                     <Col xs={24} xl={9}>{this.renderRules()}</Col>

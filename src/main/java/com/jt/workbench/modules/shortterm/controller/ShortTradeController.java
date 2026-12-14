@@ -3,6 +3,8 @@ package com.jt.workbench.modules.shortterm.controller;
 import com.jt.workbench.modules.shortterm.entity.ShortTrade;
 import com.jt.workbench.modules.shortterm.repo.ShortTradeRepository;
 import com.jt.workbench.modules.shortterm.service.ShortQuoteService;
+import com.jt.workbench.modules.shortterm.service.ShortScanService;
+import com.jt.workbench.modules.shortterm.service.ShortSignalService;
 import io.github.jiangood.openadmin.framework.perm.HasPermission;
 import io.github.jiangood.openadmin.util.dto.AjaxResult;
 import io.github.jiangood.openadmin.util.dto.IdReq;
@@ -38,6 +40,12 @@ public class ShortTradeController {
 
     @Autowired
     private ShortQuoteService quoteService;
+
+    @Autowired
+    private ShortScanService scanService;
+
+    @Autowired
+    private ShortSignalService signalService;
 
     @HasPermission("short:read")
     @PostMapping("page")
@@ -77,6 +85,27 @@ public class ShortTradeController {
         List<String> list = codes == null || codes.isBlank()
                 ? List.of() : Arrays.stream(codes.split(",")).map(String::trim).toList();
         return new AjaxResult().ok().data(Map.of("quotes", quoteService.quotes(list)));
+    }
+
+    /** 盘中买卖点信号（回踩买点、跌破止损、阳线数量、目标涨幅）。 */
+    @HasPermission("short:read")
+    @GetMapping("signals")
+    public AjaxResult signals() {
+        return new AjaxResult().ok().data(signalService.signals());
+    }
+
+    /** 触发一次收盘后自动扫描（异步，立即返回当前状态）。 */
+    @HasPermission("short:manage")
+    @PostMapping("scan")
+    public AjaxResult scan() {
+        return new AjaxResult().ok().data(scanService.startAsync());
+    }
+
+    /** 扫描进度 / 上次结果。 */
+    @HasPermission("short:read")
+    @GetMapping("scan-status")
+    public AjaxResult scanStatus() {
+        return new AjaxResult().ok().data(scanService.status());
     }
 
     @HasPermission("short:manage")
@@ -139,6 +168,7 @@ public class ShortTradeController {
         item.setName(item.getName().trim());
         item.setSignalDate(item.getSignalDate().trim());
         item.setStatus(STATUSES.contains(item.getStatus()) ? item.getStatus() : ShortTrade.STATUS_WATCHING);
+        if (item.getSource() == null || item.getSource().isBlank()) item.setSource("MANUAL");
         if (item.getNote() != null) item.setNote(item.getNote().trim());
     }
 

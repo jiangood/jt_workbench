@@ -46,6 +46,9 @@ public class ShortTrade extends BaseEntity {
     /** WATCHING / BOUGHT / SOLD / DROPPED */
     private String status = STATUS_WATCHING;
 
+    /** 来源：MANUAL 手工录入 / AUTO 收盘后自动扫描 */
+    private String source = "MANUAL";
+
     private Double buyPrice;
 
     private String buyDate;

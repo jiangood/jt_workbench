@@ -21,4 +21,6 @@ public interface ShortTradeRepository extends JpaRepository<ShortTrade, String> 
     Page<ShortTrade> search(@Param("status") String status,
                             @Param("keyword") String keyword,
                             Pageable pageable);
+
+    boolean existsByCodeAndSignalDate(String code, String signalDate);
 }
