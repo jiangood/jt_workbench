@@ -86,12 +86,27 @@ try {
     }
     if (!items2.length) throw new Error('正文没有可用的段落')
 
+    // 只有时间、没有正文的帖子（导出时多半只剩图片或本来就是空帖）直接丢弃，避免出现空章节
+    const cleaned = []
+    let emptyDates = 0
+    for (let i = 0; i < items2.length; i++) {
+        const item = items2[i]
+        if (item.type === 'date') {
+            const next = items2.slice(i + 1).find(candidate => candidate.type === 'date' || candidate.type === 'text')
+            if (!next || next.type === 'date') {
+                emptyDates++
+                continue
+            }
+        }
+        cleaned.push(item)
+    }
+
     // ---------- 按日期分章 ----------
     const front = []
     const days = []
     let current = null
     let lastDay = ''
-    for (const item of items2) {
+    for (const item of cleaned) {
         if (item.type === 'date') {
             const day = item.date.day
             if (day < lastDay) throw new Error(`日期顺序异常：${day} 出现在 ${lastDay} 之后，未处理`)
@@ -237,6 +252,7 @@ ${spine.join('\n')}
         output: out,
         paragraphs: paragraphs.length,
         mergedParagraphs: items2.filter(item => item.type === 'text').length,
+        emptyDates,
         days: days.length,
         months: new Set(days.map(day => day.month)).size,
         front: front.length,
