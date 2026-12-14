@@ -123,6 +123,14 @@ public class StockController {
             String g = s.getGroupName().trim();
             s.setGroupName(g.isEmpty() ? null : g);
         }
+        if (s.getControllingShareholder() != null) {
+            String v = s.getControllingShareholder().trim();
+            s.setControllingShareholder(v.isEmpty() ? null : v);
+        }
+        if (s.getActualController() != null) {
+            String v = s.getActualController().trim();
+            s.setActualController(v.isEmpty() ? null : v);
+        }
         if (s.getUpdDate() != null) {
             String d = s.getUpdDate().trim();
             s.setUpdDate(d.isEmpty() ? null : d);

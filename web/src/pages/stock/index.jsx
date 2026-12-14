@@ -131,6 +131,10 @@ export default class StockPage extends React.Component {
                 return stock.enabled === false ? 0 : 1
             case 'groupName':
                 return stock.groupName || ''
+            case 'controllingShareholder':
+                return stock.controllingShareholder || ''
+            case 'actualController':
+                return stock.actualController || ''
             case 'price':
                 return price
             case 'entryPrice':
@@ -312,6 +316,10 @@ export default class StockPage extends React.Component {
         ? <span className="group-col">{v}</span>
         : <span className="no-data">—</span>)
 
+    renderText = (v) => (v
+        ? <span className="text-col">{v}</span>
+        : <span className="no-data">—</span>)
+
     renderPrice = (_, record) => {
         const pd = this.priceOf(record)
         const price = pd?.price
@@ -478,6 +486,14 @@ export default class StockPage extends React.Component {
                 render: this.renderGroup,
             },
             {
+                title: '控股股东', dataIndex: 'controllingShareholder', width: 150, sorter: this.sortBy('controllingShareholder'),
+                render: this.renderText,
+            },
+            {
+                title: '实控人', dataIndex: 'actualController', width: 150, sorter: this.sortBy('actualController'),
+                render: this.renderText,
+            },
+            {
                 title: priceHeader, dataIndex: 'price', width: 130, align: 'right', sorter: this.sortBy('price'),
                 render: this.renderPrice,
             },
@@ -536,7 +552,7 @@ export default class StockPage extends React.Component {
                         formRef={this.searchFormRef}
                         rowKey="id"
                         treeMode
-                        scrollX={1750}
+                        scrollX={2050}
                         searchInline
                         searchFormRender={() => (
                             <>
@@ -593,6 +609,18 @@ export default class StockPage extends React.Component {
                                       options={groups.map(g => ({value: g}))}
                                       filterOption={(input, option) => (option?.value || '').toLowerCase().includes((input || '').toLowerCase())}/>
                     </Form.Item>
+                    <Row gutter={12}>
+                        <Col span={12}>
+                            <Form.Item label="控股股东" name="controllingShareholder">
+                                <Input placeholder="如：中粮集团有限公司"/>
+                            </Form.Item>
+                        </Col>
+                        <Col span={12}>
+                            <Form.Item label="实际控制人" name="actualController">
+                                <Input placeholder="如：国务院国资委"/>
+                            </Form.Item>
+                        </Col>
+                    </Row>
                     <Row gutter={12}>
                         <Col span={12}>
                             <Form.Item label="入场价" name="entryPrice">
@@ -673,6 +701,7 @@ const monitorCss = `
 .jt-stock-monitor .stock-name{font-size:13px;font-weight:500;color:#0f172a}
 .jt-stock-monitor .stock-code{font-size:11px;color:#94a3b8;font-variant-numeric:tabular-nums}
 .jt-stock-monitor .group-col{font-size:12px;color:#64748b}
+.jt-stock-monitor .text-col{font-size:12px;color:#475569}
 .jt-stock-monitor .price-wrap{display:flex;flex-direction:column;align-items:flex-end;gap:2px}
 .jt-stock-monitor .price-line{display:flex;align-items:center;gap:4px}
 .jt-stock-monitor .price-cell{font-size:15px;font-weight:700;line-height:1;letter-spacing:-.3px}

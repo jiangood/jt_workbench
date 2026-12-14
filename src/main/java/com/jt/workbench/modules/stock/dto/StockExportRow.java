@@ -20,6 +20,12 @@ public class StockExportRow {
     @ExcelColumn(value = "分组", seq = 30)
     private String groupName;
 
+    @ExcelColumn(value = "控股股东", seq = 35)
+    private String controllingShareholder;
+
+    @ExcelColumn(value = "实际控制人", seq = 36)
+    private String actualController;
+
     @ExcelColumn(value = "入场价", seq = 40)
     private Double entryPrice;
 
@@ -54,6 +60,8 @@ public class StockExportRow {
         row.setCode(s.getCode());
         row.setName(s.getName());
         row.setGroupName(s.getGroupName());
+        row.setControllingShareholder(s.getControllingShareholder());
+        row.setActualController(s.getActualController());
         row.setEntryPrice(s.getEntryPrice());
         row.setHeavyPrice(s.getHeavyPrice());
         row.setTp1(s.getTp1());

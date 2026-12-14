@@ -16,6 +16,12 @@ public class StockWatch extends BaseEntity {
 
     private String groupName;
 
+    /** 控股股东 */
+    private String controllingShareholder;
+
+    /** 实际控制人 */
+    private String actualController;
+
     /** 入场价 */
     private Double entryPrice;
 
