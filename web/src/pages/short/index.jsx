@@ -119,7 +119,7 @@ export default class ShortPage extends React.Component {
 
     componentDidMount() {
         this.loadStats()
-        this.loadScanStatus()
+        this.loadScanStatus().then((st) => this.maybeAutoScan(st))
         this.loadSignals()
         this.timer = setInterval(() => {
             if (!marketOpen()) return
@@ -148,9 +148,31 @@ export default class ShortPage extends React.Component {
             const st = rs?.data || null
             this.setState({scanState: st})
             if (st?.running) this.pollScan()
+            return st
         } catch (e) {
             // 扫描状态失败不影响页面
+            return null
         }
+    }
+
+    /** 收盘后首次打开页面自动执行一次当日扫描；定时任务只做兜底。 */
+    maybeAutoScan = (st) => {
+        if (!PermUtils.hasPermission('short:manage')) return
+        if (st?.running) return
+        const now = dayjs()
+        if (now.day() === 0 || now.day() === 6) return
+        if (now.hour() < 15) return
+        const today = now.format('YYYY-MM-DD')
+        if (st?.finishedAt && String(st.finishedAt).slice(0, 10) === today) return
+        const key = `short-auto-scan:${today}`
+        try {
+            if (localStorage.getItem(key)) return
+            localStorage.setItem(key, '1')
+        } catch (e) {
+            // 隐私模式下 localStorage 不可用时，仅依赖服务端状态去重
+        }
+        message.info('收盘后自动执行一次今日扫描')
+        this.runScan(true)
     }
 
     loadSignals = async () => {
@@ -264,11 +286,13 @@ export default class ShortPage extends React.Component {
         }
     }
 
-    startScan = async () => {
+    startScan = () => this.runScan(false)
+
+    runScan = async (quiet) => {
         try {
             const rs = await HttpClient.post('admin/short/scan', null)
             this.setState({scanState: rs?.data || null})
-            message.info('扫描已开始，完成后会自动刷新候选池')
+            if (!quiet) message.info('扫描已开始，完成后会自动刷新候选池')
             this.pollScan()
         } catch (e) {
             // 错误提示由 HttpClient 统一处理
@@ -724,7 +748,8 @@ export default class ShortPage extends React.Component {
                         <Button icon={<HistoryOutlined/>} onClick={this.openLookup}>倒查</Button>
                         <Button icon={<ExperimentOutlined/>} onClick={this.openBacktest}>回测</Button>
                         {PermUtils.hasPermission('short:manage') ? (
-                            <Button icon={<SyncOutlined/>} loading={!!scan?.running} onClick={this.startScan}>自动扫描</Button>
+                            <Button icon={<SyncOutlined/>} loading={!!scan?.running} onClick={this.startScan}
+                                    title='收盘后首次打开页面会自动扫描，定时任务仅兜底'>自动扫描</Button>
                         ) : null}
                         <Button icon={<ReloadOutlined/>} onClick={this.refresh}>刷新</Button>
                     </Space>

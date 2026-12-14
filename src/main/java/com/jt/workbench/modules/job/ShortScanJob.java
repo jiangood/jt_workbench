@@ -10,16 +10,17 @@ import org.slf4j.Logger;
 import org.springframework.stereotype.Component;
 
 /**
- * 短线形态收盘扫描（工作日 15:10）。
+ * 短线形态收盘扫描（工作日 15:40，兜底）。
  *
- * <p>按「长期盘整 + 首根放量涨停突破」筛选全市场，结果直接写入短线观察池；
+ * <p>主入口是短线页面加载时的自动执行；本任务只在前端当天没有跑过时兜底补齐。
+ * 按「长期盘整 + 首根放量涨停突破」筛选全市场，结果直接写入观察池；
  * 非交易日（日 K 最新日期不是当天）自动跳过。</p>
  */
 @Component
 @JobDescription(
         key = "jt.shortScan",
-        label = "短线形态扫描",
-        defaultCron = "0 10 15 ? * MON-FRI",
+        label = "短线形态扫描（兜底）",
+        defaultCron = "0 40 15 ? * MON-FRI",
         defaultEnabled = true
 )
 public class ShortScanJob extends BaseJob {
