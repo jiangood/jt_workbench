@@ -20,6 +20,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -559,20 +560,19 @@ public class ShortScanService {
         return marketMetaCache;
     }
 
-    /** 全市场回测用的日 K：优先读数据库缓存（gzip JSON），过期或缺失时从新浪拉取并写入缓存。 */
+    /** 回测用的日 K：优先读数据库缓存（gzip CSV），覆盖所需区间时直接复用，否则从新浪拉取并写入缓存。 */
     private List<Bar> fetchBarsRange(String symbol, LocalDate beg, LocalDate end) throws Exception {
-        List<Bar> cached = loadCachedBars(symbol);
-        if (cached != null && !cached.isEmpty()) return cached;
+        ShortKlineCache cached = klineCacheRepository.findById(symbol).orElse(null);
+        List<Bar> bars = parseCachedBars(symbol, cached);
+        if (bars != null && cacheCoversRequest(cached, bars, end)) return bars;
         List<Bar> all = fetchBars(symbol, 700);
         pause();
         if (!all.isEmpty()) saveCachedBars(symbol, all);
         return all;
     }
 
-    private List<Bar> loadCachedBars(String symbol) {
-        ShortKlineCache cached = klineCacheRepository.findById(symbol).orElse(null);
-        if (cached == null || cached.getFetchedAt() == null) return null;
-        if (System.currentTimeMillis() - cached.getFetchedAt() > klineCacheHours * 3_600_000L) return null;
+    private List<Bar> parseCachedBars(String symbol, ShortKlineCache cached) {
+        if (cached == null || cached.getPayload() == null || cached.getPayload().isBlank()) return null;
         try {
             byte[] raw = gunzip(Base64.getDecoder().decode(cached.getPayload()));
             String text = new String(raw, StandardCharsets.UTF_8);
@@ -588,6 +588,35 @@ public class ShortScanService {
             log.warn("读取日K缓存失败 {}：{}", symbol, e.getMessage());
             return null;
         }
+    }
+
+    /**
+     * 历史日 K 不会频繁变化：只要缓存最后一根 K 线覆盖本次回测需要的最近已收盘交易日即可复用，
+     * 不再按固定的拉取时间强制整库刷新；仅当缓存较旧且尚未覆盖目标日期时重新拉取。
+     */
+    private boolean cacheCoversRequest(ShortKlineCache cached, List<Bar> bars, LocalDate end) {
+        String targetDay = cacheTargetDay(end);
+        String lastDay = bars.get(bars.size() - 1).day();
+        if (lastDay.compareTo(targetDay) >= 0) return true;
+        return cached.getFetchedAt() != null
+                && klineCacheHours > 0
+                && System.currentTimeMillis() - cached.getFetchedAt() <= klineCacheHours * 3_600_000L;
+    }
+
+    /** 本次回测实际能拿到的最新已完成交易日：若结束日为今天且盘中，则按上一交易日判断缓存是否够用。 */
+    private String cacheTargetDay(LocalDate end) {
+        LocalDate today = LocalDate.now(SHANGHAI);
+        if (end.isBefore(today)) return end.toString();
+        List<String> days = tradingDays(10);
+        if (days.isEmpty()) return end.toString();
+        String latest = days.get(days.size() - 1);
+        if (latest.equals(today.toString())) {
+            LocalTime time = LocalTime.now(SHANGHAI);
+            if (time.isBefore(LocalTime.of(15, 5)) && days.size() >= 2) {
+                latest = days.get(days.size() - 2);
+            }
+        }
+        return end.toString().compareTo(latest) < 0 ? end.toString() : latest;
     }
 
     private void saveCachedBars(String symbol, List<Bar> bars) {
@@ -658,9 +687,8 @@ public class ShortScanService {
                 if (p.name() != null && p.name().toUpperCase(Locale.ROOT).contains("ST")) continue;
                 List<Bar> bars = barCache.get(p.symbol());
                 if (bars == null) {
-                    bars = fetchBars(p.symbol(), 300);
+                    bars = fetchBarsRange(p.symbol(), date.minusDays(120), to);
                     barCache.put(p.symbol(), bars);
-                    pause();
                 }
                 int idx = indexOfDay(bars, day);
                 if (idx < CONSOLIDATION_DAYS + 6) continue;

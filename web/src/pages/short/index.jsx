@@ -3,7 +3,6 @@ import LineChartOutlined from '@ant-design/icons/LineChartOutlined';
 import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
 import SearchOutlined from '@ant-design/icons/SearchOutlined';
 import SyncOutlined from '@ant-design/icons/SyncOutlined';
-import HistoryOutlined from '@ant-design/icons/HistoryOutlined';
 import ExperimentOutlined from '@ant-design/icons/ExperimentOutlined';
 import ThunderboltOutlined from '@ant-design/icons/ThunderboltOutlined';
 import {
@@ -84,12 +83,6 @@ export default class ShortPage extends React.Component {
         mini: {},
         signalsAt: null,
         scanState: null,
-        lookupOpen: false,
-        lookupDate: dayjs().subtract(1, 'day'),
-        lookupLoading: false,
-        lookupRows: null,
-        lookupMode: 'date',
-        lookupCode: '',
         backtestOpen: false,
         backtestRange: [dayjs().subtract(30, 'day'), dayjs()],
         backtestLoading: false,
@@ -254,7 +247,7 @@ export default class ShortPage extends React.Component {
             return
         }
         if (this.state.backtestMode === 'full') {
-            message.info('全市场回测需要 5~10 分钟，可以关闭窗口，进度会自动保存')
+            message.info('全市场回测命中日K缓存约 20 秒；首次或跨日刷新缓存约 5~10 分钟，可关闭窗口等待')
         }
         this.setState({backtestLoading: true})
         try {
@@ -290,43 +283,6 @@ export default class ShortPage extends React.Component {
                 this.setState({backtestLoading: false})
             }
         }, 2000)
-    }
-
-    openLookup = () => {
-        this.setState({lookupOpen: true})
-    }
-
-    closeLookup = () => {
-        this.setState({lookupOpen: false})
-    }
-
-    runLookup = async () => {
-        const d = this.state.lookupDate ? dayjs(this.state.lookupDate).format('YYYY-MM-DD') : null
-        if (!d) {
-            message.warning('请选择日期')
-            return
-        }
-        this.setState({lookupLoading: true})
-        try {
-            if (this.state.lookupMode === 'stock') {
-                const code = String(this.state.lookupCode || '').trim()
-                if (!code) {
-                    message.warning('请输入股票代码')
-                    return
-                }
-                const rs = await HttpClient.post('admin/short/lookup-stock', null, {code, date: d})
-                const row = rs?.data?.row
-                this.setState({lookupRows: row ? [row] : []})
-                if (!row) message.info('该日期不符合形态')
-            } else {
-                const rs = await HttpClient.post('admin/short/lookup', null, {date: d})
-                this.setState({lookupRows: rs?.data?.rows || []})
-            }
-        } catch (e) {
-            // 错误提示由 HttpClient 统一处理
-        } finally {
-            this.setState({lookupLoading: false})
-        }
     }
 
     startScan = () => this.runScan(false)
@@ -635,7 +591,6 @@ export default class ShortPage extends React.Component {
                             {quotesAt ? `行情 ${clockText(quotesAt)}` : '行情未加载'}
                             {marketOpen() ? ' · 交易中' : ' · 非交易时段'}
                         </span>
-                        <Button icon={<HistoryOutlined/>} onClick={this.openLookup}>倒查</Button>
                         <Button icon={<ExperimentOutlined/>} onClick={this.openBacktest}>回测</Button>
                         {PermUtils.hasPermission('short:manage') ? (
                             <Button icon={<SyncOutlined/>} loading={!!scan?.running} onClick={this.startScan}
@@ -741,7 +696,7 @@ export default class ShortPage extends React.Component {
                         </Button>
                         <Text type='secondary'>
                             回踩起涨点买入，目标 +25% 或最长持有 10 日卖出，跌破前低止损；4 等份滚动年化（扣 0.12% 交易成本）
-                            {this.state.backtestMode === 'full' ? '；有日K缓存约 20 秒，首次约 5 分钟' : '；涨停池约保留近一个月'}
+                            {this.state.backtestMode === 'full' ? '；日K缓存命中约 20 秒，首次/新交易日拉取约 5~10 分钟' : '；涨停池约保留近一个月，日K命中缓存后较快'}
                         </Text>
                     </Space>
 
@@ -813,105 +768,6 @@ export default class ShortPage extends React.Component {
                                     : <span className={v >= 0 ? 'st-up' : 'st-down'}>{v > 0 ? '+' : ''}{v}%</span>),
                             },
                             {title: '持有', dataIndex: 'holdDays', width: 64, render: (v) => (v == null ? '—' : `${v} 天`)},
-                        ]}
-                    />
-                </Modal>
-
-                <Modal
-                    title='倒查历史形态'
-                    open={this.state.lookupOpen}
-                    onCancel={this.closeLookup}
-                    footer={null}
-                    width={1140}
-                    destroyOnHidden
-                >
-                    <Space wrap style={{marginBottom: 12}}>
-                        <Segmented
-                            value={this.state.lookupMode}
-                            options={[{label: '按日期', value: 'date'}, {label: '按个股', value: 'stock'}]}
-                            onChange={(v) => this.setState({lookupMode: v, lookupRows: null})}
-                        />
-                        {this.state.lookupMode === 'stock' ? (
-                            <Input
-                                style={{width: 160}}
-                                placeholder='代码，如 002226'
-                                value={this.state.lookupCode}
-                                onChange={(e) => this.setState({lookupCode: e.target.value})}
-                                onPressEnter={this.runLookup}
-                            />
-                        ) : null}
-                        <DatePicker
-                            value={this.state.lookupDate}
-                            allowClear={false}
-                            disabledDate={(d) => d && d.isAfter(dayjs(), 'day')}
-                            onChange={(v) => this.setState({lookupDate: v})}
-                        />
-                        <Button type='primary' loading={this.state.lookupLoading} onClick={this.runLookup}>查询</Button>
-                        <Text type='secondary'>
-                            {this.state.lookupMode === 'stock' ? '纯 K 线判断，任意历史日期可用' : '只做复盘，不写入观察池（涨停池约保留近一个月）'}
-                        </Text>
-                    </Space>
-                    <Table
-                        size='small'
-                        rowKey='code'
-                        loading={this.state.lookupLoading}
-                        dataSource={this.state.lookupRows || []}
-                        pagination={false}
-                        scroll={{x: 1180}}
-                        locale={{emptyText: this.state.lookupRows ? '当天没有符合条件的形态' : '选择日期后点击查询'}}
-                        columns={[
-                            {
-                                title: '标的', dataIndex: 'name', width: 130,
-                                render: (v, r) => (
-                                    <div>
-                                        <a className='st-name st-link' onClick={() => this.openKline(r)}>{v}</a>
-                                        <div className='st-code'>{r.code}</div>
-                                    </div>
-                                ),
-                            },
-                            {title: '涨停价', dataIndex: 'limitPrice', width: 80, render: (v) => fmt(v)},
-                            {title: '起涨点', dataIndex: 'startPrice', width: 80, render: (v) => fmt(v)},
-                            {title: '止损', dataIndex: 'prevLow', width: 80, render: (v) => fmt(v)},
-                            {title: '放量', dataIndex: 'volumeRatio', width: 70, render: (v) => `${fmt(v, 1)} 倍`},
-                            {
-                                title: <Tooltip title='信号日前 30 个交易日（最高 − 最低）÷ 最低'>
-                                    30日箱体
-                                </Tooltip>,
-                                dataIndex: 'box40', width: 92,
-                                render: (v) => `${fmt(v, 1)}%`,
-                            },
-                            {
-                                title: <Tooltip title='收盘价线性回归斜率 × 30 ÷ 均价 × 100%，越接近 0 越平'>
-                                    30日趋势
-                                </Tooltip>,
-                                dataIndex: 'trend40', width: 92,
-                                render: (v) => `${v > 0 ? '+' : ''}${fmt(v, 1)}%`,
-                            },
-                            {
-                                title: <Tooltip title='（信号日收盘 − MA60）÷ MA60 × 100%，MA60 为最近 60 个交易日收盘均价'>
-                                    60日乖离
-                                </Tooltip>,
-                                dataIndex: 'bias60', width: 92,
-                                render: (v) => (v == null ? '—'
-                                    : <span className={v >= 30 ? 'st-up' : ''}>{v > 0 ? '+' : ''}{fmt(v, 1)}%</span>),
-                            },
-                            {title: '买入日', dataIndex: 'entryDate', width: 96, render: (v) => v || <Tag>未触发</Tag>},
-                            {title: '买入价', dataIndex: 'entryPrice', width: 76, render: (v) => fmt(v)},
-                            {title: '卖出日', dataIndex: 'exitDate', width: 96, render: (v) => v || '—'},
-                            {title: '卖出价', dataIndex: 'exitPrice', width: 76, render: (v) => fmt(v)},
-                            {
-                                title: '原因', dataIndex: 'exitReason', width: 72,
-                                render: (v) => {
-                                    if (!v) return '—'
-                                    const color = v === '止损' ? 'red' : (v === '目标' ? 'green' : 'default')
-                                    return <Tag color={color}>{v}</Tag>
-                                },
-                            },
-                            {
-                                title: '收益', dataIndex: 'returnPct', width: 76,
-                                render: (v) => (v == null ? '—'
-                                    : <span className={v >= 0 ? 'st-up' : 'st-down'}>{v > 0 ? '+' : ''}{v}%</span>),
-                            },
                         ]}
                     />
                 </Modal>
