@@ -39,9 +39,9 @@ import java.util.Base64;
 /**
  * 收盘后自动扫描：按 2026-12-09 星主「短线形态」主题及评论（江南化工案例）实现。
  *
- * <p>形态：30 个交易日短期盘整（箱体≤19.3%、趋势≤8%）→ 放量首板涨停并突破平台 →
- * 2~7 个交易日内回踩起涨点（涨停前收盘价）买入（回踩前低点已接近起涨点、回踩期间均量≥涨停日62.5%、
- * 回踩日开盘离止损位≥1.92%）→ 目标 +25%（对应三四根阳线冲高）或最长持有 10 个交易日 →
+ * <p>形态：盘整突破形态（不要求底部/低位；30 个交易日箱体≤19.3%、趋势≤8%）→ 放量首板涨停并突破平台 →
+ * 2~7 个交易日内回踩起涨点（涨停前收盘价）尽量低一点买入（限价不高于起涨点；回踩前低点已接近起涨点、
+ * 回踩期间均量≥涨停日62.5%、回踩日开盘离止损位≥1.92%）→ 目标 +25%（对应三四根阳线冲高）或最长持有 10 个交易日 →
  * 跌破涨停前一根 K 线最低点止损。信号日辅以前 60 日涨幅、MA20 乖离、上证当日/20 日表现过滤；
  * 资金按 4 等份滚动回测，扣除单笔 0.12% 交易成本。</p>
  */
@@ -1097,21 +1097,6 @@ public class ShortScanService {
         for (int k = si - 20; k <= si - 1; k++) avg20c += bars.get(k).close();
         avg20c /= 20;
         if (avg20c > 0 && (prevCloseNow / avg20c - 1) * 100 > BIAS20_MAX) return null;
-
-        // 低位：收盘价在 250 日区间中的位置（严格版启用）
-        if (rule.posMax() < 1.0) {
-            if (n - 2 < 250) return null;
-            int posFrom = n - 1 - 250;
-            double hi250 = Double.MIN_VALUE;
-            double lo250 = Double.MAX_VALUE;
-            for (int i = posFrom; i <= n - 2; i++) {
-                hi250 = Math.max(hi250, bars.get(i).high());
-                lo250 = Math.min(lo250, bars.get(i).low());
-            }
-            if (hi250 <= lo250) return null;
-            double pos = (prev.close() - lo250) / (hi250 - lo250);
-            if (pos > rule.posMax()) return null;
-        }
 
         // 突破平台：涨停收盘站上箱体最高收盘价
         if (todayBar.close() < platformHigh) return null;

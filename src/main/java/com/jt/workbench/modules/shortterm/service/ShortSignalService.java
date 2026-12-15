@@ -27,9 +27,9 @@ import java.util.stream.Collectors;
 /**
  * 盘中买卖点提示：全部按当前行情 + 日 K 即时计算，不保存持仓状态。
  *
- * <p>按 2026-12-09 主题及评论（江南化工案例）：首板放量涨停后先冲高 ≥12%，
- * 2~7 个交易日内回踩起涨点买入（尽量低一点）；卖出按 3~4 根阳线冲高约 +25% 或到期，
- * 跌破涨停前一根 K 线最低点止损。仅作提示，不涉及实际交易。</p>
+ * <p>按 2026-12-09 主题及评论（江南化工案例）：不是底部形态，是盘整突破；
+ * 首板放量涨停并突破平台后，2~7 个交易日内回踩起涨点尽量低一点买入（不追高）；
+ * 卖出按 3~4 根阳线冲高约 +25% 或到期，跌破涨停前一根 K 线最低点止损。仅作提示，不涉及实际交易。</p>
  */
 @Service
 public class ShortSignalService {
@@ -83,7 +83,7 @@ public class ShortSignalService {
             if (!touched) {
                 if (price <= t.getStartPrice() && stat != null && buyReady(t, stat, q, price)) {
                     alerts.add(alert(t, "BUY", "success", price,
-                            String.format("%s 回到起涨点 %.2f（现价 %.2f），买点提示", t.getName(), t.getStartPrice(), price)));
+                            String.format("%s 回到起涨点 %.2f（现价 %.2f），买点提示（尽量低一点）", t.getName(), t.getStartPrice(), price)));
                 }
                 continue;
             }

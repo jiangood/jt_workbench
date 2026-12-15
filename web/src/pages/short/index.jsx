@@ -61,9 +61,9 @@ function clockText(now = new Date()) {
 
 /** 规则速查（主要依据：星主 2026-12-09 短线形态主题及评论 / 江南化工案例） */
 const RULES = [
-    ['位置', '短期盘整（30 交易日），前 60 日涨幅 ≤19%，MA20 乖离 ≤8.3%'],
+    ['形态说明', '不是底部形态；盘整突破后回踩起涨点再买，不追高、尽量低一点'],
     ['形态', '首根放量涨停并突破平台（不是双底/三底）'],
-    ['盘整', '30 日箱体振幅 ≤19.3%，回归趋势 |≤ 8%|'],
+    ['盘整', '30 日箱体振幅 ≤19.3%，回归趋势 |≤ 8%|；前 60 日涨幅 ≤19%，MA20 乖离 ≤8.3%'],
     ['量能', '涨停日量 ≥前5日均量 1.5 倍；回踩期间均量 ≥涨停日 62.5%'],
     ['大盘', '信号日上证涨跌 ≥-0.54%，近 20 日涨幅 ≥-4.67%'],
     ['买点', '涨停后 2~7 日回踩起涨点；回踩前低点已接近起涨点（≤+4.64%），回踩日开盘离止损位 ≥1.92%'],
@@ -458,7 +458,7 @@ export default class ShortPage extends React.Component {
     renderRules() {
         return (
             <Card size='small' title={<Space><LineChartOutlined/><span>规则速查</span></Space>} className='st-card'>
-                <div className='st-rule-head'>短期盘整 + 放量涨停 + 回踩起涨点（12-09 优化版）</div>
+                <div className='st-rule-head'>盘整突破 + 放量涨停 + 回踩起涨点（12-09 优化版）</div>
                 <div className='st-rules'>
                     {RULES.map(([k, v]) => (
                         <div className='st-rule' key={k}>
@@ -468,7 +468,7 @@ export default class ShortPage extends React.Component {
                     ))}
                 </div>
                 <Text type='secondary' className='st-rule-foot'>
-                    只做这一种形态，赚的是短期市场情绪的钱；跌破止损位当天就走。
+                    只做这一种形态，赚的是短期市场情绪的钱；不是底部形态，回踩起涨点尽量低一点买，跌破止损位当天就走。
                     <br/>
                     指标口径：30 日箱体 =（信号日前 30 个交易日最高 − 最低）÷ 最低 × 100%；
                     30 日趋势 = 收盘价线性回归斜率 × 30 ÷ 均价 × 100%，绝对值越小越接近横盘；
@@ -621,7 +621,7 @@ export default class ShortPage extends React.Component {
                 <div className='st-head'>
                     <div>
                         <div className='st-title'>短线形态</div>
-                        <Text type='secondary'>短期盘整 → 放量涨停冲高 → 回踩起涨点 → 三四根阳线卖出 · 仅提示，不涉及实际交易</Text>
+                        <Text type='secondary'>盘整突破 → 放量涨停 → 回踩起涨点尽量买低 → 三四根阳线卖出 · 仅提示，不涉及实际交易</Text>
                     </div>
                     <Space size={12} wrap>
                         <span className='st-quote-meta'>{
