@@ -2,7 +2,7 @@
 """
 用原始 PDF 补全 EPUB：保留原 EPUB 的正文（已整理好的段落），
 把 PDF 里的图片按帖子/段落位置插回（图片落在段落中间时放到该段之后，不拆开正文），
-并补上 EPUB 漏掉的短文字。
+PDF 导出时被纵向切成多张的长截图会先拼接回一张，并补上 EPUB 漏掉的短文字。
 
 用法：
   python tools/epub-pdf-rebuild.py <original.epub> <source.pdf> <output.epub>
@@ -22,7 +22,8 @@ FINAL_PUNCT = set('。！？!?…')
 CLOSERS = set('"\'”’）)】》」』')
 DATE_LINE = re.compile(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$')
 HEAD = re.compile(r'【\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2})([^】]*)】')
-IMG_MARK = re.compile(r'\x00IMG:(\d+)\x00')
+IMG_MARK = re.compile(r'\x00IMG:([^\x00]+)\x00')
+IMG_MERGE_TOL = 1.5
 QUOTE = re.compile(r'【\s*\d{4}-\d{2}-\d{2} \d{2}:\d{2}([^】]*)】')
 TAG = re.compile(r'<[^>]+>')
 
@@ -74,10 +75,86 @@ def merge_inner_html(inners):
     return out
 
 
-def read_pdf_stream(pdf_path):
-    """按阅读顺序把 PDF 拆成「文本行 + 图片占位符」的流"""
-    doc = pymupdf.open(pdf_path)
+def vertical_image_groups(images):
+    """把同页上下无缝紧贴、左右对齐的图片片段归为一组。
+
+    PDF 导出时会把一张长截图（手机长截图 / 拼接图）按最大高度切成多张，
+    在原 PDF 里表现为同一列、上下 bbox 完全相接、像素宽度一致的多张图。
+    """
+    items = sorted(images, key=lambda info: (info['bbox'][1], info['bbox'][0]))
+    used = [False] * len(items)
+    groups = []
+    for i, item in enumerate(items):
+        if used[i]:
+            continue
+        used[i] = True
+        group = [item]
+        current = item
+        while True:
+            nxt = None
+            for j, cand in enumerate(items):
+                if used[j]:
+                    continue
+                same_column = (
+                    abs(cand['bbox'][0] - current['bbox'][0]) <= IMG_MERGE_TOL
+                    and abs(cand['bbox'][2] - current['bbox'][2]) <= IMG_MERGE_TOL
+                )
+                touching = abs(cand['bbox'][1] - current['bbox'][3]) <= IMG_MERGE_TOL
+                if same_column and touching and cand['width'] == group[0]['width']:
+                    nxt = j
+                    break
+            if nxt is None:
+                break
+            used[nxt] = True
+            group.append(items[nxt])
+            current = items[nxt]
+        groups.append(group)
+    return groups
+
+
+def image_group_key(group):
+    return '+'.join(str(info['xref']) for info in group)
+
+
+def extract_group_image(doc, group):
+    """单张图片直接取原始字节；上下拼接的片段合并成一张完整图片"""
+    if len(group) == 1:
+        data = doc.extract_image(group[0]['xref'])
+        return {
+            'bytes': data['image'],
+            'ext': data['ext'],
+            'width': data['width'],
+            'height': data['height'],
+        }
+
+    pixmaps = []
+    ext = 'jpeg'
+    for info in group:
+        data = doc.extract_image(info['xref'])
+        if data['ext'] != 'jpeg':
+            ext = 'png'
+        pix = pymupdf.Pixmap(doc, info['xref'])
+        if pix.alpha or pix.n != 3:
+            pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+        pixmaps.append(pix)
+
+    width = pixmaps[0].width
+    height = sum(pix.height for pix in pixmaps)
+    samples = b''.join(pix.samples for pix in pixmaps)
+    merged = pymupdf.Pixmap(pymupdf.csRGB, width, height, samples, False)
+    raw = merged.tobytes('jpeg', jpg_quality=90) if ext == 'jpeg' else merged.tobytes('png')
+    return {
+        'bytes': raw,
+        'ext': ext,
+        'width': width,
+        'height': height,
+    }
+
+
+def read_pdf_stream(doc):
+    """按阅读顺序把 PDF 拆成「文本行 + 图片占位符」的流，并提取（合并后的）图片数据"""
     parts = []
+    images = {}
     for page in doc:
         page_items = []
         for block in page.get_text('dict', sort=True)['blocks']:
@@ -87,16 +164,21 @@ def read_pdf_stream(pdf_path):
                 text = ''.join(span['text'] for span in line['spans']).strip()
                 if text:
                     page_items.append((round(line['bbox'][1]), round(line['bbox'][0]), text))
-        for info in page.get_image_info(xrefs=True):
-            page_items.append((round(info['bbox'][1]), round(info['bbox'][0]), '\x00IMG:%s\x00' % info['xref']))
+        for group in vertical_image_groups(page.get_image_info(xrefs=True)):
+            key = image_group_key(group)
+            if key not in images:
+                images[key] = extract_group_image(doc, group)
+            top, left = group[0]['bbox'][1], group[0]['bbox'][0]
+            page_items.append((round(top), round(left), '\x00IMG:%s\x00' % key))
         page_items.sort(key=lambda item: (item[0], item[1]))
         parts.extend(item[2] for item in page_items)
-    return '\n'.join(parts), doc
+    return '\n'.join(parts), images
 
 
 def parse_pdf(pdf_path):
     """解析 PDF：帖子分段、图片及其在帖子里的文字偏移"""
-    stream, doc = read_pdf_stream(pdf_path)
+    doc = pymupdf.open(pdf_path)
+    stream, images = read_pdf_stream(doc)
     matches = list(HEAD.finditer(stream))
     sections = []
     last_ts = None
@@ -124,22 +206,8 @@ def parse_pdf(pdf_path):
         section['images'] = []
         for m in IMG_MARK.finditer(region):
             before = section['rest'] + QUOTE.sub(lambda m: m.group(1), IMG_MARK.sub('', region[:m.start()]))
-            section['images'].append({'xref': int(m.group(1)), 'offset': len(norm(before))})
+            section['images'].append({'xref': m.group(1), 'offset': len(norm(before))})
 
-    # 图片数据只取一次
-    images = {}
-    for page in doc:
-        for info in page.get_image_info(xrefs=True):
-            xref = info['xref']
-            if xref in images:
-                continue
-            data = doc.extract_image(xref)
-            images[xref] = {
-                'bytes': data['image'],
-                'ext': data['ext'],
-                'width': data['width'],
-                'height': data['height'],
-            }
     return sections, images
 
 
@@ -192,7 +260,7 @@ def main(epub_path, pdf_path, output_path):
             text_by_ts.setdefault(section['ts'], section['text'])
 
     # 图片去重 + 命名
-    files = {}          # xref -> 相对路径
+    files = {}          # 图片 key -> 图片数据
     manifest_images = []
     for xref, data in image_data.items():
         digest = hashlib.sha1(data['bytes']).hexdigest()
