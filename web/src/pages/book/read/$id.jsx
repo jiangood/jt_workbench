@@ -1,10 +1,10 @@
 import React from 'react'
 import {Button, Modal, Spin, message} from 'antd'
-import CloseOutlined from '@ant-design/icons/CloseOutlined'
 import DownloadOutlined from '@ant-design/icons/DownloadOutlined'
 import ePub, {EpubCFI} from 'epubjs'
 import {HttpClient, UrlUtils, history} from '@jiangood/open-admin'
 import BookReader from '../../../components/reader/BookReader'
+import ImageViewer from '../../../components/reader/ImageViewer'
 import {
     FONT_STACKS,
     loadPrefs,
@@ -25,7 +25,7 @@ import {
 } from '../../../components/reader/readerFollow'
 import '../../../components/reader/reader.css'
 import {downloadBook} from '../download'
-import {downloadImage, imageFilename} from '../imagePreview'
+import {imageFilename} from '../imagePreview'
 import {READING_FLOW_CSS, applyReadingFlow, buildChapterToc} from '../readerFlow'
 
 export const pageMeta = {layout: 'blank', title: '阅读'}
@@ -1163,19 +1163,6 @@ export default function BookReadPage({params}) {
         }
     }, [book, id, applyEpubStyle, applyContentStyle])
 
-    /* ---------- 图片预览：Esc 关闭 ---------- */
-    React.useEffect(() => {
-        if (!imageViewer) return undefined
-        const onKey = e => {
-            if (e.key === 'Escape') {
-                e.preventDefault()
-                setImageViewer(null)
-            }
-        }
-        window.addEventListener('keydown', onKey)
-        return () => window.removeEventListener('keydown', onKey)
-    }, [imageViewer])
-
     /* ---------- 交互 ---------- */
 
     const openBookmark = href => {
@@ -1438,24 +1425,10 @@ export default function BookReadPage({params}) {
                 </div>}
             </div>
 
-            {imageViewer && <div className='reader-image-viewer' role='dialog' aria-modal='true'
-                                    aria-label='图片预览'
-                                    onClick={e => {
-                                        if (e.target === e.currentTarget) setImageViewer(null)
-                                    }}>
-                <div className='reader-image-viewer-bar'>
-                    <Button className='reader-image-viewer-btn' icon={<DownloadOutlined/>}
-                            onClick={() => downloadImage(imageViewer.src, imageViewer.name)}>下载</Button>
-                    <Button className='reader-image-viewer-btn' icon={<CloseOutlined/>} aria-label='关闭'
-                            onClick={() => setImageViewer(null)}/>
-                </div>
-                <div className='reader-image-viewer-stage'
-                     onClick={e => {
-                         if (e.target === e.currentTarget) setImageViewer(null)
-                     }}>
-                    <img src={imageViewer.src} alt={imageViewer.alt} draggable={false}/>
-                </div>
-            </div>}
+            {imageViewer && <ImageViewer src={imageViewer.src}
+                                        alt={imageViewer.alt}
+                                        name={imageViewer.name}
+                                        onClose={() => setImageViewer(null)}/>}
         </>
     </BookReader>
 }

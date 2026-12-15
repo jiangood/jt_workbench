@@ -87,7 +87,7 @@
 .reader-image-viewer-bar {
     position: absolute;
     top: 12px;
-    right: 12px;
+    right: calc(12px + env(safe-area-inset-right));
     z-index: 2;
     display: flex;
     align-items: center;
@@ -96,6 +96,7 @@
 }
 
 .reader-image-viewer-btn.ant-btn {
+    min-height: 40px;
     color: #fff;
     background: rgba(255, 255, 255, .14);
     border-color: rgba(255, 255, 255, .28);
@@ -107,27 +108,104 @@
     border-color: rgba(255, 255, 255, .5) !important;
 }
 
+.reader-image-viewer-btn.ant-btn:disabled {
+    color: rgba(255, 255, 255, .32) !important;
+    background: rgba(255, 255, 255, .06) !important;
+    border-color: rgba(255, 255, 255, .12) !important;
+}
+
 .reader-image-viewer-stage {
     width: 100%;
     height: 100%;
     box-sizing: border-box;
+    padding: 60px 16px calc(68px + env(safe-area-inset-bottom));
+    overflow: hidden;
+}
+
+.reader-image-viewer-canvas {
+    width: 100%;
+    height: 100%;
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 56px 16px calc(20px + env(safe-area-inset-bottom));
+    overflow: hidden;
+    cursor: zoom-in;
+    touch-action: none;
+    -webkit-tap-highlight-color: transparent;
 }
 
-.reader-image-viewer-stage img {
+.reader-image-viewer-canvas.is-zoomed {
+    cursor: grab;
+}
+
+.reader-image-viewer-canvas.is-dragging {
+    cursor: grabbing;
+}
+
+.reader-image-viewer-canvas img {
     max-width: 100%;
     max-height: 100%;
     width: auto;
     height: auto;
     object-fit: contain;
+    transform-origin: center center;
+    will-change: transform;
     border-radius: 4px;
     background: #fff;
     box-shadow: 0 12px 40px rgba(0, 0, 0, .5);
     user-select: none;
+    -webkit-user-select: none;
     -webkit-user-drag: none;
+}
+
+.reader-image-viewer-canvas:not(.is-dragging) img {
+    transition: transform .18s ease-out;
+}
+
+.reader-image-viewer-zoom {
+    position: absolute;
+    left: 50%;
+    bottom: calc(14px + env(safe-area-inset-bottom));
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 999px;
+    background: rgba(20, 20, 20, .72);
+    border: 1px solid rgba(255, 255, 255, .18);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    transform: translateX(-50%);
+}
+
+.reader-image-viewer-zoom .reader-image-viewer-btn.ant-btn {
+    width: 40px;
+    padding: 0;
+}
+
+.reader-image-viewer-zoom-value {
+    min-width: 64px;
+    height: 40px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: #fff;
+    font-size: 14px;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+
+.reader-image-viewer-zoom-value:hover {
+    background: rgba(255, 255, 255, .14);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .reader-image-viewer-canvas img {
+        transition: none;
+    }
 }
 
 /* ---------- 听书 ---------- */
