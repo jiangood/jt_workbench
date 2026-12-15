@@ -317,7 +317,7 @@ export default class StockPage extends React.Component {
         : <span className="no-data">—</span>)
 
     renderText = (v) => (v
-        ? <span className="text-col">{v}</span>
+        ? <span className="text-col multiline-col">{v}</span>
         : <span className="no-data">—</span>)
 
     renderPrice = (_, record) => {
@@ -612,12 +612,14 @@ export default class StockPage extends React.Component {
                     <Row gutter={12}>
                         <Col span={12}>
                             <Form.Item label="控股股东" name="controllingShareholder">
-                                <Input placeholder="如：中粮集团有限公司"/>
+                                <Input.TextArea autoSize={{minRows: 1, maxRows: 4}}
+                                                placeholder="如：中粮集团有限公司（多家可换行）"/>
                             </Form.Item>
                         </Col>
                         <Col span={12}>
                             <Form.Item label="实际控制人" name="actualController">
-                                <Input placeholder="如：国务院国资委"/>
+                                <Input.TextArea autoSize={{minRows: 1, maxRows: 4}}
+                                                placeholder="如：国务院国资委（多家可换行）"/>
                             </Form.Item>
                         </Col>
                     </Row>
@@ -702,6 +704,7 @@ const monitorCss = `
 .jt-stock-monitor .stock-code{font-size:11px;color:#94a3b8;font-variant-numeric:tabular-nums}
 .jt-stock-monitor .group-col{font-size:12px;color:#64748b}
 .jt-stock-monitor .text-col{font-size:12px;color:#475569}
+.jt-stock-monitor .multiline-col{display:inline-block;white-space:pre-wrap;word-break:break-word;line-height:1.45}
 .jt-stock-monitor .price-wrap{display:flex;flex-direction:column;align-items:flex-end;gap:2px}
 .jt-stock-monitor .price-line{display:flex;align-items:center;gap:4px}
 .jt-stock-monitor .price-cell{font-size:15px;font-weight:700;line-height:1;letter-spacing:-.3px}
