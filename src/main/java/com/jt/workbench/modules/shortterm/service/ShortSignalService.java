@@ -56,8 +56,8 @@ public class ShortSignalService {
 
     /** 单个信号的即时统计：是否已回踩、是否满足入场过滤、模拟入场价、阳线数、MA60。 */
     private record SignalStat(boolean touched, boolean valid, double entryPrice, int yang, double ma60,
-                              int daysAfterSignal, double minLowAfter, double avgVolAfter, double signalVol,
-                              double prevClose) {
+                              int daysAfterSignal, double minLowAfter, double minVolAfter, double avgVolAfter,
+                              double signalVol, double prevClose) {
     }
 
     public Map<String, Object> signals() {
@@ -145,10 +145,13 @@ public class ShortSignalService {
                 }
                 int priorDays = Math.max(0, lastCompleted - idx);
                 double minLowAfter = Double.MAX_VALUE;
+                double minVolAfter = Double.MAX_VALUE;
                 double sumVolAfter = 0;
                 for (int i = idx + 1; i <= lastCompleted; i++) {
                     minLowAfter = Math.min(minLowAfter, number(arr.get(i).path("low").asDouble()));
-                    sumVolAfter += number(arr.get(i).path("volume").asDouble());
+                    double vol = number(arr.get(i).path("volume").asDouble());
+                    minVolAfter = Math.min(minVolAfter, vol);
+                    sumVolAfter += vol;
                 }
                 double avgVolAfter = priorDays > 0 ? sumVolAfter / priorDays : 0;
                 double signalVol = number(arr.get(idx).path("volume").asDouble());
@@ -191,7 +194,7 @@ public class ShortSignalService {
                 double ma60 = n60 > 0 ? sum60 / n60 : 0;
                 out.put(t.getCode() + "@" + t.getSignalDate(),
                         new SignalStat(touched, valid, entryPrice, yang, ma60,
-                                priorDays, minLowAfter, avgVolAfter, signalVol, prevClose));
+                                priorDays, minLowAfter, minVolAfter, avgVolAfter, signalVol, prevClose));
             } catch (Exception ignored) {
                 // 单只失败不影响其他标的
             }
@@ -208,23 +211,23 @@ public class ShortSignalService {
         double stop = t.getPrevLow();
         if (start <= 0 || stop <= 0) return false;
         double minLow = Double.MAX_VALUE;
+        double minVol = Double.MAX_VALUE;
         double sumVol = 0;
         int midDays = 0;
         for (int k = idx + 1; k < entryIdx; k++) {
             minLow = Math.min(minLow, number(arr.get(k).path("low").asDouble()));
-            sumVol += number(arr.get(k).path("volume").asDouble());
+            double vol = number(arr.get(k).path("volume").asDouble());
+            minVol = Math.min(minVol, vol);
+            sumVol += vol;
             midDays++;
         }
         if (midDays < 1) return false;
         if ((minLow / start - 1) * 100 > 4.6386) return false;
         double signalVol = number(arr.get(idx).path("volume").asDouble());
         if (signalVol <= 0 || (sumVol / midDays) / signalVol * 100 < 62.5325) return false;
-        double open = number(arr.get(entryIdx).path("open").asDouble());
-        if ((open / stop - 1) * 100 < 1.9157) return false;
+        if (minVol / signalVol * 100 < 27.8999) return false;
         if (entryPrice <= stop) return false;
-        if ((entryPrice - stop) / entryPrice * 100 < 0.2639) return false;
-        double[] ir = indexRetStats(arr.get(idx).path("day").asText(""));
-        if (ir != null && (ir[0] < -0.5418 || ir[1] < -4.673)) return false;
+        if ((entryPrice - stop) / entryPrice * 100 < 0.9) return false;
         return true;
     }
 
@@ -235,46 +238,14 @@ public class ShortSignalService {
         double stop = t.getPrevLow() == null ? 0 : t.getPrevLow();
         if (start <= 0 || stop <= 0) return false;
         if (stat.signalVol() <= 0 || stat.avgVolAfter() / stat.signalVol() * 100 < 62.5325) return false;
+        if (stat.minVolAfter() / stat.signalVol() * 100 < 27.8999) return false;
         if ((stat.minLowAfter() / start - 1) * 100 > 4.6386) return false;
         double open = number(q.get("open"));
         if (open <= 0) open = price;
-        if ((open / stop - 1) * 100 < 1.9157) return false;
         double entryPrice = Math.min(open, start);
         if (entryPrice <= stop) return false;
-        if ((entryPrice - stop) / entryPrice * 100 < 0.2639) return false;
-        double[] ir = indexRetStats(t.getSignalDate());
-        if (ir != null && (ir[0] < -0.5418 || ir[1] < -4.673)) return false;
+        if ((entryPrice - stop) / entryPrice * 100 < 0.9) return false;
         return true;
-    }
-
-    private volatile long idxStatsAt = 0;
-    private volatile Map<String, double[]> idxStatsCache = Map.of();
-
-    private double[] indexRetStats(String day) {
-        long now = System.currentTimeMillis();
-        if (idxStatsCache.isEmpty() || now - idxStatsAt > 1_800_000L) {
-            try {
-                String body = get(String.format(KLINE_URL, "sh000001").replace("datalen=90", "datalen=700"));
-                if (body != null && !body.isBlank()) {
-                    JsonNode arr = objectMapper.readTree(body);
-                    Map<String, double[]> m = new HashMap<>();
-                    for (int i = 0; i < arr.size(); i++) {
-                        double c = number(arr.get(i).path("close").asDouble());
-                        double r1 = i >= 1 && number(arr.get(i - 1).path("close").asDouble()) > 0
-                                ? (c / number(arr.get(i - 1).path("close").asDouble()) - 1) * 100 : 0;
-                        double r20 = i >= 20 && number(arr.get(i - 20).path("close").asDouble()) > 0
-                                ? (c / number(arr.get(i - 20).path("close").asDouble()) - 1) * 100 : 0;
-                        m.put(arr.get(i).path("day").asText(""), new double[]{r1, r20});
-                    }
-                    if (!m.isEmpty()) {
-                        idxStatsCache = m;
-                        idxStatsAt = now;
-                    }
-                }
-            } catch (Exception ignored) {
-            }
-        }
-        return idxStatsCache.get(day);
     }
 
     private String get(String url) {

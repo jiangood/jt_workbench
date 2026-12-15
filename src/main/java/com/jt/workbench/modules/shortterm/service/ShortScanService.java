@@ -42,7 +42,7 @@ import java.util.Base64;
  * <p>形态：盘整突破形态（不要求底部/低位；30 个交易日箱体≤19.3%、趋势≤8%）→ 放量首板涨停并突破平台 →
  * 2~7 个交易日内回踩起涨点（涨停前收盘价）尽量低一点买入（限价不高于起涨点；回踩前低点已接近起涨点、
  * 回踩期间均量≥涨停日62.5%、回踩日开盘离止损位≥1.92%）→ 目标 +25%（对应三四根阳线冲高）或最长持有 10 个交易日 →
- * 跌破涨停前一根 K 线最低点止损。信号日辅以前 60 日涨幅、MA20 乖离、上证当日/20 日表现过滤；
+ * 跌破涨停前一根 K 线最低点止损。信号日辅以前 60 日涨幅、MA40 乖离、量能上限过滤（不看大盘）；
  * 资金按 4 等份滚动回测，扣除单笔 0.12% 交易成本。</p>
  */
 @Slf4j
@@ -52,7 +52,7 @@ public class ShortScanService {
     private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
     private static final DateTimeFormatter TS = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final String MARKET_URL = "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/"
-            + "Market_Center.getHQNodeData?page=%d&num=100&sort=changepercent&asc=0&node=hs_a&symbol=&_s_r_a=page";
+            + "Market_Center.getHQNodeData?page=%d&num=100&sort=symbol&asc=1&node=hs_a&symbol=&_s_r_a=page";
     private static final String KLINE_URL = "https://quotes.sina.cn/cn/api/json_v2.php/"
             + "CN_MarketDataService.getKLineData?symbol=%s&scale=240&ma=no&datalen=%d";
     private static final String ZT_POOL_URL = "https://push2ex.eastmoney.com/getTopicZTPool?"
@@ -69,20 +69,19 @@ public class ShortScanService {
     private static final double VOLUME_RATIO = 1.5;
     /** 信号日过滤：前 60 日涨幅上限（%）。 */
     private static final double PRIOR60_MAX = 18.9751;
-    /** 信号日过滤：前收盘相对 MA20 乖离上限（%）。 */
-    private static final double BIAS20_MAX = 8.2914;
-    /** 信号日过滤：信号日上证指数涨跌幅下限（%）。 */
-    private static final double S_IDX_RET1_MIN = -0.5418;
-    /** 信号日过滤：信号日前 20 日上证指数涨幅下限（%）。 */
-    private static final double S_IDX_RET20_MIN = -4.673;
+    /** 信号日过滤：前收盘相对 MA40 乖离区间（%）。 */
+    private static final double BIAS40_MIN = -3.7037;
+    private static final double BIAS40_MAX = 8.2914;
+    /** 信号日过滤：涨停日量 / 前 20 日均量上限。 */
+    private static final double VOL_VS20_MAX = 8.8315;
     /** 入场过滤：回踩前数日最低价相对起涨点的最大上浮（%）。 */
     private static final double MID_MIN_LOW_MAX = 4.6386;
     /** 入场过滤：回踩期间均量 / 涨停日成交量下限（%）。 */
     private static final double MID_VOL_AVG_MIN = 62.5325;
-    /** 入场过滤：回踩日开盘相对止损位的最小涨幅（%）。 */
-    private static final double ENTRY_OPEN_VS_STOP_MIN = 1.9157;
+    /** 入场过滤：回踩期间最低单日量 / 涨停日成交量下限（%）。 */
+    private static final double MID_VOL_MIN = 27.8999;
     /** 入场过滤：买入价相对止损位的最小空间（%）。 */
-    private static final double RISK_PCT_MIN = 0.2639;
+    private static final double RISK_PCT_MIN = 0.9;
     /** 行情请求间隔（毫秒），仅用于避免触发数据源限频。 */
     private static final long REQUEST_PAUSE_MS = 120;
     /** 回测入场窗口：信号后 N 个交易日内回踩起涨点视为触发。 */
@@ -529,7 +528,6 @@ public class ShortScanService {
 
     /** 全市场代码（沪深，含名称与按流通市值/现价估算的流通股本）。 */
     private List<Symbol> fetchAllSymbols() throws Exception {
-        List<Symbol> out = new ArrayList<>();
         Map<String, Symbol> meta = new java.util.LinkedHashMap<>();
         for (int page = 1; page <= 80; page++) {
             String body = get(String.format(MARKET_URL, page));
@@ -542,9 +540,7 @@ public class ShortScanService {
                 double nmc = parse(n.path("nmc").asText("0"));
                 double price = parse(n.path("trade").asText("0"));
                 double floatShares = nmc > 0 && price > 0 ? nmc * 10000.0 / price : 0;
-                Symbol sym = new Symbol(symbol, n.path("name").asText(""), floatShares);
-                out.add(sym);
-                meta.put(symbol, sym);
+                meta.putIfAbsent(symbol, new Symbol(symbol, n.path("name").asText(""), floatShares));
             }
             pause();
         }
@@ -552,7 +548,7 @@ public class ShortScanService {
             marketMetaCache = meta;
             marketMetaCachedAt = System.currentTimeMillis();
         }
-        return out;
+        return new ArrayList<>(meta.values());
     }
 
     private Map<String, Symbol> marketMeta() throws Exception {
@@ -796,18 +792,21 @@ public class ShortScanService {
                 bars.get(exitIdx).day(), round2(exitPrice), reason, Math.round(ret * 100) / 100.0, hold);
     }
 
-    /** 入场过滤：2~7 日回踩起涨点，回踩前已接近起涨点且量能不过度萎缩，开盘不过分贴近止损位。 */
+    /** 入场过滤：2~7 日回踩起涨点，回踩前已接近起涨点且量能不过度萎缩，止损空间足够。 */
     private boolean entryFiltersPass(Candidate c, List<Bar> bars, int idx, int entryIdx, double entryPrice) {
         if (entryIdx - idx < 2) return false;
         double start = c.prev().close();
         double stop = c.prev().low();
         if (start <= 0 || stop <= 0) return false;
         double minLow = Double.MAX_VALUE;
+        double minVol = Double.MAX_VALUE;
         double sumVol = 0;
         int midDays = 0;
         for (int k = idx + 1; k < entryIdx; k++) {
             minLow = Math.min(minLow, bars.get(k).low());
-            sumVol += bars.get(k).volume();
+            double vol = bars.get(k).volume();
+            minVol = Math.min(minVol, vol);
+            sumVol += vol;
             midDays++;
         }
         if (midDays < 1) return false;
@@ -815,42 +814,10 @@ public class ShortScanService {
         double sigVol = bars.get(idx).volume();
         double avgVol = sumVol / midDays;
         if (sigVol <= 0 || avgVol / sigVol * 100 < MID_VOL_AVG_MIN) return false;
-        Bar entryDay = bars.get(entryIdx);
-        if ((entryDay.open() / stop - 1) * 100 < ENTRY_OPEN_VS_STOP_MIN) return false;
+        if (minVol / sigVol * 100 < MID_VOL_MIN) return false;
         if (entryPrice <= stop) return false;
         if ((entryPrice - stop) / entryPrice * 100 < RISK_PCT_MIN) return false;
-        double[] idxStats = indexRetStats(bars.get(idx).day());
-        if (idxStats != null) {
-            if (idxStats[0] < S_IDX_RET1_MIN) return false;
-            if (idxStats[1] < S_IDX_RET20_MIN) return false;
-        }
         return true;
-    }
-
-    private volatile long idxStatsAt = 0;
-    private volatile Map<String, double[]> idxStatsCache = Map.of();
-
-    /** 上证指数每日 {当日涨跌幅, 前20日涨幅}（%），用于信号日大盘环境过滤。 */
-    private double[] indexRetStats(String day) {
-        long now = System.currentTimeMillis();
-        if (idxStatsCache.isEmpty() || now - idxStatsAt > 1_800_000L) {
-            try {
-                List<Bar> idx = fetchBars("sh000001", 700);
-                Map<String, double[]> m = new java.util.HashMap<>();
-                for (int i = 0; i < idx.size(); i++) {
-                    double c = idx.get(i).close();
-                    double r1 = i >= 1 && idx.get(i - 1).close() > 0 ? (c / idx.get(i - 1).close() - 1) * 100 : 0;
-                    double r20 = i >= 20 && idx.get(i - 20).close() > 0 ? (c / idx.get(i - 20).close() - 1) * 100 : 0;
-                    m.put(idx.get(i).day(), new double[]{r1, r20});
-                }
-                if (!m.isEmpty()) {
-                    idxStatsCache = m;
-                    idxStatsAt = now;
-                }
-            } catch (Exception ignored) {
-            }
-        }
-        return idxStatsCache.get(day);
     }
 
     private BacktestSummary summarize(LocalDate from, LocalDate to, int days, List<TradeRow> trades) {
@@ -1014,7 +981,7 @@ public class ShortScanService {
 
     /** 全市场列表里筛出当日涨停（按板块/ST 的涨停幅度计算）。 */
     private List<Row> fetchLimitUps() throws Exception {
-        List<Row> out = new ArrayList<>();
+        Map<String, Row> unique = new java.util.LinkedHashMap<>();
         Map<String, Symbol> meta = new java.util.LinkedHashMap<>();
         for (int page = 1; page <= 80; page++) {
             String body = get(String.format(MARKET_URL, page));
@@ -1028,7 +995,7 @@ public class ShortScanService {
                 // 不做 ST（星主规则未提，但 ST 涨停幅度 5%、风险更高）
                 if (row.name().toUpperCase(Locale.ROOT).contains("ST")) continue;
                 double limit = round2(row.prevClose() * (1 + limitPct(row.symbol())));
-                if (Math.abs(row.close() - limit) <= 0.011) out.add(row);
+                if (Math.abs(row.close() - limit) <= 0.011) unique.putIfAbsent(row.symbol(), row);
             }
             pause();
         }
@@ -1036,7 +1003,7 @@ public class ShortScanService {
             marketMetaCache = meta;
             marketMetaCachedAt = System.currentTimeMillis();
         }
-        return out;
+        return new ArrayList<>(unique.values());
     }
 
     private Candidate evaluate(Row row, List<Bar> bars, LocalDate today) {
@@ -1085,18 +1052,23 @@ public class ShortScanService {
         double trend40 = trendPct(bars, from, n - 2);
         if (Math.abs(trend40) > rule.trendMax()) return null;
 
-        // 信号日过滤：前 60 日涨幅上限、MA20 乖离上限
+        // 信号日过滤：前 60 日涨幅上限、MA40 乖离区间、量能上限（不看大盘）
         int si = n - 1;
         double prevCloseNow = bars.get(n - 2).close();
         if (si >= 61) {
             double base60 = bars.get(si - 61).close();
             if (base60 > 0 && (prevCloseNow / base60 - 1) * 100 > PRIOR60_MAX) return null;
         }
-        if (si < 20) return null;
-        double avg20c = 0;
-        for (int k = si - 20; k <= si - 1; k++) avg20c += bars.get(k).close();
-        avg20c /= 20;
-        if (avg20c > 0 && (prevCloseNow / avg20c - 1) * 100 > BIAS20_MAX) return null;
+        if (si < 40) return null;
+        double avg40c = 0;
+        for (int k = si - 40; k <= si - 1; k++) avg40c += bars.get(k).close();
+        avg40c /= 40;
+        double bias40 = avg40c > 0 ? (prevCloseNow / avg40c - 1) * 100 : 0;
+        if (bias40 > BIAS40_MAX || bias40 < BIAS40_MIN) return null;
+        double avg20v = 0;
+        for (int k = si - 20; k <= si - 1; k++) avg20v += bars.get(k).volume();
+        avg20v /= 20;
+        if (avg20v > 0 && todayBar.volume() / avg20v > VOL_VS20_MAX) return null;
 
         // 突破平台：涨停收盘站上箱体最高收盘价
         if (todayBar.close() < platformHigh) return null;
