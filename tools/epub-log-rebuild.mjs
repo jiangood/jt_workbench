@@ -166,11 +166,7 @@ ${inner}
     let monthDays = []
     const flushMonth = () => {
         if (!month) return
-        navItems.push(`      <li><a href="${monthDays[0].href}">${month}</a>
-        <ol>
-${monthDays.map(day => `          <li><a href="${day.href}">${day.title}</a></li>`).join('\n')}
-        </ol>
-      </li>`)
+        navItems.push(`      <li><a href="${monthDays[0].href}">${month}</a></li>`)
         monthDays = []
     }
     for (const chapter of chapterFiles) {

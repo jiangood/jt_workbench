@@ -334,9 +334,7 @@ def main(epub_path, pdf_path, output_path):
         nonlocal month, month_days
         if not month:
             return
-        nav_items.append(f'      <li><a href="{month_days[0]["href"]}">{month}</a>\n        <ol>\n' +
-                         '\n'.join(f'          <li><a href="{d["href"]}">{d["title"]}</a></li>' for d in month_days) +
-                         '\n        </ol>\n      </li>')
+        nav_items.append(f'      <li><a href="{month_days[0]["href"]}">{month}</a></li>')
         month_days = []
     for chapter in chapters:
         if not chapter['day']:
