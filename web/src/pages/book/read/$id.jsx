@@ -688,14 +688,15 @@ export default function BookReadPage({params}) {
                     epub.on('openFailed', err => reject(err instanceof Error ? err : new Error('这本书解析失败（不是有效的 EPUB 文件）')))
                 })
 
+                // 默认提前 500px 才开始拼下一节；放大到约 1.5 屏，减少滚到底部才看到空白等待
+                const preloadOffset = Math.max(1200, Math.min(2400, Math.round((viewRef.current?.clientHeight || 800) * 1.5)))
                 const rendition = epub.renderTo(viewRef.current, {
                     width: '100%',
                     height: '100%',
                     spread: 'none',
                     flow: 'scrolled-doc',
                     manager: 'continuous',
-                    // 默认提前 500px 才开始拼下一节；放大到约 1.5 屏，减少滚到底部才看到空白等待
-                    offset: Math.max(1200, Math.min(2400, Math.round((viewRef.current?.clientHeight || 800) * 1.5))),
+                    offset: preloadOffset,
                 })
                 renditionRef.current = rendition
                 applyEpubStyle(rendition)
@@ -710,7 +711,6 @@ export default function BookReadPage({params}) {
                 const keepAliveImages = new Set()
                 let prefetchTimer = 0
                 let prefetchIdle = null
-                let hintTimer = 0
                 let nextLoadingShown = false
                 let interactive = false
 
@@ -860,46 +860,40 @@ export default function BookReadPage({params}) {
                     }, 120)
                 }
 
+                /** 下一节是否处于「已触发加载、尚未渲染完成」状态（图片多的章节会一直等到图片加载完） */
                 const isNextPending = () => {
                     const manager = rendition.manager
                     const container = manager?.container
-                    const last = manager?.views?.last?.()
-                    const next = last?.section?.next?.()
-                    if (!container || !next) return false
+                    const views = manager?.views
+                    const all = views?.all?.() || []
+                    const last = views?.last?.()
+                    if (!container || !last) return false
+                    // epub.js 已把下一节 view 插进来，正在加载章节文档/图片
+                    if (!last.displayed) return true
+                    const next = last.section?.next?.()
+                    if (!next) return false
+                    const nextView = all.find(view => view.section?.index === next.index)
+                    if (nextView) return !nextView.displayed
+                    // 已滚到预加载触发区间内，epub.js 即将/正在拼下一节
                     const distance = container.scrollHeight - container.scrollTop - container.clientHeight
-                    if (distance > Math.max(600, container.clientHeight * 1.2)) return false
-                    const nextView = manager.views?.all?.().find(view => view.section?.index === next.index)
-                    return !nextView?.displayed
+                    return distance <= preloadOffset + 2
                 }
 
                 const updateNextHint = () => {
                     if (disposed || !interactive) return
-                    if (isNextPending()) {
-                        if (nextLoadingShown || hintTimer) return
-                        hintTimer = window.setTimeout(() => {
-                            hintTimer = 0
-                            if (disposed || !interactive || nextLoadingShown) return
-                            if (!isNextPending()) return
+                    const pending = isNextPending()
+                    if (pending) {
+                        if (!nextLoadingShown) {
                             nextLoadingShown = true
                             setNextLoading(true)
-                        }, 240)
-                    } else {
-                        if (hintTimer) {
-                            clearTimeout(hintTimer)
-                            hintTimer = 0
                         }
-                        if (nextLoadingShown) {
-                            nextLoadingShown = false
-                            setNextLoading(false)
-                        }
+                    } else if (nextLoadingShown) {
+                        nextLoadingShown = false
+                        setNextLoading(false)
                     }
                 }
                 cleanupFns.push(() => {
                     cancelPrefetch()
-                    if (hintTimer) {
-                        clearTimeout(hintTimer)
-                        hintTimer = 0
-                    }
                     keepAliveImages.forEach(img => {
                         img.onload = null
                         img.onerror = null
