@@ -39,9 +39,10 @@ import java.util.Base64;
 /**
  * 收盘后自动扫描：按 2026-12-09 星主「短线形态」主题及评论（江南化工案例）实现。
  *
- * <p>形态：30 个交易日短期盘整（箱体≤14.8%、趋势≤8%）→ 放量首板涨停并突破平台 →
- * 涨停后冲高（≥起涨点+12%）→ 2~7 个交易日内回踩起涨点（涨停前收盘价）买入 →
- * 目标 +25%（对应三四根阳线冲高）或最长持有 10 个交易日 → 跌破涨停前一根 K 线最低点止损。
+ * <p>形态：30 个交易日短期盘整（箱体≤19.3%、趋势≤8%）→ 放量首板涨停并突破平台 →
+ * 2~7 个交易日内回踩起涨点（涨停前收盘价）买入（回踩前低点已接近起涨点、回踩期间均量≥涨停日62.5%、
+ * 回踩日开盘离止损位≥1.92%）→ 目标 +25%（对应三四根阳线冲高）或最长持有 10 个交易日 →
+ * 跌破涨停前一根 K 线最低点止损。信号日辅以前 60 日涨幅、MA20 乖离、上证当日/20 日表现过滤；
  * 资金按 4 等份滚动回测，扣除单笔 0.12% 交易成本。</p>
  */
 @Slf4j
@@ -59,28 +60,29 @@ public class ShortScanService {
 
     /** 盘整观察窗口：信号日前 30 个交易日（对应最新主题“短期盘整”）。 */
     private static final int CONSOLIDATION_DAYS = 30;
-    /** 箱体振幅上限：（区间最高 − 最低）÷ 最低。江南化工案例约 14.2%。 */
-    private static final double BOX_MAX = 0.148;
+    /** 箱体振幅上限：（区间最高 − 最低）÷ 最低；最终按 round1 后 ≤19.3% 过滤。 */
+    private static final double BOX_MAX = 0.20;
+    private static final double BOX_FILTER_MAX_PCT = 19.3;
     /** 箱体趋势上限：30 日收盘价线性回归斜率归一化后的绝对值。 */
     private static final double TREND_MAX = 8.0;
     /** 放量倍数：涨停日成交量 / 前 5 日均量。 */
     private static final double VOLUME_RATIO = 1.5;
-    /** 涨停日历史换手率下限（按流通股本估算）。 */
-    private static final double TURNOVER_MIN = 3.2;
-    /** 入场过滤：涨停后、回踩前最高价相对起涨点的最小涨幅（%）。 */
-    private static final double MID_HIGH_MIN = 12.0;
-    /** 入场过滤：回踩前一日收盘相对起涨点的最小涨幅（%）。 */
-    private static final double MID_LAST_CLOSE_MIN = 1.143;
-    /** 入场过滤：回踩日开盘相对前收盘的最大低开幅度（%）。 */
-    private static final double ENTRY_GAP_MIN = -4.847;
-    /** 入场过滤：买入价相对涨停日收盘的最大回撤（%）。 */
-    private static final double ENTRY_VS_SIGNAL_CLOSE_MAX = -9.057;
-    /** 入场过滤：回踩日开盘相对起涨点的最大高开幅度（%）。 */
-    private static final double ENTRY_OPEN_VS_START_MAX = 6.373;
-    /** 入场过滤：止损空间下限（%），避免前低离买点太近被日内波动扫损。 */
-    private static final double MIN_RISK_PCT = 0.6667;
-    /** 入场过滤：回踩日前一交易日上证指数近 5 日涨幅上限（%）。 */
-    private static final double INDEX_RET5_MAX = 1.075;
+    /** 信号日过滤：前 60 日涨幅上限（%）。 */
+    private static final double PRIOR60_MAX = 18.9751;
+    /** 信号日过滤：前收盘相对 MA20 乖离上限（%）。 */
+    private static final double BIAS20_MAX = 8.2914;
+    /** 信号日过滤：信号日上证指数涨跌幅下限（%）。 */
+    private static final double S_IDX_RET1_MIN = -0.5418;
+    /** 信号日过滤：信号日前 20 日上证指数涨幅下限（%）。 */
+    private static final double S_IDX_RET20_MIN = -4.673;
+    /** 入场过滤：回踩前数日最低价相对起涨点的最大上浮（%）。 */
+    private static final double MID_MIN_LOW_MAX = 4.6386;
+    /** 入场过滤：回踩期间均量 / 涨停日成交量下限（%）。 */
+    private static final double MID_VOL_AVG_MIN = 62.5325;
+    /** 入场过滤：回踩日开盘相对止损位的最小涨幅（%）。 */
+    private static final double ENTRY_OPEN_VS_STOP_MIN = 1.9157;
+    /** 入场过滤：买入价相对止损位的最小空间（%）。 */
+    private static final double RISK_PCT_MIN = 0.2639;
     /** 行情请求间隔（毫秒），仅用于避免触发数据源限频。 */
     private static final long REQUEST_PAUSE_MS = 120;
     /** 回测入场窗口：信号后 N 个交易日内回踩起涨点视为触发。 */
@@ -794,27 +796,61 @@ public class ShortScanService {
                 bars.get(exitIdx).day(), round2(exitPrice), reason, Math.round(ret * 100) / 100.0, hold);
     }
 
-    /** 12-09 版入场过滤：涨停后先冲高、2~7 日内快速回踩起涨点且企稳。 */
+    /** 入场过滤：2~7 日回踩起涨点，回踩前已接近起涨点且量能不过度萎缩，开盘不过分贴近止损位。 */
     private boolean entryFiltersPass(Candidate c, List<Bar> bars, int idx, int entryIdx, double entryPrice) {
         if (entryIdx - idx < 2) return false;
         double start = c.prev().close();
         double stop = c.prev().low();
-        double maxHigh = 0;
+        if (start <= 0 || stop <= 0) return false;
+        double minLow = Double.MAX_VALUE;
+        double sumVol = 0;
+        int midDays = 0;
         for (int k = idx + 1; k < entryIdx; k++) {
-            maxHigh = Math.max(maxHigh, bars.get(k).high());
+            minLow = Math.min(minLow, bars.get(k).low());
+            sumVol += bars.get(k).volume();
+            midDays++;
         }
-        if (start <= 0 || (maxHigh / start - 1) * 100 < MID_HIGH_MIN) return false;
-        Bar prevDay = bars.get(entryIdx - 1);
-        if ((prevDay.close() / start - 1) * 100 < MID_LAST_CLOSE_MIN) return false;
+        if (midDays < 1) return false;
+        if ((minLow / start - 1) * 100 > MID_MIN_LOW_MAX) return false;
+        double sigVol = bars.get(idx).volume();
+        double avgVol = sumVol / midDays;
+        if (sigVol <= 0 || avgVol / sigVol * 100 < MID_VOL_AVG_MIN) return false;
         Bar entryDay = bars.get(entryIdx);
-        if ((entryDay.open() / prevDay.close() - 1) * 100 < ENTRY_GAP_MIN) return false;
-        if ((entryPrice / c.bar().close() - 1) * 100 > ENTRY_VS_SIGNAL_CLOSE_MAX) return false;
-        if ((entryDay.open() / start - 1) * 100 > ENTRY_OPEN_VS_START_MAX) return false;
+        if ((entryDay.open() / stop - 1) * 100 < ENTRY_OPEN_VS_STOP_MIN) return false;
         if (entryPrice <= stop) return false;
-        double riskPct = (entryPrice - stop) / entryPrice * 100;
-        if (riskPct < MIN_RISK_PCT) return false;
-        Double ret5 = indexRet5(prevDay.day());
-        return ret5 == null || ret5 <= INDEX_RET5_MAX;
+        if ((entryPrice - stop) / entryPrice * 100 < RISK_PCT_MIN) return false;
+        double[] idxStats = indexRetStats(bars.get(idx).day());
+        if (idxStats != null) {
+            if (idxStats[0] < S_IDX_RET1_MIN) return false;
+            if (idxStats[1] < S_IDX_RET20_MIN) return false;
+        }
+        return true;
+    }
+
+    private volatile long idxStatsAt = 0;
+    private volatile Map<String, double[]> idxStatsCache = Map.of();
+
+    /** 上证指数每日 {当日涨跌幅, 前20日涨幅}（%），用于信号日大盘环境过滤。 */
+    private double[] indexRetStats(String day) {
+        long now = System.currentTimeMillis();
+        if (idxStatsCache.isEmpty() || now - idxStatsAt > 1_800_000L) {
+            try {
+                List<Bar> idx = fetchBars("sh000001", 700);
+                Map<String, double[]> m = new java.util.HashMap<>();
+                for (int i = 0; i < idx.size(); i++) {
+                    double c = idx.get(i).close();
+                    double r1 = i >= 1 && idx.get(i - 1).close() > 0 ? (c / idx.get(i - 1).close() - 1) * 100 : 0;
+                    double r20 = i >= 20 && idx.get(i - 20).close() > 0 ? (c / idx.get(i - 20).close() - 1) * 100 : 0;
+                    m.put(idx.get(i).day(), new double[]{r1, r20});
+                }
+                if (!m.isEmpty()) {
+                    idxStatsCache = m;
+                    idxStatsAt = now;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return idxStatsCache.get(day);
     }
 
     private BacktestSummary summarize(LocalDate from, LocalDate to, int days, List<TradeRow> trades) {
@@ -1007,7 +1043,7 @@ public class ShortScanService {
         return evaluate(row, bars, today, RULE_DEFAULT);
     }
 
-    /** 结构过滤：涨停首板、放量、换手、30 日短期盘整、突破平台。 */
+    /** 结构过滤：涨停首板、放量、30 日短期盘整、突破平台，以及信号日位置/乖离过滤。 */
     private Candidate evaluate(Row row, List<Bar> bars, LocalDate today, Rule rule) {
         if (bars.size() < CONSOLIDATION_DAYS + 6) return null;
         Bar todayBar = bars.get(bars.size() - 1);
@@ -1025,7 +1061,6 @@ public class ShortScanService {
 
         // 放量：涨停日成交量 >= 前 5 日均量的 N 倍
         double turnover = row.floatShares() > 0 ? todayBar.volume() / row.floatShares() * 100 : 0;
-        if (turnover < TURNOVER_MIN) return null;
         double avg5 = 0;
         for (int i = n - 6; i <= n - 2; i++) avg5 += bars.get(i).volume();
         avg5 /= 5;
@@ -1043,10 +1078,25 @@ public class ShortScanService {
             platformHigh = Math.max(platformHigh, bars.get(i).close());
         }
         if (boxLo <= 0 || (boxHi - boxLo) / boxLo > rule.boxMax()) return null;
+        double boxPctNow = (boxHi - boxLo) / boxLo * 100;
+        if (round1(boxPctNow) > BOX_FILTER_MAX_PCT) return null;
 
         // 箱体是否水平：30 日收盘价线性回归趋势，排除单边下跌/上涨通道
         double trend40 = trendPct(bars, from, n - 2);
         if (Math.abs(trend40) > rule.trendMax()) return null;
+
+        // 信号日过滤：前 60 日涨幅上限、MA20 乖离上限
+        int si = n - 1;
+        double prevCloseNow = bars.get(n - 2).close();
+        if (si >= 61) {
+            double base60 = bars.get(si - 61).close();
+            if (base60 > 0 && (prevCloseNow / base60 - 1) * 100 > PRIOR60_MAX) return null;
+        }
+        if (si < 20) return null;
+        double avg20c = 0;
+        for (int k = si - 20; k <= si - 1; k++) avg20c += bars.get(k).close();
+        avg20c /= 20;
+        if (avg20c > 0 && (prevCloseNow / avg20c - 1) * 100 > BIAS20_MAX) return null;
 
         // 低位：收盘价在 250 日区间中的位置（严格版启用）
         if (rule.posMax() < 1.0) {
@@ -1069,31 +1119,6 @@ public class ShortScanService {
         double volumeRatioActual = todayBar.volume() / avg5;
         double boxPct = (boxHi - boxLo) / boxLo * 100;
         return new Candidate(row, todayBar, prev, platformHigh, volumeRatioActual, round1(boxPct), round1(trend40), turnover);
-    }
-
-    private volatile long indexRet5At = 0;
-    private volatile Map<String, Double> indexRet5Cache = Map.of();
-
-    /** 上证指数每个交易日的前 5 日涨幅（%），用于入场时的大盘环境过滤。 */
-    private Double indexRet5(String day) {
-        long now = System.currentTimeMillis();
-        if (indexRet5Cache.isEmpty() || now - indexRet5At > 1_800_000L) {
-            try {
-                List<Bar> idx = fetchBars("sh000001", 700);
-                Map<String, Double> m = new java.util.HashMap<>();
-                for (int i = 5; i < idx.size(); i++) {
-                    double prev5 = idx.get(i - 5).close();
-                    if (prev5 > 0) m.put(idx.get(i).day(), (idx.get(i).close() / prev5 - 1) * 100);
-                }
-                if (!m.isEmpty()) {
-                    indexRet5Cache = m;
-                    indexRet5At = now;
-                }
-            } catch (Exception ignored) {
-                // 指数获取失败时不拦截入场
-            }
-        }
-        return indexRet5Cache.get(day);
     }
 
     private List<Bar> fetchBars(String symbol, int len) throws Exception {
@@ -1252,8 +1277,8 @@ public class ShortScanService {
             t.setStatus(ShortTrade.STATUS_WATCHING);
             t.setSource("AUTO");
             t.setNote(String.format(Locale.ROOT,
-                    "自动扫描：%d日箱体 %.1f%%、趋势 %+.1f%%，放量 %.1f 倍，换手 %.1f%%，突破平台 %.2f",
-                    CONSOLIDATION_DAYS, boxPct, trend40, volumeRatio, turnover, platformHigh));
+                    "自动扫描：%d日箱体 %.1f%%、趋势 %+.1f%%，放量 %.1f 倍，突破平台 %.2f",
+                    CONSOLIDATION_DAYS, boxPct, trend40, volumeRatio, platformHigh));
             return t;
         }
     }
