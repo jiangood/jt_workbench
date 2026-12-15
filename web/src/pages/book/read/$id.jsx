@@ -461,6 +461,7 @@ export default function BookReadPage({params}) {
     const [loadingText, setLoadingText] = React.useState('正在加载书目…')
     const [loadPct, setLoadPct] = React.useState(0)
     const [ready, setReady] = React.useState(false)
+    const [nextLoading, setNextLoading] = React.useState(false)
 
     const [prefs, setPrefs] = React.useState(loadPrefs)
     const [chapter, setChapter] = React.useState('')
@@ -693,9 +694,222 @@ export default function BookReadPage({params}) {
                     spread: 'none',
                     flow: 'scrolled-doc',
                     manager: 'continuous',
+                    // 默认提前 500px 才开始拼下一节；放大到约 1.5 屏，减少滚到底部才看到空白等待
+                    offset: Math.max(1200, Math.min(2400, Math.round((viewRef.current?.clientHeight || 800) * 1.5))),
                 })
                 renditionRef.current = rendition
                 applyEpubStyle(rendition)
+
+                /* ---- 连续滚动预加载：提前取下一节文档、样式与图片，并提示等待状态 ---- */
+                const PREFETCH_AHEAD = 2
+                const MAX_PREFETCH_IMAGES = 8
+                const MAX_PREFETCH_STYLES = 4
+                const prefetchedSections = new Set()
+                const prefetchedImages = new Set()
+                const prefetchedStyles = new Set()
+                const keepAliveImages = new Set()
+                let prefetchTimer = 0
+                let prefetchIdle = null
+                let hintTimer = 0
+                let nextLoadingShown = false
+                let interactive = false
+
+                const cancelPrefetch = () => {
+                    if (prefetchTimer) {
+                        clearTimeout(prefetchTimer)
+                        prefetchTimer = 0
+                    }
+                    if (prefetchIdle != null) {
+                        try {
+                            if (typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(prefetchIdle)
+                            else clearTimeout(prefetchIdle)
+                        } catch {
+                            /* 已取消 */
+                        }
+                        prefetchIdle = null
+                    }
+                }
+
+                const resolveAssetUrl = (raw, base) => {
+                    const value = String(raw || '').trim()
+                    if (!value || value.startsWith('#') || /^(?:data|blob|javascript):/i.test(value)) return null
+                    try {
+                        const url = new URL(value, base || window.location.href)
+                        if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+                        return url.href
+                    } catch {
+                        return null
+                    }
+                }
+
+                const prefetchStyle = url => {
+                    if (!url || prefetchedStyles.has(url)) return
+                    prefetchedStyles.add(url)
+                    let sameOrigin = false
+                    try {
+                        sameOrigin = new URL(url).origin === window.location.origin
+                    } catch {
+                        /* 非法地址：跳过 */
+                    }
+                    try {
+                        fetch(url, {
+                            credentials: sameOrigin ? 'include' : 'omit',
+                            priority: 'low',
+                        }).catch(() => {
+                            prefetchedStyles.delete(url)
+                        })
+                    } catch {
+                        prefetchedStyles.delete(url)
+                    }
+                }
+
+                const warmSectionResources = section => {
+                    if (disposed) return
+                    const doc = section?.document
+                    if (!doc) return
+                    const base = section.url || window.location.href
+                    let styles = 0
+                    try {
+                        for (const link of Array.from(doc.querySelectorAll('link[rel~="stylesheet"][href]'))) {
+                            if (styles >= MAX_PREFETCH_STYLES) break
+                            const url = resolveAssetUrl(link.getAttribute('href'), base)
+                            if (!url) continue
+                            prefetchStyle(url)
+                            styles += 1
+                        }
+                    } catch {
+                        /* 文档结构异常：忽略样式预取 */
+                    }
+                    let images = 0
+                    try {
+                        for (const el of Array.from(doc.querySelectorAll('img[src], image'))) {
+                            if (images >= MAX_PREFETCH_IMAGES) break
+                            const isSvg = el.tagName.toLowerCase() === 'image'
+                            const raw = isSvg
+                                ? (el.getAttribute('href') || el.getAttribute('xlink:href') || '')
+                                : (el.getAttribute('src') || '')
+                            const url = resolveAssetUrl(raw, base)
+                            if (!url || prefetchedImages.has(url)) continue
+                            prefetchedImages.add(url)
+                            images += 1
+                            const img = new Image()
+                            img.decoding = 'async'
+                            try {
+                                img.fetchPriority = 'low'
+                            } catch {
+                                /* 老浏览器忽略 */
+                            }
+                            const release = () => keepAliveImages.delete(img)
+                            img.onload = release
+                            img.onerror = release
+                            keepAliveImages.add(img)
+                            img.src = url
+                        }
+                    } catch {
+                        /* 文档结构异常：忽略图片预取 */
+                    }
+                }
+
+                const prefetchSection = section => {
+                    if (disposed || !section) return
+                    const index = section.index
+                    if (prefetchedSections.has(index)) return
+                    prefetchedSections.add(index)
+                    try {
+                        // 与 epub.js 渲染走同一条 load 路径：文档缓存到 section.contents 后，
+                        // 滚动拼接下一节时不用再等章节 XHR，直接生成 iframe。
+                        section.load(epub.load.bind(epub)).then(() => {
+                            if (!disposed) warmSectionResources(section)
+                        }, () => {
+                            prefetchedSections.delete(index)
+                        })
+                    } catch {
+                        prefetchedSections.delete(index)
+                    }
+                }
+
+                const prefetchFrom = index => {
+                    if (disposed) return
+                    let section = epub.spine?.get?.(index)
+                    if (!section) return
+                    for (let i = 0; i < PREFETCH_AHEAD; i++) {
+                        section = section.next?.()
+                        if (!section) break
+                        prefetchSection(section)
+                    }
+                }
+
+                const schedulePrefetch = index => {
+                    if (disposed) return
+                    cancelPrefetch()
+                    const run = () => {
+                        prefetchIdle = null
+                        prefetchFrom(index)
+                    }
+                    if (typeof window.requestIdleCallback === 'function') {
+                        try {
+                            prefetchIdle = window.requestIdleCallback(run, {timeout: 600})
+                            return
+                        } catch {
+                            /* 回退到定时器 */
+                        }
+                    }
+                    prefetchTimer = window.setTimeout(() => {
+                        prefetchTimer = 0
+                        run()
+                    }, 120)
+                }
+
+                const isNextPending = () => {
+                    const manager = rendition.manager
+                    const container = manager?.container
+                    const last = manager?.views?.last?.()
+                    const next = last?.section?.next?.()
+                    if (!container || !next) return false
+                    const distance = container.scrollHeight - container.scrollTop - container.clientHeight
+                    if (distance > Math.max(600, container.clientHeight * 1.2)) return false
+                    const nextView = manager.views?.all?.().find(view => view.section?.index === next.index)
+                    return !nextView?.displayed
+                }
+
+                const updateNextHint = () => {
+                    if (disposed || !interactive) return
+                    if (isNextPending()) {
+                        if (nextLoadingShown || hintTimer) return
+                        hintTimer = window.setTimeout(() => {
+                            hintTimer = 0
+                            if (disposed || !interactive || nextLoadingShown) return
+                            if (!isNextPending()) return
+                            nextLoadingShown = true
+                            setNextLoading(true)
+                        }, 240)
+                    } else {
+                        if (hintTimer) {
+                            clearTimeout(hintTimer)
+                            hintTimer = 0
+                        }
+                        if (nextLoadingShown) {
+                            nextLoadingShown = false
+                            setNextLoading(false)
+                        }
+                    }
+                }
+                cleanupFns.push(() => {
+                    cancelPrefetch()
+                    if (hintTimer) {
+                        clearTimeout(hintTimer)
+                        hintTimer = 0
+                    }
+                    keepAliveImages.forEach(img => {
+                        img.onload = null
+                        img.onerror = null
+                    })
+                    keepAliveImages.clear()
+                    if (nextLoadingShown) {
+                        nextLoadingShown = false
+                        setNextLoading(false)
+                    }
+                })
 
                 const go = dir => {
                     const current = renditionRef.current
@@ -981,6 +1195,12 @@ export default function BookReadPage({params}) {
                     lastLocRef.current = loc
                     paintLocation(loc)
                     scheduleEpubStyle()
+                    updateNextHint()
+                })
+                rendition.on('rendered', section => {
+                    if (disposed) return
+                    schedulePrefetch(section?.index)
+                    updateNextHint()
                 })
                 rendition.on('resized', () => {
                     // 阅读区高度变了：图片上限跟着变，避免沿用旧的像素上限
@@ -993,11 +1213,15 @@ export default function BookReadPage({params}) {
                         /* 视图还没渲染 */
                     }
                     paintLocation(lastLocRef.current)
+                    updateNextHint()
                 })
 
                 // 手机触摸滚动不一定会触发 epub.js 的 relocated；直接监听外层滚动容器补算视口锚点。
                 const scroller = rendition.manager?.container
-                const onScroll = () => paintLocation(lastLocRef.current)
+                const onScroll = () => {
+                    paintLocation(lastLocRef.current)
+                    updateNextHint()
+                }
                 scroller?.addEventListener('scroll', onScroll, {passive: true})
                 cleanupFns.push(() => scroller?.removeEventListener('scroll', onScroll))
 
@@ -1062,8 +1286,10 @@ export default function BookReadPage({params}) {
 
                 paintLocation(rendition.currentLocation?.() || null)
                 applyEpubStyle(rendition)
+                interactive = true
                 setReady(true)
                 setLoading(false)
+                window.setTimeout(updateNextHint, 0)
             } catch (err) {
                 if (disposed || err?.name === 'AbortError') return
                 setError(err?.message || '打开 EPUB 失败')
@@ -1422,6 +1648,11 @@ export default function BookReadPage({params}) {
                         <Button type='primary' onClick={() => history.push('/book/shelf')}>返回书架</Button>
                         <Button style={{marginLeft: 8}} onClick={() => window.location.reload()}>重试</Button>
                     </div>
+                </div>}
+
+                {!loading && !error && nextLoading && <div className='reader-next-loading' role='status'>
+                    <Spin size='small'/>
+                    <span>正在加载下一页…</span>
                 </div>}
             </div>
 

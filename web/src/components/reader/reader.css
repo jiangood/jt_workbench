@@ -448,3 +448,24 @@
         font-size: 12px;
     }
 }
+
+/* 连续滚动接近底部、下一节还在加载时的轻提示 */
+.reader-next-loading {
+    position: absolute;
+    left: 50%;
+    bottom: calc(16px + env(safe-area-inset-bottom));
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    border: 1px solid var(--rd-border);
+    border-radius: 999px;
+    background: var(--rd-panel);
+    color: var(--rd-sub);
+    font-size: 12px;
+    white-space: nowrap;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, .12);
+    transform: translateX(-50%);
+    pointer-events: none;
+}
