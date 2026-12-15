@@ -1,5 +1,6 @@
 import React from 'react'
 import {Button, Modal, Spin, message} from 'antd'
+import CloseOutlined from '@ant-design/icons/CloseOutlined'
 import DownloadOutlined from '@ant-design/icons/DownloadOutlined'
 import ePub, {EpubCFI} from 'epubjs'
 import {HttpClient, UrlUtils, history} from '@jiangood/open-admin'
@@ -24,6 +25,7 @@ import {
 } from '../../../components/reader/readerFollow'
 import '../../../components/reader/reader.css'
 import {downloadBook} from '../download'
+import {downloadImage, imageFilename} from '../imagePreview'
 import {READING_FLOW_CSS, applyReadingFlow, buildChapterToc} from '../readerFlow'
 
 export const pageMeta = {layout: 'blank', title: '阅读'}
@@ -466,6 +468,7 @@ export default function BookReadPage({params}) {
     const [tocCurrent, setTocCurrent] = React.useState(-1)
     const [tocOpen, setTocOpen] = React.useState(false)
     const [settingsOpen, setSettingsOpen] = React.useState(false)
+    const [imageViewer, setImageViewer] = React.useState(null)
     const [autoSec, setAutoSec] = React.useState(0)
     const [speechStatus, setSpeechStatus] = React.useState('idle')
 
@@ -490,7 +493,7 @@ export default function BookReadPage({params}) {
     const lastCfiRef = React.useRef(null)
 
     prefsRef.current = prefs
-    uiOpenRef.current = tocOpen || settingsOpen
+    uiOpenRef.current = tocOpen || settingsOpen || !!imageViewer
     speechLabelRef.current = chapter || ''
     tocRef.current = toc
 
@@ -607,6 +610,7 @@ export default function BookReadPage({params}) {
         const savedPosition = readLocalPosition(id)
 
         let disposed = false
+        setImageViewer(null)
         flowRef.current = {active: false, anchors: [], toc: []}
         playerRef.current?.stop()
         let latestPosition = null
@@ -741,24 +745,66 @@ export default function BookReadPage({params}) {
                     return null
                 }
 
+                const openImagePreview = (src, alt) => {
+                    if (disposed || !src) return
+                    setImageViewer({
+                        src,
+                        alt: alt || '图片',
+                        name: imageFilename(src, alt || '图片'),
+                    })
+                }
+
+                /** 章节 iframe 内的图片点击：弹出大图预览（事件委托，兼容后加载的图片） */
+                const bindImagePreview = contents => {
+                    const doc = contents?.document
+                    if (!doc || doc.__jtImagePreviewBound) return
+                    doc.__jtImagePreviewBound = true
+                    doc.addEventListener('click', e => {
+                        if (disposed) return
+                        const el = e.target?.closest?.('img, image')
+                        if (!el || el.getAttribute('data-rd-img') === 'missing') return
+                        const isSvg = el.tagName.toLowerCase() === 'image'
+                        let src = isSvg
+                            ? String(el.getAttribute('href') || el.getAttribute('xlink:href') || '')
+                            : String(el.currentSrc || el.getAttribute('src') || '')
+                        src = src.trim()
+                        if (!src || /^javascript:/i.test(src)) return
+                        try {
+                            src = new URL(src, doc.baseURI).href
+                        } catch {
+                            /* 保留原地址 */
+                        }
+                        e.preventDefault()
+                        e.stopPropagation()
+                        openImagePreview(src, el.getAttribute('alt') || el.getAttribute('aria-label') || '')
+                    })
+                }
+
                 const fixContentImages = contents => {
                     const doc = contents?.document
                     if (!doc) return
                     applyImageLimit(doc, rendition)
                     try {
                         contents.addStylesheetRules?.({
-                            img: {'max-height': 'var(--rd-img-max, none) !important', 'object-fit': 'contain'},
+                            img: {
+                                'max-height': 'var(--rd-img-max, none) !important',
+                                'object-fit': 'contain',
+                                cursor: 'zoom-in',
+                            },
                             svg: {'max-height': 'var(--rd-img-max, none) !important'},
+                            'svg image, image': {cursor: 'zoom-in'},
                             'img[data-rd-img="missing"]': {
                                 'min-height': '64px',
                                 'min-width': '64px',
                                 background: 'rgba(127,127,127,.12)',
                                 'border-radius': '4px',
+                                cursor: 'default',
                             },
                         })
                     } catch {
                         /* 老版本没有 addStylesheetRules */
                     }
+                    bindImagePreview(contents)
                     keepCoverAspect(doc)
                     const chapterHref = epubRef.current?.spine?.get(contents.sectionIndex)?.href || ''
                     for (const el of Array.from(doc.querySelectorAll('img, image'))) {
@@ -1117,6 +1163,19 @@ export default function BookReadPage({params}) {
         }
     }, [book, id, applyEpubStyle, applyContentStyle])
 
+    /* ---------- 图片预览：Esc 关闭 ---------- */
+    React.useEffect(() => {
+        if (!imageViewer) return undefined
+        const onKey = e => {
+            if (e.key === 'Escape') {
+                e.preventDefault()
+                setImageViewer(null)
+            }
+        }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+    }, [imageViewer])
+
     /* ---------- 交互 ---------- */
 
     const openBookmark = href => {
@@ -1356,26 +1415,47 @@ export default function BookReadPage({params}) {
         onSpeechStop={stopSpeech}
         onSpeechRateChange={changeSpeechRate}
     >
-        <div className='reader-stage'>
-            <div className='reader-view' ref={viewRef}/>
+        <>
+            <div className='reader-stage'>
+                <div className='reader-view' ref={viewRef}/>
 
-            {loading && <div className='reader-mask'>
-                <Spin/>
-                <div className='reader-mask-title'>{title}</div>
-                <div className='reader-mask-text'>{loadingText}</div>
-                {loadPct > 0 && loadPct < 100 && <div className='reader-mask-bar'>
-                    <div style={{width: `${loadPct}%`}}/>
+                {loading && <div className='reader-mask'>
+                    <Spin/>
+                    <div className='reader-mask-title'>{title}</div>
+                    <div className='reader-mask-text'>{loadingText}</div>
+                    {loadPct > 0 && loadPct < 100 && <div className='reader-mask-bar'>
+                        <div style={{width: `${loadPct}%`}}/>
+                    </div>}
                 </div>}
-            </div>}
 
-            {!loading && error && <div className='reader-mask'>
-                <div className='reader-error-box'>
-                    <h2>无法打开这本书</h2>
-                    <p>{error}</p>
-                    <Button type='primary' onClick={() => history.push('/book/shelf')}>返回书架</Button>
-                    <Button style={{marginLeft: 8}} onClick={() => window.location.reload()}>重试</Button>
+                {!loading && error && <div className='reader-mask'>
+                    <div className='reader-error-box'>
+                        <h2>无法打开这本书</h2>
+                        <p>{error}</p>
+                        <Button type='primary' onClick={() => history.push('/book/shelf')}>返回书架</Button>
+                        <Button style={{marginLeft: 8}} onClick={() => window.location.reload()}>重试</Button>
+                    </div>
+                </div>}
+            </div>
+
+            {imageViewer && <div className='reader-image-viewer' role='dialog' aria-modal='true'
+                                    aria-label='图片预览'
+                                    onClick={e => {
+                                        if (e.target === e.currentTarget) setImageViewer(null)
+                                    }}>
+                <div className='reader-image-viewer-bar'>
+                    <Button className='reader-image-viewer-btn' icon={<DownloadOutlined/>}
+                            onClick={() => downloadImage(imageViewer.src, imageViewer.name)}>下载</Button>
+                    <Button className='reader-image-viewer-btn' icon={<CloseOutlined/>} aria-label='关闭'
+                            onClick={() => setImageViewer(null)}/>
+                </div>
+                <div className='reader-image-viewer-stage'
+                     onClick={e => {
+                         if (e.target === e.currentTarget) setImageViewer(null)
+                     }}>
+                    <img src={imageViewer.src} alt={imageViewer.alt} draggable={false}/>
                 </div>
             </div>}
-        </div>
+        </>
     </BookReader>
 }
