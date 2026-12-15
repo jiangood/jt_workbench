@@ -1,4 +1,5 @@
 import DeleteOutlined from '@ant-design/icons/DeleteOutlined';
+import MoreOutlined from '@ant-design/icons/MoreOutlined';
 import LineChartOutlined from '@ant-design/icons/LineChartOutlined';
 import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
 import SearchOutlined from '@ant-design/icons/SearchOutlined';
@@ -6,17 +7,18 @@ import SyncOutlined from '@ant-design/icons/SyncOutlined';
 import ExperimentOutlined from '@ant-design/icons/ExperimentOutlined';
 import ThunderboltOutlined from '@ant-design/icons/ThunderboltOutlined';
 import {
-    Alert, Button, Card, DatePicker, Descriptions, Form, Input,
-    Modal, Progress, Segmented, Select, Space, Spin, Table, Tag, Tooltip, Typography,
+    Alert, Button, Card, DatePicker, Descriptions, Dropdown, Input, message,
+    Modal, Pagination, Progress, Segmented, Select, Space, Spin, Table, Tag, Tooltip, Typography,
 } from 'antd'
 const {RangePicker} = DatePicker
 import dayjs from 'dayjs'
 import React from 'react'
-import {HttpClient, Page, PermUtils, ProTable} from '@jiangood/open-admin'
+import {HttpClient, Page, PermUtils} from '@jiangood/open-admin'
 import KlineChart, {Sparkline} from './KlineChart';
 import './short.css'
 
 const {Text} = Typography
+const PAGE_SIZE = 12
 
 const CODE_PATTERN = /^(sh|sz|bj)\d{6}$/i
 const STATUS_OPTIONS = [
@@ -74,6 +76,11 @@ const RULES = [
 export default class ShortPage extends React.Component {
     state = {
         rows: [],
+        candidatePage: 1,
+        candidateTotal: 0,
+        candidateLoading: false,
+        keyword: '',
+        status: '',
         prices: {},
         quotesAt: null,
         stats: {},
@@ -95,23 +102,25 @@ export default class ShortPage extends React.Component {
         klineDays: 120,
     }
 
-    tableRef = React.createRef()
     timer = null
+    kwTimer = null
 
     componentDidMount() {
         this.loadStats()
         this.loadCalendar()
+        this.loadCandidates(1)
         this.loadScanStatus().then((st) => this.maybeAutoScan(st))
         this.loadSignals()
         this.timer = setInterval(() => {
             if (!marketOpen()) return
-            this.tableRef.current?.reload()
+            this.loadCandidates(this.state.candidatePage)
             this.loadSignals()
         }, 30000)
     }
 
     componentWillUnmount() {
         if (this.timer) clearInterval(this.timer)
+        if (this.kwTimer) clearTimeout(this.kwTimer)
         if (this.scanTimer) clearInterval(this.scanTimer)
     }
 
@@ -335,13 +344,36 @@ export default class ShortPage extends React.Component {
         }
     }
 
-    request = async (params) => {
-        const rs = await HttpClient.post('admin/short/page', null, params)
-        const rows = rs?.data?.content || []
-        this.setState({rows})
-        this.loadQuotes(rows.map(r => r.code))
-        this.loadMini(rows.map(r => r.code))
-        return rs
+    loadCandidates = async (page = 1) => {
+        this.setState({candidateLoading: true})
+        try {
+            const params = {page, size: PAGE_SIZE}
+            const kw = this.state.keyword?.trim()
+            if (kw) params.keyword = kw
+            if (this.state.status) params.status = this.state.status
+            const rs = await HttpClient.post('admin/short/page', null, params)
+            const data = rs?.data || {}
+            const rows = Array.isArray(data.content) ? data.content : []
+            const total = data.totalElements != null ? Number(data.totalElements) : rows.length
+            const current = data.page != null ? Number(data.page)
+                : (data.number != null ? Number(data.number) : page)
+            this.setState({rows, candidateTotal: total, candidatePage: current, candidateLoading: false})
+            this.loadQuotes(rows.map(r => r.code))
+            this.loadMini(rows.map(r => r.code))
+        } catch (e) {
+            this.setState({candidateLoading: false})
+        }
+    }
+
+    changeKeyword = (e) => {
+        const keyword = e?.target?.value || ''
+        this.setState({keyword})
+        if (this.kwTimer) clearTimeout(this.kwTimer)
+        this.kwTimer = setTimeout(() => this.loadCandidates(1), 300)
+    }
+
+    changeStatus = (status) => {
+        this.setState({status: status || ''}, () => this.loadCandidates(1))
     }
 
     loadMini = async (codes) => {
@@ -356,7 +388,7 @@ export default class ShortPage extends React.Component {
     }
 
     refresh = () => {
-        this.tableRef.current?.reload()
+        this.loadCandidates(this.state.candidatePage)
         this.loadStats()
     }
 
@@ -461,109 +493,101 @@ export default class ShortPage extends React.Component {
         )
     }
 
-    renderActions = (record) => {
-        if (!PermUtils.hasPermission('short:manage')) return null
+    renderCandidateCard = (record) => {
+        const q = this.quoteOf(record)
+        const d = this.distance(record)
+        const days = this.tradingDaysSince(record.signalDate)
+        const inWindow = [3, 5, 7].includes(days)
+        const meta = STATUS_META[record.status] || STATUS_META.WATCHING
+        const start = Number(record.startPrice)
+        const up = q ? Number(q.changePct) >= 0 : true
+        const canManage = PermUtils.hasPermission('short:manage')
         return (
-            <Button size='small' danger icon={<DeleteOutlined/>} onClick={() => this.remove(record)}>删除</Button>
-        )
-    }
-
-    columns = () => [
-        {
-            title: '标的', dataIndex: 'name', width: 150,
-            render: (v, record) => (
-                <div>
-                    <a className='st-name st-link' onClick={() => this.openKline(record)}>{v || '—'}</a>
-                    <div className='st-code'>{record.code}</div>
-                </div>
-            ),
-        },
-        {
-            title: '30日走势', dataIndex: 'mini', width: 150,
-            render: (_, record) => (
-                <Sparkline
-                    points={this.state.mini[record.code]}
-                    startPrice={record.startPrice}
-                    prevLow={record.prevLow}
-                    signalDate={record.signalDate}
-                />
-            ),
-        },
-        {
-            title: '状态', dataIndex: 'status', width: 88,
-            render: (v) => {
-                const meta = STATUS_META[v] || STATUS_META.WATCHING
-                return <Tag color={meta.color}>{meta.label}</Tag>
-            },
-        },
-        {
-            title: '涨停日', dataIndex: 'signalDate', width: 130,
-            render: (v) => {
-                const days = this.tradingDaysSince(v)
-                const window = [3, 5, 7].includes(days)
-                return (
-                    <div>
-                        <div>{v || '—'}</div>
-                        {days != null ? (
-                            <div className={window ? 'st-day-window' : 'st-sub'}>
-                                第 {days} 天{window ? ' · 回调窗口' : ''}
-                            </div>
+            <Card key={record.id} size='small' className='st-cand-card'>
+                <div className='st-cand-head'>
+                    <div className='st-cand-title'>
+                        <a className='st-name st-link' onClick={() => this.openKline(record)}>
+                            {record.name || '—'}
+                        </a>
+                        <span className='st-code'>{record.code}</span>
+                    </div>
+                    <div className='st-cand-head-right'>
+                        <Tag color={meta.color}>{meta.label}</Tag>
+                        {canManage ? (
+                            <Dropdown
+                                trigger={['click']}
+                                menu={{
+                                    items: [{
+                                        key: 'delete',
+                                        danger: true,
+                                        icon: <DeleteOutlined/>,
+                                        label: '删除候选',
+                                        onClick: () => this.remove(record),
+                                    }],
+                                }}
+                            >
+                                <Button size='small' type='text' icon={<MoreOutlined/>}/>
+                            </Dropdown>
                         ) : null}
                     </div>
-                )
-            },
-        },
-        {
-            title: '涨停价 / 起涨点', dataIndex: 'limitPrice', width: 140,
-            render: (v, record) => (
-                <div>
-                    <div>{fmt(v)} <span className='st-sub'>/</span> <span className='st-start'>{fmt(record.startPrice)}</span></div>
-                    <div className='st-sub'>止损 {fmt(record.prevLow)}</div>
                 </div>
-            ),
-        },
-        {
-            title: '现价', dataIndex: 'price', width: 110,
-            render: (_, record) => {
-                const q = this.quoteOf(record)
-                if (!q) return <Text type='secondary'>—</Text>
-                const up = Number(q.changePct) >= 0
-                return (
+                <div className='st-cand-spark' onClick={() => this.openKline(record)}>
+                    <Sparkline
+                        points={this.state.mini[record.code]}
+                        startPrice={record.startPrice}
+                        prevLow={record.prevLow}
+                        signalDate={record.signalDate}
+                    />
+                </div>
+                <div className='st-cand-quote'>
                     <div>
-                        <div className={up ? 'st-up' : 'st-down'}>{fmt(q.price)}</div>
-                        <div className={up ? 'st-up st-sub' : 'st-down st-sub'}>
-                            {up ? '+' : ''}{Number(q.changePct || 0).toFixed(2)}%
+                        <div className='st-cand-label'>现价</div>
+                        {q ? (
+                            <>
+                                <div className={up ? 'st-up st-cand-price' : 'st-down st-cand-price'}>
+                                    {fmt(q.price)}
+                                </div>
+                                <div className={up ? 'st-up st-sub' : 'st-down st-sub'}>
+                                    {up ? '+' : ''}{Number(q.changePct || 0).toFixed(2)}%
+                                </div>
+                            </>
+                        ) : <Text type='secondary'>—</Text>}
+                    </div>
+                    <div>
+                        <div className='st-cand-label'>距起涨点</div>
+                        {d == null ? <Text type='secondary'>—</Text>
+                            : d <= 0 ? <Tag color='green'>已到买点</Tag>
+                                : <div className='st-cand-price'>{d.toFixed(1)}%</div>}
+                    </div>
+                    <div>
+                        <div className='st-cand-label'>信号日</div>
+                        <div>{record.signalDate || '—'}</div>
+                        <div className={inWindow ? 'st-day-window' : 'st-sub'}>
+                            第 {days} 天{inWindow ? ' · 回调窗口' : ''}
                         </div>
                     </div>
-                )
-            },
-        },
-        {
-            title: '距起涨点', dataIndex: 'distance', width: 120,
-            render: (_, record) => {
-                const d = this.distance(record)
-                if (d == null) return <Text type='secondary'>—</Text>
-                if (d <= 0) return <Tag color='green'>已到买点</Tag>
-                return <span>{d.toFixed(1)}%</span>
-            },
-        },
-        {
-            title: '目标价', dataIndex: 'target', width: 110,
-            render: (_, record) => {
-                const start = Number(record.startPrice)
-                if (!start) return '—'
-                return (
-                    <Tooltip title={`按起涨点估算 +25% = ${fmt(start * 1.25)}`}>
-                        <span>{fmt(start * 1.25)}</span>
+                </div>
+                <div className='st-cand-levels'>
+                    <div><span>涨停价</span><b>{fmt(record.limitPrice)}</b></div>
+                    <div><span>起涨点</span><b className='st-start'>{fmt(record.startPrice)}</b></div>
+                    <div><span>止损</span><b className='st-stop'>{fmt(record.prevLow)}</b></div>
+                </div>
+                <div className='st-cand-targets'>
+                    <Tooltip title={`按起涨点估算：+32% = ${fmt(start * 1.32)}`}>
+                        <span>目标1 +32% <b>{fmt(start * 1.32)}</b></span>
                     </Tooltip>
-                )
-            },
-        },
-        {
-            title: '操作', dataIndex: 'actions', width: 140,
-            render: (_, record) => this.renderActions(record),
-        },
-    ]
+                    <Tooltip title={`按起涨点估算：+38% = ${fmt(start * 1.38)}`}>
+                        <span>目标2 +38% <b>{fmt(start * 1.38)}</b></span>
+                    </Tooltip>
+                </div>
+                {record.note ? (
+                    <Tooltip title={record.note}>
+                        <div className='st-cand-note'>{record.note}</div>
+                    </Tooltip>
+                ) : null}
+            </Card>
+        )
+    }
 
     render() {
         const {quotesAt} = this.state
@@ -603,37 +627,55 @@ export default class ShortPage extends React.Component {
 
                 <div className='st-top'>{this.renderRules()}</div>
 
-                <div className='st-table-card'>
-                    <div className='st-stats'>
+                <div className='st-table-card st-candidate-panel'>
+                    <div className='st-stats st-cand-toolbar'>
                         <Space size={16} wrap>
                             <span>候选合计 <b>{total}</b></span>
                             <span>观察中 <b>{stat('WATCHING')}</b></span>
                             <span>已放弃 <b>{stat('DROPPED')}</b></span>
                         </Space>
+                        <Space wrap>
+                            <Input
+                                prefix={<SearchOutlined/>}
+                                allowClear
+                                placeholder='搜索名称 / 代码'
+                                value={this.state.keyword}
+                                onChange={this.changeKeyword}
+                                style={{width: 200}}
+                            />
+                            <Select
+                                allowClear
+                                placeholder='全部状态'
+                                value={this.state.status || undefined}
+                                onChange={this.changeStatus}
+                                style={{width: 130}}
+                                options={STATUS_OPTIONS}
+                            />
+                        </Space>
                     </div>
-                    <ProTable
-                        actionRef={this.tableRef}
-                        rowKey='id'
-                        searchInline
-                        scrollX={1420}
-                        emptyText={<div className='st-empty'>还没有候选，收盘后打开页面会自动扫描，或点右上角「自动扫描」。</div>}
-                        searchFormRender={() => (
-                            <>
-                                <Form.Item name='keyword' noStyle>
-                                    <Input prefix={<SearchOutlined/>} allowClear placeholder='搜索名称 / 代码'
-                                           style={{width: 200}}/>
-                                </Form.Item>
-                                <Form.Item name='status' noStyle>
-                                    <Select allowClear placeholder='全部状态' style={{width: 130}}
-                                            options={STATUS_OPTIONS}/>
-                                </Form.Item>
-                            </>
+                    <Spin spinning={this.state.candidateLoading}>
+                        {this.state.rows.length ? (
+                            <div className='st-cards'>
+                                {this.state.rows.map((record) => this.renderCandidateCard(record))}
+                            </div>
+                        ) : (
+                            <div className='st-empty'>
+                                还没有候选，收盘后打开页面会自动扫描，或点右上角「自动扫描」。
+                            </div>
                         )}
-                        request={this.request}
-                        columns={this.columns()}
-                    />
+                    </Spin>
+                    {Number(this.state.candidateTotal) > PAGE_SIZE ? (
+                        <div className='st-cand-pagination'>
+                            <Pagination
+                                current={this.state.candidatePage}
+                                pageSize={PAGE_SIZE}
+                                total={Number(this.state.candidateTotal)}
+                                showSizeChanger={false}
+                                onChange={(page) => this.loadCandidates(page)}
+                            />
+                        </div>
+                    ) : null}
                 </div>
-
 
                 <Modal
                     title={this.state.klineRecord
