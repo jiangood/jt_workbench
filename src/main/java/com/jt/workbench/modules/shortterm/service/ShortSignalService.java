@@ -27,9 +27,9 @@ import java.util.stream.Collectors;
 /**
  * 盘中买卖点提示：全部按当前行情 + 日 K 即时计算，不保存持仓状态。
  *
- * <p>按 2026-12-09 主题及评论（江南化工案例）：不是底部形态，是盘整突破；
- * 首板放量涨停并突破平台后，2~7 个交易日内回踩起涨点尽量低一点买入（不追高）；
- * 卖出按 3~4 根阳线冲高约 +25% 或到期，跌破涨停前一根 K 线最低点止损。仅作提示，不涉及实际交易。</p>
+ * <p>盘整突破（不要求底部、不看大盘）：首板放量涨停后回踩起涨点尽量低买；
+ * 卖出分批止盈：+32% 卖一半，剩余 +38% 或最长持有 14 个交易日；浮盈达 +8% 后止损上移至 +3% 保护。
+ * 仅作提示，不涉及实际交易。</p>
  */
 @Service
 public class ShortSignalService {
@@ -54,10 +54,9 @@ public class ShortSignalService {
     private volatile long statsCachedAt = 0;
     private volatile Map<String, SignalStat> statsCache = Map.of();
 
-    /** 单个信号的即时统计：是否已回踩、是否满足入场过滤、模拟入场价、阳线数、MA60。 */
+    /** 单个信号的即时统计：是否已回踩、是否满足入场过滤、模拟入场价、阳线数、MA60、保护止损。 */
     private record SignalStat(boolean touched, boolean valid, double entryPrice, int yang, double ma60,
-                              int daysAfterSignal, double minLowAfter, double minVolAfter, double avgVolAfter,
-                              double signalVol, double prevClose) {
+                              double prevClose, double protectStop) {
     }
 
     public Map<String, Object> signals() {
@@ -89,17 +88,20 @@ public class ShortSignalService {
             }
             if (!stat.valid() || stat.entryPrice() <= 0) continue;
 
-            // 已触及起涨点：按模拟入场价给出卖点提示（T+1 后）
-            if (t.getPrevLow() != null && price <= t.getPrevLow()) {
+            // 已触及起涨点：按分批止盈 + 保护止损给出提示（T+1 后）
+            double protectStop = stat.protectStop() > 0 ? stat.protectStop() : t.getPrevLow();
+            if (price <= protectStop) {
+                String label = protectStop > t.getPrevLow() + 0.001 ? "保护止盈位" : "止损位";
                 alerts.add(alert(t, "STOP", "error", price,
-                        String.format("%s 跌破止损位 %.2f（现价 %.2f），若已买入应止损", t.getName(), t.getPrevLow(), price)));
-            } else if (price >= stat.entryPrice() * 1.25) {
+                        String.format("%s 跌破%s %.2f（现价 %.2f），按规则卖出", t.getName(), label, protectStop, price)));
+            } else if (price >= stat.entryPrice() * 1.38) {
                 alerts.add(alert(t, "SELL", "warning", price,
-                        String.format("%s 较买点 %+.1f%%，达到 +25%% 目标，卖点提示", t.getName(),
+                        String.format("%s 较买点 %+.1f%%，达到 +38%% 目标，卖出剩余仓位", t.getName(),
                                 (price - stat.entryPrice()) / stat.entryPrice() * 100)));
-            } else if (stat.yang() >= 3) {
+            } else if (price >= stat.entryPrice() * 1.32) {
                 alerts.add(alert(t, "SELL", "warning", price,
-                        String.format("%s 触发后已出现 %d 根阳线，按规则 3~4 根阳线卖出", t.getName(), stat.yang())));
+                        String.format("%s 较买点 %+.1f%%，达到 +32%% 目标，卖出一半仓位", t.getName(),
+                                (price - stat.entryPrice()) / stat.entryPrice() * 100)));
             } else if (stat.ma60() > 0) {
                 double bias = (price - stat.ma60()) / stat.ma60() * 100;
                 if (bias >= 30) {
@@ -143,18 +145,6 @@ public class ShortSignalService {
                 while (lastCompleted > idx && today.equals(arr.get(lastCompleted).path("day").asText(""))) {
                     lastCompleted--;
                 }
-                int priorDays = Math.max(0, lastCompleted - idx);
-                double minLowAfter = Double.MAX_VALUE;
-                double minVolAfter = Double.MAX_VALUE;
-                double sumVolAfter = 0;
-                for (int i = idx + 1; i <= lastCompleted; i++) {
-                    minLowAfter = Math.min(minLowAfter, number(arr.get(i).path("low").asDouble()));
-                    double vol = number(arr.get(i).path("volume").asDouble());
-                    minVolAfter = Math.min(minVolAfter, vol);
-                    sumVolAfter += vol;
-                }
-                double avgVolAfter = priorDays > 0 ? sumVolAfter / priorDays : 0;
-                double signalVol = number(arr.get(idx).path("volume").asDouble());
                 double prevClose = lastCompleted > idx ? number(arr.get(lastCompleted).path("close").asDouble()) : 0;
 
                 int touchIdx = -1;
@@ -167,6 +157,7 @@ public class ShortSignalService {
 
                 int yang = 0;
                 double entryPrice = 0;
+                double protectStop = t.getPrevLow();
                 boolean touched = false;
                 boolean valid = false;
                 if (touchIdx > 0) {
@@ -174,13 +165,18 @@ public class ShortSignalService {
                     entryPrice = Math.min(number(arr.get(touchIdx).path("open").asDouble()), t.getStartPrice());
                     valid = entryFiltersPass(t, arr, idx, touchIdx, entryPrice);
                     if (valid) {
+                        double maxHigh = 0;
                         String entryDay = arr.get(touchIdx).path("day").asText("");
                         for (int i = touchIdx; i < size; i++) {
                             if (arr.get(i).path("day").asText("").compareTo(today) > 0) continue;
-                            if (arr.get(i).path("day").asText("").compareTo(entryDay) >= 0
-                                    && number(arr.get(i).path("close").asDouble()) > number(arr.get(i).path("open").asDouble())) {
+                            double hi = number(arr.get(i).path("high").asDouble());
+                            maxHigh = Math.max(maxHigh, hi);
+                            if (number(arr.get(i).path("close").asDouble()) > number(arr.get(i).path("open").asDouble())) {
                                 yang++;
                             }
+                        }
+                        if (maxHigh >= entryPrice * 1.08) {
+                            protectStop = Math.max(protectStop, entryPrice * 1.03);
                         }
                     }
                 }
@@ -193,8 +189,7 @@ public class ShortSignalService {
                 }
                 double ma60 = n60 > 0 ? sum60 / n60 : 0;
                 out.put(t.getCode() + "@" + t.getSignalDate(),
-                        new SignalStat(touched, valid, entryPrice, yang, ma60,
-                                priorDays, minLowAfter, minVolAfter, avgVolAfter, signalVol, prevClose));
+                        new SignalStat(touched, valid, entryPrice, yang, ma60, prevClose, protectStop));
             } catch (Exception ignored) {
                 // 单只失败不影响其他标的
             }
@@ -204,48 +199,35 @@ public class ShortSignalService {
         return out;
     }
 
-    /** 与回测一致的入场过滤：2~7 日回踩起涨点，回踩前已靠近起涨点且量能不过度萎缩。 */
+    /** 与回测一致的入场过滤：低开幅度、相对涨停收盘的回撤、奖励风险比。 */
     private boolean entryFiltersPass(ShortTrade t, JsonNode arr, int idx, int entryIdx, double entryPrice) {
-        if (entryIdx - idx < 2) return false;
         double start = t.getStartPrice();
         double stop = t.getPrevLow();
-        if (start <= 0 || stop <= 0) return false;
-        double minLow = Double.MAX_VALUE;
-        double minVol = Double.MAX_VALUE;
-        double sumVol = 0;
-        int midDays = 0;
-        for (int k = idx + 1; k < entryIdx; k++) {
-            minLow = Math.min(minLow, number(arr.get(k).path("low").asDouble()));
-            double vol = number(arr.get(k).path("volume").asDouble());
-            minVol = Math.min(minVol, vol);
-            sumVol += vol;
-            midDays++;
-        }
-        if (midDays < 1) return false;
-        if ((minLow / start - 1) * 100 > 4.6386) return false;
-        double signalVol = number(arr.get(idx).path("volume").asDouble());
-        if (signalVol <= 0 || (sumVol / midDays) / signalVol * 100 < 62.5325) return false;
-        if (minVol / signalVol * 100 < 27.8999) return false;
-        if (entryPrice <= stop) return false;
-        if ((entryPrice - stop) / entryPrice * 100 < 0.9) return false;
-        return true;
+        if (start <= 0 || stop <= 0 || entryPrice <= stop) return false;
+        double prevClose = number(arr.get(entryIdx - 1).path("close").asDouble());
+        double open = number(arr.get(entryIdx).path("open").asDouble());
+        if (prevClose > 0 && (open / prevClose - 1) * 100 < -2.7819) return false;
+        if (t.getLimitPrice() != null && t.getLimitPrice() > 0
+                && (entryPrice / t.getLimitPrice() - 1) * 100 < -11.7069) return false;
+        double rewardRisk = (entryPrice * 0.10) / (entryPrice - stop);
+        return rewardRisk <= 6.4333;
     }
 
-    /** 盘中当日起涨点买点是否满足过滤（用昨日及之前 K 线 + 今日行情 open）。 */
+    /** 盘中当日起涨点买点是否满足过滤（用昨日收盘 + 今日行情 open）。 */
     private boolean buyReady(ShortTrade t, SignalStat stat, Map<String, Object> q, double price) {
-        if (stat.daysAfterSignal() < 1) return false;
         double start = t.getStartPrice();
         double stop = t.getPrevLow() == null ? 0 : t.getPrevLow();
         if (start <= 0 || stop <= 0) return false;
-        if (stat.signalVol() <= 0 || stat.avgVolAfter() / stat.signalVol() * 100 < 62.5325) return false;
-        if (stat.minVolAfter() / stat.signalVol() * 100 < 27.8999) return false;
-        if ((stat.minLowAfter() / start - 1) * 100 > 4.6386) return false;
+        double prevClose = stat.prevClose();
         double open = number(q.get("open"));
         if (open <= 0) open = price;
         double entryPrice = Math.min(open, start);
-        if (entryPrice <= stop) return false;
-        if ((entryPrice - stop) / entryPrice * 100 < 0.9) return false;
-        return true;
+        if (prevClose <= 0 || entryPrice <= stop) return false;
+        if ((open / prevClose - 1) * 100 < -2.7819) return false;
+        if (t.getLimitPrice() != null && t.getLimitPrice() > 0
+                && (entryPrice / t.getLimitPrice() - 1) * 100 < -11.7069) return false;
+        double rewardRisk = (entryPrice * 0.10) / (entryPrice - stop);
+        return rewardRisk <= 6.4333;
     }
 
     private String get(String url) {

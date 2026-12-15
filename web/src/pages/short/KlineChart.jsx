@@ -16,7 +16,7 @@ export default function KlineChart({data, startPrice, prevLow, signalDate}) {
     const ma60 = data?.ma60 || []
     const start = startPrice ? Number(startPrice) : null
     const stop = prevLow ? Number(prevLow) : null
-    const target = start ? start * 1.25 : null
+    const target = start ? start * 1.32 : null
     const values = []
     bars.forEach(b => {
         values.push(Number(b.high), Number(b.low))
@@ -55,7 +55,7 @@ export default function KlineChart({data, startPrice, prevLow, signalDate}) {
     const labelEvery = Math.max(1, Math.round(bars.length / 7))
     const signalIdx = signalDate ? bars.findIndex(b => b.day === signalDate) : -1
 
-    // 模拟入场/离场点：信号后 7 日内触及起涨点买入，+25% 或 10 日到期离场（T+1）
+    // 模拟入场/离场点：信号后 7 日内触及起涨点买入，+32% 目标或 14 日到期离场（T+1，简化示意）
     let entryIdx = -1
     let exitIdx = -1
     let exitReason = ''
@@ -68,7 +68,7 @@ export default function KlineChart({data, startPrice, prevLow, signalDate}) {
         }
     }
     if (entryIdx >= 0) {
-        const limit = Math.min(bars.length - 1, entryIdx + 10)
+        const limit = Math.min(bars.length - 1, entryIdx + 14)
         for (let i = entryIdx + 1; i <= limit; i++) {
             if (stop && Number(bars[i].low) <= stop) {
                 exitIdx = i
@@ -214,7 +214,7 @@ export function Sparkline({points, startPrice, prevLow, signalDate}) {
     })
     if (startPrice) values.push(Number(startPrice))
     if (prevLow) values.push(Number(prevLow))
-    if (startPrice) values.push(Number(startPrice) * 1.25)
+    if (startPrice) values.push(Number(startPrice) * 1.32)
     const min = Math.min(...values)
     const max = Math.max(...values)
     const pad = (max - min) * 0.08 || 0.05
@@ -248,7 +248,7 @@ export function Sparkline({points, startPrice, prevLow, signalDate}) {
                                 stroke='#91caff' strokeDasharray='3 3' strokeWidth='0.8'/> : null}
             {prevLow ? <line x1='0' x2={w} y1={y(prevLow)} y2={y(prevLow)}
                             stroke='#ffa39e' strokeDasharray='3 3' strokeWidth='0.8'/> : null}
-            {startPrice ? <line x1='0' x2={w} y1={y(Number(startPrice) * 1.25)} y2={y(Number(startPrice) * 1.25)}
+            {startPrice ? <line x1='0' x2={w} y1={y(Number(startPrice) * 1.32)} y2={y(Number(startPrice) * 1.32)}
                                 stroke='#b7eb8f' strokeDasharray='3 3' strokeWidth='0.8'/> : null}
             <path d={path('ma40')} fill='none' stroke='#fa8c16' strokeWidth='1'/>
             <path d={path('close')} fill='none' stroke={lineColor} strokeWidth='1.3'/>

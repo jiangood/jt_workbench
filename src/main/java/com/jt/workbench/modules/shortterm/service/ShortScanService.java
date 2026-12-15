@@ -40,11 +40,11 @@ import java.util.Base64;
 /**
  * 收盘后自动扫描：按 2026-12-09 星主「短线形态」主题及评论（江南化工案例）实现。
  *
- * <p>形态：盘整突破形态（不要求底部/低位；30 个交易日箱体≤19.3%、趋势≤8%）→ 放量首板涨停并突破平台 →
- * 2~7 个交易日内回踩起涨点（涨停前收盘价）尽量低一点买入（限价不高于起涨点；回踩前低点已接近起涨点、
- * 回踩期间均量≥涨停日62.5%、回踩日开盘离止损位≥1.92%）→ 目标 +25%（对应三四根阳线冲高）或最长持有 10 个交易日 →
- * 跌破涨停前一根 K 线最低点止损。信号日辅以前 60 日涨幅、MA40 乖离、量能上限过滤（不看大盘）；
- * 资金按 4 等份滚动回测，扣除单笔 0.12% 交易成本。</p>
+ * <p>盘整突破（不要求底部/不看大盘）：30 日箱体≤20%、|趋势|≤8%；信号日按低价≤7.11、前60日跌幅≤10.2%、
+ * 振幅≤11.72%、MA20乖离≤8.29%、量比上限8.83过滤；放量首板涨停后 7 日内回踩起涨点买入，
+ * 回踩日低开≤2.78%、买入价相对涨停收盘回撤≤11.7%、奖励风险比≤6.43。
+ * 卖出：+32% 卖一半，剩余 +38% 或最长持有 14 个交易日；浮盈达 +8% 后止损上移至 +3% 保护；
+ * 初始止损为涨停前一根 K 线最低点。资金 4 等份滚动，扣 0.12% 交易成本。</p>
  */
 @Slf4j
 @Service
@@ -61,35 +61,40 @@ public class ShortScanService {
 
     /** 盘整观察窗口：信号日前 30 个交易日（对应最新主题“短期盘整”）。 */
     private static final int CONSOLIDATION_DAYS = 30;
-    /** 箱体振幅上限：（区间最高 − 最低）÷ 最低；最终按 round1 后 ≤19.3% 过滤。 */
+    /** 箱体振幅上限：（区间最高 − 最低）÷ 最低。 */
     private static final double BOX_MAX = 0.20;
-    private static final double BOX_FILTER_MAX_PCT = 19.3;
     /** 箱体趋势上限：30 日收盘价线性回归斜率归一化后的绝对值。 */
     private static final double TREND_MAX = 8.0;
+    /** 信号日过滤：30 日回归趋势下限（%）。 */
+    private static final double TREND_MIN = -6.4;
+    /** 信号日过滤：涨停收盘价上限（低价股，尽量低一点）。 */
+    private static final double PRICE_MAX = 7.11;
     /** 放量倍数：涨停日成交量 / 前 5 日均量。 */
     private static final double VOLUME_RATIO = 1.5;
-    /** 信号日过滤：前 60 日涨幅上限（%）。 */
-    private static final double PRIOR60_MAX = 18.9751;
-    /** 信号日过滤：前收盘相对 MA40 乖离区间（%）。 */
-    private static final double BIAS40_MIN = -3.7037;
-    private static final double BIAS40_MAX = 8.2914;
+    /** 信号日过滤：前 60 日跌幅下限（%）。 */
+    private static final double PRIOR60_MIN = -10.1563;
+    /** 信号日过滤：前收盘相对 MA20 乖离上限（%）。 */
+    private static final double BIAS20_MAX = 8.2914;
+    /** 信号日过滤：涨停日振幅上限（%）。 */
+    private static final double AMP_DAY_MAX = 11.7172;
     /** 信号日过滤：涨停日量 / 前 20 日均量上限。 */
     private static final double VOL_VS20_MAX = 8.8315;
-    /** 入场过滤：回踩前数日最低价相对起涨点的最大上浮（%）。 */
-    private static final double MID_MIN_LOW_MAX = 4.6386;
-    /** 入场过滤：回踩期间均量 / 涨停日成交量下限（%）。 */
-    private static final double MID_VOL_AVG_MIN = 62.5325;
-    /** 入场过滤：回踩期间最低单日量 / 涨停日成交量下限（%）。 */
-    private static final double MID_VOL_MIN = 27.8999;
-    /** 入场过滤：买入价相对止损位的最小空间（%）。 */
-    private static final double RISK_PCT_MIN = 0.9;
+    /** 入场过滤：奖励风险比上限（以 10% 参考目标计）。 */
+    private static final double REWARD_RISK_MAX = 6.4333;
+    /** 入场过滤：回踩日开盘相对前收盘的最大低开幅度（%）。 */
+    private static final double ENTRY_GAP_MIN = -2.7819;
+    /** 入场过滤：买入价相对涨停收盘的最小回撤（%）。 */
+    private static final double ENTRY_VS_SIGNAL_CLOSE_MIN = -11.7069;
     /** 行情请求间隔（毫秒），仅用于避免触发数据源限频。 */
     private static final long REQUEST_PAUSE_MS = 120;
     /** 回测入场窗口：信号后 N 个交易日内回踩起涨点视为触发。 */
     private static final int ENTRY_WINDOW = 7;
-    /** 目标涨幅与最长持有交易日（对应“三四根阳线之后卖掉”）。 */
-    private static final double TARGET_PCT = 25.0;
-    private static final int MAX_HOLD_DAYS = 10;
+    /** 分批止盈与保护规则：+32% 卖一半，剩余 +38% 或最长持有 14 日；浮盈达 +8% 后止损上移至 +3%。 */
+    private static final double TARGET1_PCT = 32.0;
+    private static final double TARGET2_PCT = 38.0;
+    private static final int MAX_HOLD_DAYS = 14;
+    private static final double PROTECT_TRIGGER_PCT = 8.0;
+    private static final double PROTECT_LOCK_PCT = 3.0;
     /** 回测组合交易成本（佣金+印花税等，单边合计）。 */
     private static final double TRADE_FEE = 0.0012;
 
@@ -776,76 +781,83 @@ public class ShortScanService {
                     round2(stop), round(c.volumeRatio(), 4), null, null, null, null, "未满足入场条件", null, null);
         }
 
-        // A 股 T+1：买入当日不能卖出，从下一交易日起检查止损/目标。
+        // A 股 T+1：买入当日不能卖出；分批止盈 + 浮盈保护止损。
+        double curStop = stop;
+        if (bars.get(entryIdx).high() >= entryPrice * (1 + PROTECT_TRIGGER_PCT / 100)) {
+            curStop = Math.max(curStop, entryPrice * (1 + PROTECT_LOCK_PCT / 100));
+        }
         int nlimit = Math.min(bars.size() - 1, entryIdx + MAX_HOLD_DAYS);
         int exitIdx = -1;
-        double exitPrice = 0;
+        double p2 = 0;
+        double p1 = 0;
+        boolean sold1 = false;
         String reason = null;
         for (int j = entryIdx + 1; j <= nlimit; j++) {
             Bar b = bars.get(j);
-            if (j == entryIdx + 1 && bars.get(entryIdx).close() < stop) {
+            boolean stopHit = false;
+            double stopPx = 0;
+            if (j == entryIdx + 1 && bars.get(entryIdx).close() < curStop) {
+                stopHit = true;
+                stopPx = b.open();
+            } else if (b.low() <= curStop) {
+                stopHit = true;
+                stopPx = Math.min(b.open(), curStop);
+            }
+            if (stopHit) {
                 exitIdx = j;
-                exitPrice = b.open();
-                reason = "止损";
+                p2 = stopPx;
+                reason = curStop > stop ? "保护止盈" : "止损";
                 break;
             }
-            if (b.low() <= stop) {
-                exitIdx = j;
-                exitPrice = Math.min(b.open(), stop);
-                reason = "止损";
-                break;
+            if (!sold1 && b.high() >= entryPrice * (1 + TARGET1_PCT / 100)) {
+                p1 = Math.max(b.open(), entryPrice * (1 + TARGET1_PCT / 100));
+                sold1 = true;
             }
-            double target = entryPrice * (1 + TARGET_PCT / 100);
-            if (b.high() >= target) {
+            if (sold1 && b.high() >= entryPrice * (1 + TARGET2_PCT / 100)) {
                 exitIdx = j;
-                exitPrice = Math.max(b.open(), target);
-                reason = "目标";
+                p2 = Math.max(b.open(), entryPrice * (1 + TARGET2_PCT / 100));
+                reason = "分批目标";
                 break;
             }
             if (j == nlimit) {
                 exitIdx = j;
-                exitPrice = b.close();
-                reason = "到期";
+                p2 = b.close();
+                reason = sold1 ? "分批到期" : "到期";
+            }
+            if (b.high() >= entryPrice * (1 + PROTECT_TRIGGER_PCT / 100)) {
+                curStop = Math.max(curStop, entryPrice * (1 + PROTECT_LOCK_PCT / 100));
             }
         }
         if (exitIdx < 0) {
             exitIdx = bars.size() - 1;
-            exitPrice = bars.get(exitIdx).close();
+            p2 = bars.get(exitIdx).close();
             reason = "未平仓";
         }
-        double ret = (exitPrice - entryPrice) / entryPrice * 100;
+        double ret;
+        double exitPrice;
+        if (!sold1) {
+            exitPrice = p2;
+            ret = (p2 - entryPrice) / entryPrice * 100;
+        } else {
+            exitPrice = (p1 + p2) / 2.0;
+            ret = 0.5 * ((p1 - entryPrice) / entryPrice * 100) + 0.5 * ((p2 - entryPrice) / entryPrice * 100);
+        }
         int hold = exitIdx - entryIdx + 1;
         return new TradeRow(date.toString(), symbol, name, round2(c.bar().close()), round2(start), round2(stop),
                 round(c.volumeRatio(), 4), bars.get(entryIdx).day(), round2(entryPrice),
                 bars.get(exitIdx).day(), round2(exitPrice), reason, Math.round(ret * 100) / 100.0, hold);
     }
 
-    /** 入场过滤：2~7 日回踩起涨点，回踩前已接近起涨点且量能不过度萎缩，止损空间足够。 */
+    /** 入场过滤：回踩日低开幅度可控、买入价不过深低于涨停收盘、止损空间满足奖励风险比。 */
     private boolean entryFiltersPass(Candidate c, List<Bar> bars, int idx, int entryIdx, double entryPrice) {
-        if (entryIdx - idx < 2) return false;
-        double start = c.prev().close();
         double stop = c.prev().low();
-        if (start <= 0 || stop <= 0) return false;
-        double minLow = Double.MAX_VALUE;
-        double minVol = Double.MAX_VALUE;
-        double sumVol = 0;
-        int midDays = 0;
-        for (int k = idx + 1; k < entryIdx; k++) {
-            minLow = Math.min(minLow, bars.get(k).low());
-            double vol = bars.get(k).volume();
-            minVol = Math.min(minVol, vol);
-            sumVol += vol;
-            midDays++;
-        }
-        if (midDays < 1) return false;
-        if ((minLow / start - 1) * 100 > MID_MIN_LOW_MAX) return false;
-        double sigVol = bars.get(idx).volume();
-        double avgVol = sumVol / midDays;
-        if (sigVol <= 0 || avgVol / sigVol * 100 < MID_VOL_AVG_MIN) return false;
-        if (minVol / sigVol * 100 < MID_VOL_MIN) return false;
-        if (entryPrice <= stop) return false;
-        if ((entryPrice - stop) / entryPrice * 100 < RISK_PCT_MIN) return false;
-        return true;
+        if (stop <= 0 || entryPrice <= stop) return false;
+        Bar entryDay = bars.get(entryIdx);
+        Bar prevDay = bars.get(entryIdx - 1);
+        if (prevDay.close() > 0 && (entryDay.open() / prevDay.close() - 1) * 100 < ENTRY_GAP_MIN) return false;
+        if ((entryPrice / c.bar().close() - 1) * 100 < ENTRY_VS_SIGNAL_CLOSE_MIN) return false;
+        double rewardRisk = (entryPrice * 0.10) / (entryPrice - stop);
+        return rewardRisk <= REWARD_RISK_MAX;
     }
 
     private BacktestSummary summarize(LocalDate from, LocalDate to, int days, List<TradeRow> trades) {
@@ -1073,26 +1085,26 @@ public class ShortScanService {
             platformHigh = Math.max(platformHigh, bars.get(i).close());
         }
         if (boxLo <= 0 || (boxHi - boxLo) / boxLo > rule.boxMax()) return null;
-        double boxPctNow = (boxHi - boxLo) / boxLo * 100;
-        if (round1(boxPctNow) > BOX_FILTER_MAX_PCT) return null;
 
         // 箱体是否水平：30 日收盘价线性回归趋势，排除单边下跌/上涨通道
         double trend40 = trendPct(bars, from, n - 2);
         if (Math.abs(trend40) > rule.trendMax()) return null;
 
-        // 信号日过滤：前 60 日涨幅上限、MA40 乖离区间、量能上限（不看大盘）
+        // 信号日过滤（不看大盘、不要求底部）：低价、前60日跌幅、振幅、MA20乖离、量能上限
         int si = n - 1;
         double prevCloseNow = bars.get(n - 2).close();
+        if (todayBar.close() > PRICE_MAX) return null;
         if (si >= 61) {
             double base60 = bars.get(si - 61).close();
-            if (base60 > 0 && (prevCloseNow / base60 - 1) * 100 > PRIOR60_MAX) return null;
+            if (base60 > 0 && (prevCloseNow / base60 - 1) * 100 < PRIOR60_MIN) return null;
         }
-        if (si < 40) return null;
-        double avg40c = 0;
-        for (int k = si - 40; k <= si - 1; k++) avg40c += bars.get(k).close();
-        avg40c /= 40;
-        double bias40 = avg40c > 0 ? (prevCloseNow / avg40c - 1) * 100 : 0;
-        if (bias40 > BIAS40_MAX || bias40 < BIAS40_MIN) return null;
+        if (prevCloseNow <= 0 || (todayBar.high() - todayBar.low()) / prevCloseNow * 100 > AMP_DAY_MAX) return null;
+        if (si < 20) return null;
+        double avg20c = 0;
+        for (int k = si - 20; k <= si - 1; k++) avg20c += bars.get(k).close();
+        avg20c /= 20;
+        if (avg20c > 0 && (prevCloseNow / avg20c - 1) * 100 > BIAS20_MAX) return null;
+        if (trend40 < TREND_MIN) return null;
         double avg20v = 0;
         for (int k = si - 20; k <= si - 1; k++) avg20v += bars.get(k).volume();
         avg20v /= 20;
