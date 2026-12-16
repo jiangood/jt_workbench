@@ -34,3 +34,9 @@ android/keystore.properties
 android/.keystore/
 *.jks
 *.keystore
+
+# unified Tauri client
+client/artifacts/
+client/src-tauri/gen/android/local.properties
+client/src-tauri/gen/android/keystore.properties
+client/src-tauri/gen/android/app/src/main/jniLibs/

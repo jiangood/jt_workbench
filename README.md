@@ -11,6 +11,7 @@
 |------|------|
 | `src/` | Spring Boot 后端（业务模块、Quartz 作业等） |
 | `web/` | 前端（Vite + React 19 + antd 6） |
+| `client/` | Windows + Android 统一 Tauri 2 客户端（内嵌前端，接口跨源直连线上） |
 | `deploy/` | 部署基座：`docker-compose.yml`（app 服务）与部署说明；Dockerfile 位于仓库根目录 |
 | `.github/workflows/` | 发布工作流：`release.yml`（Docker 构建校验 + GHCR 镜像发布 + GitHub Release） |
 | `docs/` | 项目与框架文档（`docs/open-admin/` 与业务文档） |
@@ -27,7 +28,14 @@ cd web && npm install && npm run dev   # → http://localhost:7778
 # 自检（与发布工作流对齐）
 mvn -B -ntp verify
 cd web && npm ci --registry=https://registry.npmmirror.com && npm run build
+
+# 统一客户端（Windows / Android，详见 client/README.md）
+cd client && npm ci && npm run tauri build -- --ci --bundles nsis
+cd client && npx tauri android build --ci --apk --target aarch64
 ```
+
+- 客户端内嵌 `web/dist`，运行时注入 `window.__OPEN_ADMIN_API_BASE__` 指向线上源站；`application-prod.yml` 已开启 `sys.allowed-origins: [https://tauri.localhost]` 与跨站 Cookie（`same-site: none`、`secure: true`）。
+- 发布时 `.github/workflows/clients.yml` 在 `v*` tag 上构建 Windows 安装包与 Android APK，并附加到同一 GitHub Release。
 
 - 默认使用 H2 文件库（MySQL 兼容模式）；容器/生产环境可通过环境变量切换为 MySQL（见 `deploy/README.md`、`src/main/resources/application.yml`）。
 - S3（对象存储）不在 compose/代码硬编码，部署后在 Web 管理界面配置；R2 bucket 为 `jt-workbench`（`zll-*` 属于另一个项目，勿混用）。

@@ -2,7 +2,7 @@ import React from 'react'
 import {Button, Modal, Spin, message} from 'antd'
 import DownloadOutlined from '@ant-design/icons/DownloadOutlined'
 import ePub, {EpubCFI} from 'epubjs'
-import {HttpClient, UrlUtils, history} from '@jiangood/open-admin'
+import {HttpClient, UrlUtils, getApiOrigin, history} from '@jiangood/open-admin'
 import BookReader from '../../../components/reader/BookReader'
 import ImageViewer from '../../../components/reader/ImageViewer'
 import {
@@ -747,7 +747,7 @@ export default function BookReadPage({params}) {
                     prefetchedStyles.add(url)
                     let sameOrigin = false
                     try {
-                        sameOrigin = new URL(url).origin === window.location.origin
+                        sameOrigin = new URL(url).origin === getApiOrigin()
                     } catch {
                         /* 非法地址：跳过 */
                     }

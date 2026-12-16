@@ -1,0 +1,11 @@
+{
+  "name": "jt-workbench-client",
+  "private": true,
+  "version": "2.1.38",
+  "scripts": {
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1"
+  }
+}

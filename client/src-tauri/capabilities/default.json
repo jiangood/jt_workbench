@@ -1,0 +1,10 @@
+{
+  "identifier": "default",
+  "description": "Default capability for JT Workbench client",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "opener:default",
+    "jt-shell:default"
+  ]
+}

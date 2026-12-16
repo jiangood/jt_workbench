@@ -4,6 +4,15 @@
 server:
   servlet:
     context-path: /
+    session:
+      cookie:
+        # 内嵌客户端（Tauri）跨源访问：允许白名单来源携带 Cookie
+        same-site: none
+        secure: true
+
+sys:
+  allowed-origins:
+    - https://tauri.localhost
 
 spring:
   datasource:

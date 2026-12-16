@@ -1,0 +1,21 @@
+[package]
+name = "jt-workbench-client"
+version = "2.1.38"
+description = "JT Workbench client"
+authors = ["jiangood"]
+edition = "2024"
+rust-version = "1.92"
+
+[lib]
+name = "jt_workbench_client_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+tauri-plugin-jt-shell = { path = "plugins/jt-shell" }

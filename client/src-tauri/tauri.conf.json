@@ -1,0 +1,46 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "jt-workbench",
+  "version": "2.1.38",
+  "identifier": "com.jt.workbench",
+  "build": {
+    "frontendDist": "../../web/dist",
+    "beforeBuildCommand": "npm --prefix ../web run build"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "个人工作台",
+        "width": 1280,
+        "height": 860,
+        "minWidth": 900,
+        "minHeight": 600,
+        "resizable": true,
+        "fullscreen": false,
+        "useHttpsScheme": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://jt.soulsoup.cn; font-src 'self' data:; media-src 'self' blob: https://jt.soulsoup.cn; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost https://jt.soulsoup.cn; frame-src 'self' https://jt.soulsoup.cn; object-src 'none'; base-uri 'self'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "android": {
+      "minSdkVersion": 36,
+      "debugApplicationIdSuffix": ".debug"
+    }
+  }
+}
