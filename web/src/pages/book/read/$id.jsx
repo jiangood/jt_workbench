@@ -1509,6 +1509,10 @@ export default function BookReadPage({params}) {
         playerRef.current?.setRate(rate)
     }, [])
 
+    const changeSpeechVolume = React.useCallback(volume => {
+        playerRef.current?.setVolume(volume)
+    }, [])
+
     const handleSpeechError = React.useCallback((msg, code) => {
         if (code === 'no-engine' || code === 'no-voice') {
             Modal.confirm({
@@ -1621,6 +1625,7 @@ export default function BookReadPage({params}) {
         onSpeechToggle={toggleSpeech}
         onSpeechStop={stopSpeech}
         onSpeechRateChange={changeSpeechRate}
+        onSpeechVolumeChange={changeSpeechVolume}
     >
         <>
             <div className='reader-stage'>

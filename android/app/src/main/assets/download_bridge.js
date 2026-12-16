@@ -123,6 +123,9 @@
         setRate: function (rate) {
             postTts({type: 'tts-rate', rate: String(rate)});
         },
+        setVolume: function (volume) {
+            postTts({type: 'tts-volume', volume: String(volume)});
+        },
         openSettings: function () {
             postTts({type: 'tts-settings'});
         }

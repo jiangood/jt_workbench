@@ -8,9 +8,15 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.media.audiofx.LoudnessEnhancer
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Binder
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -18,13 +24,19 @@ import android.os.PowerManager
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import java.io.File
 import java.util.Locale
+import kotlin.math.log10
+import kotlin.math.roundToInt
 
 /**
  * 原生语音合成（听书）。
  *
  * <p>朗读队列放在原生侧，网页只需在开始/续读下一章时把切好的文本发过来；后台播放时
  * WebView 的 JS 定时器可能被节流，但每句读完由原生直接续读，不依赖网页回调。</p>
+ *
+ * <p>优先把句子合成到临时 WAV 再用 MediaPlayer + LoudnessEnhancer 播放，以便走媒体音量流并
+ * 支持音量增强；合成或播放器不可用时回退到 TextToSpeech 直接朗读。</p>
  *
  * <p>前台服务 + 常亮锁保证锁屏/切后台后继续朗读，通知栏提供暂停/继续/停止。</p>
  */
@@ -37,6 +49,9 @@ class TtsService : Service() {
         private const val CHANNEL_ID = "jt_tts"
         private const val NOTIFICATION_ID = 4101
         private const val TAG = "JtTts"
+        private const val TTS_DIR = "tts"
+        private const val MIN_VOLUME = 1.0f
+        private const val MAX_VOLUME = 2.0f
     }
 
     interface Listener {
@@ -46,6 +61,13 @@ class TtsService : Service() {
     inner class LocalBinder : Binder() {
         fun service(): TtsService = this@TtsService
     }
+
+    private data class SynthClip(
+        val index: Int,
+        val id: String,
+        val file: File,
+        var ready: Boolean = false
+    )
 
     private val binder = LocalBinder()
     private val main = Handler(Looper.getMainLooper())
@@ -65,8 +87,35 @@ class TtsService : Service() {
     private var paused = false
     private var rate = 1.0f
     private var label = ""
-    private var currentUtterance = ""
     private var runId = 0
+
+    /* ---------------- 音频输出 ---------------- */
+
+    private val audioAttributes: AudioAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build()
+
+    private val audioManager: AudioManager? by lazy { getSystemService(AudioManager::class.java) }
+
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        main.post { handleAudioFocusChange(change) }
+    }
+
+    private var focusRequest: AudioFocusRequest? = null
+    private var focusHeld = false
+    private var pausedByFocus = false
+
+    private var volumeGain = MIN_VOLUME
+    private var directFallback = false
+    private var directUtterance = ""
+    private var synthEpoch = 0
+    private var synthSeq = 0
+    private var currentSynth: SynthClip? = null
+    private var prefetch: SynthClip? = null
+    private var player: MediaPlayer? = null
+    private var enhancer: LoudnessEnhancer? = null
+    private var currentPlayFile: File? = null
 
     private var mediaSession: MediaSession? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -76,6 +125,7 @@ class TtsService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        cleanupTempFiles()
         createChannel()
         setupMediaSession()
         initEngine(null)
@@ -137,7 +187,11 @@ class TtsService : Service() {
 
     override fun onDestroy() {
         runId += 1
-        currentUtterance = ""
+        directUtterance = ""
+        releasePlayer()
+        cancelPendingSynth()
+        cleanupTempFiles()
+        abandonAudioFocus()
         try {
             tts?.stop()
         } catch (_: Exception) {
@@ -169,6 +223,11 @@ class TtsService : Service() {
             ready = false
             initEngine(null)
         }
+        releasePlayer()
+        cancelPendingSynth()
+        cleanupTempFiles()
+        directFallback = false
+        pausedByFocus = false
         label = title
         chunks.clear()
         chunks.addAll(list)
@@ -176,13 +235,14 @@ class TtsService : Service() {
         paused = false
         speaking = true
         waiting = false
+        pendingPlay = false
         runId += 1
-        currentUtterance = ""
         acquireWakeLock()
         ensureForeground()
         if (!speaking) return
         if (ready) {
-            speakCurrent()
+            requestAudioFocus()
+            playCurrent()
         } else {
             pendingPlay = true
         }
@@ -200,15 +260,24 @@ class TtsService : Service() {
         }
         chunks.addAll(list)
         if (idle) {
+            releasePlayer()
+            cancelPendingSynth()
+            directFallback = false
             paused = false
+            pausedByFocus = false
             waiting = false
             speaking = true
+            pendingPlay = false
             runId += 1
-            currentUtterance = ""
             acquireWakeLock()
             ensureForeground()
             if (!speaking) return
-            if (ready) speakCurrent() else pendingPlay = true
+            if (ready) {
+                requestAudioFocus()
+                playCurrent()
+            } else {
+                pendingPlay = true
+            }
             emit("start")
         }
         updateNotification()
@@ -216,11 +285,23 @@ class TtsService : Service() {
 
     fun pause() {
         if ((!speaking && !waiting) || paused) return
+        pausedByFocus = false
+        abandonAudioFocus()
+        pauseInternal()
+    }
+
+    private fun pauseInternal() {
+        if ((!speaking && !waiting) || paused) return
         paused = true
-        currentUtterance = ""
-        try {
-            tts?.stop()
-        } catch (_: Exception) {
+        val mp = player
+        if (mp != null) {
+            try {
+                if (mp.isPlaying) mp.pause()
+            } catch (_: Exception) {
+            }
+        } else {
+            // 当前句还在合成或系统直读：取消后由 resume() 重新开始当前句
+            cancelPendingSynth()
         }
         updateNotification()
         emit("paused")
@@ -228,15 +309,29 @@ class TtsService : Service() {
 
     fun resume() {
         if (!paused) return
+        pausedByFocus = false
+        resumeInternal()
+    }
+
+    private fun resumeInternal() {
+        if (!paused) return
         paused = false
         if (cursor < chunks.size) {
             speaking = true
             waiting = false
-            runId += 1
-            currentUtterance = ""
-            ensureForeground()
-            if (!speaking) return
-            if (ready) speakCurrent() else pendingPlay = true
+            requestAudioFocus()
+            val mp = player
+            if (mp != null) {
+                try {
+                    mp.start()
+                    prefetchNext()
+                } catch (_: Exception) {
+                    releasePlayer()
+                    playCurrent()
+                }
+            } else {
+                playCurrent()
+            }
         }
         updateNotification()
         emit("resumed")
@@ -248,14 +343,15 @@ class TtsService : Service() {
         waiting = false
         paused = false
         pendingPlay = false
+        pausedByFocus = false
         chunks.clear()
         cursor = 0
-        currentUtterance = ""
+        directUtterance = ""
         runId += 1
-        try {
-            tts?.stop()
-        } catch (_: Exception) {
-        }
+        releasePlayer()
+        cancelPendingSynth()
+        cleanupTempFiles()
+        abandonAudioFocus()
         releaseWakeLock()
         updatePlaybackState()
         removeForeground()
@@ -268,6 +364,25 @@ class TtsService : Service() {
             tts?.setSpeechRate(rate)
         } catch (_: Exception) {
         }
+        // 预合成的下一句是旧语速：丢弃并取消，下一句按新语速重新合成
+        val hadPrefetch = prefetch != null
+        if (hadPrefetch) {
+            discardPrefetch()
+            try {
+                tts?.stop()
+            } catch (_: Exception) {
+            }
+        }
+        if (!directFallback && hadPrefetch && speaking && !paused &&
+            player == null && currentSynth == null && cursor < chunks.size
+        ) {
+            playCurrent()
+        }
+    }
+
+    fun setVolume(value: Float) {
+        volumeGain = value.coerceIn(MIN_VOLUME, MAX_VOLUME)
+        applyVolumeGain()
     }
 
     /* ---------------- 语音引擎 ---------------- */
@@ -282,6 +397,10 @@ class TtsService : Service() {
         }
         anyEngine = true
         Log.i(TAG, "语音引擎已连接：${engine.defaultEngine ?: requestedEngine ?: "系统默认"}")
+        try {
+            engine.setAudioAttributes(audioAttributes)
+        } catch (_: Exception) {
+        }
         var language = try {
             engine.setLanguage(Locale.SIMPLIFIED_CHINESE)
         } catch (_: Exception) {
@@ -306,7 +425,11 @@ class TtsService : Service() {
         }
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
-                main.post { if (utteranceId == currentUtterance) emit("start") }
+                main.post {
+                    if (directUtterance.isNotBlank() && utteranceId == directUtterance) {
+                        emit("start")
+                    }
+                }
             }
 
             override fun onDone(utteranceId: String?) {
@@ -330,7 +453,8 @@ class TtsService : Service() {
         emit("ready")
         if (pendingPlay && speaking && !paused) {
             pendingPlay = false
-            speakCurrent()
+            requestAudioFocus()
+            playCurrent()
         }
     }
 
@@ -342,6 +466,11 @@ class TtsService : Service() {
         waiting = false
         paused = false
         pendingPlay = false
+        pausedByFocus = false
+        releasePlayer()
+        cancelPendingSynth()
+        cleanupTempFiles()
+        abandonAudioFocus()
         try {
             tts?.shutdown()
         } catch (_: Exception) {
@@ -354,23 +483,183 @@ class TtsService : Service() {
         emit(reason)
     }
 
-    private fun speakCurrent() {
+    /* ---------------- 合成与播放 ---------------- */
+
+    private fun playCurrent() {
         if (!ready || !speaking || paused) return
+        if (cursor >= chunks.size) {
+            onDrained()
+            return
+        }
         val text = chunks.getOrNull(cursor)
         if (text.isNullOrBlank()) {
             onDrained()
             return
         }
+        if (directFallback) {
+            speakDirect(cursor)
+            return
+        }
+        val pending = prefetch
+        if (pending != null && pending.index == cursor) {
+            if (pending.ready) {
+                prefetch = null
+                startPlayer(pending.file, pending.index)
+                prefetchNext()
+            }
+            return
+        }
+        discardPrefetch()
+        startSynth(cursor, isPrefetch = false)
+    }
+
+    private fun startSynth(index: Int, isPrefetch: Boolean) {
+        val engine = tts
+        val text = chunks.getOrNull(index)
+        if (engine == null || text.isNullOrBlank()) {
+            if (!isPrefetch) fail()
+            return
+        }
+        val file = newSynthFile(index)
+        val id = "jt-$runId-$synthEpoch-$synthSeq-$index-${if (isPrefetch) "n" else "c"}"
+        val clip = SynthClip(index, id, file)
+        if (isPrefetch) prefetch = clip else currentSynth = clip
+        val params = Bundle().apply {
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+        }
+        val result = try {
+            engine.setSpeechRate(rate)
+            engine.synthesizeToFile(text, params, file, id)
+        } catch (_: Exception) {
+            TextToSpeech.ERROR
+        }
+        if (result != TextToSpeech.SUCCESS) {
+            if (isPrefetch) {
+                if (prefetch === clip) prefetch = null
+                deleteFile(file)
+            } else {
+                if (currentSynth === clip) currentSynth = null
+                deleteFile(file)
+                Log.w(TAG, "合成语音文件失败，回退系统直读")
+                fallbackToDirect(index)
+            }
+        }
+    }
+
+    private fun prefetchNext() {
+        if (directFallback || !ready || paused || !speaking) return
+        val nextIndex = cursor + 1
+        if (nextIndex >= chunks.size) return
+        val existing = prefetch
+        if (existing != null && existing.index == nextIndex) return
+        discardPrefetch()
+        startSynth(nextIndex, isPrefetch = true)
+    }
+
+    private fun onSynthDone(utteranceId: String) {
+        val current = currentSynth
+        if (current != null && current.id == utteranceId) {
+            currentSynth = null
+            if (!speaking || paused || current.index != cursor) {
+                deleteFile(current.file)
+                return
+            }
+            startPlayer(current.file, current.index)
+            prefetchNext()
+            return
+        }
+        val next = prefetch
+        if (next != null && next.id == utteranceId) {
+            next.ready = true
+            if (speaking && !paused && player == null && currentSynth == null && next.index == cursor) {
+                prefetch = null
+                startPlayer(next.file, next.index)
+                prefetchNext()
+            }
+        }
+    }
+
+    private fun startPlayer(file: File, index: Int) {
+        releasePlayer()
+        if (!speaking || paused) {
+            deleteFile(file)
+            return
+        }
+        val mp = MediaPlayer()
+        player = mp
+        currentPlayFile = file
+        try {
+            mp.setAudioAttributes(audioAttributes)
+            mp.setDataSource(file.absolutePath)
+            mp.setOnCompletionListener { completed ->
+                if (completed === mp) main.post { onPlaybackComplete(mp, index) }
+            }
+            mp.setOnErrorListener { _, what, extra ->
+                Log.w(TAG, "MediaPlayer 播放错误 what=$what extra=$extra")
+                main.post { onPlaybackError(mp, index) }
+                true
+            }
+            mp.prepare()
+            applyVolumeGain()
+            mp.start()
+            emit("chunk", index)
+        } catch (e: Exception) {
+            Log.w(TAG, "合成语音播放失败，回退系统直读", e)
+            releasePlayer()
+            fallbackToDirect(index)
+        }
+    }
+
+    private fun onPlaybackComplete(mp: MediaPlayer, index: Int) {
+        if (player !== mp) return
+        releasePlayer()
+        if (!speaking || paused) return
+        if (index != cursor) return
+        cursor += 1
+        emit("progress")
+        if (cursor < chunks.size) playCurrent() else onDrained()
+    }
+
+    private fun onPlaybackError(mp: MediaPlayer, index: Int) {
+        if (player !== mp) return
+        releasePlayer()
+        Log.w(TAG, "合成语音播放中断，回退系统直读")
+        fallbackToDirect(index)
+    }
+
+    private fun fallbackToDirect(index: Int) {
+        directFallback = true
+        val hadPrefetch = prefetch != null
+        discardPrefetch()
+        if (hadPrefetch) {
+            try {
+                tts?.stop()
+            } catch (_: Exception) {
+            }
+        }
+        if (speaking && !paused && cursor == index) speakDirect(index)
+    }
+
+    private fun speakDirect(index: Int) {
         val engine = tts
         if (engine == null) {
             fail()
             return
         }
-        currentUtterance = "jt-$runId-$cursor"
-        emit("chunk", cursor)
+        val text = chunks.getOrNull(index)
+        if (text.isNullOrBlank()) {
+            onDrained()
+            return
+        }
+        val id = "jt-$runId-$synthEpoch-$synthSeq-$index-direct"
+        directUtterance = id
+        emit("chunk", index)
+        val params = Bundle().apply {
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+        }
         val result = try {
             engine.setSpeechRate(rate)
-            engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, currentUtterance)
+            engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, id)
         } catch (_: Exception) {
             TextToSpeech.ERROR
         }
@@ -378,23 +667,49 @@ class TtsService : Service() {
     }
 
     private fun onUtteranceDone(utteranceId: String?) {
-        if (utteranceId == null || utteranceId != currentUtterance) return
-        currentUtterance = ""
-        if (!speaking || paused) return
-        cursor += 1
-        emit("progress")
-        if (cursor < chunks.size) speakCurrent() else onDrained()
+        if (utteranceId.isNullOrBlank()) return
+        if (utteranceId == directUtterance) {
+            directUtterance = ""
+            if (!speaking || paused) return
+            cursor += 1
+            emit("progress")
+            if (cursor < chunks.size) playCurrent() else onDrained()
+            return
+        }
+        onSynthDone(utteranceId)
     }
 
     private fun onUtteranceError(utteranceId: String?) {
-        if (utteranceId == null || utteranceId != currentUtterance) return
-        currentUtterance = ""
-        fail()
+        if (utteranceId.isNullOrBlank()) return
+        if (utteranceId == directUtterance) {
+            directUtterance = ""
+            fail()
+            return
+        }
+        val current = currentSynth
+        if (current != null && current.id == utteranceId) {
+            currentSynth = null
+            deleteFile(current.file)
+            Log.w(TAG, "合成当前句失败，回退系统直读")
+            fallbackToDirect(current.index)
+            return
+        }
+        val next = prefetch
+        if (next != null && next.id == utteranceId) {
+            discardPrefetch()
+            if (speaking && !paused && player == null && currentSynth == null && cursor == next.index) {
+                Log.w(TAG, "合成下一句失败，回退系统直读")
+                fallbackToDirect(next.index)
+            }
+        }
     }
 
     private fun onDrained() {
+        releasePlayer()
+        cancelPendingSynth()
         speaking = false
         waiting = true
+        abandonAudioFocus()
         updateNotification()
         emit("done")
     }
@@ -404,18 +719,189 @@ class TtsService : Service() {
         waiting = false
         paused = false
         pendingPlay = false
+        pausedByFocus = false
         chunks.clear()
         cursor = 0
-        currentUtterance = ""
+        directUtterance = ""
         runId += 1
-        try {
-            tts?.stop()
-        } catch (_: Exception) {
-        }
+        releasePlayer()
+        cancelPendingSynth()
+        cleanupTempFiles()
+        abandonAudioFocus()
         releaseWakeLock()
         updatePlaybackState()
         removeForeground()
         emit("error")
+    }
+
+    /* ---------------- 音量与临时文件 ---------------- */
+
+    private fun applyVolumeGain() {
+        val mp = player ?: return
+        if (volumeGain <= MIN_VOLUME + 0.001f) {
+            try {
+                enhancer?.enabled = false
+            } catch (_: Exception) {
+            }
+            return
+        }
+        try {
+            val effect = enhancer ?: LoudnessEnhancer(mp.audioSessionId).also { enhancer = it }
+            effect.setTargetGain(gainToMillibels(volumeGain))
+            effect.enabled = true
+        } catch (e: Exception) {
+            Log.w(TAG, "音量增强不可用，按原音量播放", e)
+            try {
+                enhancer?.release()
+            } catch (_: Exception) {
+            }
+            enhancer = null
+        }
+    }
+
+    private fun gainToMillibels(gain: Float): Int =
+        (20.0 * log10(gain.toDouble()) * 100.0).roundToInt().coerceAtLeast(0)
+
+    private fun releasePlayer() {
+        val mp = player
+        player = null
+        try {
+            enhancer?.enabled = false
+        } catch (_: Exception) {
+        }
+        try {
+            enhancer?.release()
+        } catch (_: Exception) {
+        }
+        enhancer = null
+        if (mp != null) {
+            try {
+                mp.setOnCompletionListener(null)
+                mp.setOnErrorListener(null)
+            } catch (_: Exception) {
+            }
+            try {
+                mp.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                mp.reset()
+            } catch (_: Exception) {
+            }
+            try {
+                mp.release()
+            } catch (_: Exception) {
+            }
+        }
+        currentPlayFile?.let { deleteFile(it) }
+        currentPlayFile = null
+    }
+
+    private fun cancelPendingSynth() {
+        synthEpoch += 1
+        val current = currentSynth
+        currentSynth = null
+        current?.let { deleteFile(it.file) }
+        discardPrefetch()
+        directUtterance = ""
+        try {
+            tts?.stop()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun discardPrefetch() {
+        val pending = prefetch
+        prefetch = null
+        pending?.let { deleteFile(it.file) }
+    }
+
+    private fun ttsDir(): File = File(cacheDir, TTS_DIR)
+
+    private fun newSynthFile(index: Int): File {
+        synthSeq += 1
+        val dir = ttsDir()
+        if (!dir.exists()) dir.mkdirs()
+        val file = File(dir, "speech-$runId-$synthEpoch-$synthSeq-$index.wav")
+        deleteFile(file)
+        return file
+    }
+
+    private fun cleanupTempFiles() {
+        try {
+            ttsDir().listFiles()?.forEach { deleteFile(it) }
+        } catch (e: Exception) {
+            Log.w(TAG, "清理临时语音文件失败", e)
+        }
+    }
+
+    private fun deleteFile(file: File) {
+        try {
+            if (file.exists()) file.delete()
+        } catch (_: Exception) {
+        }
+    }
+
+    /* ---------------- 音频焦点 ---------------- */
+
+    private fun requestAudioFocus(): Boolean {
+        if (focusHeld) return true
+        val manager = audioManager ?: return false
+        val request = focusRequest ?: try {
+            AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(audioAttributes)
+                .setWillPauseWhenDucked(true)
+                .setOnAudioFocusChangeListener(audioFocusListener, main)
+                .build()
+                .also { focusRequest = it }
+        } catch (e: Exception) {
+            Log.w(TAG, "创建音频焦点请求失败", e)
+            return false
+        }
+        val result = try {
+            manager.requestAudioFocus(request)
+        } catch (e: Exception) {
+            Log.w(TAG, "申请音频焦点失败", e)
+            AudioManager.AUDIOFOCUS_REQUEST_FAILED
+        }
+        focusHeld = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        return focusHeld
+    }
+
+    private fun abandonAudioFocus() {
+        if (!focusHeld) return
+        focusHeld = false
+        try {
+            focusRequest?.let { audioManager?.abandonAudioFocusRequest(it) }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun handleAudioFocusChange(change: Int) {
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                focusHeld = false
+                if (speaking && !paused) {
+                    // 永久失去焦点：暂停等待用户手动继续，避免自动抢占其他音频
+                    pausedByFocus = false
+                    pauseInternal()
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                if (speaking && !paused) {
+                    pausedByFocus = true
+                    pauseInternal()
+                }
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                if (pausedByFocus) {
+                    focusHeld = true
+                    pausedByFocus = false
+                    if (paused) resumeInternal()
+                }
+            }
+        }
     }
 
     /* ---------------- 前台服务 / 通知 ---------------- */
@@ -446,6 +932,11 @@ class TtsService : Service() {
                 speaking = false
                 waiting = false
                 paused = false
+                pendingPlay = false
+                pausedByFocus = false
+                releasePlayer()
+                cancelPendingSynth()
+                abandonAudioFocus()
                 releaseWakeLock()
                 emit("error")
                 return

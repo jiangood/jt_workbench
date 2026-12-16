@@ -12,7 +12,17 @@ import SoundOutlined from '@ant-design/icons/SoundOutlined';
 import StopOutlined from '@ant-design/icons/StopOutlined';
 import ReaderSettingsDrawer from './ReaderSettingsDrawer'
 import {THEMES, readerDrawerStyles, readerRootStyle} from './readerPrefs'
-import {SPEECH_RATES, formatSpeechRate, loadSpeechRate, saveSpeechRate, speechSupported} from './speech'
+import {
+    SPEECH_RATES,
+    SPEECH_VOLUMES,
+    formatSpeechRate,
+    formatSpeechVolume,
+    loadSpeechRate,
+    loadSpeechVolume,
+    saveSpeechRate,
+    saveSpeechVolume,
+    speechSupported,
+} from './speech'
 import {checkAppUpdate, nativeApp} from './nativeBridge'
 
 /**
@@ -48,13 +58,20 @@ export default function BookReader({
     onSpeechToggle,
     onSpeechStop,
     onSpeechRateChange,
+    onSpeechVolumeChange,
     children,
 }) {
     const [speechRate, setSpeechRate] = React.useState(loadSpeechRate)
+    const [speechVolume, setSpeechVolume] = React.useState(loadSpeechVolume)
     const changeSpeechRate = rate => {
         setSpeechRate(rate)
         saveSpeechRate(rate)
         onSpeechRateChange?.(rate)
+    }
+    const changeSpeechVolume = volume => {
+        setSpeechVolume(volume)
+        saveSpeechVolume(volume)
+        onSpeechVolumeChange?.(volume)
     }
 
     const cycleTheme = () => {
@@ -80,6 +97,16 @@ export default function BookReader({
                 key: `speech-rate-${rate}`,
                 label: `${formatSpeechRate(rate)}${rate === speechRate ? '（当前）' : ''}`,
                 onClick: () => changeSpeechRate(rate),
+            })),
+        })
+        speechItems.push({
+            key: 'speech-volume',
+            label: `音量 ${formatSpeechVolume(speechVolume)}`,
+            icon: <SoundOutlined/>,
+            children: SPEECH_VOLUMES.map(item => ({
+                key: `speech-volume-${item.value}`,
+                label: `${item.label}（${item.hint}）${item.value === speechVolume ? '（当前）' : ''}`,
+                onClick: () => changeSpeechVolume(item.value),
             })),
         })
         if (speechStatus !== 'idle') {

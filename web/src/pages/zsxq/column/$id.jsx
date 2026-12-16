@@ -488,6 +488,7 @@ export default class ZsxqColumnReaderPage extends React.Component {
             onSpeechToggle={this.toggleSpeech}
             onSpeechStop={this.stopSpeech}
             onSpeechRateChange={rate => this.speech?.setRate(rate)}
+            onSpeechVolumeChange={volume => this.speech?.setVolume(volume)}
         >
             <div className='reader-stage'>
                 <div className='reader-view zsxq-reader-view' ref={this.scrollRef}>

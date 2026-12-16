@@ -9,12 +9,20 @@
 
 const MAX_CHUNK = 160
 const RATE_KEY = 'reader:speech:rate'
+const VOLUME_KEY = 'reader:speech:volume'
 const WATCHDOG_MS = 5000
 /** 原生引擎正常会持续回调 progress；长时间没有任何进度视为卡死 */
 const STALL_MS = 60000
 
 /** 可选语速，和 BookReader 菜单保持一致 */
 export const SPEECH_RATES = [0.8, 1.0, 1.2, 1.5, 1.8, 2.0]
+
+/** 可选音量档位：原生用 LoudnessEnhancer 做软增益 */
+export const SPEECH_VOLUMES = [
+    {value: 1, label: '标准', hint: '1.0x'},
+    {value: 1.5, label: '增强', hint: '1.5x'},
+    {value: 2, label: '强力', hint: '2.0x'},
+]
 
 const BLOCK_TAGS = /^(?:ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|CAPTION|DD|DIV|DL|DT|FIGCAPTION|FIGURE|FOOTER|FORM|H[1-6]|HEADER|HR|LI|MAIN|NAV|OL|P|PRE|SECTION|TABLE|TBODY|TD|TFOOT|TH|THEAD|TR|UL)$/
 const SKIP_TAGS = /^(?:SCRIPT|STYLE|NOSCRIPT|TEMPLATE|SVG)$/
@@ -60,6 +68,33 @@ export function loadSpeechRate() {
 export function saveSpeechRate(rate) {
     try {
         localStorage.setItem(RATE_KEY, String(rate))
+    } catch {
+        /* 隐私模式：只影响记忆 */
+    }
+}
+
+function volumeOption(value) {
+    const numeric = Number(value)
+    if (!Number.isFinite(numeric)) return SPEECH_VOLUMES[0]
+    return SPEECH_VOLUMES.find(item => Math.abs(item.value - numeric) < 0.001) || SPEECH_VOLUMES[0]
+}
+
+export function formatSpeechVolume(value) {
+    const item = volumeOption(value)
+    return `${item.label} ${item.hint}`
+}
+
+export function loadSpeechVolume() {
+    try {
+        return volumeOption(localStorage.getItem(VOLUME_KEY)).value
+    } catch {
+        return SPEECH_VOLUMES[0].value
+    }
+}
+
+export function saveSpeechVolume(volume) {
+    try {
+        localStorage.setItem(VOLUME_KEY, String(volumeOption(volume).value))
     } catch {
         /* 隐私模式：只影响记忆 */
     }
@@ -135,6 +170,7 @@ export class SpeechPlayer {
         this.onError = onError
         this.onChunk = onChunk
         this.rate = loadSpeechRate()
+        this.volume = loadSpeechVolume()
         this.active = false
         this.paused = false
         this.drained = false
@@ -192,6 +228,7 @@ export class SpeechPlayer {
         this.emit()
         try {
             if (typeof bridge.setRate === 'function') bridge.setRate(String(this.rate))
+            if (typeof bridge.setVolume === 'function') bridge.setVolume(String(this.volume))
             bridge.startQueue(JSON.stringify(list), label || '')
         } catch {
             this.fail('无法启动语音朗读', 'error')
@@ -275,6 +312,16 @@ export class SpeechPlayer {
             nativeTts()?.setRate?.(String(this.rate))
         } catch {
             /* 忽略 */
+        }
+    }
+
+    setVolume(volume) {
+        this.volume = volumeOption(volume).value
+        saveSpeechVolume(this.volume)
+        try {
+            nativeTts()?.setVolume?.(String(this.volume))
+        } catch {
+            /* 旧版本壳没有该接口 */
         }
     }
 

@@ -608,6 +608,9 @@ class MainActivity : ComponentActivity() {
             "tts-rate" -> runOnUiThread {
                 obj.optString("rate").toFloatOrNull()?.let { ttsService?.setRate(it) }
             }
+            "tts-volume" -> runOnUiThread {
+                obj.optString("volume").toFloatOrNull()?.let { ttsService?.setVolume(it) }
+            }
             "tts-settings" -> runOnUiThread { openTtsSettings() }
             "check-update" -> runOnUiThread { updateManager?.checkNow() }
         }
