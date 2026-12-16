@@ -140,7 +140,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             };
             app.manage(shell);
             #[cfg(desktop)]
-            update::spawn_startup_check(app.handle().clone());
+            update::spawn_startup_check(app.clone());
             Ok(())
         })
         .build()
