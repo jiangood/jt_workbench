@@ -272,10 +272,16 @@ public class BookController {
         book.setReadCfiVersion(null);
         Book saved = bookRepository.save(book);
 
-        // 文件版本已变更，旧解包缓存失效
+        // 文件版本已变更，旧缓存失效
         try {
             bookEpubCacheService.purgeBook(saved.getId());
         } catch (Exception ignored) {
+        }
+        // 上传的本地文件还在，顺手写入阅读缓存，首次打开免去再从对象存储下载整本
+        try (InputStream cachedIn = file.getInputStream()) {
+            bookEpubCacheService.primeFromStream(saved, cachedIn);
+        } catch (Exception e) {
+            log.warn("上传后预热 EPUB 缓存失败 bookId={}：{}", saved.getId(), e.getMessage());
         }
         if (oldKey != null && !oldKey.isBlank() && !oldKey.equals(key)) {
             try {
@@ -460,7 +466,10 @@ public class BookController {
                 }
                 return builder.contentLength(payload.length).body(payload);
             }
-            return builder.contentLength(resource.length()).body(resource.body());
+            if (resource.length() >= 0) {
+                builder.contentLength(resource.length());
+            }
+            return builder.body(resource.body());
         } catch (BookEpubCacheService.NoSuchFileExceptionSafe e) {
             return ResponseEntity.notFound().build();
         } catch (IllegalArgumentException e) {

@@ -2,16 +2,14 @@ package com.jt.workbench.modules.book.service;
 
 import com.jt.workbench.modules.book.entity.Book;
 import org.springframework.core.annotation.Order;
-import org.springframework.core.io.FileSystemResource;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 
 /**
- * 已上传 EPUB 文件：从对象存储下载并解包到本地缓存，再按需下发章节与资源。
- * 这是当前唯一的内容来源，行为与原 {@code BookEpubCacheService} 直连时保持一致。
+ * 已上传 EPUB 文件：从对象存储缓存原始 EPUB 到本地，再按需直接从 zip 下发章节与资源。
+ * 这是当前唯一的内容来源。
  */
 @Component
 @Order(0)
@@ -40,18 +38,17 @@ public class EpubFileContentProvider implements BookContentProvider {
 
     @Override
     public String opfPath(Book book, String version) {
-        return cacheService.resolveOpfPath(cacheService.ensureExtracted(book));
+        return cacheService.resolveOpfPath(cacheService.ensurePrepared(book));
     }
 
     @Override
     public BookResource open(Book book, String version, String path) throws IOException {
         Path dir = cacheService.versionDir(book.getId(), version);
-        if (!Files.isDirectory(dir)) {
-            // 缓存可能被清理：按当前文件重新解包，避免阅读中途失效
-            dir = cacheService.ensureExtracted(book);
+        if (!cacheService.isPrepared(dir)) {
+            // 缓存可能被清理：按当前文件重新下载，避免阅读中途失效
+            dir = cacheService.ensurePrepared(book);
         }
-        Path file = cacheService.resolveResource(dir, path);
-        return new BookResource(new FileSystemResource(file), BookMediaTypes.detect(file), Files.size(file), true);
+        return cacheService.openResource(dir, path);
     }
 
     @Override

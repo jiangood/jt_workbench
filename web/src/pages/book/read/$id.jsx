@@ -492,6 +492,8 @@ export default function BookReadPage({params}) {
     /** 最近朗读的句子 / 它的 CFI：回到前台时用它重新定位，避免跳回章首 */
     const lastSpeechRef = React.useRef(null)
     const lastCfiRef = React.useRef(null)
+    /** 与书目信息并行发起的 open 请求，避免串行等待两次网络往返 */
+    const openRequestRef = React.useRef(null)
 
     prefsRef.current = prefs
     uiOpenRef.current = tocOpen || settingsOpen || !!imageViewer
@@ -506,11 +508,15 @@ export default function BookReadPage({params}) {
         document.title = book?.title ? `${book.title} · 阅读` : '阅读'
     }, [book])
 
-    /* ---------- 载入书目 ---------- */
+    /* ---------- 载入书目：同时并行准备 EPUB 缓存，减少首次打开等待 ---------- */
     React.useEffect(() => {
         let cancelled = false
         setLoading(true)
         setLoadingText('正在加载书目…')
+        const openRequest = id
+            ? {id, promise: fetchJson(`admin/book/open/${encodeURIComponent(id)}`)}
+            : null
+        openRequestRef.current = openRequest
         HttpClient.get(`admin/book/info/${id}`).then(rs => {
             if (!cancelled) setBook(rs.data)
         }).catch(e => {
@@ -521,6 +527,7 @@ export default function BookReadPage({params}) {
         })
         return () => {
             cancelled = true
+            if (openRequestRef.current === openRequest) openRequestRef.current = null
         }
     }, [id])
 
@@ -641,8 +648,12 @@ export default function BookReadPage({params}) {
                 setLoadPct(0)
                 setLoadingText('正在准备阅读…')
 
-                // 服务端确保 EPUB 已解包并返回入口 OPF 路径（首次会下载+解压，之后命中本地缓存）
-                const openRs = await fetchJson(`admin/book/open/${encodeURIComponent(id)}`)
+                // 服务端确保 EPUB 已缓存到本地并返回入口 OPF 路径（首次会下载整本，之后命中本地缓存；
+                // 请求已与书目信息并行发起，这里直接复用）
+                const pendingOpen = openRequestRef.current?.id === id ? openRequestRef.current : null
+                const openRs = await (pendingOpen
+                    ? pendingOpen.promise
+                    : fetchJson(`admin/book/open/${encodeURIComponent(id)}`))
                 if (disposed) return
                 const openData = openRs?.data || openRs
                 if (openRs?.success === false || !openData?.opfPath) {

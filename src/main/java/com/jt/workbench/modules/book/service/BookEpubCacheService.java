@@ -4,31 +4,36 @@ import com.jt.workbench.modules.book.entity.Book;
 import io.github.jiangood.openadmin.framework.spi.FileOperator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.AbstractResource;
 import org.springframework.stereotype.Service;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.NodeList;
 
 import javax.xml.parsers.DocumentBuilderFactory;
-import java.io.BufferedInputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.*;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Comparator;
-import java.util.Map;
+import java.util.Enumeration;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
-import java.util.zip.ZipInputStream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import java.util.zip.ZipException;
 
 /**
- * EPUB 解包缓存：按 书籍ID+文件版本 在本地磁盘缓存展开后的 EPUB 内容，供阅读器按需拉取资源，
- * 避免每次打开都从对象存储下载整本并在浏览器整包解析。
+ * EPUB 本地缓存：按 书籍ID+文件版本 在本地磁盘保留原始 EPUB 文件，
+ * 阅读器按需从 zip 中直接读取 OPF/章节/图片/CSS 等资源，避免每次打开都从对象存储下载整本，
+ * 也避免首次打开时等待整本解压。
  * <p>
  * 缓存目录：${DATA_DIR}/book_cache/{bookId}/{version}/
+ * 未设置 DATA_DIR 环境变量时使用 open-admin 的 {@code sys.data-dir}（默认 /data）。
  * version 与前端 fileVersion/book.readCfiVersion 保持一致（优先取 r2Key 中的 uuid）。
  */
 @Slf4j
@@ -40,10 +45,14 @@ public class BookEpubCacheService {
             "book/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/");
 
     private static final String READY_MARKER = ".ready";
+    private static final String SOURCE_FILE = "source.epub";
 
     private final FileOperator fileOperator;
 
     private final ConcurrentHashMap<String, ReentrantLock> locks = new ConcurrentHashMap<>();
+
+    @Value("${sys.data-dir:}")
+    private String dataDir;
 
     /** 计算文件版本号（与前端 fileVersion 保持一致） */
     public String versionOf(Book book) {
@@ -57,27 +66,34 @@ public class BookEpubCacheService {
 
     public Path cacheRoot() {
         String raw = System.getenv("DATA_DIR");
+        if (raw == null || raw.isBlank()) raw = dataDir;
         String base = (raw == null || raw.isBlank()) ? "data" : raw.trim();
-        return Path.of(base, "book_cache");
+        return Path.of(base, "book_cache").toAbsolutePath().normalize();
     }
 
     public Path versionDir(String bookId, String version) {
         return cacheRoot().resolve(safeSegment(bookId)).resolve(safeSegment(version));
     }
 
-    /** 原始 EPUB 缓存文件：阅读解包时保留，整本下载时直接流式返回（文件名/速度都不受直链影响） */
+    /** 原始 EPUB 缓存文件：阅读时保留，整本下载与资源读取都直接使用 */
     public Path sourceFile(Book book) {
         if (book == null || book.getId() == null || book.getR2Key() == null || book.getR2Key().isBlank()) {
             return null;
         }
-        return versionDir(book.getId(), versionOf(book)).resolve("source.epub");
+        return versionDir(book.getId(), versionOf(book)).resolve(SOURCE_FILE);
+    }
+
+    public boolean isPrepared(Path dir) {
+        return dir != null
+                && Files.isRegularFile(dir.resolve(READY_MARKER))
+                && Files.isRegularFile(dir.resolve(SOURCE_FILE));
     }
 
     /**
-     * 确保指定版本的 EPUB 已解包到本地缓存，返回缓存目录。
-     * 首次会从对象存储下载并解压；同版本并发请求只解包一次。
+     * 确保指定版本的 EPUB 已缓存到本地，返回缓存目录。
+     * 首次会从对象存储下载整本；同版本并发请求只下载一次。
      */
-    public Path ensureExtracted(Book book) {
+    public Path ensurePrepared(Book book) {
         String bookId = book.getId();
         String version = versionOf(book);
         if (book.getR2Key() == null || book.getR2Key().isBlank()) {
@@ -85,7 +101,7 @@ public class BookEpubCacheService {
         }
 
         Path dir = versionDir(bookId, version);
-        if (isReady(dir)) {
+        if (isPrepared(dir)) {
             return dir;
         }
 
@@ -93,32 +109,70 @@ public class BookEpubCacheService {
         ReentrantLock lock = locks.computeIfAbsent(lockKey, k -> new ReentrantLock());
         lock.lock();
         try {
-            if (isReady(dir)) {
+            if (isPrepared(dir)) {
                 return dir;
             }
-            extract(book, dir);
+            try (InputStream in = fileOperator.getFileStream(book.getR2Key())) {
+                prepareFromStream(book, dir, in, false);
+            }
             return dir;
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("准备 EPUB 阅读缓存失败：" + rootMessage(e), e);
         } finally {
             lock.unlock();
-            // 完成后可移除锁对象，避免无限增长；极端并发下重复创建也无害
             locks.remove(lockKey, lock);
         }
     }
 
-    /** 解析 container.xml，返回 OPF 在解包目录内的相对路径 */
-    public String resolveOpfPath(Path extractedDir) {
-        Path container = extractedDir.resolve("META-INF").resolve("container.xml");
-        if (!Files.isRegularFile(container)) {
-            throw new IllegalStateException("EPUB 缺少 META-INF/container.xml");
+    /**
+     * 用本地上传的文件流直接预热缓存（上传时文件已在本地，不必等首次阅读再从对象存储下载）。
+     * 不关闭传入的流，由调用方负责关闭；失败时抛出 IllegalStateException。
+     */
+    public void primeFromStream(Book book, InputStream in) {
+        if (book == null || in == null || book.getId() == null
+                || book.getR2Key() == null || book.getR2Key().isBlank()) {
+            return;
         }
-        try (InputStream in = Files.newInputStream(container)) {
-            DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();
-            // 禁用外部实体，避免 XXE
-            f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-            f.setFeature("http://xml.org/sax/features/external-general-entities", false);
-            f.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
-            f.setExpandEntityReferences(false);
-            Document doc = f.newDocumentBuilder().parse(in);
+        String version = versionOf(book);
+        Path dir = versionDir(book.getId(), version);
+        if (isPrepared(dir)) {
+            return;
+        }
+        String lockKey = book.getId() + "\n" + version;
+        ReentrantLock lock = locks.computeIfAbsent(lockKey, k -> new ReentrantLock());
+        lock.lock();
+        try {
+            if (isPrepared(dir)) {
+                return;
+            }
+            prepareFromStream(book, dir, in, true);
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("预热 EPUB 阅读缓存失败：" + rootMessage(e), e);
+        } finally {
+            lock.unlock();
+            locks.remove(lockKey, lock);
+        }
+    }
+
+    /** 解析 container.xml，返回 OPF 在 EPUB 内的相对路径 */
+    public String resolveOpfPath(Path versionDir) {
+        Path zipFile = versionDir.resolve(SOURCE_FILE);
+        if (!Files.isRegularFile(zipFile)) {
+            throw new IllegalStateException("EPUB 缓存缺少源文件");
+        }
+        try (ZipFile zip = new ZipFile(zipFile.toFile())) {
+            ZipEntry container = findEntry(zip, "META-INF/container.xml");
+            if (container == null) {
+                throw new IllegalStateException("EPUB 缺少 META-INF/container.xml");
+            }
+            Document doc;
+            try (InputStream in = zip.getInputStream(container)) {
+                doc = parseXml(in);
+            }
             NodeList roots = doc.getElementsByTagName("rootfile");
             if (roots.getLength() == 0) {
                 roots = doc.getElementsByTagNameNS("*", "rootfile");
@@ -127,137 +181,124 @@ public class BookEpubCacheService {
                 Element el = (Element) roots.item(i);
                 String fullPath = el.getAttribute("full-path");
                 if (fullPath != null && !fullPath.isBlank()) {
-                    String normalized = normalizeRelative(fullPath);
-                    if (normalized != null && Files.isRegularFile(extractedDir.resolve(normalized))) {
+                    String normalized = normalizeZipPath(fullPath);
+                    if (normalized != null && findEntry(zip, normalized) != null) {
                         return normalized;
                     }
                 }
             }
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            throw e;
         } catch (Exception e) {
             throw new IllegalStateException("解析 container.xml 失败：" + rootMessage(e), e);
         }
         throw new IllegalStateException("EPUB 未声明有效的 OPF 路径");
     }
 
-    /** 在缓存目录内安全解析资源路径，防止路径穿越 */
-    public Path resolveResource(Path extractedDir, String relativePath) {
-        if (relativePath == null || relativePath.isBlank()) {
-            throw new IllegalArgumentException("资源路径为空");
+    /** 从缓存 EPUB 中读取单个资源（不落盘解压），不存在时抛出 {@link NoSuchFileExceptionSafe} */
+    public BookResource openResource(Path versionDir, String relativePath) throws IOException {
+        Path zipFile = versionDir.resolve(SOURCE_FILE);
+        if (!Files.isRegularFile(zipFile)) {
+            throw new NoSuchFileExceptionSafe(relativePath);
         }
-        // 统一分隔符并去掉前导斜杠
-        String cleaned = relativePath.replace('\\', '/');
-        while (cleaned.startsWith("/")) cleaned = cleaned.substring(1);
-        Path target = extractedDir.resolve(cleaned).normalize();
-        if (!target.startsWith(extractedDir)) {
-            throw new IllegalArgumentException("非法资源路径");
+        try (ZipFile zip = new ZipFile(zipFile.toFile())) {
+            ZipEntry entry = findEntry(zip, relativePath);
+            if (entry == null) {
+                throw new NoSuchFileExceptionSafe(relativePath);
+            }
+            String name = entry.getName();
+            long size = entry.getSize();
+            return new BookResource(new ZipEntryResource(zipFile, name, size),
+                    BookMediaTypes.detect(name), size, true);
+        } catch (ZipException e) {
+            throw new IOException("EPUB 缓存损坏：" + rootMessage(e), e);
         }
-        if (!Files.isRegularFile(target)) {
-            throw new NoSuchFileExceptionSafe(cleaned);
-        }
-        return target;
     }
 
-    /** 删除某本书的全部解包缓存（所有版本） */
+    /** 删除某本书的全部缓存（所有版本） */
     public void purgeBook(String bookId) {
         if (bookId == null || bookId.isBlank()) return;
         deleteRecursively(cacheRoot().resolve(safeSegment(bookId)));
     }
 
-    /** 删除某本书指定版本的解包缓存 */
+    /** 删除某本书指定版本的缓存 */
     public void purgeVersion(String bookId, String version) {
         if (bookId == null || version == null) return;
         deleteRecursively(versionDir(bookId, version));
     }
 
-    private void extract(Book book, Path dir) {
-        String r2Key = book.getR2Key();
-        log.info("解包 EPUB 缓存 bookId={} version={} key={}", book.getId(), versionOf(book), r2Key);
+    private void prepareFromStream(Book book, Path dir, InputStream in, boolean fromUpload) throws IOException {
+        log.info("{} EPUB 缓存 bookId={} version={} key={}",
+                fromUpload ? "预热" : "下载", book.getId(), versionOf(book), book.getR2Key());
+        Path tmpDir = null;
         try {
             Files.createDirectories(dir.getParent());
-            Path tmpDir = dir.getParent().resolve(dir.getFileName().toString() + ".tmp-" + System.nanoTime());
+            tmpDir = dir.getParent().resolve(dir.getFileName().toString() + ".tmp-" + System.nanoTime());
             Files.createDirectories(tmpDir);
-            Path tmpZip = tmpDir.resolve("source.epub");
-            try {
-                try (InputStream in = fileOperator.getFileStream(r2Key)) {
-                    Files.copy(in, tmpZip, StandardCopyOption.REPLACE_EXISTING);
-                }
-                unzip(tmpZip, tmpDir);
-                // 保留原始 EPUB：整本下载时直接从本地流式返回，文件名/速度都不受对象存储直链影响
-                // （source.epub 随版本目录一起原子就位，清理缓存时一并删除）
-                Files.writeString(tmpDir.resolve(READY_MARKER), "1", StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+            Path tmpZip = tmpDir.resolve(SOURCE_FILE);
+            Files.copy(in, tmpZip, StandardCopyOption.REPLACE_EXISTING);
+            // 提前校验 container.xml / OPF，避免把损坏文件标记为可用
+            resolveOpfPath(tmpDir);
+            Files.writeString(tmpDir.resolve(READY_MARKER), "1",
+                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
 
-                // 清理可能的残留半成品目录，再原子就位
-                if (Files.exists(dir)) {
-                    deleteRecursively(dir);
-                }
-                try {
-                    Files.move(tmpDir, dir, StandardCopyOption.ATOMIC_MOVE);
-                } catch (AtomicMoveNotSupportedException e) {
-                    Files.move(tmpDir, dir);
-                }
-            } catch (Exception e) {
-                deleteRecursively(tmpDir);
-                throw e;
+            // 清理可能的残留半成品目录，再原子就位
+            if (Files.exists(dir)) {
+                deleteRecursively(dir);
+            }
+            try {
+                Files.move(tmpDir, dir, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(tmpDir, dir);
             }
             log.info("EPUB 缓存就绪 bookId={} version={} dir={}", book.getId(), versionOf(book), dir);
-        } catch (IllegalArgumentException | IllegalStateException e) {
-            throw e;
         } catch (Exception e) {
-            throw new IllegalStateException("准备 EPUB 阅读缓存失败：" + rootMessage(e), e);
+            if (tmpDir != null) deleteRecursively(tmpDir);
+            if (e instanceof IOException io) throw io;
+            if (e instanceof IllegalArgumentException iae) throw iae;
+            if (e instanceof IllegalStateException ise) throw ise;
+            throw new IOException(rootMessage(e), e);
         }
     }
 
-    private void unzip(Path zipFile, Path destDir) throws IOException {
-        Path root = destDir.toAbsolutePath().normalize();
-        try (InputStream fin = Files.newInputStream(zipFile);
-             ZipInputStream zis = new ZipInputStream(new BufferedInputStream(fin))) {
-            java.util.zip.ZipEntry entry;
-            byte[] buffer = new byte[8192];
-            while ((entry = zis.getNextEntry()) != null) {
-                String name = entry.getName();
-                if (name == null || name.isBlank()) {
-                    zis.closeEntry();
-                    continue;
-                }
-                // 拒绝绝对路径与反斜杠异常
-                if (name.startsWith("/") || name.startsWith("\\")) {
-                    throw new IOException("非法 zip 条目: " + name);
-                }
-                Path target = root.resolve(name).normalize();
-                if (!target.startsWith(root)) {
-                    throw new IOException("非法 zip 条目路径: " + name);
-                }
-                if (entry.isDirectory() || name.endsWith("/")) {
-                    Files.createDirectories(target);
-                } else {
-                    Path parent = target.getParent();
-                    if (parent != null) Files.createDirectories(parent);
-                    try (var out = Files.newOutputStream(target, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)) {
-                        int n;
-                        while ((n = zis.read(buffer)) > 0) {
-                            out.write(buffer, 0, n);
-                        }
-                    }
-                }
-                zis.closeEntry();
-            }
+    private static Document parseXml(InputStream in) throws Exception {
+        DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();
+        // 禁用外部实体，避免 XXE
+        f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+        f.setFeature("http://xml.org/sax/features/external-general-entities", false);
+        f.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+        f.setExpandEntityReferences(false);
+        return f.newDocumentBuilder().parse(in);
+    }
+
+    /** 在 zip 中定位条目：兼容路径分隔符、前导斜杠与 ./ 前缀 */
+    private static ZipEntry findEntry(ZipFile zip, String relativePath) {
+        String normalized = normalizeZipPath(relativePath);
+        if (normalized == null) return null;
+        ZipEntry direct = zip.getEntry(normalized);
+        if (direct != null && !direct.isDirectory()) return direct;
+        Enumeration<? extends ZipEntry> entries = zip.entries();
+        while (entries.hasMoreElements()) {
+            ZipEntry entry = entries.nextElement();
+            if (entry.isDirectory()) continue;
+            if (normalized.equals(normalizeZipPath(entry.getName()))) return entry;
         }
+        return null;
     }
 
-    private static boolean isReady(Path dir) {
-        return dir != null && Files.isRegularFile(dir.resolve(READY_MARKER));
-    }
-
-    private static String normalizeRelative(String path) {
+    private static String normalizeZipPath(String path) {
         if (path == null) return null;
         String p = path.replace('\\', '/').trim();
         while (p.startsWith("/")) p = p.substring(1);
         if (p.isEmpty()) return null;
-        // 简单归一化 ..（container 声明通常很干净）
-        Path n = Path.of(p).normalize();
-        String s = n.toString().replace('\\', '/');
-        if (s.startsWith("..") || s.isBlank()) return null;
-        return s;
+        StringBuilder out = new StringBuilder(p.length());
+        for (String part : p.split("/")) {
+            if (part.isEmpty() || ".".equals(part)) continue;
+            if ("..".equals(part)) return null;
+            if (out.length() > 0) out.append('/');
+            out.append(part);
+        }
+        return out.length() == 0 ? null : out.toString();
     }
 
     private static String safeSegment(String s) {
@@ -286,6 +327,62 @@ public class BookEpubCacheService {
                 }
             });
         } catch (Exception ignored) {
+        }
+    }
+
+    /** 直接读取 zip 条目，关闭流时一并关闭 ZipFile */
+    private static final class ZipEntryResource extends AbstractResource {
+
+        private final Path zipFile;
+        private final String entryName;
+        private final long size;
+
+        private ZipEntryResource(Path zipFile, String entryName, long size) {
+            this.zipFile = zipFile;
+            this.entryName = entryName;
+            this.size = size;
+        }
+
+        @Override
+        public InputStream getInputStream() throws IOException {
+            ZipFile zip = new ZipFile(zipFile.toFile());
+            try {
+                ZipEntry entry = zip.getEntry(entryName);
+                if (entry == null) throw new NoSuchFileExceptionSafe(entryName);
+                InputStream in = zip.getInputStream(entry);
+                return new FilterInputStream(in) {
+                    private boolean closed;
+
+                    @Override
+                    public void close() throws IOException {
+                        if (closed) return;
+                        closed = true;
+                        try {
+                            super.close();
+                        } finally {
+                            zip.close();
+                        }
+                    }
+                };
+            } catch (IOException | RuntimeException e) {
+                zip.close();
+                throw e;
+            }
+        }
+
+        @Override
+        public long contentLength() {
+            return size;
+        }
+
+        @Override
+        public boolean exists() {
+            return Files.isRegularFile(zipFile);
+        }
+
+        @Override
+        public String getDescription() {
+            return "EPUB zip entry [" + entryName + "] in " + zipFile;
         }
     }
 

@@ -24,7 +24,11 @@ public final class BookMediaTypes {
     }
 
     public static MediaType detect(Path file) {
-        String name = file.getFileName() == null ? "" : file.getFileName().toString().toLowerCase(Locale.ROOT);
+        return detect(file == null || file.getFileName() == null ? null : file.getFileName().toString());
+    }
+
+    public static MediaType detect(String filename) {
+        String name = filename == null ? "" : filename.toLowerCase(Locale.ROOT);
         String type = null;
         if (name.endsWith(".xhtml") || name.endsWith(".xht") || name.endsWith(".html") || name.endsWith(".htm")) {
             type = "application/xhtml+xml";
@@ -68,9 +72,9 @@ public final class BookMediaTypes {
             type = "application/smil+xml";
         } else if (name.endsWith(".pls")) {
             type = "application/pls+xml";
-        } else {
+        } else if (filename != null) {
             try {
-                type = Files.probeContentType(file);
+                type = Files.probeContentType(Path.of(filename));
             } catch (Exception ignored) {
             }
         }
