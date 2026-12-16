@@ -2,6 +2,23 @@ import {defineConfig, loadEnv} from 'vite';
 import react from '@vitejs/plugin-react';
 import openAdmin from '@jiangood/open-admin/vite-plugin';
 
+const OPEN_ADMIN_HTTP_CLIENT_RE = /@jiangood[\\/]open-admin[\\/]src[\\/]framework[\\/]utils[\\/]HttpClient\.ts$/;
+
+/** 临时补丁：3.4.3-SNAPSHOT.20261216122627 的 HttpClient 调用 getApiBaseUrl 但漏了导入，运行时会白屏 */
+function patchOpenAdminHttpClient() {
+    return {
+        name: 'patch-open-admin-http-client',
+        enforce: 'pre',
+        transform(code, id) {
+            if (!OPEN_ADMIN_HTTP_CLIENT_RE.test(id.replace(/[?#].*$/, ''))) return null;
+            if (code.includes('getApiBaseUrl') && !/from\s+['"]\.\/ApiConfig['"]/.test(code)) {
+                return {code: `import {getApiBaseUrl} from './ApiConfig';\n${code}`, map: null};
+            }
+            return null;
+        },
+    };
+}
+
 
 export default defineConfig(({mode, command}) => {
     const env = loadEnv(mode, process.cwd(), '');
@@ -10,7 +27,7 @@ export default defineConfig(({mode, command}) => {
     const port = Number(env.PORT);
 
     return {
-        plugins: [react(), openAdmin()],
+        plugins: [patchOpenAdminHttpClient(), react(), openAdmin()],
         base: command === 'build' ? './' : '/',
         build: {
             // 旧版 Android WebView / iOS Safari 不支持媒体查询范围语法（width<=768px），
