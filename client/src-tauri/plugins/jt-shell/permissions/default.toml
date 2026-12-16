@@ -2,4 +2,4 @@
 
 [default]
 description = "Allow the JT Workbench shell bridge commands"
-permissions = ["allow-mobile-call", "allow-open-external", "allow-preview-file"]
+permissions = ["allow-mobile-call", "allow-open-external", "allow-preview-file", "allow-check-update"]

@@ -23,7 +23,7 @@ import {
     saveSpeechVolume,
     speechSupported,
 } from './speech'
-import {checkAppUpdate, nativeApp} from './nativeBridge'
+import {checkAppUpdate, hasUpdateChecker} from './nativeBridge'
 
 /**
  * 阅读页公共外壳（书籍阅读 / 专栏阅读共用）。
@@ -136,7 +136,7 @@ export default function BookReader({
         },
     ]
     if (menuItems.length) moreItems.push({type: 'divider'}, ...menuItems)
-    if (nativeApp()) {
+    if (hasUpdateChecker()) {
         moreItems.push({type: 'divider'}, {
             key: 'check-update',
             label: '检查更新',

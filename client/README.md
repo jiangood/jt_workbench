@@ -57,10 +57,10 @@ keyPassword=...
 
 ## 两端能力
 
-- Windows：内嵌前端、系统浏览器打开外链、WebView2 下载/选文件、单窗口。
+- Windows：内嵌前端、系统浏览器打开外链、WebView2 下载/选文件、单窗口；自动更新使用 Tauri Updater（签名校验 `latest.json`，启动 6 秒后静默检查，阅读页「更多 → 检查更新」可手动检查并弹窗确认下载安装，安装后自动重启）。
 - Android：本地 WebView 加载内嵌前端；Kotlin 插件提供听书（前台服务/媒体音量/通知栏/音量增强）、`DownloadManager` 直链下载、blob 分块保存到下载目录、`/file` 预览与系统应用打开、外链跳转、GitHub Release 自动更新、POST 通知权限、第三方 Cookie 允许（跨源登录必需）。
 - 第三方 Cookie：`JtShellPlugin.load()` 中显式 `CookieManager.setAcceptThirdPartyCookies(webView, true)`；`https://tauri.localhost` → `https://jt.soulsoup.cn` 的会话 Cookie 依赖此设置。
 
 ## CI
 
-`.github/workflows/clients.yml`：push `v*` tag 时并行构建 Windows 安装包和 Android APK，并附加到同一 GitHub Release；`workflow_dispatch` 可手动出包（不附加 Release）。构建前由 `client/scripts/set-version.mjs` 从 tag / `pom.xml` 同步版本号。
+`.github/workflows/clients.yml`：push `v*` tag 时并行构建 Windows 安装包和 Android APK，并附加到同一 GitHub Release；`workflow_dispatch` 可手动出包（不附加 Release）。构建前由 `client/scripts/set-version.mjs` 从 tag / `pom.xml` 同步版本号。Windows 更新签名依赖仓库 secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，对应公钥已写入 `src-tauri/tauri.conf.json`；私钥务必离线备份。

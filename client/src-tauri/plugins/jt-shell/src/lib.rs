@@ -1,4 +1,7 @@
 use serde_json::Value;
+
+#[cfg(desktop)]
+mod update;
 #[cfg(target_os = "android")]
 use tauri::plugin::PluginHandle;
 use tauri::{
@@ -72,6 +75,19 @@ fn open_external<R: Runtime>(app: AppHandle<R>, url: String) -> Result<(), Strin
 }
 
 #[tauri::command]
+async fn check_update<R: Runtime>(app: AppHandle<R>, silent: Option<bool>) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        update::check(app, silent.unwrap_or(false)).await
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, silent);
+        Ok(())
+    }
+}
+
+#[tauri::command]
 fn preview_file<R: Runtime>(app: AppHandle<R>, url: String) -> Result<(), String> {
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err("unsupported url".into());
@@ -103,7 +119,12 @@ fn bridge_script() -> String {
 
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("jt-shell")
-        .invoke_handler(tauri::generate_handler![mobile_call, open_external, preview_file])
+        .invoke_handler(tauri::generate_handler![
+            mobile_call,
+            open_external,
+            preview_file,
+            check_update
+        ])
         .js_init_script(bridge_script())
         .setup(move |app, api: PluginApi<R, ()>| {
             #[cfg(target_os = "android")]
@@ -118,6 +139,8 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
                 }
             };
             app.manage(shell);
+            #[cfg(desktop)]
+            update::spawn_startup_check(app.handle().clone());
             Ok(())
         })
         .build()

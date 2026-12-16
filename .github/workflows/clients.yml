@@ -76,6 +76,8 @@ jobs:
         shell: bash
         env:
           JT_API_BASE: ${{ env.APP_URL }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           cd client
@@ -88,13 +90,21 @@ jobs:
           set -euo pipefail
           mkdir -p artifacts
           VERSION="${{ steps.version.outputs.version }}"
-          find client/src-tauri/target/release/bundle/nsis -maxdepth 1 -name '*.exe' -print
+          find client/src-tauri/target/release/bundle/nsis -maxdepth 1 \( -name '*.exe' -o -name '*.sig' \) -print
           EXE=$(find client/src-tauri/target/release/bundle/nsis -maxdepth 1 -name '*.exe' | head -1)
+          SIG=$(find client/src-tauri/target/release/bundle/nsis -maxdepth 1 -name '*.exe.sig' | head -1)
           test -n "$EXE"
-          cp "$EXE" "artifacts/jt-workbench-$VERSION-windows-x64-setup.exe"
-          (cd artifacts && sha256sum "jt-workbench-$VERSION-windows-x64-setup.exe" > "jt-workbench-$VERSION-windows-x64-setup.exe.sha256")
-          echo "exe=artifacts/jt-workbench-$VERSION-windows-x64-setup.exe" >> "$GITHUB_OUTPUT"
-          echo "sha=artifacts/jt-workbench-$VERSION-windows-x64-setup.exe.sha256" >> "$GITHUB_OUTPUT"
+          test -n "$SIG"
+          OUT="jt-workbench-$VERSION-windows-x64-setup.exe"
+          cp "$EXE" "artifacts/$OUT"
+          cp "$SIG" "artifacts/$OUT.sig"
+          (cd artifacts && sha256sum "$OUT" > "$OUT.sha256")
+          URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/${OUT}"
+          node -e "const fs=require('fs');const [version,url,sigPath,out]=process.argv.slice(1);fs.writeFileSync(out,JSON.stringify({version,notes:'Windows 客户端 '+version,pub_date:new Date().toISOString().replace(/\\.\\d{3}Z$/,'Z'),platforms:{'windows-x86_64':{signature:fs.readFileSync(sigPath,'utf8').trim(),url}}},null,2)+'\\n')" "$VERSION" "$URL" "artifacts/$OUT.sig" "artifacts/latest.json"
+          echo "exe=artifacts/$OUT" >> "$GITHUB_OUTPUT"
+          echo "sha=artifacts/$OUT.sha256" >> "$GITHUB_OUTPUT"
+          echo "sig=artifacts/$OUT.sig" >> "$GITHUB_OUTPUT"
+          echo "latest=artifacts/latest.json" >> "$GITHUB_OUTPUT"
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
@@ -103,6 +113,8 @@ jobs:
           path: |
             artifacts/jt-workbench-*-setup.exe
             artifacts/jt-workbench-*-setup.exe.sha256
+            artifacts/jt-workbench-*-setup.exe.sig
+            artifacts/latest.json
           if-no-files-found: error
 
       - name: Attach to GitHub Release
@@ -120,7 +132,7 @@ jobs:
           if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes "桌面与 Android 客户端"
           fi
-          gh release upload "$TAG" "${{ steps.artifacts.outputs.exe }}" "${{ steps.artifacts.outputs.sha }}" -R "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" "${{ steps.artifacts.outputs.exe }}" "${{ steps.artifacts.outputs.sha }}" "${{ steps.artifacts.outputs.sig }}" "${{ steps.artifacts.outputs.latest }}" -R "$GITHUB_REPOSITORY" --clobber
 
   android:
     runs-on: ubuntu-latest

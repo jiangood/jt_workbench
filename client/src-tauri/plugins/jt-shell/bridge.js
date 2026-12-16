@@ -94,7 +94,16 @@
         return origOpen.call(window, url, target, features);
     };
 
-    if (!IS_ANDROID) return;
+    if (!IS_ANDROID) {
+        window.JTDesktop = {
+            checkUpdate: function () {
+                invoke("check_update", {silent: false}).catch(function (e) {
+                    console.warn("[jt-shell] check update failed", e);
+                });
+            }
+        };
+        return;
+    }
 
     window.AndroidTTS = {
         startQueue: function (chunksJson, title) { mobile("ttsStart", {chunks: chunksJson || "[]", title: title || ""}); },
