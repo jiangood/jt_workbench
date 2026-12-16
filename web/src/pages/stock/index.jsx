@@ -6,7 +6,6 @@ import PlusOutlined from '@ant-design/icons/PlusOutlined';
 import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
 import SearchOutlined from '@ant-design/icons/SearchOutlined';
 import {
-    AutoComplete,
     Button,
     Col,
     Dropdown,
@@ -23,6 +22,20 @@ import React from 'react'
 import {DownloadModal, FormModal, HttpClient, Page, PermActions, PermUtils, ProTable} from '@jiangood/open-admin'
 
 const CODE_PATTERN = /^(sh|sz|bj)\d{6}$/i
+const TAG_SPLIT = /[,，、;；]+/
+
+/** 解析逗号分隔标签：去空白、去重；兼容数组输入 */
+function splitTags(raw) {
+    const pieces = Array.isArray(raw)
+        ? raw.flatMap(item => String(item ?? '').split(TAG_SPLIT))
+        : String(raw ?? '').split(TAG_SPLIT)
+    const out = []
+    pieces.forEach(piece => {
+        const tag = piece.trim()
+        if (tag && !out.includes(tag)) out.push(tag)
+    })
+    return out
+}
 
 function fmtNum(v, dec = 2) {
     if (v === null || v === undefined || v === '' || Number.isNaN(Number(v))) return null
@@ -76,9 +89,12 @@ const SIGNAL_CFG = [
 
 export default class StockPage extends React.Component {
     state = {
-        groups: [],
+        tags: [],
+        tagCounts: {},
+        activeTag: null,
         prices: {}, // code -> {price, prevClose, todayChange, preOpen, time}
         total: 0,
+        allCount: 0,
         editing: null,
         clock: new Date(),
         lastUpdate: null,
@@ -129,8 +145,8 @@ export default class StockPage extends React.Component {
                 return getSignalRank(stock, price)
             case 'status':
                 return stock.enabled === false ? 0 : 1
-            case 'groupName':
-                return stock.groupName || ''
+            case 'tag':
+                return stock.tag || ''
             case 'controllingShareholder':
                 return stock.controllingShareholder || ''
             case 'actualController':
@@ -174,13 +190,25 @@ export default class StockPage extends React.Component {
     }
 
     updateMeta = (stocks, total) => {
-        const groups = Array.from(new Set(stocks.map(s => s.groupName).filter(Boolean)))
-            .sort((a, b) => a.localeCompare(b, 'zh'))
+        const counts = {}
+        stocks.forEach(s => {
+            splitTags(s.tag).forEach(tag => {
+                counts[tag] = (counts[tag] || 0) + 1
+            })
+        })
+        const tags = Object.keys(counts).sort((a, b) => a.localeCompare(b, 'zh'))
+        const allCount = stocks.length
         this.setState(prev => {
-            const sameGroups = prev.groups.length === groups.length
-                && prev.groups.every((g, i) => g === groups[i])
-            if (sameGroups && prev.total === total) return null
-            return {groups: sameGroups ? prev.groups : groups, total}
+            const sameTags = prev.tags.length === tags.length
+                && prev.tags.every((t, i) => t === tags[i])
+            const sameCounts = JSON.stringify(prev.tagCounts) === JSON.stringify(counts)
+            if (sameTags && sameCounts && prev.total === total && prev.allCount === allCount) return null
+            return {
+                tags: sameTags ? prev.tags : tags,
+                tagCounts: sameCounts ? prev.tagCounts : counts,
+                total,
+                allCount,
+            }
         })
     }
 
@@ -189,9 +217,9 @@ export default class StockPage extends React.Component {
         const all = Array.isArray(rs?.data) ? rs.data : []
 
         const keyword = String(params.keyword || '').trim().toLowerCase()
-        const groupName = params.groupName
+        const activeTag = this.state.activeTag
         let list = all
-        if (groupName) list = list.filter(s => s.groupName === groupName)
+        if (activeTag) list = list.filter(s => splitTags(s.tag).includes(activeTag))
         if (keyword) {
             list = list.filter(s =>
                 (s.name || '').toLowerCase().includes(keyword)
@@ -201,6 +229,11 @@ export default class StockPage extends React.Component {
         this.updateMeta(all, list.length)
 
         return {...rs, data: {content: list, totalElements: list.length, size: list.length}}
+    }
+
+    selectTag = (tag) => {
+        const next = tag && this.state.activeTag === tag ? null : tag
+        this.setState({activeTag: next}, () => this.reload())
     }
 
     loadPrices = async () => {
@@ -239,12 +272,12 @@ export default class StockPage extends React.Component {
 
     openAdd = () => {
         this.setState({editing: null})
-        this.modalRef.current.open({enabled: true})
+        this.modalRef.current.open({enabled: true, tag: []})
     }
 
     openEdit = (record) => {
         this.setState({editing: record})
-        this.modalRef.current.open({...record})
+        this.modalRef.current.open({...record, tag: splitTags(record.tag)})
     }
 
     handleSubmit = async (values) => {
@@ -253,6 +286,8 @@ export default class StockPage extends React.Component {
             const c = payload.code.trim().toLowerCase()
             payload.code = c || null
         }
+        const tags = splitTags(payload.tag)
+        payload.tag = tags.length ? tags.join(',') : null
         const url = payload.id ? 'admin/stock/update' : 'admin/stock/create'
         await HttpClient.post(url, payload)
         this.modalRef.current?.close?.()
@@ -276,7 +311,7 @@ export default class StockPage extends React.Component {
         this.downloadRef.current?.download({
             url: 'admin/stock/export',
             params: {
-                groupName: values.groupName || undefined,
+                tag: this.state.activeTag || undefined,
                 keyword: values.keyword || undefined,
             },
         })
@@ -312,9 +347,24 @@ export default class StockPage extends React.Component {
         ? <Tag color="default">停用</Tag>
         : <Tag color="success">启用</Tag>)
 
-    renderGroup = (v) => (v
-        ? <span className="group-col">{v}</span>
-        : <span className="no-data">—</span>)
+    renderTags = (v) => {
+        const tags = splitTags(v)
+        if (!tags.length) return <span className="no-data">—</span>
+        return (
+            <span className="tag-list">
+                {tags.map(tag => (
+                    <Tag key={tag}
+                         className={`stock-tag${this.state.activeTag === tag ? ' active' : ''}`}
+                         onClick={(e) => {
+                             e.stopPropagation()
+                             this.selectTag(tag)
+                         }}>
+                        {tag}
+                    </Tag>
+                ))}
+            </span>
+        )
+    }
 
     renderText = (v) => (v
         ? <span className="text-col multiline-col">{v}</span>
@@ -454,7 +504,7 @@ export default class StockPage extends React.Component {
     }
 
     render() {
-        const {groups, editing, clock, lastUpdate, total} = this.state
+        const {tags, tagCounts, activeTag, editing, clock, lastUpdate, total, allCount} = this.state
         const pad = (n) => String(n).padStart(2, '0')
         const clockText = clock
             ? `${pad(clock.getHours())}:${pad(clock.getMinutes())}:${pad(clock.getSeconds())}`
@@ -482,8 +532,8 @@ export default class StockPage extends React.Component {
                 render: this.renderStatus,
             },
             {
-                title: '分组', dataIndex: 'groupName', width: 100, sorter: this.sortBy('groupName'),
-                render: this.renderGroup,
+                title: '标签', dataIndex: 'tag', width: 190, sorter: this.sortBy('tag'),
+                render: this.renderTags,
             },
             {
                 title: '控股股东', dataIndex: 'controllingShareholder', width: 150, sorter: this.sortBy('controllingShareholder'),
@@ -552,28 +602,36 @@ export default class StockPage extends React.Component {
                         formRef={this.searchFormRef}
                         rowKey="id"
                         treeMode
-                        scrollX={2050}
+                        scrollX={2140}
                         searchInline
                         searchFormRender={() => (
-                            <>
-                                <Form.Item name="keyword" noStyle>
-                                    <Input prefix={<SearchOutlined/>} allowClear
-                                           placeholder="搜索名称 / 代码..." style={{width: 220}}/>
-                                </Form.Item>
-                                <Form.Item name="groupName" noStyle>
-                                    <Select allowClear placeholder="全部分组" style={{width: 140}}
-                                            options={groups.map(g => ({label: g, value: g}))}
-                                            onChange={(value) => {
-                                                if (value) this.searchFormRef.current?.submit()
-                                            }}/>
-                                </Form.Item>
-                            </>
+                            <Form.Item name="keyword" noStyle>
+                                <Input prefix={<SearchOutlined/>} allowClear
+                                       placeholder="搜索名称 / 代码..." style={{width: 220}}/>
+                            </Form.Item>
                         )}
                         toolBarRender={() => (
-                            <div className="sm-meta-group">
-                                <span className="sm-count"><b>{total}</b>支</span>
-                                <span className="sm-meta">时间 <b>{clockText}</b></span>
-                                <span className="sm-meta">行情 <b>{updateText}</b></span>
+                            <div className="sm-toolbar-left">
+                                <div className="sm-tag-filter" role="group" aria-label="标签筛选">
+                                    <button type="button"
+                                            className={`sm-tag-chip${activeTag ? '' : ' active'}`}
+                                            onClick={() => this.selectTag(null)}>
+                                        全部<span className="sm-tag-count">{allCount}</span>
+                                    </button>
+                                    {tags.map(tag => (
+                                        <button key={tag}
+                                                type="button"
+                                                className={`sm-tag-chip${activeTag === tag ? ' active' : ''}`}
+                                                onClick={() => this.selectTag(tag)}>
+                                            {tag}<span className="sm-tag-count">{tagCounts[tag] || 0}</span>
+                                        </button>
+                                    ))}
+                                </div>
+                                <div className="sm-meta-group">
+                                    <span className="sm-count"><b>{total}</b>支</span>
+                                    <span className="sm-meta">时间 <b>{clockText}</b></span>
+                                    <span className="sm-meta">行情 <b>{updateText}</b></span>
+                                </div>
                             </div>
                         )}
                         toolBarRightRender={() => (
@@ -604,10 +662,12 @@ export default class StockPage extends React.Component {
                     <Form.Item label="名称" name="name" rules={[{required: true, message: '请输入名称'}]}>
                         <Input placeholder="股票名称"/>
                     </Form.Item>
-                    <Form.Item label="分组" name="groupName">
-                        <AutoComplete allowClear placeholder="如：银行 / 持仓"
-                                      options={groups.map(g => ({value: g}))}
-                                      filterOption={(input, option) => (option?.value || '').toLowerCase().includes((input || '').toLowerCase())}/>
+                    <Form.Item label="标签" name="tag"
+                               tooltip="支持多个标签，可同时归入多个分组；输入后回车或选择已有标签">
+                        <Select mode="tags" allowClear
+                                placeholder="输入或选择标签，回车添加"
+                                tokenSeparators={[',', '，', '、', ';', '；']}
+                                options={tags.map(tag => ({label: tag, value: tag}))}/>
                     </Form.Item>
                     <Row gutter={12}>
                         <Col span={12}>
@@ -702,7 +762,16 @@ const monitorCss = `
 .jt-stock-monitor .ant-table-tbody > tr:hover > td{background:#f8fafc!important}
 .jt-stock-monitor .stock-name{font-size:13px;font-weight:500;color:#0f172a}
 .jt-stock-monitor .stock-code{font-size:11px;color:#94a3b8;font-variant-numeric:tabular-nums}
-.jt-stock-monitor .group-col{font-size:12px;color:#64748b}
+.jt-stock-monitor .tag-list{display:inline-flex;flex-wrap:wrap;gap:4px}
+.jt-stock-monitor .stock-tag{margin-inline-end:0;cursor:pointer;font-size:11px}
+.jt-stock-monitor .stock-tag.active{font-weight:600}
+.jt-stock-monitor .sm-toolbar-left{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.jt-stock-monitor .sm-tag-filter{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.jt-stock-monitor .sm-tag-chip{display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border:1px solid #d1d9e0;border-radius:999px;background:#fff;color:#475569;font-size:12px;line-height:1.4;cursor:pointer}
+.jt-stock-monitor .sm-tag-chip:hover{border-color:#94a3b8;color:#0f172a}
+.jt-stock-monitor .sm-tag-chip.active{border-color:#0ea5e9;background:#e0f2fe;color:#0369a1;font-weight:600}
+.jt-stock-monitor .sm-tag-count{font-size:10px;color:#94a3b8;font-variant-numeric:tabular-nums}
+.jt-stock-monitor .sm-tag-chip.active .sm-tag-count{color:#0369a1}
 .jt-stock-monitor .text-col{font-size:12px;color:#475569}
 .jt-stock-monitor .multiline-col{display:inline-block;white-space:pre-wrap;word-break:break-word;line-height:1.45}
 .jt-stock-monitor .price-wrap{display:flex;flex-direction:column;align-items:flex-end;gap:2px}

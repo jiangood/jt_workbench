@@ -23,7 +23,7 @@ class StockExportRowTest {
         StockWatch s = new StockWatch();
         s.setCode("sh600000");
         s.setName("浦发银行");
-        s.setGroupName("银行");
+        s.setTag("银行,2年翻倍");
         s.setControllingShareholder("上海国际集团有限公司");
         s.setActualController("上海市国资委");
         s.setEntryPrice(10.5);
@@ -43,12 +43,12 @@ class StockExportRowTest {
             XSSFSheet sheet = wb.getSheetAt(0);
             List<String> headers = new ArrayList<>();
             sheet.getRow(0).forEach(cell -> headers.add(cell.getStringCellValue()));
-            assertEquals(List.of("代码", "名称", "分组", "控股股东", "实际控制人", "入场价", "重仓价", "止盈1", "止盈2", "年初价", "股息率(%)", "更新日期", "状态"), headers);
+            assertEquals(List.of("代码", "名称", "标签", "控股股东", "实际控制人", "入场价", "重仓价", "止盈1", "止盈2", "年初价", "股息率(%)", "更新日期", "状态"), headers);
 
             XSSFRow row = sheet.getRow(1);
             assertEquals("sh600000", row.getCell(0).getStringCellValue());
             assertEquals("浦发银行", row.getCell(1).getStringCellValue());
-            assertEquals("银行", row.getCell(2).getStringCellValue());
+            assertEquals("银行,2年翻倍", row.getCell(2).getStringCellValue());
             assertEquals("上海国际集团有限公司", row.getCell(3).getStringCellValue());
             assertEquals("上海市国资委", row.getCell(4).getStringCellValue());
             assertEquals(10.5d, row.getCell(5).getNumericCellValue(), 0.0001d);

@@ -51,9 +51,9 @@ public class StockController {
     @HasPermission("stock:read")
     @PostMapping("page")
     public AjaxResult page(@PageableDefault(sort = "code", size = 20) Pageable pageable,
-                           @RequestParam(required = false) String groupName) {
-        Page<StockWatch> page = (groupName != null && !groupName.isBlank())
-                ? stockWatchRepository.findByGroupName(groupName, pageable)
+                           @RequestParam(required = false) String tag) {
+        Page<StockWatch> page = (tag != null && !tag.isBlank())
+                ? stockWatchRepository.findByTag(tag.trim(), pageable)
                 : stockWatchRepository.findAll(pageable);
         return new AjaxResult().ok().data(page);
     }
@@ -66,15 +66,16 @@ public class StockController {
         return new AjaxResult().ok().data(list);
     }
 
-    /** 导出 Excel：只导出维护字段（不含实时价格、昨日涨跌等行情字段），支持按分组/关键字过滤。 */
+    /** 导出 Excel：只导出维护字段（不含实时价格、昨日涨跌等行情字段），支持按标签/关键字过滤。 */
     @HasPermission("stock:read")
     @GetMapping("export")
-    public void export(@RequestParam(required = false) String groupName,
+    public void export(@RequestParam(required = false) String tag,
                        @RequestParam(required = false) String keyword,
                        HttpServletResponse response) throws IOException {
         String kw = keyword == null ? "" : keyword.trim().toLowerCase(Locale.ROOT);
+        String tagFilter = tag == null ? "" : tag.trim();
         List<StockExportRow> rows = stockWatchRepository.findAll(Sort.by(Sort.Order.asc("code").nullsLast())).stream()
-                .filter(s -> groupName == null || groupName.isBlank() || groupName.equals(s.getGroupName()))
+                .filter(s -> tagFilter.isEmpty() || hasTag(s.getTag(), tagFilter))
                 .filter(s -> kw.isEmpty()
                         || (s.getName() != null && s.getName().toLowerCase(Locale.ROOT).contains(kw))
                         || (s.getCode() != null && s.getCode().toLowerCase(Locale.ROOT).contains(kw)))
@@ -119,10 +120,7 @@ public class StockController {
             String n = s.getName().trim();
             s.setName(n.isEmpty() ? null : n);
         }
-        if (s.getGroupName() != null) {
-            String g = s.getGroupName().trim();
-            s.setGroupName(g.isEmpty() ? null : g);
-        }
+        s.setTag(normalizeTag(s.getTag()));
         if (s.getControllingShareholder() != null) {
             String v = s.getControllingShareholder().trim();
             s.setControllingShareholder(v.isEmpty() ? null : v);
@@ -148,12 +146,35 @@ public class StockController {
     @HasPermission("stock:read")
     @GetMapping("options")
     public AjaxResult options() {
-        java.util.List<String> groups = stockWatchRepository.findAll().stream()
-                .map(StockWatch::getGroupName)
-                .filter(g -> g != null && !g.isBlank())
+        List<String> tags = stockWatchRepository.findAll().stream()
+                .map(StockWatch::getTag)
+                .filter(t -> t != null && !t.isBlank())
+                .flatMap(t -> splitTags(t).stream())
                 .distinct()
+                .sorted()
                 .toList();
-        return new AjaxResult().ok().data(groups);
+        return new AjaxResult().ok().data(tags);
+    }
+
+    /** 标签统一为逗号分隔、去空白、去重；兼容中文逗号/顿号/分号。 */
+    static String normalizeTag(String raw) {
+        List<String> tags = splitTags(raw);
+        return tags.isEmpty() ? null : String.join(",", tags);
+    }
+
+    static List<String> splitTags(String raw) {
+        if (raw == null || raw.isBlank()) return List.of();
+        LinkedHashSet<String> tags = new LinkedHashSet<>();
+        for (String part : raw.split("[,，、;；]+")) {
+            String t = part.trim();
+            if (!t.isEmpty()) tags.add(t);
+        }
+        return new ArrayList<>(tags);
+    }
+
+    static boolean hasTag(String raw, String target) {
+        if (raw == null || raw.isBlank() || target == null || target.isBlank()) return false;
+        return splitTags(raw).contains(target.trim());
     }
 
     /** 启用自选股实时行情（新浪，GB18030）。 */

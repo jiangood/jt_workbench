@@ -73,11 +73,31 @@ class StockControllerExportTest {
         }
     }
 
-    private static StockWatch watch(String code, String name, String group) {
+    @Test
+    void exportMatchesExactTagAmongMultipleTags() throws Exception {
+        StockWatch bank = watch("sh600000", "浦发银行", "银行,2年翻倍（26年3月）");
+        StockWatch liquor = watch("sz000858", "五粮液", "白酒");
+
+        StockWatchRepository repo = mock(StockWatchRepository.class);
+        when(repo.findAll(any(org.springframework.data.domain.Sort.class))).thenReturn(List.of(bank, liquor));
+
+        StockController controller = new StockController();
+        ReflectionTestUtils.setField(controller, "stockWatchRepository", repo);
+
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        controller.export("2年翻倍（26年3月）", null, response);
+        try (XSSFWorkbook wb = new XSSFWorkbook(new ByteArrayInputStream(response.getContentAsByteArray()))) {
+            XSSFSheet sheet = wb.getSheetAt(0);
+            assertEquals(1, sheet.getLastRowNum());
+            assertEquals("sh600000", sheet.getRow(1).getCell(0).getStringCellValue());
+        }
+    }
+
+    private static StockWatch watch(String code, String name, String tag) {
         StockWatch s = new StockWatch();
         s.setCode(code);
         s.setName(name);
-        s.setGroupName(group);
+        s.setTag(tag);
         s.setEntryPrice(10d);
         s.setEnabled(true);
         return s;

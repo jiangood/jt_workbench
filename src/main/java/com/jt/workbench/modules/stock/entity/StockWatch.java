@@ -14,7 +14,9 @@ public class StockWatch extends BaseEntity {
 
     private String name;
 
-    private String groupName;
+    /** 标签：逗号分隔，可同时属于多个分组（如“2年翻倍,挣钱辛苦”） */
+    @Column(length = 512)
+    private String tag;
 
     /** 控股股东 */
     private String controllingShareholder;
