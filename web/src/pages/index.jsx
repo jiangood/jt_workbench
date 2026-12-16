@@ -17,6 +17,7 @@ import ArrowDownOutlined from '@ant-design/icons/ArrowDownOutlined';
 import ArrowUpOutlined from '@ant-design/icons/ArrowUpOutlined';
 import BellOutlined from '@ant-design/icons/BellOutlined';
 import BookOutlined from '@ant-design/icons/BookOutlined';
+import CloudDownloadOutlined from '@ant-design/icons/CloudDownloadOutlined';
 import DollarOutlined from '@ant-design/icons/DollarOutlined';
 import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
 import TeamOutlined from '@ant-design/icons/TeamOutlined';
@@ -24,6 +25,7 @@ import {HttpClient, Page} from '@jiangood/open-admin';
 import {zsxqPlainText} from './zsxq/richText';
 import {coverSrc} from './book/cover';
 import ExchangeRateChart from './index/exchangeRateChart';
+import {checkAppUpdate, hasUpdateChecker} from '../components/reader/nativeBridge';
 
 const {Text, Title, Paragraph} = Typography;
 
@@ -403,6 +405,9 @@ export default class HomePage extends React.Component {
                         <Text type="secondary" style={{fontSize: 12}}>
                             {updatedAt ? `更新于 ${pad(updatedAt.getHours())}:${pad(updatedAt.getMinutes())}` : ''}
                         </Text>
+                        {hasUpdateChecker() ? (
+                            <Button icon={<CloudDownloadOutlined/>} onClick={checkAppUpdate}>检查更新</Button>
+                        ) : null}
                         <Button icon={<ReloadOutlined/>} onClick={this.load} loading={loading}>刷新</Button>
                     </Space>
                 </div>
