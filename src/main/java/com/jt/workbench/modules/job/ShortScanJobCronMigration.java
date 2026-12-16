@@ -40,7 +40,7 @@ public class ShortScanJobCronMigration implements CommandLineRunner {
         try {
             job.setName("短线形态扫描（兜底）");
             job.setCron(NEW_CRON);
-            jobService.save(job, java.util.List.of("name", "cron"));
+            jobService.save(job);
             log.info("短线扫描任务已改为兜底时间：{} → {}", OLD_CRON, NEW_CRON);
         } catch (Exception e) {
             log.warn("迁移短线扫描任务时间失败：{}", e.getMessage());
