@@ -12,6 +12,10 @@ server:
 
 sys:
   allowed-origins:
+    # Web 站点自身（浏览器加载带 crossorigin 的 module script 会发送 Origin；
+    # 经反向代理终止 TLS 后框架按跨源处理，未列入白名单会被 403 导致白屏）
+    - https://jt.soulsoup.cn
+    # 内嵌客户端（Tauri）跨源访问
     - https://tauri.localhost
 
 spring:

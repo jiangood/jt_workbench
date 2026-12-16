@@ -34,7 +34,7 @@ cd client && npm ci && npm run tauri build -- --ci --bundles nsis
 cd client && npx tauri android build --ci --apk --target aarch64
 ```
 
-- 客户端内嵌 `web/dist`，运行时注入 `window.__OPEN_ADMIN_API_BASE__` 指向线上源站；`application-prod.yml` 已开启 `sys.allowed-origins: [https://tauri.localhost]` 与跨站 Cookie（`same-site: none`、`secure: true`）。
+- 客户端内嵌 `web/dist`，运行时注入 `window.__OPEN_ADMIN_API_BASE__` 指向线上源站；`application-prod.yml` 已开启 `sys.allowed-origins: [https://jt.soulsoup.cn, https://tauri.localhost]` 与跨站 Cookie（`same-site: none`、`secure: true`）。
 - 发布时 `.github/workflows/clients.yml` 在 `v*` tag 上构建 Windows 安装包与 Android APK，并附加到同一 GitHub Release。
 
 - 默认使用 H2 文件库（MySQL 兼容模式）；容器/生产环境可通过环境变量切换为 MySQL（见 `deploy/README.md`、`src/main/resources/application.yml`）。
