@@ -17,7 +17,7 @@
     <properties>
         <java.version>21</java.version>
         <!-- 框架版本：与前端 @jiangood/open-admin 保持一致 -->
-        <open-admin.version>3.4.2</open-admin.version>
+        <open-admin.version>3.4.3-SNAPSHOT</open-admin.version>
     </properties>
 
     <repositories>

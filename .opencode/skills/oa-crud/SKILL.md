@@ -181,31 +181,38 @@ public interface CustomerRepository extends BaseRepository<Customer, String> {
 }
 ```
 
+### DTO
+
+- 包：`{base}.modules.{module}.dto`
+- 创建与更新请求分开；更新请求使用专用 `XxxUpdateReq`，只放允许修改的字段，不要放审计字段、密码、权限集合或关联对象
+- 更新为完整更新语义：请求体提交全部可编辑字段
+
+```java
+package com.mycompany.myproject.modules.customer.dto;
+
+public record CustomerUpdateReq(String id, String name, String contact, String phone, Boolean enabled) {
+}
+```
+
 ### Service
 
 - 包：`{base}.modules.{module}.service.{Entity}Service`
 - 继承 `io.github.jiangood.openadmin.framework.data.BaseService<Entity>`
 - Repository 已由 BaseService 自动注入（`repository` 字段），一般无需重复声明；仅当需要调用 Repository 自定义方法时，才用 `@RequiredArgsConstructor` 声明 `private final {Entity}Repository {entity}Repository;`（避免与继承的 `repository` 字段同名）
-- 通用方法由 BaseService 提供：`findAll()`、`findById()`、`save()`、`create()`、`update()`、`updateField()`、`deleteById()`、`findByField()`、`isFieldExist()`、`isUnique()` 等
-- 自定义业务逻辑在此层添加
-
-**简单 CRUD（无额外逻辑）：**
+- 通用方法由 BaseService 提供：`findAll()`、`findById()`、`save()`、`create()`、`deleteById()`、`findByField()`、`isFieldExist()`、`isUnique()` 等
+- 更新不走通用反射：Service 必须显式定义 `update(XxxUpdateReq req)`，加载数据库实体后逐字段赋值；只映射允许更新的字段
 
 ```java
 package com.mycompany.myproject.modules.customer.service;
 
+import com.mycompany.myproject.modules.customer.dto.CustomerUpdateReq;
 import com.mycompany.myproject.modules.customer.entity.Customer;
+import com.mycompany.myproject.modules.customer.repository.CustomerRepository;
 import io.github.jiangood.openadmin.framework.data.BaseService;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
-@Service
-public class CustomerService extends BaseService<Customer> {
-}
-```
-
-**需要自定义 save 逻辑（如唯一性校验）：**
-
-```java
 @RequiredArgsConstructor
 @Service
 public class CustomerService extends BaseService<Customer> {
@@ -213,15 +220,14 @@ public class CustomerService extends BaseService<Customer> {
     private final CustomerRepository customerRepository;
 
     @Transactional
-    public Customer save(Customer input, List<String> requestKeys) throws Exception {
-        if (input.isNew()) {
-            if (customerRepository.existsByCode(input.getCode())) {
-                throw new RuntimeException("编码已存在");
-            }
-            return customerRepository.save(input);
-        }
-        this.updateField(input, requestKeys);
-        return customerRepository.findById(input.getId()).orElse(null);
+    public Customer update(CustomerUpdateReq req) {
+        Customer db = customerRepository.findById(req.id())
+                .orElseThrow(() -> new IllegalArgumentException("记录不存在"));
+        db.setName(req.name());
+        db.setContact(req.contact());
+        db.setPhone(req.phone());
+        db.setEnabled(req.enabled());
+        return db;
     }
 }
 ```
@@ -241,7 +247,7 @@ public class CustomerService extends BaseService<Customer> {
 | 分页查询 | `@RequestMapping("page")` | `admin/{module}/page` | `{module}:read` | 支持 searchText 模糊搜索 + Pageable |
 | 详情 | `@GetMapping("info/{id}")` | `admin/{module}/info/{id}` | `{module}:read` | 返回单条记录 |
 | 创建 | `@PostMapping("create")` | `admin/{module}/create` | `{module}:create` | @RequestBody @Valid + @Log（建议带 detail） |
-| 更新 | `@PostMapping("update")` | `admin/{module}/update` | `{module}:update` | @RequestBody @Valid + `@RequestHeader(value = "X-Body-Fields", required = false)` + `CrudOps.requireUpdate(...)` + @Log（建议带 detail） |
+| 更新 | `@PostMapping("update")` | `admin/{module}/update` | `{module}:update` | @RequestBody @Valid（专用 UpdateReq） + `CrudOps.requireUpdate(id, ...)` + 显式 `service.update(input)` + @Log（建议带 detail） |
 | 删除 | `@PostMapping("delete")` | `admin/{module}/delete` | `{module}:delete` | @RequestBody IdReq + @Log + `OperationLogContext.setDetail(...)` |
 | 选项列表 | `@GetMapping("options")` | `admin/{module}/options` | `{module}:read` | 下拉框数据源（非必选） |
 
@@ -250,6 +256,7 @@ public class CustomerService extends BaseService<Customer> {
 ```java
 package com.mycompany.myproject.modules.customer.controller;
 
+import com.mycompany.myproject.modules.customer.dto.CustomerUpdateReq;
 import com.mycompany.myproject.modules.customer.entity.Customer;
 import com.mycompany.myproject.modules.customer.service.CustomerService;
 import io.github.jiangood.openadmin.framework.log.Log;
@@ -297,18 +304,17 @@ public class CustomerController {
     @HasPermission("customer:create")
     @PostMapping("create")
     public AjaxResult create(@Valid @RequestBody Customer input) throws Exception {
-        service.save(input, null);
+        service.save(input);
         return CrudOps.created();
     }
 
-    @Log(value = "客户-更新", detail = "修改客户「${#input.name ?: #input.id}」")
+    @Log(value = "客户-更新", detail = "修改客户「${#req.name ?: #req.id}」")
     @HasPermission("customer:update")
     @PostMapping("update")
-    public AjaxResult update(@Valid @RequestBody Customer input,
-            @RequestHeader(value = "X-Body-Fields", required = false) List<String> updateFields) throws Exception {
-        CrudOps.requireUpdate(input.getId(), updateFields,
-                () -> service.findById(input.getId()), "记录不存在");
-        service.save(input, updateFields);
+    public AjaxResult update(@Valid @RequestBody CustomerUpdateReq req) throws Exception {
+        CrudOps.requireUpdate(req.id(),
+                () -> service.findById(req.id()), "记录不存在");
+        service.update(req);
         return CrudOps.updated();
     }
 
@@ -333,7 +339,7 @@ public class CustomerController {
 }
 ```
 
-> **CrudOps 统一校验**：`page` / `info` / `created` / `updated` / `deleted` 收敛固定响应；`requireUpdate` 依次校验 id 非空、确有字段提交、记录存在，`requireDelete` 校验记录存在，失败抛 `BusinessException` 并返回业务文案。因此 `X-Body-Fields` 改为可选请求头，缺失时返回「没有提交任何字段」，不再由框架报 400 缺少请求头。旧代码可继续直接调用 `service.save(input, updateFields)`，新生成代码默认使用该骨架。
+> **CrudOps 统一校验**：`page` / `info` / `created` / `updated` / `deleted` 收敛固定响应；`requireUpdate(id, existingSupplier, notFoundMsg)` 校验 id 非空与记录存在，`requireDelete` 校验记录存在，失败抛 `BusinessException` 并返回业务文案。更新接口使用完整更新语义：请求体是专用 UpdateReq，Service 内显式字段映射。
 
 ### 临时文件确认（必须）
 
@@ -589,7 +595,7 @@ menus:
 - `io.github.jiangood.openadmin.framework.data.specification.Spec` — 动态查询构建器
 - `io.github.jiangood.openadmin.framework.data.BaseEntity` — 实体基类
 - `io.github.jiangood.openadmin.framework.data.BaseRepository` — Repository 基类
-- `io.github.jiangood.openadmin.framework.data.BaseService` — Service 基类（含 `save`、`create`、`update`、`updateField`、`deleteById`、`findByField`、`isUnique` 等方法）
+- `io.github.jiangood.openadmin.framework.data.BaseService` — Service 基类（含 `save`、`create`、`deleteById`、`findByField`、`isUnique` 等方法；更新逻辑由业务 Service 显式实现）
 - `io.github.jiangood.openadmin.framework.validator` — 自定义校验注解包（`@ValidateMobile`、`@ValidateIdNum`、`@ValidatePassword` 等）
 - `io.github.jiangood.openadmin.framework.log.Log` — 操作日志注解
 - `io.github.jiangood.openadmin.framework.ratelimit.RateLimit` — 接口限流注解

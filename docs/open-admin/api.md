@@ -24,18 +24,17 @@ repository.findAll(spec, pageable);
 | `info(Optional<T>, notFoundMsg)` | 存在返回 `data`，否则 `AjaxResult.err(msg)` |
 | `page(service, pageable, specCustomizer)` | 构造 Spec 并分页；`specCustomizer` 可为 `null` |
 | `created()` / `created(saved)` / `updated()` / `deleted()` | 标准成功响应 |
-| `requireUpdate(id, fields, existingSupplier, notFoundMsg)` | 校验 id 非空、确有字段提交、记录存在，返回已有记录 |
+| `requireUpdate(id, existingSupplier, notFoundMsg)` | 校验 id 非空、记录存在，返回已有记录 |
 | `requireDelete(existing, notFoundMsg)` | 校验记录存在，返回已有记录（便于写日志详情） |
 
-校验失败抛 `BusinessException`，由全局异常处理器转成 `AjaxResult.err` 业务文案。`requireUpdate` 先校验 id/字段，再按需查询，id 为空时不会执行无效查询。
+校验失败抛 `BusinessException`，由全局异常处理器转成 `AjaxResult.err` 业务文案。`requireUpdate` 先校验 id，再按需查询，id 为空时不会执行无效查询。
 
 ```java
 @PostMapping("update")
-public AjaxResult update(@RequestBody Customer input,
-        @RequestHeader(value = "X-Body-Fields", required = false) List<String> updateFields) {
-    CrudOps.requireUpdate(input.getId(), updateFields,
-            () -> service.findById(input.getId()), "记录不存在");
-    service.save(input, updateFields);
+public AjaxResult update(@RequestBody CustomerUpdateReq req) {
+    CrudOps.requireUpdate(req.id(),
+            () -> service.findById(req.id()), "记录不存在");
+    service.update(req);
     return CrudOps.updated();
 }
 ```
@@ -59,11 +58,10 @@ public AjaxResult update(@RequestBody Customer input,
 | `OperationLogContext.setDetail("删除用户「" + user.getName() + "」")` | 代码补充详情，适合只有 id、或需要旧值的场景（优先级高于注解模板） |
 
 - 求值失败或结果为 null 时按空串处理，不影响业务方法；详情最长 500 字符
-- 部分更新场景可用 SpEL 的 `?:` 兜底，如 `${#input.name ?: #input.id}`，避免出现空的「」
+- 详情模板可用 SpEL 的 `?:` 兜底，如 `${#input.name ?: #input.id}`，避免出现空的「」
 - **不要拼接密码、令牌等敏感字段**：`params` 会按字段名自动脱敏，`detail` 不会
 - 日志页的「操作详情」列来自 `detail`，请求参数在行详情抽屉里查看
-- 每条日志同时记录 IP 与浏览器指纹：前端 `HttpClient` 自动附加请求头 `X-Browser-Fingerprint`（值为浏览器本地缓存的设备特征哈希），日志页可按完整指纹筛选；指纹可被伪造，仅作辅助排查，不能作为安全凭证
-- 登录/登出由框架手动写入（登录时尚未认证、登出时上下文已清空，切面拿不到操作者）：操作名为「认证-登录」「认证-登录失败」「认证-登出」「认证-登录页清理会话」，失败登录会记录原因（如「账号或密码错误」「账户已被锁定」），不记录请求参数，避免密码进入日志
+- 登录/登出由框架手动写入（登录时尚未认证、登出时上下文已清空，切面拿不到操作者）：操作名为「认证-登录」「认证-登录失败」「认证-登出」，失败登录会记录原因（如「账号或密码错误」「账户已被锁定」），不记录请求参数，避免密码进入日志
 
 ### 工具类
 
@@ -102,16 +100,19 @@ public class DataSyncJob extends BaseJob {
 }
 ```
 
-`execute` 返回 `JobResult`（状态 + 一句话说明），任务实现只使用四个入口：
+`execute` 返回 `JobResult`（状态 + 一句话说明），每次执行在 `sys_job_log` 中生成一行：开始时写 `RUNNING`，结束时更新为终态。
 
-| 入口 | 状态 | 含义 |
+| 状态 | 产生方式 | 说明 |
 |---|---|---|
-| `JobResult.ok("...")` | `SUCCESS` | 正常完成 |
-| `JobResult.partial("...")` | `PARTIAL` | 主体完成，存在子项失败 |
-| `JobResult.skip("...")` | `SKIPPED` | 条件不满足主动跳过（不算成功也不算失败） |
-| `JobResult.fail("...")` | `FAILED` | 跑通了，但业务结论为失败 |
+| `RUNNING` | 框架 | 已开始、未结束；服务重启后由启动对账收尾 |
+| `SUCCESS` | `JobResult.ok(...)` | 正常完成 |
+| `PARTIAL` | `JobResult.partial(...)` | 主体完成，存在子项失败；`message` 需带失败数量 |
+| `SKIPPED` | `JobResult.skip(...)` | 条件不满足主动跳过，不算成功也不算失败 |
+| `FAILED` | `JobResult.fail(...)` | 跑通了，但业务结论为失败 |
+| `EXCEPTION` | 框架 | 抛出 `Exception` / `Error`；返回 `null`、缺状态或返回 `RUNNING` 也按此处理 |
+| `CANCELLED` | 框架 | 管理端中断执行线程（`InterruptedException`） |
 
-抛出 `Exception` / `Error` 记为 `EXCEPTION`（异常），`InterruptedException` 记为 `CANCELLED`；返回 `null`、缺少状态或返回 `RUNNING` 一律按 `EXCEPTION` 处理。`message` 落库前截断到 240 字符，完整信息请写入任务日志。**状态是成功/失败判定的唯一依据**，返回 `fail("...")` 或抛异常才算失败。
+失败口径：`PARTIAL` + `FAILED` + `EXCEPTION` + `CANCELLED`；`SKIPPED` 与 `RUNNING` 不计入失败。业务异常不抛回 Quartz（不触发重试），`Error` 记录后原样向上抛出。`message` 落库前截断到 240 字符（`result` 列 `varchar(255)`），完整信息写入任务日志。**状态是成功/失败判定的唯一依据**。
 
 启动时框架会按 `BaseJob` 子类 / `@JobDescription` 自动补建缺失的 `sys_job` 记录（默认禁用，不覆盖已有配置），也支持 `JobRegistrar` SPI 显式注册；`key` / `defaultCron` / `defaultEnabled` / `autoRegister` 见 [development.md](development.md) 的「自动注册」。
 
@@ -144,7 +145,7 @@ public class DataSyncJob extends BaseJob {
 
 前端展示的文件日志（定时任务、以及业务模块自己的异步任务）统一由 `modules/logviewer/` 提供：日志写入、增量读取与查看权限按 key 前缀解耦。
 
-写入（`FileLog`）：`bind(key)` 把当前线程绑定到 `${logging.file.path}/{key}.log`，`logger()` 取日志 logger，`unbind()` 解绑；写入哪个文件只取决于当前线程绑定的 key，与包名/类名无关。
+写入（`FileLog`）：`bind(key)` 把当前线程绑定到 `${logging.file.path}/{key}.log`，`logger()` 取日志 logger，`unbind()` 解绑；写入哪个文件只取决于当前线程绑定的 key，与包名/类名无关。`BaseJob` 会把任务的 `logger` 参数绑定到 `job/{logId}`，日志文件为追加模式。
 
 | 端点 | HTTP | 权限 | 说明 |
 |------|------|------|------|
@@ -167,7 +168,7 @@ public class OrderLogPermissionProvider implements LogKeyPermissionProvider {
 }
 ```
 
-前端可直接使用框架的 `LogViewer` 组件增量跟随运行中的日志（参见[组件](#组件)）。
+前端可直接使用框架的 `LogViewer` 组件增量跟随运行中的日志（参见[组件](#组件)）：任务运行中按 1.5s 只拉取文件新增字节，任务结束后停止轮询并补拉最后一段；「在新窗口打开」走 `admin/sys/log/raw/{key}`。
 
 日志如果属于业务数据、需要行级/数据权限校验，不要复用上面的通用接口（它只能校验权限码）：由业务模块自己提供读取接口，并让 `LogViewer` 通过 `url` 指向它，返回同样的 `{content, nextOffset, eof}` 即可复用增量跟随。
 
@@ -239,32 +240,13 @@ mailService.sendAsync(MailMessage.builder()
 
 说明：
 
-- 在线记录保存在内存，**仅单实例部署准确**；应用重启后 `HttpSession` 会从落盘文件恢复，在线记录则在用户下一次请求时自动补登记（重启后尚未访问的用户不会立即出现），多实例部署需要 Spring Session 等共享会话方案（见 [config.md](config.md)）。
+- 在线记录保存在内存，**仅单实例部署准确**；应用重启后会话与在线记录都会清空，用户需重新登录。多实例部署需要 Spring Session 等共享会话方案（见 [config.md](config.md)）。
 - `lastActiveTime` 由 Spring Security `SessionRegistry` 的 `lastRequest` 实时计算，无需业务上报。
 - `lastOperation` / `lastOperationTime` 按「用户 + IP」从操作日志表 `sys_log` 批量取最新一条；`lastOperationTimeText` 由 `FriendlyTool.getPastTime` 计算。同一账号从不同 IP 登录时，各会话只显示与自己 IP 一致的最近操作。登录成功本身也会写入一条「认证-登录」，所以刚登录的会话最近操作通常显示为登录。
 - 「最近操作」跳转格式：`/system/log?userId=...&username=...&ip=...`，操作日志页支持 `username`（模糊）、`userId`（精确）、`ip`（精确）筛选。
 - 强制下线调用 `SessionInformation.expireNow()`，对方下一次请求会收到 401，并复用并发登录提示（见下文「框架内置事件」）。
 - 不允许强制下线当前登录会话；会话被踢后记录立即从列表移除，对方会话在下一次请求时失效。
 - 并发登录被顶下线的旧会话、以及空闲超时的会话，会在下次查询列表时自动清理，不会长期残留。
-
-### 登录页自助清理会话
-
-当 `sys.maximum-sessions` 超限且 `sys.max-sessions-prevents-login=true` 时，`POST admin/auth/login` 在密码验证通过后会返回失败响应：
-
-- `code`：`10005`（认证业务码，非 HTTP 状态码）
-- `data`：短时清理票据，固定 5 分钟有效
-- `message`：并发超限提示文案
-
-前端据此打开「清理登录设备」弹窗；票据只能查询/下线该账号自己的会话，不能用于登录，也不能访问其它接口。票据绑定发起登录的客户端（IP + User-Agent），登录成功后立即作废该账号所有未使用票据。
-
-| 端点 | HTTP | 权限 | 说明 |
-|------|------|------|------|
-| `admin/auth/login-sessions` | POST | 清理票据 | 请求体 `{ticket}`；返回该账号活动会话，按登录时间倒序 |
-| `admin/auth/login-sessions/kick` | POST | 清理票据 | 请求体 `{ticket, id}`；只允许下线票据所属账号的会话 |
-
-字段：`id`（随机标识，非 sessionId）/ `ip` / `innerIp` / `userAgent` / `loginTime` / `lastActiveTime`。清理操作会写入「认证-登录页清理会话」操作日志，不记录票据。
-
-> 票据与在线会话记录一样保存在当前节点内存，**仅单实例部署准确**；多实例部署需要 Spring Session / Redis 等共享方案，否则清理请求必须落到签发票据的节点。
 
 ### 个人中心
 
@@ -280,7 +262,7 @@ mailService.sendAsync(MailMessage.builder()
 
 字段：`id`（随机标识，非 sessionId）/ `ip` / `userAgent` / `loginTime` / `lastActiveTime` / `current`。
 
-快捷菜单字段：`id`（菜单 id）/ `name` / `path` / `icon`。服务端只保存菜单 id，读取时按当前角色权限解析；权限被回收或菜单被删除的条目会自动从快捷菜单中消失，保存时也会校验菜单必须属于当前用户可访问的页面菜单。快捷菜单与导航菜单（`admin/menu-info`）都会应用 `MenuCustomizer` 的定制结果（改名、移动、排序、隐藏），见 [guide.md](guide.md)「框架扩展点」。
+快捷菜单字段：`id`（菜单 id）/ `name` / `path` / `icon`。服务端只保存菜单 id，读取时按当前角色权限解析；权限被回收或菜单被删除的条目会自动从快捷菜单中消失，保存时也会校验菜单必须属于当前用户可访问的页面菜单。
 
 快捷菜单保存在 `sys_user.shortcut_menus`（TEXT，JSON 数组）。使用 JPA 自动建表时会自动新增；如项目自行管理表结构，需要同步添加该列。
 
@@ -288,7 +270,7 @@ mailService.sendAsync(MailMessage.builder()
 
 - 是否会出现多处登录取决于 `sys.maximum-sessions`：默认 `5`，配合 `sys.max-sessions-prevents-login`（默认 `true`）时超出上限的新登录会被拒绝、旧会话继续有效；将该开关设为 `false` 则改为踢掉旧会话。调大后多个会话并存，个人中心在会话数大于 1 时显示提示。
 - 服务端会校验会话归属，只能下线自己的会话，也允许用户自助下线自己的其他设备。
-- 在线记录保存在内存，**仅单实例部署准确**（同「在线用户」）；应用重启后随用户请求自动恢复登记。
+- 在线记录保存在内存，**仅单实例部署准确**（同「在线用户」）；应用重启后会话与在线记录都会清空，用户需重新登录。
 
 ## 前端
 
