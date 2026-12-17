@@ -1,6 +1,6 @@
 {
   "name": "jt-workbench-web",
-  "version": "2.1.48",
+  "version": "2.1.49",
   "private": true,
   "scripts": {
     "dev": "vite",
