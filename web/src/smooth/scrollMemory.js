@@ -2,8 +2,7 @@ import {history} from '@jiangood/open-admin';
 
 /**
  * 记住每个路由页面的滚动位置：
- * - 移动端保留页面时滚动位置天然保留；
- * - 从阅读页等 blank 布局返回、页面重新挂载时恢复上次位置，避免回到顶部。
+ * 页面重新挂载或从阅读页等 blank 布局返回时恢复上次位置，避免回到顶部。
  */
 const positions = new Map();
 
