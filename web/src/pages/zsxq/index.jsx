@@ -6,6 +6,7 @@ import SearchOutlined from '@ant-design/icons/SearchOutlined';
 import {Button, Empty, Input, Spin, Switch, Tooltip} from 'antd'
 import {HttpClient, Page} from '@jiangood/open-admin'
 import TopicPost from './TopicPost'
+import {prefetchGet, prefetchPost} from '../../smooth/requestCache'
 import './zsxq.css'
 
 export const pageMeta = {title: '知识星球'}
@@ -14,6 +15,22 @@ const PAGE_SIZE = 20
 
 /** 发布时间排序字段；唯一排序方式，单击按钮切换正序/倒序 */
 const SORT_PROP = 'sourceCreateTime'
+
+export async function preFetch() {
+    const [groupsRs, statsRs, pageRs] = await Promise.allSettled([
+        prefetchGet('zsxq/groups'),
+        prefetchGet('zsxq/stats'),
+        prefetchPost('zsxq/page', null, {page: 1, size: PAGE_SIZE, sort: SORT_PROP, direction: 'DESC'}),
+    ])
+    const content = pageRs.status === 'fulfilled' ? pageRs.value?.data?.content : null
+    if (!Array.isArray(content) || !content.length) return
+    const ids = content.map(it => (it && it.topicId != null ? String(it.topicId).trim() : '')).filter(Boolean)
+    if (!ids.length) return
+    await Promise.allSettled([
+        prefetchGet('zsxq/comments', {topicIds: ids}),
+        prefetchGet('zsxq/files', {topicIds: ids}),
+    ])
+}
 
 /** 知识星球阅读页：传统单列信息流（帖子正文、图片与评论直接展开） */
 export default class ZsxqReaderPage extends React.Component {
@@ -47,15 +64,15 @@ export default class ZsxqReaderPage extends React.Component {
         clearTimeout(this.searchTimer)
     }
 
-    loadBase = async () => {
+    loadBase = async (force = false) => {
         try {
-            const rs = await HttpClient.get('zsxq/groups')
+            const rs = await HttpClient.get('zsxq/groups', null, force ? {cache: 'reload'} : undefined)
             this.setState({groups: rs.data || []})
         } catch (_) {}
     }
 
     /** 帖子总数跟随关键字/只看星主筛选 */
-    loadStats = async () => {
+    loadStats = async (force = false) => {
         this.statsSeq += 1
         const seq = this.statsSeq
         const params = {}
@@ -63,13 +80,13 @@ export default class ZsxqReaderPage extends React.Component {
         if (kw) params.keyword = kw
         if (this.state.ownerOnly) params.ownerOnly = true
         try {
-            const rs = await HttpClient.get('zsxq/stats', params)
+            const rs = await HttpClient.get('zsxq/stats', params, force ? {cache: 'reload'} : undefined)
             if (seq !== this.statsSeq) return
             this.setState({stats: rs.data || {}})
         } catch (_) {}
     }
 
-    reloadList = (initial = false) => {
+    reloadList = (initial = false, force = false) => {
         this.loadSeq += 1
         this.loadMoreLock = false
         this.setState({
@@ -78,10 +95,10 @@ export default class ZsxqReaderPage extends React.Component {
             hasMore: true,
             loading: false,
             initialLoading: initial || this.state.items.length === 0,
-        }, () => this.loadPage(1, true))
+        }, () => this.loadPage(1, true, force))
     }
 
-    loadPage = async (page, replace = false) => {
+    loadPage = async (page, replace = false, force = false) => {
         if (this.loadMoreLock) return
         const seq = this.loadSeq
         this.loadMoreLock = true
@@ -94,7 +111,7 @@ export default class ZsxqReaderPage extends React.Component {
             const [sortProp, sortDir] = (this.state.sort || `${SORT_PROP}|DESC`).split('|')
             params.sort = sortProp || SORT_PROP
             params.direction = sortDir || 'DESC'
-            const rs = await HttpClient.post('zsxq/page', null, params)
+            const rs = await HttpClient.post('zsxq/page', null, params, force ? {cache: 'reload'} : undefined)
             if (seq !== this.loadSeq) return
             const data = rs.data || {}
             const content = Array.isArray(data.content) ? data.content : (Array.isArray(data) ? data : [])
@@ -245,7 +262,7 @@ export default class ZsxqReaderPage extends React.Component {
                         </Tooltip>
                         <Tooltip title='刷新'>
                             <Button icon={<ReloadOutlined/>} loading={loading && !initialLoading} aria-label='刷新'
-                                    onClick={() => { this.loadBase(); this.loadStats(); this.reloadList(false) }}/>
+                                    onClick={() => { this.loadBase(true); this.loadStats(true); this.reloadList(false, true) }}/>
                         </Tooltip>
                     </div>
                 </header>

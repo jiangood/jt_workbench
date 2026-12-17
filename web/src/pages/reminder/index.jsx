@@ -8,8 +8,16 @@ import {
 import dayjs from 'dayjs'
 import React from 'react'
 import {FormModal, HttpClient, Page, PermActions, ProTable} from '@jiangood/open-admin'
+import {prefetchGet, prefetchPost} from '../../smooth/requestCache'
 
 const {Text} = Typography
+
+export async function preFetch() {
+    await Promise.allSettled([
+        prefetchGet('reminder/meta'),
+        prefetchPost('reminder/page', null, {page: 1, size: 10}),
+    ])
+}
 
 const TYPE_LABELS = {
     '': '单次',

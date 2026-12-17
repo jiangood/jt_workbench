@@ -1,3 +1,20 @@
+/* 原生手感基础：去掉点击高亮、禁止整页橡皮筋回弹，滚动容器独立惯性滚动 */
+html,
+body,
+#root {
+    height: 100%;
+}
+
+body {
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior: none;
+}
+
+.oa-page {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+}
+
 /* 手机端页面级补充：不包在卡片里的标题/提示区需要自己保留内缩（页面左右留白已归零） */
 @media (max-width: 768px) {
     .jt-dashboard-head {
