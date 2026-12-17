@@ -27,17 +27,8 @@ import {zsxqPlainText} from './zsxq/richText';
 import {coverSrc} from './book/cover';
 import ExchangeRateChart from './index/exchangeRateChart';
 import {checkAppUpdate, hasUpdateChecker} from '../components/reader/nativeBridge';
-import {prefetchGet} from '../smooth/requestCache';
 
 const {Text, Title, Paragraph} = Typography;
-
-/** Quasar 风格 PreFetch：进入页面前提前预热首屏数据 */
-export async function preFetch() {
-    await Promise.allSettled([
-        prefetchGet('dashboard/summary'),
-        prefetchGet('exchange/usd-cny?range=3m'),
-    ]);
-}
 
 const REPEAT = {
     '': '单次',
@@ -190,16 +181,16 @@ export default class HomePage extends React.Component {
         this.exchangeRequestId += 1;
     }
 
-    load = (force = false) => {
+    load = () => {
         this.setState({loading: true, updatedAt: null});
         // 两个接口互不阻塞：汇总数据先返回先渲染，汇率请求较慢时不影响首页主体
-        this.loadSummary(force);
-        this.loadExchangeRate(this.state.exchangeRange, force);
+        this.loadSummary();
+        this.loadExchangeRate(this.state.exchangeRange);
     };
 
-    loadSummary = async (force = false) => {
+    loadSummary = async () => {
         try {
-            const response = await HttpClient.get('dashboard/summary', null, force ? {cache: 'reload'} : undefined);
+            const response = await HttpClient.get('dashboard/summary');
             this.setState({summary: response?.data || null, loading: false, updatedAt: new Date()});
         } catch (e) {
             this.setState({summary: null, loading: false});
@@ -207,11 +198,11 @@ export default class HomePage extends React.Component {
         }
     };
 
-    loadExchangeRate = async (range, force = false) => {
+    loadExchangeRate = async (range) => {
         const requestId = ++this.exchangeRequestId;
         this.setState({exchangeRange: range, exchangeLoading: true, exchangeFailed: false});
         try {
-            const response = await HttpClient.get(`exchange/usd-cny?range=${range}`, null, force ? {cache: 'reload'} : undefined);
+            const response = await HttpClient.get(`exchange/usd-cny?range=${range}`);
             if (requestId !== this.exchangeRequestId) return;
             const data = response?.data || null;
             this.setState({
@@ -427,7 +418,7 @@ export default class HomePage extends React.Component {
                         {hasUpdateChecker() ? (
                             <Button icon={<CloudDownloadOutlined/>} onClick={checkAppUpdate}>检查更新</Button>
                         ) : null}
-                        <Button icon={<ReloadOutlined/>} onClick={() => this.load(true)} loading={loading}>刷新</Button>
+                        <Button icon={<ReloadOutlined/>} onClick={this.load} loading={loading}>刷新</Button>
                     </Space>
                 </div>
 

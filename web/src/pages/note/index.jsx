@@ -11,15 +11,7 @@ import {Button, Form, Input, Modal, Select, Segmented, Space, Tooltip, Tree, Typ
 import React from 'react'
 import {FormModal, HttpClient, Page, PermActions, ProTable, history} from '@jiangood/open-admin'
 import {safeExternalUrl} from './html'
-import {prefetchGet, prefetchPost} from '../../smooth/requestCache'
 import './note.css'
-
-export async function preFetch() {
-    await Promise.allSettled([
-        prefetchGet('note/folders'),
-        prefetchPost('note/page', null, {page: 1, size: 10}),
-    ])
-}
 
 const MOBILE_QUERY = '(max-width: 768px)'
 

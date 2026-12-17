@@ -36,18 +36,9 @@ import React from 'react'
 import {FormModal, HttpClient, Page, PermUtils, UrlUtils, getModalApi, history} from '@jiangood/open-admin'
 import {coverSrc} from './cover'
 import {downloadBook} from './download'
-import {prefetchGet, prefetchPost} from '../../smooth/requestCache'
 import './book.css'
 
 export const pageMeta = {title: '书架'}
-
-export async function preFetch() {
-    await Promise.allSettled([
-        prefetchGet('book/categories'),
-        prefetchGet('book/stats'),
-        prefetchPost('book/page', null, {page: 1, size: 24, order: 'recent'}),
-    ])
-}
 
 const PAGE_SIZE = 24
 
@@ -147,19 +138,19 @@ export default class BookPage extends React.Component {
         clearTimeout(this.searchTimer)
     }
 
-    loadCategories = (force = false) => {
-        HttpClient.get('book/categories', null, force ? {cache: 'reload'} : undefined)
+    loadCategories = () => {
+        HttpClient.get('book/categories')
             .then(rs => this.setState({categories: rs.data || []}))
             .catch(() => {})
     }
 
-    loadStats = (force = false) => {
-        HttpClient.get('book/stats', null, force ? {cache: 'reload'} : undefined)
+    loadStats = () => {
+        HttpClient.get('book/stats')
             .then(rs => this.setState({stats: rs?.data || {total: 0, unread: 0, reading: 0, read: 0}}))
             .catch(() => {})
     }
 
-    loadBooks = async (force = false) => {
+    loadBooks = async () => {
         const seq = ++this.loadSeq
         const {page, keyword, status, category, order} = this.state
         const params = {page, size: PAGE_SIZE, order}
@@ -170,7 +161,7 @@ export default class BookPage extends React.Component {
 
         this.setState({loading: true})
         try {
-            const rs = await HttpClient.post('book/page', null, params, force ? {cache: 'reload'} : undefined)
+            const rs = await HttpClient.post('book/page', null, params)
             if (seq !== this.loadSeq) return
             const data = rs?.data || {}
             const content = Array.isArray(data.content) ? data.content : []
@@ -193,8 +184,8 @@ export default class BookPage extends React.Component {
     }
 
     reload = () => {
-        this.loadStats(true)
-        return this.loadBooks(true)
+        this.loadStats()
+        return this.loadBooks()
     }
 
     resetAndLoad = (patch) => {

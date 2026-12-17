@@ -9,7 +9,7 @@ const MAX_KEPT_PAGES = 6;
 /**
  * 移动端单页布局（覆盖 open-admin 默认实现）：
  * 默认实现每次路由变化都会卸载旧页面，返回时页面状态、筛选与滚动位置全部丢失。
- * 这里像原生导航栈一样保留最近访问的页面（隐藏但不卸载），配合请求缓存切页接近原生体验。
+ * 这里像原生导航栈一样保留最近访问的页面（隐藏但不卸载），切回时状态与滚动位置都还在。
  */
 export class SinglePageLayout extends React.Component {
     constructor(props) {

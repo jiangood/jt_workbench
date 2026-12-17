@@ -15,31 +15,10 @@ import dayjs from 'dayjs'
 import React from 'react'
 import {HttpClient, Page, PermUtils} from '@jiangood/open-admin'
 import KlineChart, {Sparkline} from './KlineChart';
-import {prefetchGet, prefetchPost} from '../../smooth/requestCache';
 import './short.css'
 
 const {Text} = Typography
 const PAGE_SIZE = 12
-
-export async function preFetch() {
-    await Promise.allSettled([
-        (async () => {
-            const rs = await prefetchPost('short/page', null, {page: 1, size: PAGE_SIZE})
-            const rows = Array.isArray(rs?.data?.content) ? rs.data.content : []
-            const codes = [...new Set(rows.map(item => item?.code).filter(Boolean))]
-            if (codes.length) {
-                await Promise.allSettled([
-                    prefetchGet('short/quote', {codes: codes.join(',')}),
-                    prefetchGet('short/kline-batch', {codes: codes.join(','), days: 40}),
-                ])
-            }
-        })(),
-        prefetchGet('short/calendar', {days: 120}),
-        prefetchGet('short/stats'),
-        prefetchGet('short/scan-status'),
-        prefetchGet('short/signals'),
-    ])
-}
 
 const CODE_PATTERN = /^(sh|sz|bj)\d{6}$/i
 const STATUS_OPTIONS = [
@@ -134,7 +113,7 @@ export default class ShortPage extends React.Component {
         this.loadSignals()
         this.timer = setInterval(() => {
             if (!marketOpen()) return
-            this.loadCandidates(this.state.candidatePage, true)
+            this.loadCandidates(this.state.candidatePage)
             this.loadSignals()
         }, 30000)
     }
@@ -365,14 +344,14 @@ export default class ShortPage extends React.Component {
         }
     }
 
-    loadCandidates = async (page = 1, force = false) => {
+    loadCandidates = async (page = 1) => {
         this.setState({candidateLoading: true})
         try {
             const params = {page, size: PAGE_SIZE}
             const kw = this.state.keyword?.trim()
             if (kw) params.keyword = kw
             if (this.state.status) params.status = this.state.status
-            const rs = await HttpClient.post('short/page', null, params, force ? {cache: 'reload'} : undefined)
+            const rs = await HttpClient.post('short/page', null, params)
             const data = rs?.data || {}
             const rows = Array.isArray(data.content) ? data.content : []
             const total = data.totalElements != null ? Number(data.totalElements) : rows.length
@@ -409,7 +388,7 @@ export default class ShortPage extends React.Component {
     }
 
     refresh = () => {
-        this.loadCandidates(this.state.candidatePage, true)
+        this.loadCandidates(this.state.candidatePage)
         this.loadStats()
     }
 

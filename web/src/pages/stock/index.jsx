@@ -20,14 +20,6 @@ import {
 } from 'antd'
 import React from 'react'
 import {DownloadModal, FormModal, HttpClient, Page, PermActions, PermUtils, ProTable} from '@jiangood/open-admin'
-import {prefetchGet} from '../../smooth/requestCache'
-
-export async function preFetch() {
-    await Promise.allSettled([
-        prefetchGet('stock/list'),
-        prefetchGet('stock/quote'),
-    ])
-}
 
 const CODE_PATTERN = /^(sh|sz|bj)\d{6}$/i
 const TAG_SPLIT = /[,，、;；]+/

@@ -6,17 +6,9 @@ import SearchOutlined from '@ant-design/icons/SearchOutlined';
 import TeamOutlined from '@ant-design/icons/TeamOutlined';
 import {Button, Empty, Input, Spin, Tooltip} from 'antd'
 import {HttpClient, Page, history} from '@jiangood/open-admin'
-import {prefetchGet} from '../../smooth/requestCache'
 import './columns.css'
 
 export const pageMeta = {title: '知识星球专栏'}
-
-export async function preFetch() {
-    await Promise.allSettled([
-        prefetchGet('zsxq/columns'),
-        prefetchGet('zsxq/groups'),
-    ])
-}
 
 /** 知识星球专栏：简洁列表，按名称/简介搜索，点击进入专栏信息流 */
 export default class ZsxqColumnsPage extends React.Component {
@@ -31,13 +23,12 @@ export default class ZsxqColumnsPage extends React.Component {
         this.load()
     }
 
-    load = async (force = false) => {
+    load = async () => {
         this.setState({loading: true})
-        const opts = force ? {cache: 'reload'} : undefined
         try {
             const [columnsRs, groupsRs] = await Promise.all([
-                HttpClient.get('zsxq/columns', null, opts),
-                HttpClient.get('zsxq/groups', null, opts),
+                HttpClient.get('zsxq/columns'),
+                HttpClient.get('zsxq/groups'),
             ])
             this.setState({
                 columns: Array.isArray(columnsRs.data) ? columnsRs.data : [],
@@ -124,7 +115,7 @@ export default class ZsxqColumnsPage extends React.Component {
                             onChange={e => this.setState({keyword: e.target.value})}
                         />
                         <Tooltip title='刷新专栏'>
-                            <Button icon={<ReloadOutlined/>} loading={loading} onClick={() => this.load(true)} aria-label='刷新专栏'/>
+                            <Button icon={<ReloadOutlined/>} loading={loading} onClick={this.load} aria-label='刷新专栏'/>
                         </Tooltip>
                     </div>
                 </header>
