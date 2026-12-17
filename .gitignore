@@ -40,3 +40,12 @@ client/artifacts/
 client/src-tauri/gen/android/local.properties
 client/src-tauri/gen/android/keystore.properties
 client/src-tauri/gen/android/app/src/main/jniLibs/
+# python backend
+python/.venv/
+python/.pytest_cache/
+python/.ruff_cache/
+python/**/__pycache__/
+python/data/
+python/dist/
+python/build/
+*.pyc

@@ -213,7 +213,7 @@ export default class StockPage extends React.Component {
     }
 
     request = async (params) => {
-        const rs = await HttpClient.get('admin/stock/list')
+        const rs = await HttpClient.get('stock/list')
         const all = Array.isArray(rs?.data) ? rs.data : []
 
         const keyword = String(params.keyword || '').trim().toLowerCase()
@@ -238,7 +238,7 @@ export default class StockPage extends React.Component {
 
     loadPrices = async () => {
         try {
-            const rs = await HttpClient.get('admin/stock/quote')
+            const rs = await HttpClient.get('stock/quote')
             const quotes = rs?.data?.quotes || []
             const prices = {}
             quotes.forEach(q => {
@@ -288,7 +288,7 @@ export default class StockPage extends React.Component {
         }
         const tags = splitTags(payload.tag)
         payload.tag = tags.length ? tags.join(',') : null
-        const url = payload.id ? 'admin/stock/update' : 'admin/stock/create'
+        const url = payload.id ? 'stock/update' : 'stock/create'
         await HttpClient.post(url, payload)
         this.modalRef.current?.close?.()
         this.refresh()
@@ -300,7 +300,7 @@ export default class StockPage extends React.Component {
             content: `确定删除「${record.name || ''}${record.code ? `（${record.code}）` : ''}」？`,
             okButtonProps: {danger: true},
             onOk: async () => {
-                await HttpClient.post('admin/stock/delete', {id: record.id}, null)
+                await HttpClient.post('stock/delete', {id: record.id}, null)
                 this.refresh()
             },
         })
@@ -309,7 +309,7 @@ export default class StockPage extends React.Component {
     handleExport = () => {
         const values = this.searchFormRef.current?.getFieldsValue?.() || {}
         this.downloadRef.current?.download({
-            url: 'admin/stock/export',
+            url: 'stock/export',
             params: {
                 tag: this.state.activeTag || undefined,
                 keyword: values.keyword || undefined,

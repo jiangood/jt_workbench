@@ -49,7 +49,7 @@ export default class ZsxqReaderPage extends React.Component {
 
     loadBase = async () => {
         try {
-            const rs = await HttpClient.get('admin/zsxq/groups')
+            const rs = await HttpClient.get('zsxq/groups')
             this.setState({groups: rs.data || []})
         } catch (_) {}
     }
@@ -63,7 +63,7 @@ export default class ZsxqReaderPage extends React.Component {
         if (kw) params.keyword = kw
         if (this.state.ownerOnly) params.ownerOnly = true
         try {
-            const rs = await HttpClient.get('admin/zsxq/stats', params)
+            const rs = await HttpClient.get('zsxq/stats', params)
             if (seq !== this.statsSeq) return
             this.setState({stats: rs.data || {}})
         } catch (_) {}
@@ -94,7 +94,7 @@ export default class ZsxqReaderPage extends React.Component {
             const [sortProp, sortDir] = (this.state.sort || `${SORT_PROP}|DESC`).split('|')
             params.sort = sortProp || SORT_PROP
             params.direction = sortDir || 'DESC'
-            const rs = await HttpClient.post('admin/zsxq/page', null, params)
+            const rs = await HttpClient.post('zsxq/page', null, params)
             if (seq !== this.loadSeq) return
             const data = rs.data || {}
             const content = Array.isArray(data.content) ? data.content : (Array.isArray(data) ? data : [])
@@ -126,7 +126,7 @@ export default class ZsxqReaderPage extends React.Component {
         if (!ids.length) return
         const seq = this.loadSeq
         try {
-            const rs = await HttpClient.get('admin/zsxq/files', {topicIds: ids}, {toastError: false, toastSuccess: false})
+            const rs = await HttpClient.get('zsxq/files', {topicIds: ids}, {toastError: false, toastSuccess: false})
             if (seq !== this.loadSeq) return
             const data = rs.data || {}
             if (!data || typeof data !== 'object') return
@@ -141,7 +141,7 @@ export default class ZsxqReaderPage extends React.Component {
         if (!ids.length) return
         const seq = this.loadSeq
         try {
-            const rs = await HttpClient.get('admin/zsxq/comments', {topicIds: ids}, {toastError: false, toastSuccess: false})
+            const rs = await HttpClient.get('zsxq/comments', {topicIds: ids}, {toastError: false, toastSuccess: false})
             if (seq !== this.loadSeq) return
             const data = rs.data || {}
             if (!data || typeof data !== 'object') return

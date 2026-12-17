@@ -142,7 +142,7 @@ export default class ReminderPage extends React.Component {
     previewTimer = null
 
     componentDidMount() {
-        HttpClient.get('admin/reminder/meta').then(rs => {
+        HttpClient.get('reminder/meta').then(rs => {
             this.setState({mailConfigured: !!rs.data?.mailConfigured})
         }).catch(() => {
             // 元信息失败不影响列表
@@ -226,7 +226,7 @@ export default class ReminderPage extends React.Component {
         }
         const seq = ++this.previewSeq
         try {
-            const rs = await HttpClient.post('admin/reminder/preview', payload, null, {toastError: false})
+            const rs = await HttpClient.post('reminder/preview', payload, null, {toastError: false})
             if (seq === this.previewSeq) {
                 const preview = rs.data || []
                 this.setState({
@@ -240,7 +240,7 @@ export default class ReminderPage extends React.Component {
     }
 
     sendTestMail = async () => {
-        const rs = await HttpClient.post('admin/reminder/test-mail')
+        const rs = await HttpClient.post('reminder/test-mail')
         message.success(rs.data || '测试邮件已发送')
     }
 
@@ -285,20 +285,20 @@ export default class ReminderPage extends React.Component {
                 : null,
             enabled: !!values.enabled,
         }
-        await HttpClient.post('admin/reminder/save', payload)
+        await HttpClient.post('reminder/save', payload)
         message.success(values.id ? '已保存' : '已创建')
         this.tableRef.current?.reload()
     }
 
     toggleEnabled = async (record) => {
-        await HttpClient.post('admin/reminder/toggle', {id: record.id, enabled: !record.enabled})
+        await HttpClient.post('reminder/toggle', {id: record.id, enabled: !record.enabled})
         this.tableRef.current?.reload()
     }
 
     scanAll = async () => {
         this.setState({scanning: true})
         try {
-            const rs = await HttpClient.post('admin/reminder/scan')
+            const rs = await HttpClient.post('reminder/scan')
             message.success(rs.data || '扫描完成')
             this.tableRef.current?.reload()
         } finally {
@@ -307,13 +307,13 @@ export default class ReminderPage extends React.Component {
     }
 
     scanOne = async (record) => {
-        const rs = await HttpClient.post(`admin/reminder/${record.id}/scan`)
+        const rs = await HttpClient.post(`reminder/${record.id}/scan`)
         message.info(rs.data || '已检查')
         this.tableRef.current?.reload()
     }
 
     deleteRecord = async (record) => {
-        await HttpClient.post('admin/reminder/delete', {id: record.id})
+        await HttpClient.post('reminder/delete', {id: record.id})
         message.success('已删除')
         this.tableRef.current?.reload()
     }
@@ -362,7 +362,7 @@ export default class ReminderPage extends React.Component {
                         },
                     ]}/>
                 )}
-                request={(params) => HttpClient.post('admin/reminder/page', null, params)}
+                request={(params) => HttpClient.post('reminder/page', null, params)}
                 searchFormRender={() => (
                     <>
                         <Form.Item label='关键字' name='keyword'>

@@ -139,13 +139,13 @@ export default class BookPage extends React.Component {
     }
 
     loadCategories = () => {
-        HttpClient.get('admin/book/categories')
+        HttpClient.get('book/categories')
             .then(rs => this.setState({categories: rs.data || []}))
             .catch(() => {})
     }
 
     loadStats = () => {
-        HttpClient.get('admin/book/stats')
+        HttpClient.get('book/stats')
             .then(rs => this.setState({stats: rs?.data || {total: 0, unread: 0, reading: 0, read: 0}}))
             .catch(() => {})
     }
@@ -161,7 +161,7 @@ export default class BookPage extends React.Component {
 
         this.setState({loading: true})
         try {
-            const rs = await HttpClient.post('admin/book/page', null, params)
+            const rs = await HttpClient.post('book/page', null, params)
             if (seq !== this.loadSeq) return
             const data = rs?.data || {}
             const content = Array.isArray(data.content) ? data.content : []
@@ -243,7 +243,7 @@ export default class BookPage extends React.Component {
     }
 
     handleSubmit = async (values) => {
-        const url = values.id ? 'admin/book/update' : 'admin/book/create'
+        const url = values.id ? 'book/update' : 'book/create'
         await HttpClient.post(url, values)
         message.success('已保存')
         this.reload()
@@ -251,7 +251,7 @@ export default class BookPage extends React.Component {
     }
 
     markStatus = async (record, status) => {
-        await HttpClient.post('admin/book/update', {id: record.id, status})
+        await HttpClient.post('book/update', {id: record.id, status})
         message.success(status === 'read' ? '已标记为已读' : '已标记为待读')
         this.reload()
     }
@@ -264,7 +264,7 @@ export default class BookPage extends React.Component {
             okButtonProps: {danger: true},
             cancelText: '取消',
             onOk: async () => {
-                await HttpClient.post('admin/book/delete', {id: record.id}, null)
+                await HttpClient.post('book/delete', {id: record.id}, null)
                 message.success('已删除')
                 const {books, page} = this.state
                 const nextPage = books.length === 1 && page > 1 ? page - 1 : page
@@ -308,7 +308,7 @@ export default class BookPage extends React.Component {
 
     openDoubanSync = (record) => {
         this.setState({doubanTarget: record, doubanLoading: true, doubanData: null})
-        HttpClient.get(`admin/book/douban/preview/${record.id}`).then(rs => {
+        HttpClient.get(`book/douban/preview/${record.id}`).then(rs => {
             this.setState({doubanData: rs?.data || null, doubanLoading: false})
         }).catch(() => {
             this.setState({doubanLoading: false})
@@ -340,7 +340,7 @@ export default class BookPage extends React.Component {
 
         this.setState({doubanApplying: true})
         try {
-            await HttpClient.post('admin/book/update', payload)
+            await HttpClient.post('book/update', payload)
             message.success('已同步豆瓣信息')
             this.setState({doubanTarget: null, doubanData: null, doubanLoading: false, doubanApplying: false})
             this.reload()
@@ -410,7 +410,7 @@ export default class BookPage extends React.Component {
         if (bookId) form.append('bookId', bookId)
 
         const xhr = new XMLHttpRequest()
-        xhr.open('POST', UrlUtils.contextPath('/admin/book/upload'))
+        xhr.open('POST', UrlUtils.contextPath('/book/upload'))
         xhr.withCredentials = true
         xhr.upload.onprogress = e => {
             if (e.lengthComputable) {

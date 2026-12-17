@@ -52,7 +52,7 @@ export default class NotePage extends React.Component {
     }
 
     loadFolders = () => {
-        HttpClient.get('admin/note/folders').then(rs => {
+        HttpClient.get('note/folders').then(rs => {
             this.setState({folders: rs.data || []})
         })
     }
@@ -108,7 +108,7 @@ export default class NotePage extends React.Component {
     }
 
     handleFolderFinish = async (values) => {
-        const url = values.id ? 'admin/note/folders/update' : 'admin/note/folders'
+        const url = values.id ? 'note/folders/update' : 'note/folders'
         await HttpClient.post(url, values)
         this.loadFolders()
     }
@@ -120,7 +120,7 @@ export default class NotePage extends React.Component {
             title: '删除目录',
             content: `确定删除目录「${folder.name}」？目录下的笔记不会被删除（变为未分类）。`,
             okButtonProps: {danger: true},
-            onOk: () => HttpClient.ajax({url: 'admin/note/folders/' + folderId, method: 'DELETE'})
+            onOk: () => HttpClient.ajax({url: 'note/folders/' + folderId, method: 'DELETE'})
                 .then(() => {
                     this.setState({folderId: this.state.folderId === folderId ? FOLDER_ALL : this.state.folderId})
                     this.loadFolders()
@@ -185,7 +185,7 @@ export default class NotePage extends React.Component {
                             },
                         ]}/>
                     )}
-                    request={(params) => HttpClient.post('admin/note/page', null, {
+                    request={(params) => HttpClient.post('note/page', null, {
                         ...params,
                         folderId: folderId === FOLDER_ALL ? undefined : folderId,
                     })}

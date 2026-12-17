@@ -4,9 +4,9 @@ import {UrlUtils} from '@jiangood/open-admin'
 export function imageSrc(value) {
     const v = String(value || '').trim()
     if (!v) return null
-    if (/^https?:\/\//i.test(v)) return UrlUtils.contextPath(`/admin/zsxq/image?u=${encodeURIComponent(v)}`)
+    if (/^https?:\/\//i.test(v)) return UrlUtils.contextPath(`/zsxq/image?u=${encodeURIComponent(v)}`)
     if (v.startsWith('/')) return UrlUtils.contextPath(v)
-    return UrlUtils.contextPath(`/admin/zsxq/image?key=${encodeURIComponent(v)}`)
+    return UrlUtils.contextPath(`/zsxq/image?key=${encodeURIComponent(v)}`)
 }
 
 /** images 列为 JSON 数组字符串；坏数据一律当空数组 */
@@ -41,7 +41,7 @@ export function fileDownloadUrl(topicId, fileId) {
     const t = String(topicId || '').trim()
     const f = String(fileId || '').trim()
     if (!t || !f) return null
-    return UrlUtils.contextPath(`/admin/zsxq/file?topicId=${encodeURIComponent(t)}&fileId=${encodeURIComponent(f)}`)
+    return UrlUtils.contextPath(`/zsxq/file?topicId=${encodeURIComponent(t)}&fileId=${encodeURIComponent(f)}`)
 }
 
 /** 帖子原文地址：专栏长文优先 articleUrl，否则回退到星球话题详情 */

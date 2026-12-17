@@ -39,7 +39,7 @@ export default class TopicPost extends React.Component {
         if (!topicId) return
         this.setState({syncLoading: true})
         try {
-            const rs = await HttpClient.post('admin/zsxq/sync-topic', {topicId: String(topicId)})
+            const rs = await HttpClient.post('zsxq/sync-topic', {topicId: String(topicId)})
             const data = rs?.data || {}
             const text = data.message || '已同步'
             if (data.status === 'SKIPPED') {
@@ -78,7 +78,7 @@ export default class TopicPost extends React.Component {
             okText: '删除',
             okButtonProps: {danger: true},
             onOk: async () => {
-                await HttpClient.post('admin/zsxq/topic/delete', {id: item.id})
+                await HttpClient.post('zsxq/topic/delete', {id: item.id})
                 message.success('已删除，不再显示')
                 onDeleted?.(item.id)
             },

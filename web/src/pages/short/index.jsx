@@ -126,7 +126,7 @@ export default class ShortPage extends React.Component {
 
     loadCalendar = async () => {
         try {
-            const rs = await HttpClient.get('admin/short/calendar', {days: 120})
+            const rs = await HttpClient.get('short/calendar', {days: 120})
             this.setState({calendar: rs?.data || []})
         } catch (e) {
             // 日历失败时回退为自然日估算
@@ -144,7 +144,7 @@ export default class ShortPage extends React.Component {
 
     loadStats = async () => {
         try {
-            const rs = await HttpClient.get('admin/short/stats')
+            const rs = await HttpClient.get('short/stats')
             this.setState({stats: rs?.data || {}})
         } catch (e) {
             // 统计失败不影响列表
@@ -153,7 +153,7 @@ export default class ShortPage extends React.Component {
 
     loadScanStatus = async () => {
         try {
-            const rs = await HttpClient.get('admin/short/scan-status')
+            const rs = await HttpClient.get('short/scan-status')
             const st = rs?.data || null
             this.setState({scanState: st})
             if (st?.running) this.pollScan()
@@ -186,7 +186,7 @@ export default class ShortPage extends React.Component {
 
     loadSignals = async () => {
         try {
-            const rs = await HttpClient.get('admin/short/signals')
+            const rs = await HttpClient.get('short/signals')
             this.setState({
                 signals: rs?.data?.alerts || [],
                 signalsAt: rs?.data?.updatedAt || null,
@@ -208,7 +208,7 @@ export default class ShortPage extends React.Component {
 
     loadKline = async (code, days) => {
         try {
-            const rs = await HttpClient.get('admin/short/kline', {code, days})
+            const rs = await HttpClient.get('short/kline', {code, days})
             this.setState({klineData: rs?.data || null})
         } catch (e) {
             this.setState({klineData: null})
@@ -238,7 +238,7 @@ export default class ShortPage extends React.Component {
     loadBacktestStatus = async () => {
         try {
             const url = this.state.backtestMode === 'full'
-                ? 'admin/short/backtest-full-status' : 'admin/short/backtest-status'
+                ? 'short/backtest-full-status' : 'short/backtest-status'
             const rs = await HttpClient.get(url)
             const st = rs?.data || null
             this.setState({backtest: st, backtestLoading: !!st?.running})
@@ -259,7 +259,7 @@ export default class ShortPage extends React.Component {
         }
         this.setState({backtestLoading: true})
         try {
-            const url = this.state.backtestMode === 'full' ? 'admin/short/backtest-full' : 'admin/short/backtest'
+            const url = this.state.backtestMode === 'full' ? 'short/backtest-full' : 'short/backtest'
             const rs = await HttpClient.post(url, null, {
                 from: dayjs(from).format('YYYY-MM-DD'),
                 to: dayjs(to).format('YYYY-MM-DD'),
@@ -277,7 +277,7 @@ export default class ShortPage extends React.Component {
         this.backtestTimer = setInterval(async () => {
             try {
                 const url = this.state.backtestMode === 'full'
-                    ? 'admin/short/backtest-full-status' : 'admin/short/backtest-status'
+                    ? 'short/backtest-full-status' : 'short/backtest-status'
                 const rs = await HttpClient.get(url)
                 const st = rs?.data || null
                 this.setState({backtest: st, backtestLoading: !!st?.running})
@@ -297,7 +297,7 @@ export default class ShortPage extends React.Component {
 
     runScan = async (quiet) => {
         try {
-            const rs = await HttpClient.post('admin/short/scan', null)
+            const rs = await HttpClient.post('short/scan', null)
             this.setState({scanState: rs?.data || null})
             if (!quiet) message.info('扫描已开始，完成后会自动刷新候选池')
             this.pollScan()
@@ -310,7 +310,7 @@ export default class ShortPage extends React.Component {
         if (this.scanTimer) return
         this.scanTimer = setInterval(async () => {
             try {
-                const rs = await HttpClient.get('admin/short/scan-status')
+                const rs = await HttpClient.get('short/scan-status')
                 const st = rs?.data || null
                 this.setState({scanState: st})
                 if (st && !st.running) {
@@ -333,7 +333,7 @@ export default class ShortPage extends React.Component {
             return
         }
         try {
-            const rs = await HttpClient.get('admin/short/quote', {codes: valid.join(',')})
+            const rs = await HttpClient.get('short/quote', {codes: valid.join(',')})
             const prices = {}
             ;(rs?.data?.quotes || []).forEach(q => {
                 if (q?.code) prices[q.code] = q
@@ -351,7 +351,7 @@ export default class ShortPage extends React.Component {
             const kw = this.state.keyword?.trim()
             if (kw) params.keyword = kw
             if (this.state.status) params.status = this.state.status
-            const rs = await HttpClient.post('admin/short/page', null, params)
+            const rs = await HttpClient.post('short/page', null, params)
             const data = rs?.data || {}
             const rows = Array.isArray(data.content) ? data.content : []
             const total = data.totalElements != null ? Number(data.totalElements) : rows.length
@@ -380,7 +380,7 @@ export default class ShortPage extends React.Component {
         const valid = [...new Set((codes || []).filter(Boolean))]
         if (!valid.length) return
         try {
-            const rs = await HttpClient.get('admin/short/kline-batch', {codes: valid.join(','), days: 40})
+            const rs = await HttpClient.get('short/kline-batch', {codes: valid.join(','), days: 40})
             this.setState({mini: rs?.data || {}})
         } catch (e) {
             // 迷你走势失败不影响主表
@@ -397,7 +397,7 @@ export default class ShortPage extends React.Component {
     // ---------- 交易状态 ----------
 
     updateStatus = async (record, status) => {
-        await HttpClient.post('admin/short/update', {...record, status})
+        await HttpClient.post('short/update', {...record, status})
         this.refresh()
     }
 
@@ -407,7 +407,7 @@ export default class ShortPage extends React.Component {
             content: `确定删除「${record.name || record.code}」？记录会从观察池移除，不影响行情数据。`,
             okType: 'danger',
             onOk: async () => {
-                await HttpClient.post('admin/short/delete', {id: record.id})
+                await HttpClient.post('short/delete', {id: record.id})
                 this.refresh()
             },
         })

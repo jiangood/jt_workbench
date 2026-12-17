@@ -189,7 +189,7 @@ export default class HomePage extends React.Component {
 
     loadSummary = async () => {
         try {
-            const response = await HttpClient.get('admin/dashboard/summary');
+            const response = await HttpClient.get('dashboard/summary');
             this.setState({summary: response?.data || null, loading: false, updatedAt: new Date()});
         } catch (e) {
             this.setState({summary: null, loading: false});
@@ -201,7 +201,7 @@ export default class HomePage extends React.Component {
         const requestId = ++this.exchangeRequestId;
         this.setState({exchangeRange: range, exchangeLoading: true, exchangeFailed: false});
         try {
-            const response = await HttpClient.get(`admin/exchange/usd-cny?range=${range}`);
+            const response = await HttpClient.get(`exchange/usd-cny?range=${range}`);
             if (requestId !== this.exchangeRequestId) return;
             const data = response?.data || null;
             this.setState({

@@ -27,8 +27,8 @@ export default class ZsxqColumnsPage extends React.Component {
         this.setState({loading: true})
         try {
             const [columnsRs, groupsRs] = await Promise.all([
-                HttpClient.get('admin/zsxq/columns'),
-                HttpClient.get('admin/zsxq/groups'),
+                HttpClient.get('zsxq/columns'),
+                HttpClient.get('zsxq/groups'),
             ])
             this.setState({
                 columns: Array.isArray(columnsRs.data) ? columnsRs.data : [],

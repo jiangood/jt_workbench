@@ -34,7 +34,7 @@ function saveBlob(blob, filename) {
  */
 export async function downloadBook(book) {
     if (!book?.id) return
-    const href = UrlUtils.contextPath(`/admin/book/download/${encodeURIComponent(book.id)}`)
+    const href = UrlUtils.contextPath(`/book/download/${encodeURIComponent(book.id)}`)
     const filename = book.filename || `${book.title || 'book'}.epub`
     if (nativeApp()) {
         anchorDownload(href)

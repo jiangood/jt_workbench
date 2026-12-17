@@ -86,7 +86,7 @@ export default class NoteEditPage extends React.Component {
     }
 
     loadFolders = () => {
-        HttpClient.get('admin/note/folders').then(rs => {
+        HttpClient.get('note/folders').then(rs => {
             this.setState({folders: rs.data || []})
         })
     }
@@ -94,7 +94,7 @@ export default class NoteEditPage extends React.Component {
     loadDetail = async (id) => {
         this.setState({loading: true})
         try {
-            const rs = await HttpClient.get(`admin/note/info/${id}`)
+            const rs = await HttpClient.get(`note/info/${id}`)
             const data = rs.data
             if (!data) {
                 message.error('笔记不存在或已删除')
@@ -104,7 +104,7 @@ export default class NoteEditPage extends React.Component {
                 const remembered = getRememberedPassword(id)
                 if (remembered) {
                     try {
-                        const ur = await HttpClient.post('admin/note/unlock', {id, password: remembered},
+                        const ur = await HttpClient.post('note/unlock', {id, password: remembered},
                             {autoShowErrorMessage: false})
                         if (!ur.data) throw new Error('unlock failed')
                         this.password = remembered
@@ -152,7 +152,7 @@ export default class NoteEditPage extends React.Component {
             return
         }
         this.setState({unlocking: true})
-        HttpClient.post('admin/note/unlock', {id, password: unlockPassword}).then(rs => {
+        HttpClient.post('note/unlock', {id, password: unlockPassword}).then(rs => {
             if (!rs.data) {
                 message.error('笔记不存在或已删除')
                 return
@@ -178,7 +178,7 @@ export default class NoteEditPage extends React.Component {
                 if (!payload.newPassword) delete payload.newPassword
             }
 
-            const url = values.id ? 'admin/note/update' : 'admin/note/create'
+            const url = values.id ? 'note/update' : 'note/create'
             await HttpClient.post(url, payload)
 
             const effectivePassword = payload.newPassword

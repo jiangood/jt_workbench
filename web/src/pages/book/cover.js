@@ -9,7 +9,7 @@ export function coverSrc(url) {
         const host = parsed.hostname.toLowerCase()
         if (host === 'douban.com' || host.endsWith('.douban.com')
             || host === 'doubanio.com' || host.endsWith('.doubanio.com')) {
-            return UrlUtils.contextPath(`/admin/book/cover/proxy?url=${encodeURIComponent(src)}`)
+            return UrlUtils.contextPath(`/book/cover/proxy?url=${encodeURIComponent(src)}`)
         }
     } catch {
         /* 非法 URL 交给 img 兜底 */

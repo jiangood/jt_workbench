@@ -1,0 +1,327 @@
+from __future__ import annotations
+
+import re
+
+from sqlalchemy import select
+
+from open_admin import BusinessException
+from open_admin.core.files import confirm_temp_files, discard_temp_files, extract_object_names_from_html
+from open_admin.core.utils import friendly_past_time, now
+from open_admin.models import SysFile, uuid7
+from jt_workbench.models import Note, NoteFolder
+from jt_workbench.services.note_crypto import decrypt_content, encrypt_content
+from jt_workbench.util import audit_fields, dt
+
+SUMMARY_MAX_LENGTH = 80
+PASSWORD_MIN_LENGTH = 4
+PASSWORD_MAX_LENGTH = 128
+JOIN_TABLE = "note"
+
+_IMAGE_RE = re.compile(r"!\[([^\]]*)]\([^)]*\)")
+_LINK_RE = re.compile(r"\[([^\]]*)]\([^)]*\)")
+_FENCE_RE = re.compile(r"(?m)^\s{0,3}(?:```|~~~).*$")
+_HEADING_RE = re.compile(r"(?m)^\s{0,3}#{1,6}\s+")
+_BLOCKQUOTE_RE = re.compile(r"(?m)^\s{0,3}>\s?")
+_LIST_RE = re.compile(r"(?m)^\s{0,3}(?:[-*+]|\d+[.)])\s+(?:\[[ xX]]\s+)?")
+_TABLE_SEP_RE = re.compile(r"(?m)^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$")
+_INLINE_CODE_RE = re.compile(r"`+([^`]*)`+")
+_STRONG_RE = re.compile(r"(\*\*|__|~~)(.+?)\1")
+_EMPHASIS_RE = re.compile(r"(?<!\w)([*_])(?!\s)(.+?)(?<!\s)\1(?!\w)")
+_HTML_TAG_RE = re.compile(r"(?s)<[^>]*>")
+_WHITESPACE_RE = re.compile(r"\s+")
+_URL_JUNK_RE = re.compile(r"[\s\x00-\x1f\x7f]")
+
+
+def markdown_summary(markdown: str | None, limit: int = SUMMARY_MAX_LENGTH) -> str:
+    if not markdown or limit <= 0:
+        return ""
+    text = markdown.replace("\r\n", "\n").replace("\r", "\n")
+    text = _FENCE_RE.sub("", text)
+    text = _IMAGE_RE.sub(lambda m: m.group(1), text)
+    text = _LINK_RE.sub(lambda m: m.group(1), text)
+    text = _HTML_TAG_RE.sub(" ", text)
+    text = _TABLE_SEP_RE.sub("", text)
+    text = _HEADING_RE.sub("", text)
+    text = _BLOCKQUOTE_RE.sub("", text)
+    text = _LIST_RE.sub("", text)
+    text = _INLINE_CODE_RE.sub(lambda m: m.group(1), text)
+    text = _STRONG_RE.sub(lambda m: m.group(2), text)
+    text = _EMPHASIS_RE.sub(lambda m: m.group(2), text)
+    text = text.replace("|", " ")
+    text = _WHITESPACE_RE.sub(" ", text).strip()
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "…"
+
+
+def split_object_names(value: str | None) -> list[str]:
+    seen: list[str] = []
+    if not value:
+        return seen
+    for part in str(value).split(","):
+        name = part.strip()
+        if name and ".." not in name and name not in seen:
+            seen.append(name)
+    return seen
+
+
+def clean_attachments(value: str | None) -> str | None:
+    names = split_object_names(value)
+    return ",".join(names) if names else None
+
+
+def _blank_to_null(value) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def normalize_source_url(value: str | None) -> str | None:
+    url = _blank_to_null(value)
+    if url is None:
+        return None
+    url = _URL_JUNK_RE.sub("", url)
+    if not url:
+        return None
+    if url.startswith("//"):
+        url = "https:" + url
+    elif not re.match(r"(?i)^https?://", url):
+        url = "https://" + url
+    if len(url) > 1024:
+        raise BusinessException("原文链接过长")
+    return url
+
+
+def _require_input_password(value: str | None) -> str:
+    password = "" if value is None else str(value)
+    if not password.strip():
+        raise BusinessException("请输入笔记密码")
+    if len(password) > PASSWORD_MAX_LENGTH:
+        raise BusinessException(f"加密密码不能超过 {PASSWORD_MAX_LENGTH} 位")
+    return password
+
+
+def _require_password(value: str | None) -> str:
+    password = "" if value is None else str(value)
+    if len(password) < PASSWORD_MIN_LENGTH:
+        raise BusinessException(f"加密密码至少 {PASSWORD_MIN_LENGTH} 位")
+    if len(password) > PASSWORD_MAX_LENGTH:
+        raise BusinessException(f"加密密码不能超过 {PASSWORD_MAX_LENGTH} 位")
+    return password
+
+
+def _first_non_blank(first: str | None, second: str | None) -> str | None:
+    return second if not _blank_to_null(first) else first
+
+
+def _content_refs(content: str | None) -> list[str]:
+    refs = extract_object_names_from_html(content)
+    return [name for name in refs if ".." not in name]
+
+
+def _all_refs(row: Note) -> list[str]:
+    names = _content_refs(row.content)
+    for name in split_object_names(row.attachments):
+        if name not in names:
+            names.append(name)
+    return names
+
+
+def _normalize(row: Note) -> None:
+    row.content = _blank_to_null(row.content)
+    row.attachments = clean_attachments(row.attachments)
+    row.source_url = normalize_source_url(row.source_url)
+
+
+def _is_encrypted(row: Note | None) -> bool:
+    return row is not None and bool(row.encrypted)
+
+
+def _lock_note(row: Note, password: str) -> None:
+    row.encrypted_data = encrypt_content(row.content, password)
+    row.encrypted = True
+    row.content = None
+
+
+def serialize_note(row: Note, *, mask: bool = False) -> dict:
+    data = audit_fields(row)
+    data.update(
+        {
+            "title": row.title,
+            "content": None if mask and _is_encrypted(row) else row.content,
+            "attachments": row.attachments,
+            "folderId": row.folder_id,
+            "readState": row.read_state,
+            "category": row.category,
+            "sourceType": row.source_type,
+            "sourceTopicId": row.source_topic_id,
+            "sourceUrl": row.source_url,
+            "encrypted": bool(row.encrypted),
+            "encryptedData": None,
+            "folderName": None,
+            "attachmentFiles": [],
+        }
+    )
+    return data
+
+
+def enrich(db, row: Note, data: dict) -> None:
+    folder_id = _blank_to_null(row.folder_id)
+    if folder_id:
+        folder = db.get(NoteFolder, folder_id)
+        data["folderName"] = folder.name if folder else None
+    else:
+        data["folderName"] = None
+
+    files: list[dict] = []
+    for object_name in split_object_names(row.attachments):
+        file_row = db.execute(
+            select(SysFile).where(SysFile.object_name == object_name)
+        ).scalars().first()
+        name = None
+        size = None
+        if file_row is not None:
+            name = file_row.origin_name
+            size = file_row.size
+        if not name:
+            name = object_name.rsplit("/", 1)[-1]
+        files.append({"objectName": object_name, "name": name, "size": size})
+    data["attachmentFiles"] = files
+
+
+def info(db, note_id: str | None) -> dict | None:
+    if not note_id:
+        return None
+    row = db.get(Note, note_id)
+    if row is None:
+        return None
+    data = serialize_note(row, mask=True)
+    enrich(db, row, data)
+    return data
+
+
+def unlock(db, note_id: str | None, password: str | None) -> dict | None:
+    if not note_id:
+        return None
+    row = db.get(Note, note_id)
+    if row is None:
+        return None
+    data = serialize_note(row)
+    if _is_encrypted(row):
+        content = decrypt_content(row.encrypted_data, _require_input_password(password))
+        data["content"] = content
+        data["encryptedData"] = None
+    enrich(db, row, data)
+    return data
+
+
+def create(db, payload: dict) -> dict:
+    payload = payload or {}
+    row = Note(
+        id=uuid7(),
+        title=_blank_to_null(payload.get("title")),
+        content=payload.get("content"),
+        attachments=payload.get("attachments"),
+        folder_id=_blank_to_null(payload.get("folderId")),
+        read_state=payload.get("readState") if payload.get("readState") is not None else 0,
+        category=payload.get("category"),
+        source_type=_blank_to_null(payload.get("sourceType")),
+        source_topic_id=_blank_to_null(payload.get("sourceTopicId")),
+        source_url=payload.get("sourceUrl"),
+        encrypted=bool(payload.get("encrypted")),
+        create_time=now(),
+        update_time=now(),
+    )
+    _normalize(row)
+    db.add(row)
+    db.flush()
+    confirm_temp_files(db, JOIN_TABLE, row.id, _all_refs(row))
+    if row.encrypted:
+        password = _require_password(_first_non_blank(payload.get("newPassword"), payload.get("password")))
+        _lock_note(row, password)
+        db.flush()
+    return serialize_note(row)
+
+
+def update(db, payload: dict) -> dict | None:
+    payload = payload or {}
+    note_id = payload.get("id")
+    if not note_id:
+        return None
+    row = db.get(Note, note_id)
+    if row is None:
+        return None
+    was_encrypted = _is_encrypted(row)
+    if was_encrypted:
+        password = _require_input_password(payload.get("password"))
+        row.content = decrypt_content(row.encrypted_data, password)
+
+    discard_temp_files(db, JOIN_TABLE, row.id, _all_refs(row))
+
+    row.title = _blank_to_null(payload.get("title"))
+    row.folder_id = _blank_to_null(payload.get("folderId"))
+    row.content = payload.get("content")
+    row.attachments = payload.get("attachments")
+    row.source_url = payload.get("sourceUrl")
+    if payload.get("readState") is not None:
+        row.read_state = payload.get("readState")
+    if payload.get("category") is not None:
+        row.category = payload.get("category")
+    _normalize(row)
+
+    requested = payload.get("encrypted")
+    target_encrypted = bool(requested) if requested is not None else was_encrypted
+    row.encrypted = target_encrypted
+    if target_encrypted:
+        new_password = payload.get("newPassword")
+        if _blank_to_null(new_password) is None:
+            target_password = _require_password(payload.get("password"))
+        else:
+            target_password = _require_password(new_password)
+        db.flush()
+        confirm_temp_files(db, JOIN_TABLE, row.id, _all_refs(row))
+        _lock_note(row, target_password)
+    else:
+        row.encrypted = False
+        row.encrypted_data = None
+        db.flush()
+        confirm_temp_files(db, JOIN_TABLE, row.id, _all_refs(row))
+    row.update_time = now()
+    db.flush()
+    return serialize_note(row)
+
+
+def delete(db, note_id: str | None) -> None:
+    if not note_id:
+        return
+    row = db.get(Note, note_id)
+    if row is None:
+        return
+    if not _is_encrypted(row) or row.content:
+        discard_temp_files(db, JOIN_TABLE, row.id, _all_refs(row))
+    db.delete(row)
+
+
+def to_list_item(row: Note) -> dict:
+    encrypted = _is_encrypted(row)
+    updated = row.update_time
+    return {
+        "id": row.id,
+        "title": row.title,
+        "folderId": row.folder_id,
+        "contentSummary": "" if encrypted else markdown_summary(row.content, SUMMARY_MAX_LENGTH),
+        "readState": row.read_state,
+        "category": row.category,
+        "updateTime": dt(updated),
+        "updateTimeText": friendly_past_time(updated) if updated else None,
+        "attachmentCount": len(split_object_names(row.attachments)),
+        "sourceUrl": row.source_url,
+        "encrypted": encrypted,
+    }
+
+
+def serialize_folder(row: NoteFolder) -> dict:
+    data = audit_fields(row)
+    data.update({"name": row.name, "parentId": row.parent_id, "seq": row.seq})
+    return data

@@ -145,7 +145,7 @@ export default class ZsxqColumnReaderPage extends React.Component {
         if (!columnId) return
         const seq = ++this.columnSeq
         try {
-            const rs = await HttpClient.get(`admin/zsxq/column/${encodeURIComponent(columnId)}`)
+            const rs = await HttpClient.get(`zsxq/column/${encodeURIComponent(columnId)}`)
             if (seq !== this.columnSeq) return
             this.setState({column: rs.data || null})
         } catch (_) {
@@ -162,7 +162,7 @@ export default class ZsxqColumnReaderPage extends React.Component {
         const seq = ++this.tocSeq
         this.setState({tocLoading: true, tocError: ''})
         try {
-            const rs = await HttpClient.get(`admin/zsxq/column/${encodeURIComponent(columnId)}/toc`)
+            const rs = await HttpClient.get(`zsxq/column/${encodeURIComponent(columnId)}/toc`)
             if (seq !== this.tocSeq) return
             const toc = Array.isArray(rs.data) ? rs.data : []
             this.tocRefs.clear()
@@ -201,7 +201,7 @@ export default class ZsxqColumnReaderPage extends React.Component {
 
         const seq = ++this.articleSeq
         try {
-            const rs = await HttpClient.get(`admin/zsxq/info/${encodeURIComponent(entry.id)}`)
+            const rs = await HttpClient.get(`zsxq/info/${encodeURIComponent(entry.id)}`)
             if (seq !== this.articleSeq) return
             const article = rs.data || null
             await new Promise(resolve => {
@@ -223,8 +223,8 @@ export default class ZsxqColumnReaderPage extends React.Component {
         const topicId = String(article?.topicId || '').trim()
         if (!topicId) return
         const [commentsRs, filesRs] = await Promise.allSettled([
-            HttpClient.get('admin/zsxq/comments', {topicIds: [topicId]}, {toastError: false, toastSuccess: false}),
-            HttpClient.get('admin/zsxq/files', {topicIds: [topicId]}, {toastError: false, toastSuccess: false}),
+            HttpClient.get('zsxq/comments', {topicIds: [topicId]}, {toastError: false, toastSuccess: false}),
+            HttpClient.get('zsxq/files', {topicIds: [topicId]}, {toastError: false, toastSuccess: false}),
         ])
         if (seq !== this.articleSeq) return
         const comments = commentsRs.status === 'fulfilled' ? commentsRs.value?.data?.[topicId] : null

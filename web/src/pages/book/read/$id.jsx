@@ -515,10 +515,10 @@ export default function BookReadPage({params}) {
         setLoading(true)
         setLoadingText('正在加载书目…')
         const openRequest = id
-            ? {id, promise: fetchJson(`admin/book/open/${encodeURIComponent(id)}`)}
+            ? {id, promise: fetchJson(`book/open/${encodeURIComponent(id)}`)}
             : null
         openRequestRef.current = openRequest
-        HttpClient.get(`admin/book/info/${id}`).then(rs => {
+        HttpClient.get(`book/info/${id}`).then(rs => {
             if (!cancelled) setBook(rs.data)
         }).catch(e => {
             if (!cancelled) {
@@ -640,7 +640,7 @@ export default function BookReadPage({params}) {
         }
 
         // 打开即记一次「最近阅读」，待读 → 阅读中；失败不影响阅读
-        HttpClient.post(`admin/book/reading/${id}`, null, null, {toastError: false, toastSuccess: false}).catch(() => {
+        HttpClient.post(`book/reading/${id}`, null, null, {toastError: false, toastSuccess: false}).catch(() => {
         })
 
         const run = async () => {
@@ -654,7 +654,7 @@ export default function BookReadPage({params}) {
                 const pendingOpen = openRequestRef.current?.id === id ? openRequestRef.current : null
                 const openRs = await (pendingOpen
                     ? pendingOpen.promise
-                    : fetchJson(`admin/book/open/${encodeURIComponent(id)}`))
+                    : fetchJson(`book/open/${encodeURIComponent(id)}`))
                 if (disposed) return
                 const openData = openRs?.data || openRs
                 if (openRs?.success === false || !openData?.opfPath) {
@@ -670,7 +670,7 @@ export default function BookReadPage({params}) {
                     || (localMatch && savedPosition?.chapter) || null
 
                 const positionReporter = createReporter(
-                    ({cfi, chapter, progress}) => postJson(`admin/book/position/${id}`, {cfi, chapter, version, progress}),
+                    ({cfi, chapter, progress}) => postJson(`book/position/${id}`, {cfi, chapter, version, progress}),
                     1500,
                     (a, b) => a?.cfi === b?.cfi && a?.chapter === b?.chapter && a?.progress === b?.progress,
                 )
@@ -691,7 +691,7 @@ export default function BookReadPage({params}) {
                 }
 
                 const opfUrl = UrlUtils.contextPath(
-                    `/admin/book/resource/${encodeURIComponent(id)}/${encodeURIComponent(version)}/${encodePathSegments(openData.opfPath)}`)
+                    `/book/resource/${encodeURIComponent(id)}/${encodeURIComponent(version)}/${encodePathSegments(openData.opfPath)}`)
 
                 setLoadingText('正在打开…')
                 // 客户端内嵌前端与线上 API 跨源：epub.js 的请求必须始终携带会话 Cookie

@@ -13,7 +13,7 @@ export default class ZsxqManagePage extends React.Component {
 
     /** 启用/禁用切换 */
     handleEnabledChange = (group, checked) => {
-        HttpClient.post('admin/zsxq/group/update', {id: group.id, enabled: checked})
+        HttpClient.post('zsxq/group/update', {id: group.id, enabled: checked})
             .then(() => this.tableRef.current?.reload?.())
             .catch(() => {})
     }
@@ -25,7 +25,7 @@ export default class ZsxqManagePage extends React.Component {
             content: `确定删除星球「${group.name || group.id}」？删除后该星球的话题、评论与正文图片将被清除，不可恢复。`,
             okButtonProps: {danger: true},
             onOk: async () => {
-                await HttpClient.post('admin/zsxq/group/delete', {id: group.id})
+                await HttpClient.post('zsxq/group/delete', {id: group.id})
                 this.tableRef.current?.reload?.()
             },
         })
@@ -33,7 +33,7 @@ export default class ZsxqManagePage extends React.Component {
 
     /** 手动同步：异步触发一次增量同步（与定时任务共享并发锁） */
     handleSync = async () => {
-        await HttpClient.post('admin/zsxq/sync', {})
+        await HttpClient.post('zsxq/sync', {})
         message.success('已触发手动同步')
     }
 
@@ -47,7 +47,7 @@ export default class ZsxqManagePage extends React.Component {
             okText: '清空',
             okButtonProps: {danger: true},
             onOk: async () => {
-                const rs = await HttpClient.post('admin/zsxq/clear', group ? {id: group.id} : {})
+                const rs = await HttpClient.post('zsxq/clear', group ? {id: group.id} : {})
                 const data = rs.data || {}
                 message.success(`已清空：话题 ${data.topics || 0} 条，评论 ${data.comments || 0} 条，`
                     + `专栏 ${data.columns || 0} 个，图片 ${data.images || 0} 张`)
@@ -88,7 +88,7 @@ export default class ZsxqManagePage extends React.Component {
                 <ProTable
                     actionRef={this.tableRef}
                     rowKey='id'
-                    request={(params) => HttpClient.get('admin/zsxq/groups', params).then((rs) => {
+                    request={(params) => HttpClient.get('zsxq/groups', params).then((rs) => {
                         const list = Array.isArray(rs.data) ? rs.data : []
                         return {...rs, data: {content: list, totalElements: list.length, size: list.length}}
                     })}

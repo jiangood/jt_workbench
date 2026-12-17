@@ -35,7 +35,7 @@
         }
         if (u.protocol !== "http:" && u.protocol !== "https:") return false;
         if (isApiUrl(u)) {
-            if (u.pathname.indexOf("/file/") === 0) {
+            if (u.pathname.indexOf("/api/file/") === 0 || u.pathname.indexOf("/file/") === 0) {
                 if (hasDownload) {
                     if (IS_ANDROID) mobile("downloadUrl", {url: u.href});
                     else invoke("open_external", {url: u.href});
@@ -46,7 +46,7 @@
                 }
                 return true;
             }
-            if (target === "_blank" && (u.pathname.indexOf("/admin/book/download/") === 0 || u.pathname.indexOf("/admin/sys-file/download/") === 0)) {
+            if (target === "_blank" && (u.pathname.indexOf("/api/book/download/") === 0 || u.pathname.indexOf("/api/sys-file/download/") === 0 || u.pathname.indexOf("/admin/book/download/") === 0 || u.pathname.indexOf("/admin/sys-file/download/") === 0)) {
                 if (IS_ANDROID) mobile("downloadUrl", {url: u.href});
                 else invoke("open_external", {url: u.href});
                 return true;
@@ -80,7 +80,7 @@
         if (url) {
             var u = absoluteUrl(url);
             if (u && (u.protocol === "http:" || u.protocol === "https:")) {
-                if (isApiUrl(u) && u.pathname.indexOf("/file/") === 0) {
+                if (isApiUrl(u) && (u.pathname.indexOf("/api/file/") === 0 || u.pathname.indexOf("/file/") === 0)) {
                     if (IS_ANDROID) mobile("previewFile", {url: u.href});
                     else invoke("open_external", {url: u.href});
                     return null;

@@ -55,7 +55,7 @@ export function sanitizeNoteHtml(raw) {
         img.removeAttribute('style')
         img.setAttribute('loading', 'lazy')
         img.setAttribute('referrerpolicy', 'no-referrer')
-        if (src.startsWith('/file/') || src.startsWith('/admin/')) {
+        if (src.startsWith('/file/') || src.startsWith('/api/') || src.startsWith('/sys-file/') || src.startsWith('/admin/')) {
             img.setAttribute('src', UrlUtils.contextPath(src))
         } else if (/^https?:\/\//i.test(src)) {
             img.setAttribute('src', src)

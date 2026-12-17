@@ -76,7 +76,7 @@ export default class NoteViewPage extends React.Component {
     loadDetail = async (id) => {
         this.setState({loading: true})
         try {
-            const rs = await HttpClient.get(`admin/note/info/${id}`)
+            const rs = await HttpClient.get(`note/info/${id}`)
             const data = rs.data
             if (!data) {
                 message.error('笔记不存在或已删除')
@@ -86,7 +86,7 @@ export default class NoteViewPage extends React.Component {
                 const remembered = getRememberedPassword(id)
                 if (remembered) {
                     try {
-                        const ur = await HttpClient.post('admin/note/unlock', {id, password: remembered},
+                        const ur = await HttpClient.post('note/unlock', {id, password: remembered},
                             {autoShowErrorMessage: false})
                         if (ur.data) {
                             this.setState({note: ur.data, unlocked: true})
@@ -115,7 +115,7 @@ export default class NoteViewPage extends React.Component {
             return
         }
         this.setState({unlocking: true})
-        HttpClient.post('admin/note/unlock', {id, password}).then(rs => {
+        HttpClient.post('note/unlock', {id, password}).then(rs => {
             if (!rs.data) {
                 message.error('笔记不存在或已删除')
                 return
@@ -137,7 +137,7 @@ export default class NoteViewPage extends React.Component {
     handleDelete = () => {
         const {id} = this.state
         if (!id) return
-        HttpClient.post('admin/note/delete', {id}, null).then(() => {
+        HttpClient.post('note/delete', {id}, null).then(() => {
             message.success('已删除')
             history.push('/note')
         })
@@ -201,7 +201,7 @@ export default class NoteViewPage extends React.Component {
             </div>
             <ul className='note-view-attachment-list'>
                 {files.map(file => {
-                    const href = UrlUtils.contextPath(`/admin/sys-file/download/${encodeURI(file.objectName)}`)
+                    const href = UrlUtils.contextPath(`/sys-file/download/${encodeURI(file.objectName)}`)
                     const preview = UrlUtils.contextPath(`/file/${encodeURI(file.objectName)}`)
                     const size = fmtSize(file.size)
                     return <li key={file.objectName}>
