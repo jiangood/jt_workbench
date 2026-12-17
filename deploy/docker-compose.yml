@@ -1,11 +1,13 @@
 # Python 后端（open-admin-py）+ SQLite 数据卷：数据落在 ./data（容器内 /data）
 # :latest 镜像由 release 工作流（tag）推送至 GitHub Container Registry
+# 生产环境另有 Watchtower 自动拉取 :latest；首次从 Java 切换到 Python 前请先停 Watchtower，
+# 完成 H2 -> SQLite 迁移并更新本文件环境变量后手动重建 app，验证后再启动 Watchtower。
 services:
   app:
     image: ghcr.io/jiangood/jt_workbench:latest
-    container_name: jt-workbench-app
+    container_name: workbench
     ports:
-      - "8080:8080"
+      - "8906:8080"
     stop_grace_period: 60s
     environment:
       TZ: Asia/Shanghai
@@ -13,6 +15,29 @@ services:
       OPEN_ADMIN_ALLOWED_ORIGINS: https://jt.soulsoup.cn,https://tauri.localhost
       OPEN_ADMIN_SESSION_COOKIE_SAME_SITE: none
       OPEN_ADMIN_SESSION_COOKIE_SECURE: "true"
+      # 对象存储：原 Java 的 SYS_FILE_* 环境变量改名为 OPEN_ADMIN_S3_*
+      OPEN_ADMIN_FILE_STORE_TYPE: ${SYS_FILE_STORE_TYPE:-S3}
+      OPEN_ADMIN_S3_ENDPOINT: ${SYS_FILE_S3_ENDPOINT}
+      OPEN_ADMIN_S3_REGION: ${SYS_FILE_S3_REGION:-auto}
+      OPEN_ADMIN_S3_ACCESS_KEY: ${SYS_FILE_S3_ACCESS_KEY}
+      OPEN_ADMIN_S3_SECRET_KEY: ${SYS_FILE_S3_SECRET_KEY}
+      OPEN_ADMIN_S3_BUCKET: ${SYS_FILE_S3_BUCKET_NAME:-jt-workbench}
+      OPEN_ADMIN_S3_PATH_STYLE: ${SYS_FILE_S3_PATH_STYLE_ACCESS:-false}
     volumes:
       - ./data:/data
     restart: unless-stopped
+    labels:
+      - com.centurylinklabs.watchtower.enable=true
+
+  watchtower:
+    image: ghcr.io/nicholas-fedor/watchtower:latest
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./watchtower-data/config.json:/config.json:ro
+    environment:
+      - WATCHTOWER_SCHEDULE=0 */5 * * * *
+      - WATCHTOWER_LABEL_ENABLE=true
+      - WATCHTOWER_CLEANUP=true
+      - WATCHTOWER_TIMEOUT=60
+      - TZ=Asia/Shanghai

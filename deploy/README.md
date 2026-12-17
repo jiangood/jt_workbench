@@ -7,7 +7,7 @@
 - 应用容器监听 `8080`，同时托管前端 SPA 与 `/api/**` 接口（前端 dist 位于镜像 `/app/static`）
 - 数据库默认 SQLite：文件位于数据卷 `/data/open-admin.db`（宿主机 `deploy/data/`）
 - 需要 MySQL 时设置 `OPEN_ADMIN_DATABASE_URL=mysql+pymysql://用户:密码@host:3306/jt_workbench?charset=utf8mb4`
-- 对象存储（R2/S3）在 Web 管理界面「系统管理 → 系统参数」配置，或设置 `OPEN_ADMIN_FILE_STORE_TYPE=S3` 与 `OPEN_ADMIN_S3_*`
+- 对象存储（R2/S3）：Python 后端通过 `OPEN_ADMIN_FILE_STORE_TYPE=S3` 与 `OPEN_ADMIN_S3_*` 环境变量配置；从旧 Java compose 迁移时，`SYS_FILE_STORE_TYPE/SYS_FILE_S3_*` 需改名为 `OPEN_ADMIN_FILE_STORE_TYPE/OPEN_ADMIN_S3_*`（`SYS_FILE_S3_BUCKET_NAME`→`OPEN_ADMIN_S3_BUCKET`、`SYS_FILE_S3_PATH_STYLE_ACCESS`→`OPEN_ADMIN_S3_PATH_STYLE`）
 - 调度器（APScheduler）为进程内调度，保持单 worker（uvicorn 默认单进程）；不要用多 worker 运行，否则定时任务会重复执行
 - 内嵌客户端跨源：已配置 `OPEN_ADMIN_ALLOWED_ORIGINS=https://jt.soulsoup.cn,https://tauri.localhost` 与 `OPEN_ADMIN_SESSION_COOKIE_SAME_SITE=none`（自动 `Secure`）
 
@@ -15,8 +15,8 @@
 
 旧版本数据在 H2 文件库（容器内 `/data`，宿主机 `deploy/data/`；按线上 `db_path` 可能是 `./data/jt-workbench.mv.db` 或 `./data/db/jt-workbench.mv.db`）。切换步骤：
 
-1. 备份旧数据目录 `deploy/data/`（至少保留 `jt-workbench.mv.db` 与旧镜像版本，便于回滚）
-2. 停旧容器：`docker compose down`
+1. 备份旧数据目录 `deploy/data/`（至少保留 `jt-workbench.mv.db` 与旧镜像 digest，例如 `docker tag $(docker inspect --format '{{.Image}}' workbench) jt-workbench:rollback-java`，便于回滚）
+2. **先停 Watchtower**（防止 `:latest` 更新后按旧环境变量/旧配置自动重建）：`docker compose stop watchtower`；再停旧 app：`docker compose stop app`（停止写入后再导出最终 H2 快照，避免迁移遗漏增量）
 3. 在宿主机（或有 Python 环境处）导出并迁移数据到 `./data/open-admin.db`：
    ```bash
    # 需要 java 与 H2 jar；脚本自动用 CSVWRITE 导出并导入 SQLite
@@ -26,9 +26,9 @@
      --target-url sqlite:///$PWD/data/open-admin.db
    ```
    （旧的 H2 文件在 `./data/` 根目录时 `--h2-db ./data/jt-workbench`；若文件在 `./data/db/jt-workbench` 请按实际路径调整）
-4. 启动新镜像：`docker compose pull && docker compose up -d`
-5. 首次启动会输出管理员初始化密码（如果旧库已迁移管理员则沿用旧密码）；验证登录、附件/EPUB、知识星球列表与定时任务
-6. 回滚方案：保留旧镜像与 H2 备份，必要时恢复旧 compose 与旧数据卷
+4. 推送新 `v*` tag 等待 release workflow 推送 `:latest` 后，在线上 `docker compose pull app && docker compose up -d --force-recreate app`（使用新环境变量和新 SQLite 卷）
+5. 验证登录、书籍/笔记/鱼池/知识星球、EPUB 与 R2 附件预览下载、定时任务；确认无误后 `docker compose start watchtower`
+6. 回滚方案：保留旧镜像（`jt-workbench:rollback-java`）、旧 compose 与 `jt-workbench.mv.db`，必要时恢复后重新启动旧镜像
 
 > 注意：Python 后端不再支持 H2；`sys_session`（旧 Tomcat 内存会话）不迁移，用户需重新登录。文件对象 key 保持不变，本地/S3 文件无需搬移。
 
