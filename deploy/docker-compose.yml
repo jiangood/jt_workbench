@@ -1,4 +1,4 @@
-# Python 后端（open-admin-py）+ SQLite 数据卷：数据落在 ./app-data（容器内 /data）
+# Python 后端（open-admin-py）+ SQLite 数据卷：数据落在 ./data（容器内 /data）
 # :latest 镜像由 release 工作流（tag）推送至 GitHub Container Registry
 services:
   app:
@@ -14,5 +14,5 @@ services:
       OPEN_ADMIN_SESSION_COOKIE_SAME_SITE: none
       OPEN_ADMIN_SESSION_COOKIE_SECURE: "true"
     volumes:
-      - ./app-data:/data
+      - ./data:/data
     restart: unless-stopped
