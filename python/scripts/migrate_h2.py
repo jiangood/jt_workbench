@@ -224,6 +224,8 @@ def import_csv_dir(export_dir: Path, target_url: str) -> None:
                 if table_name == "stock_watch" and "group_name" in headers:
                     if not item.get("tag"):
                         item["tag"] = raw.get("group_name")
+                if table_name == "book" and isinstance(item.get("cover_url"), str) and item["cover_url"].startswith("/admin/book/"):
+                    item["cover_url"] = "/api/book/" + item["cover_url"][len("/admin/book/"):]
                 if any(v is not None for v in item.values()):
                     converted.append(item)
             if converted:

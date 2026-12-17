@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 
 from open_admin import DbSession, get_current_user, ok
 from jt_workbench.models import Book, Reminder, ZsxqTopic
+from jt_workbench.services.book import normalize_cover_url
 from jt_workbench.services.reminder import offsets_of
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -135,7 +136,7 @@ def _build_books(db) -> dict:
                 "id": row.id,
                 "title": row.title,
                 "author": row.author,
-                "coverUrl": row.cover_url,
+                "coverUrl": normalize_cover_url(row.cover_url),
                 "progress": row.progress,
                 "status": row.status,
                 "lastReadAt": row.last_read_at,

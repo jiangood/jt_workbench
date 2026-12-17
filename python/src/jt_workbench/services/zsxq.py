@@ -988,6 +988,7 @@ def _sync_columns(ctx: SyncContext, db, group_ids: list[str], logger) -> str:
             row.last_sync_at = int(time.time() * 1000)
             row.update_time = now()
             db.flush()
+            db.commit()
             columns_done += 1
             try:
                 remote_topics = ctx.client.column_topics(gid, cid)
@@ -999,10 +1000,12 @@ def _sync_columns(ctx: SyncContext, db, group_ids: list[str], logger) -> str:
                     continue
                 exists = db.execute(select(ZsxqTopic).where(ZsxqTopic.topic_id == tid)).scalars().first()
                 upsert_topic(db, ctx, gid, tid, t, cid)
+                db.commit()
                 if exists is None:
                     topics_added += 1
                 if exists is None and int(t.get("comments_count") or 0) > 0:
                     fetch_comments(db, ctx, gid, tid)
+                    db.commit()
             ctx.pause(1)
         ctx.pause(ctx.page_pause)
     return f"专栏同步：{columns_done} 个专栏，新话题 {topics_added} 条"
@@ -1041,21 +1044,25 @@ def sync_topics(ctx: SyncContext, db, group_ids: list[str], logger) -> str:
                     if existing.author in (None, "") or existing.author_id in (None, ""):
                         existing.author = existing.author or _topic_author(t) or None
                         existing.author_id = existing.author_id or _topic_author_id(t) or None
+                        db.commit()
                     if int(t.get("comments_count") or 0) > int(existing.comment_count or 0):
                         try:
                             comments += fetch_comments(db, ctx, gid, tid)
                             existing.comment_count = int(t.get("comments_count") or 0)
+                            db.commit()
                         except ZsxqApiError as exc:
                             if exc.code in (1059, 40001):
                                 raise
                     continue
                 ctx.pause(ctx.topic_pause)
                 upsert_topic(db, ctx, gid, tid, t)
+                db.commit()
                 topics += 1
                 inserted_head.add(tid)
                 if int(t.get("comments_count") or 0) > 0:
                     try:
                         comments += fetch_comments(db, ctx, gid, tid)
+                        db.commit()
                     except ZsxqApiError as exc:
                         if exc.code in (1059, 40001):
                             raise
@@ -1065,6 +1072,7 @@ def sync_topics(ctx: SyncContext, db, group_ids: list[str], logger) -> str:
         if state is None:
             db.add(ZsxqSyncState(group_id=gid, cursor_value=end_time, last_sync_at=int(time.time() * 1000)))
         db.flush()
+        db.commit()
     return f"话题同步：{len(group_ids)} 个星球，新话题 {topics} 条，评论 {comments} 条，跳过已存在 {skipped} 条"
 
 
@@ -1099,13 +1107,16 @@ def backfill_topics(ctx: SyncContext, db, group_ids: list[str], logger) -> str:
                     if existing.author in (None, "") or existing.author_id in (None, ""):
                         existing.author = existing.author or _topic_author(t) or None
                         existing.author_id = existing.author_id or _topic_author_id(t) or None
+                        db.commit()
                     continue
                 ctx.pause(ctx.topic_pause)
                 upsert_topic(db, ctx, gid, tid, t)
+                db.commit()
                 topics += 1
                 if int(t.get("comments_count") or 0) > 0:
                     try:
                         comments += fetch_comments(db, ctx, gid, tid)
+                        db.commit()
                     except ZsxqApiError as exc:
                         if exc.code in (1059, 40001):
                             raise
@@ -1116,6 +1127,7 @@ def backfill_topics(ctx: SyncContext, db, group_ids: list[str], logger) -> str:
                 state.cursor_value = end
                 state.last_sync_at = int(time.time() * 1000)
             db.flush()
+            db.commit()
             if len(items) < TOPICS_PER_PAGE or not end or end == before:
                 break
     return f"历史话题回填：{len(group_ids)} 个星球，新话题 {topics} 条，评论 {comments} 条，跳过已存在 {skipped} 条"
@@ -1133,6 +1145,7 @@ def backfill_comments(ctx: SyncContext, db, logger) -> str:
     for row in candidates[:limit]:
         try:
             total += fetch_comments(db, ctx, row.group_id or "", row.topic_id or "")
+            db.commit()
             ctx.pause(1)
         except ZsxqApiError as exc:
             if exc.code in (1059, 40001):
@@ -1166,6 +1179,7 @@ def backfill_images_files(ctx: SyncContext, db, logger) -> str:
             else:
                 row.image_fail_count = (row.image_fail_count or 0) + 1
             db.flush()
+            db.commit()
             images_done += 1
         ctx.pause(1)
     file_limit = max(0, min(int(ctx.config.get("zsxq.file-backfill-batch") or 20), 500))
@@ -1178,6 +1192,7 @@ def backfill_images_files(ctx: SyncContext, db, logger) -> str:
             files_done += 1
         except Exception:
             pass
+        db.commit()
     return f"图片回填 {images_done} 条，附件预下载 {files_done} 个"
 
 
@@ -1207,6 +1222,7 @@ def sync_all(settings, session_factory, logger) -> str:
                 if gid:
                     upsert_group(db, gid, group)
             db.flush()
+            db.commit()
             group_ids = _active_group_ids(db, remote_groups)
             try:
                 parts = [sync_topics(ctx, db, group_ids, logger)]
@@ -1246,6 +1262,7 @@ def backfill_all(settings, session_factory, logger) -> str:
                 if gid:
                     upsert_group(db, gid, group)
             db.flush()
+            db.commit()
             group_ids = _active_group_ids(db, remote_groups)
             try:
                 parts = [
@@ -1336,6 +1353,7 @@ def sync_one_topic(settings, session_factory, topic_id: str, logger) -> dict:
             sync_files_from_talk(db, tid, gid or "", detail.get("talk"))
             row.file_synced_at = int(time.time() * 1000)
             row.file_fail_count = 0
+            db.commit()
             comments = fetch_comments(db, ctx, gid or "", tid)
             row.comment_count = int(detail.get("comments_count") or 0)
             _state_set(db, "risk_strikes", 0)

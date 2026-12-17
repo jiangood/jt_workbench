@@ -41,6 +41,13 @@ _caches: dict[str, threading.Lock] = {}
 _cache_lock = threading.Lock()
 
 
+def normalize_cover_url(value: str | None) -> str | None:
+    text = (value or "").strip()
+    if text.startswith("/admin/book/"):
+        return "/api/book/" + text[len("/admin/book/"):]
+    return value
+
+
 def serialize_book(row) -> dict:
     data = audit_fields(row)
     data.update(
@@ -51,7 +58,7 @@ def serialize_book(row) -> dict:
             "summary": row.summary,
             "publisher": row.publisher,
             "pubYear": row.pub_year,
-            "coverUrl": row.cover_url,
+            "coverUrl": normalize_cover_url(row.cover_url),
             "format": row.format,
             "status": row.status,
             "progress": row.progress,

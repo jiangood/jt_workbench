@@ -799,6 +799,7 @@ def _fetch_bars_range(db, symbol: str, beg: date, end: date) -> list[Bar]:
     _pause()
     if all_bars:
         _save_cached_bars(db, symbol, all_bars)
+        db.commit()
     return all_bars
 
 
@@ -914,6 +915,7 @@ def expire_stale(db) -> int:
                     row.note = (note + "；" if note.strip() else "") + "按现行规则不再符合，已放弃"
                 db.add(row)
                 db.flush()
+                db.commit()
                 changed += 1
                 _pause()
                 continue
@@ -930,6 +932,7 @@ def expire_stale(db) -> int:
                 row.note = (note + "；" if note.strip() else "") + "7 个交易日内未回踩起涨点，已过期"
             db.add(row)
             db.flush()
+            db.commit()
             changed += 1
         except Exception:
             continue

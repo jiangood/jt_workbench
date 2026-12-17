@@ -488,6 +488,7 @@ def scan(db, settings, logger, progress=None) -> JobResult:
             if progress:
                 progress(f"扫描 {index}/{len(rows)}")
             outcome, _message = _deliver_with_service(db, service, row, today, current_time, logger)
+            db.commit()
             if outcome == "SENT":
                 sent += 1
             elif outcome == "FAILED":

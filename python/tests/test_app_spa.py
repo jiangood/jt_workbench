@@ -16,3 +16,7 @@ def test_spa_static_and_api_404(app, client):
     assert missing.json()["success"] is False
     info = client.get("/api/public/site-info")
     assert info.json()["success"] is True
+    avatar = client.get("/api/avatars/avatar-11.svg")
+    assert avatar.status_code == 200
+    assert "svg" in avatar.headers["content-type"]
+    assert "<svg" in avatar.text

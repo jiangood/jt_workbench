@@ -118,3 +118,24 @@ def test_book_upload_read_and_remove_section(client):
 
     assert client.post("/api/book/delete", json={"id": book_id}).json()["success"] is True
     assert client.get(f"/api/book/info/{book_id}").json()["data"] is None
+
+
+def test_legacy_cover_url_is_normalized(client):
+    created = client.post(
+        "/api/book/create",
+        json={
+            "title": "旧封面书",
+            "coverUrl": "/admin/book/cover/proxy?url=https%3A%2F%2Fimg9.doubanio.com%2Fx.jpg",
+            "status": "reading",
+        },
+    ).json()
+    assert created["success"] is True
+    assert created["data"]["coverUrl"] == "/api/book/cover/proxy?url=https%3A%2F%2Fimg9.doubanio.com%2Fx.jpg"
+    page = client.post("/api/book/page", params={"page": 1, "size": 24}).json()["data"]
+    row = next(item for item in page["content"] if item["title"] == "旧封面书")
+    assert row["coverUrl"].startswith("/api/book/cover/proxy")
+    client.post("/api/book/progress/" + row["id"], json={"progress": 10})
+    client.post("/api/book/reading/" + row["id"])
+    summary = client.get("/api/dashboard/summary").json()["data"]
+    recent = next(item for item in summary["books"]["recent"] if item["title"] == "旧封面书")
+    assert recent["coverUrl"].startswith("/api/book/cover/proxy")
