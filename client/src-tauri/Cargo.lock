@@ -1813,7 +1813,7 @@ dependencies = [
 
 [[package]]
 name = "jt-workbench-client"
-version = "2.1.43"
+version = "2.1.44"
 dependencies = [
  "serde",
  "serde_json",
