@@ -26,6 +26,12 @@ def test_sqlite_backup_job(app):
 def test_cleanup_legacy_jobs(app):
     with app.state.session_factory() as db:
         db.add(SysJob(name="旧邮件自测", job_key="jt.mailSelfTest", job_class="x", enabled=True))
+        db.add(SysJob(name="Java 框架任务", job_key="io.github.jiangood.openadmin.modules.system.job.CleanTempFileJob", job_class="io.github.jiangood.openadmin.modules.system.job.CleanTempFileJob", enabled=True))
+        sync_job = db.execute(select(SysJob).where(SysJob.job_key == "jt.zsxqSync")).scalars().first()
+        if sync_job is None:
+            sync_job = SysJob(name="知识星球同步", job_key="jt.zsxqSync", enabled=True)
+            db.add(sync_job)
+        sync_job.job_class = "com.jt.workbench.modules.job.ZsxqSyncJob"
         short = db.execute(select(SysJob).where(SysJob.job_key == "jt.shortScan")).scalars().first()
         if short is None:
             short = SysJob(name="短线形态扫描（兜底）", job_key="jt.shortScan", job_class="y", enabled=True)
@@ -40,6 +46,8 @@ def test_cleanup_legacy_jobs(app):
         assert legacy is None
         short = db.execute(select(SysJob).where(SysJob.job_key == "jt.shortScan")).scalars().first()
         assert short.cron == "0 40 15 ? * MON-FRI"
+        assert db.execute(select(SysJob).where(SysJob.job_key == "io.github.jiangood.openadmin.modules.system.job.CleanTempFileJob")).scalars().first() is None
+        assert db.execute(select(SysJob).where(SysJob.job_key == "jt.zsxqSync")).scalars().first().job_class == "jt_workbench.jobs.ZsxqSyncJob"
 
 
 def test_reminder_scan_job_without_mail(app):

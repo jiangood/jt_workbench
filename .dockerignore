@@ -1,6 +1,8 @@
 # 构建上下文：python/（后端）与 web/（前端在镜像内构建）
 node_modules
+client
 **/node_modules
+client
 **/__pycache__
 web/dist
 data

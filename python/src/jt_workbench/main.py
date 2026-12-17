@@ -18,23 +18,34 @@ from open_admin.models import SysJob
 MENU_DIR = Path(__file__).resolve().parent / "menus"
 
 
+JOB_CLASS_REMAP = {
+    "jt.reminderScan": "jt_workbench.jobs.ReminderScanJob",
+    "jt.shortScan": "jt_workbench.jobs.ShortScanJob",
+    "jt.zsxqSync": "jt_workbench.jobs.ZsxqSyncJob",
+    "jt.zsxqCommentBackfill": "jt_workbench.jobs.ZsxqCommentBackfillJob",
+    "jt.dbBackup": "jt_workbench.jobs.DbBackupJob",
+}
+
+
 def _cleanup_legacy_jobs(app) -> None:
     with app.state.session_factory() as db:
-        legacy = db.execute(
-            select(SysJob).where(
-                (SysJob.job_key.in_(("jt.mailSelfTest", "jt.zsxqBackfill")))
-                | (
-                    SysJob.job_class
-                    == "com.jt.workbench.modules.job.ZsxqBackfillJob"
-                )
-            )
-        ).scalars().all()
-        for job in legacy:
-            db.delete(job)
-        short_job = db.execute(select(SysJob).where(SysJob.job_key == "jt.shortScan")).scalars().first()
-        if short_job is not None and short_job.cron == "0 10 15 ? * MON-FRI":
-            short_job.cron = "0 40 15 ? * MON-FRI"
-            short_job.name = "短线形态扫描（兜底）"
+        jobs = db.execute(select(SysJob)).scalars().all()
+        for job in jobs:
+            job_class = job.job_class or ""
+            if job.job_key in ("jt.mailSelfTest", "jt.zsxqBackfill") or job_class in (
+                "com.jt.workbench.modules.job.ZsxqBackfillJob",
+                "com.jt.workbench.modules.job.MailSelfTestJobCleanup",
+            ):
+                db.delete(job)
+                continue
+            if job_class.startswith("io.github.jiangood.openadmin."):
+                db.delete(job)
+                continue
+            if job.job_key in JOB_CLASS_REMAP and job_class != JOB_CLASS_REMAP[job.job_key]:
+                job.job_class = JOB_CLASS_REMAP[job.job_key]
+            if job.job_key == "jt.shortScan" and job.cron == "0 10 15 ? * MON-FRI":
+                job.cron = "0 40 15 ? * MON-FRI"
+                job.name = "短线形态扫描（兜底）"
         db.commit()
 
 
