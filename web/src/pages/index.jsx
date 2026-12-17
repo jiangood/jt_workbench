@@ -19,9 +19,10 @@ import BellOutlined from '@ant-design/icons/BellOutlined';
 import BookOutlined from '@ant-design/icons/BookOutlined';
 import CloudDownloadOutlined from '@ant-design/icons/CloudDownloadOutlined';
 import DollarOutlined from '@ant-design/icons/DollarOutlined';
+import EditOutlined from '@ant-design/icons/EditOutlined';
 import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
 import TeamOutlined from '@ant-design/icons/TeamOutlined';
-import {HttpClient, Page} from '@jiangood/open-admin';
+import {HttpClient, Page, Perm, history} from '@jiangood/open-admin';
 import {zsxqPlainText} from './zsxq/richText';
 import {coverSrc} from './book/cover';
 import ExchangeRateChart from './index/exchangeRateChart';
@@ -391,6 +392,10 @@ export default class HomePage extends React.Component {
         );
     }
 
+    openQuickNote = () => {
+        history.push('/note/edit');
+    };
+
     render() {
         const {loading, summary, updatedAt} = this.state;
         return (
@@ -405,6 +410,11 @@ export default class HomePage extends React.Component {
                         <Text type="secondary" style={{fontSize: 12}}>
                             {updatedAt ? `更新于 ${pad(updatedAt.getHours())}:${pad(updatedAt.getMinutes())}` : ''}
                         </Text>
+                        <Perm code='note:edit'>
+                            <Button type='primary' icon={<EditOutlined/>} onClick={this.openQuickNote}>
+                                写笔记
+                            </Button>
+                        </Perm>
                         {hasUpdateChecker() ? (
                             <Button icon={<CloudDownloadOutlined/>} onClick={checkAppUpdate}>检查更新</Button>
                         ) : null}
