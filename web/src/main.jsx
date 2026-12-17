@@ -6,5 +6,5 @@ import {installSmooth} from './smooth';
 import './mobile.css';
 
 registerRoutes(routes);
-installSmooth(routes);
+installSmooth();
 createRoot(document.getElementById('root')).render(<Layouts/>);
