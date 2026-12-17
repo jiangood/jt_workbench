@@ -25,7 +25,7 @@
      --h2-jar /opt/h2/h2-2.4.240.jar \
      --target-url sqlite:///$PWD/data/open-admin.db
    ```
-   （旧的 H2 文件在 `./app-data/` 根目录时 `--h2-db ./data/jt-workbench`；若文件仍在 `./app-data/db/jt-workbench` 请按实际路径调整）
+   （旧的 H2 文件在 `./data/` 根目录时 `--h2-db ./data/jt-workbench`；若文件在 `./data/db/jt-workbench` 请按实际路径调整）
 4. 启动新镜像：`docker compose pull && docker compose up -d`
 5. 首次启动会输出管理员初始化密码（如果旧库已迁移管理员则沿用旧密码）；验证登录、附件/EPUB、知识星球列表与定时任务
 6. 回滚方案：保留旧镜像与 H2 备份，必要时恢复旧 compose 与旧数据卷
