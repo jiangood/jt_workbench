@@ -5,6 +5,7 @@ from sqlalchemy import (
     Boolean,
     Column,
     Date,
+    DateTime,
     Float,
     Index,
     Integer,
@@ -230,3 +231,20 @@ class ZsxqSyncState(Base):
     group_id = Column(String(255), primary_key=True)
     cursor_value = Column(String(1024), nullable=True)
     last_sync_at = Column(BigInteger, nullable=True)
+
+
+class ZsxqComment(Base):
+    __tablename__ = "zsxq_comment"
+
+    id = Column(String(32), primary_key=True)
+    topic_id = Column(String(64), nullable=True, index=True)
+    comment_id = Column(String(64), nullable=False)
+    group_id = Column(String(64), nullable=True)
+    parent_comment_id = Column(String(64), nullable=True)
+    author = Column(String(200), nullable=True)
+    reply_to = Column(String(200), nullable=True)
+    text = Column(Text, nullable=True)
+    images = Column(Text, nullable=True)
+    source_create_time = Column(String(40), nullable=True)
+    create_time = Column(DateTime, nullable=True)
+    update_time = Column(DateTime, nullable=True)

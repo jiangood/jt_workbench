@@ -5,7 +5,7 @@ description: 检查 jt_workbench 线上（生产）单体环境的健康状态�
 
 # 检查线上环境（x-check-prod）
 
-对已部署的线上单体（Spring Boot，`jt_workbench`）做只读健康检查。优先复用本地缓存的会话 cookie；仅当缓存失效或缺失时才 `POST /admin/auth/login`（账号密码登录，密码使用登录页同款 eye 编码）重建会话，并将新 cookie 写入本地 gitignored 缓存。所有 API 返回统一信封 `{success, code, data, message}`；`code === 0`（当前线上实测多为 200，同样视为正常）。
+对已部署的线上单体（Python `open-admin-py`，`jt_workbench`）做只读健康检查。优先复用本地缓存的会话 cookie；仅当缓存失效或缺失时才 `POST /api/auth/login`（账号密码登录，密码使用登录页同款 eye 编码）重建会话，并将新 cookie 写入本地 gitignored 缓存。所有 API 返回统一信封 `{success, code, data, message}`；`code === 0`（当前线上实测多为 200，同样视为正常）。
 
 ## 凭据与地址约定
 
@@ -30,12 +30,12 @@ description: 检查 jt_workbench 线上（生产）单体环境的健康状态�
    node <skill-dir>/scripts/prod-check.mjs
    ```
 
-   脚本优先使用 `online-cookie.txt` 中的缓存会话 cookie（仅发 GET）；若缓存缺失或失效，才 `POST /admin/auth/login`（`{username, password}`，密码 eye 编码）重建会话并刷新缓存。退出码：0=全部通过，1=有失败，2=缺凭据/缺配置。
+   脚本优先使用 `online-cookie.txt` 中的缓存会话 cookie（仅发 GET）；若缓存缺失或失效，才 `POST /api/auth/login`（`{username, password}`，密码 eye 编码）重建会话并刷新缓存。退出码：0=全部通过，1=有失败，2=缺凭据/缺配置。
 3. 按 PASS/FAIL 汇总四个检查项并解释：
-   - `POST /admin/auth/login`（登录）：使用缓存时显示 `SKIP`；缓存失效时执行登录并捕获会话 cookie。
-   - `GET /admin/public/site-info`（公开）：`data.title` 等公开信息。
-   - `GET /admin/public/login-info`（需会话）：验证会话；未登录时 `code=500`、message=「未登录」。
-   - `GET /admin/user-center/sessions`（需会话）：验证当前账号有在线会话。
+   - `POST /api/auth/login`（登录）：使用缓存时显示 `SKIP`；缓存失效时执行登录并捕获会话 cookie。
+   - `GET /api/public/site-info`（公开）：`data.title` 等公开信息。
+   - `GET /api/public/login-info`（需会话）：验证会话；未登录时 `code=500`、message=「未登录」。
+   - `GET /api/user-center/sessions`（需会话）：验证当前账号有在线会话。
 4. 失败处理：
    - 登录失败（`http=401`，或未捕获到会话 cookie）→ 告知用户：请核对账号密码；如账号不存在或密码错误/账户被锁定，请在线上 Web 界面（系统管理→用户管理，或登录页改密）重置/修改密码，更新文件第 3 行后重跑。
    - 网络错误/DNS 失败 → base URL 可能不对：向用户确认地址。
@@ -43,7 +43,7 @@ description: 检查 jt_workbench 线上（生产）单体环境的健康状态�
 
 ## 红线
 
-- **检查自身只发 GET**；唯一的 POST 为 `POST /admin/auth/login`，且仅在缓存会话缺失/失效时用于建立本地会话凭证，除非用户在本次对话中明确逐项授权。
+- **检查自身只发 GET**；唯一的 POST 为 `POST /api/auth/login`，且仅在缓存会话缺失/失效时用于建立本地会话凭证，除非用户在本次对话中明确逐项授权。
 - **不在输出、日志、提交信息中回显密码或会话 cookie**（不仅限前 8 字符 + 长度，是不回显）。
 - 不把密码/base URL/cookie 写入任何会被提交的文件（AGENTS.md、README、docs、CI 配置等一律不得包含；`online-token.txt`、`online-cookie.txt` 只落本地 gitignored 文件）。
 - 检查结果只做报告与建议，不自动执行修复性写操作；**不自行重置或改密线上账号**（改密必须经线上 Web 界面由用户操作）。

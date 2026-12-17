@@ -3,7 +3,7 @@
  * x-check-prod：线上健康检查（账号密码登录版，支持会话 cookie 缓存）。
  * 凭据：仓库根 online-token.txt（第1行 base URL，第2行账号 username，第3行密码 password）。
  * 缓存：仓库根 online-cookie.txt（gitignored，第1行 base URL，第2行 cookie；会话失效时自动重登并刷新）。
- * 工作流：优先用缓存 cookie 跑会话检查；失效则 POST /admin/auth/login（密码用登录页同款 eye 编码）重建会话。
+ * 工作流：优先用缓存 cookie 跑会话检查；失效则 POST /api/auth/login（密码用登录页同款 eye 编码）重建会话。
  * 退出码：0=全部通过；1=有失败；2=缺凭据/缺配置（应向用户索要）。
  */
 import { readFileSync, writeFileSync, unlinkSync } from 'node:fs'
@@ -80,7 +80,7 @@ let loginSkipped = false
 
 if (cookie) {
   // 先用缓存 cookie 验证会话，避免不必要的登录 POST
-  const probe = await fetchJson('/admin/public/login-info', { headers: { cookie } }).catch((e) => ({ err: e }))
+  const probe = await fetchJson('/api/public/login-info', { headers: { cookie } }).catch((e) => ({ err: e }))
   if (probe.err || !probe.pass || isAuthFail(probe)) {
     clearCachedCookie()
     cookie = ''
@@ -95,33 +95,33 @@ if (!cookie) {
   try { loginBody = { username, password: encodeWebPassword(password) } } catch {}
   if (!loginBody) {
     failed++
-    console.log('FAIL  POST /admin/auth/login  error=密码编码失败（密码含不支持字符）')
+    console.log('FAIL  POST /api/auth/login  error=密码编码失败（密码含不支持字符）')
   } else {
     try {
-      const { res, json, pass: basePass } = await fetchJson('/admin/auth/login', {
+      const { res, json, pass: basePass } = await fetchJson('/api/auth/login', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(loginBody),
       })
       cookie = (res.headers.getSetCookie?.() ?? []).map((s) => s.split(';')[0]).filter(Boolean).join('; ')
       const pass = basePass && cookie.length > 0
-      console.log(`${pass ? 'PASS' : 'FAIL'}  POST /admin/auth/login (login → session cookie)  http=${res.status} code=${json?.code ?? '-'} message=${json?.message ?? ''} cookie=${cookie ? 'ok' : 'none'}`)
+      console.log(`${pass ? 'PASS' : 'FAIL'}  POST /api/auth/login (login → session cookie)  http=${res.status} code=${json?.code ?? '-'} message=${json?.message ?? ''} cookie=${cookie ? 'ok' : 'none'}`)
       if (pass) saveCachedCookie(base, cookie)
       else { cookie = ''; failed++ }
     } catch (e) {
       failed++
-      console.log(`FAIL  POST /admin/auth/login  network=${e?.name ?? 'Error'}: ${e?.message ?? e}`)
+      console.log(`FAIL  POST /api/auth/login  network=${e?.name ?? 'Error'}: ${e?.message ?? e}`)
     }
   }
 } else {
-  console.log('SKIP  POST /admin/auth/login (使用缓存会话 cookie，未重新登录)')
+  console.log('SKIP  POST /api/auth/login (使用缓存会话 cookie，未重新登录)')
 }
 
 // 只读 GET 检查（线上实际接口）
 const checks = [
-  { name: 'GET /admin/public/site-info (public)', p: '/admin/public/site-info' },
-  { name: 'GET /admin/public/login-info (session)', p: '/admin/public/login-info', session: true },
-  { name: 'GET /admin/user-center/sessions (session)', p: '/admin/user-center/sessions', session: true },
+  { name: 'GET /api/public/site-info (public)', p: '/api/public/site-info' },
+  { name: 'GET /api/public/login-info (session)', p: '/api/public/login-info', session: true },
+  { name: 'GET /api/user-center/sessions (session)', p: '/api/user-center/sessions', session: true },
 ]
 
 for (const c of checks) {

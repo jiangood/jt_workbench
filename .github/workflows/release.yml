@@ -67,6 +67,18 @@ jobs:
             exit 1
           fi
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Python backend checks
+        working-directory: python
+        run: |
+          python -m pip install --no-cache-dir -e '.[dev]'
+          ruff check src tests scripts
+          pytest -q
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 

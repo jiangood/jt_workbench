@@ -13,6 +13,8 @@ const files = {
   conf: path.join(clientDir, 'src-tauri', 'tauri.conf.json'),
   cargo: path.join(clientDir, 'src-tauri', 'Cargo.toml'),
   webPkg: path.join(clientDir, '..', 'web', 'package.json'),
+  pyProject: path.join(clientDir, '..', 'python', 'pyproject.toml'),
+  pyInit: path.join(clientDir, '..', 'python', 'src', 'jt_workbench', '__init__.py'),
 }
 const pkg = JSON.parse(fs.readFileSync(files.pkg, 'utf8'))
 pkg.version = version
@@ -25,4 +27,12 @@ fs.writeFileSync(files.cargo, cargo.replace(/(\[package\][\s\S]*?\nversion\s*=\s
 const webPkg = JSON.parse(fs.readFileSync(files.webPkg, 'utf8'))
 webPkg.version = version
 fs.writeFileSync(files.webPkg, JSON.stringify(webPkg, null, 2) + '\n')
+try {
+  const pyProject = fs.readFileSync(files.pyProject, 'utf8')
+  fs.writeFileSync(files.pyProject, pyProject.replace(/(^\[project\][\s\S]*?\nversion\s*=\s*")[^"]+(")/m, `$1${version}$2`))
+} catch { /* 旧分支可能没有 python 目录 */ }
+try {
+  const pyInit = fs.readFileSync(files.pyInit, 'utf8')
+  fs.writeFileSync(files.pyInit, pyInit.replace(/__version__\s*=\s*"[^"]+"/, `__version__ = "${version}"`))
+} catch { /* 旧分支可能没有 python 目录 */ }
 console.log(`client version -> ${version}`)

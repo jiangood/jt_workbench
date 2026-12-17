@@ -1,18 +1,15 @@
-# 参考框架 .dockerignore：构建取 pom.xml、src、web（前端在镜像内构建）
-target
+# 构建上下文：python/（后端）与 web/（前端在镜像内构建）
 node_modules
 **/node_modules
+**/__pycache__
 web/dist
 data
-worker
-docs
-scripts
 deploy
 .github
 .opencode
 .idea
 *.log
 *.sql
-*.mjs
 online-token.txt
+online-cookie.txt
 AGENTS.md

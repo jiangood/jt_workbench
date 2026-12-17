@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "版本号（留空则读取 tag 或 pom.xml，例如 2.1.39）"
+        description: "版本号（留空则读取 tag 或 web/package.json，例如 2.1.49）"
         required: false
         type: string
       app_url:
@@ -67,7 +67,7 @@ jobs:
           elif [ -n "${INPUT_VERSION:-}" ]; then
             VERSION="$INPUT_VERSION"
           else
-            VERSION=$(node -e "const fs=require('fs');const s=fs.readFileSync('pom.xml','utf8');const m=s.match(/<artifactId>jt-workbench<\\/artifactId>[\\s\\S]*?<version>([^<]+)<\\/version>/);if(!m)process.exit(1);console.log(m[1].trim())")
+            VERSION=$(node -e "const fs=require('fs');const v=JSON.parse(fs.readFileSync('web/package.json','utf8')).version;if(!v)process.exit(1);console.log(v)")
           fi
           node client/scripts/set-version.mjs "$VERSION"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -213,7 +213,7 @@ jobs:
           elif [ -n "${INPUT_VERSION:-}" ]; then
             VERSION="$INPUT_VERSION"
           else
-            VERSION=$(node -e "const fs=require('fs');const s=fs.readFileSync('pom.xml','utf8');const m=s.match(/<artifactId>jt-workbench<\\/artifactId>[\\s\\S]*?<version>([^<]+)<\\/version>/);if(!m)process.exit(1);console.log(m[1].trim())")
+            VERSION=$(node -e "const fs=require('fs');const v=JSON.parse(fs.readFileSync('web/package.json','utf8')).version;if(!v)process.exit(1);console.log(v)")
           fi
           node client/scripts/set-version.mjs "$VERSION"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
