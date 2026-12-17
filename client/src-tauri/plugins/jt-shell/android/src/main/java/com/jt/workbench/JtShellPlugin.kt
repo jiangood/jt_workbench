@@ -29,6 +29,7 @@ import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import androidx.appcompat.app.AppCompatActivity
 import org.json.JSONArray
 import java.io.File
 import java.io.FileOutputStream
@@ -156,11 +157,15 @@ class JtShellPlugin(private val activity: Activity) : Plugin(activity) {
         updateManager = UpdateManager(activity, appVersionName, UPDATE_REPO, debuggable)
     }
 
-    override fun onResume() {
+    override fun onResume(activity: AppCompatActivity) {
         updateManager?.onResume()
     }
 
-    override fun onDestroy() {
+    override fun onPause(activity: AppCompatActivity) {
+        updateManager?.onPause()
+    }
+
+    override fun onDestroy(activity: AppCompatActivity) {
         updateManager?.close()
         updateManager = null
         if (ttsBound) {
@@ -171,7 +176,7 @@ class JtShellPlugin(private val activity: Activity) : Plugin(activity) {
             ttsBound = false
         }
         io.shutdownNow()
-        super.onDestroy()
+        super.onDestroy(activity)
     }
 
     private fun bindTtsService() {

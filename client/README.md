@@ -58,7 +58,7 @@ keyPassword=...
 ## 两端能力
 
 - Windows：内嵌前端、系统浏览器打开外链、WebView2 下载/选文件、单窗口；自动更新使用 Tauri Updater（签名校验 `latest.json`，启动 6 秒后静默检查，首页右上角「检查更新」可手动检查并弹窗确认下载安装，安装后自动重启）。
-- Android：本地 WebView 加载内嵌前端；Kotlin 插件提供听书（前台服务/媒体音量/通知栏/音量增强）、`DownloadManager` 直链下载、blob 分块保存到下载目录、`/file` 预览与系统应用打开、外链跳转、GitHub Release 自动更新、POST 通知权限、第三方 Cookie 允许（跨源登录必需）。
+- Android：本地 WebView 加载内嵌前端；Kotlin 插件提供听书（前台服务/媒体音量/通知栏/音量增强）、`DownloadManager` 直链下载、blob 分块保存到下载目录、`/file` 预览与系统应用打开、外链跳转、GitHub Release 自动更新（`dataSync` 前台服务后台下载，通知栏进度/取消，最小化或锁屏不中断，校验 SHA-256 后提示安装）、POST 通知权限、第三方 Cookie 允许（跨源登录必需）。
 - 第三方 Cookie：`JtShellPlugin.load()` 中显式 `CookieManager.setAcceptThirdPartyCookies(webView, true)`；`https://tauri.localhost` → `https://jt.soulsoup.cn` 的会话 Cookie 依赖此设置。
 
 ## CI

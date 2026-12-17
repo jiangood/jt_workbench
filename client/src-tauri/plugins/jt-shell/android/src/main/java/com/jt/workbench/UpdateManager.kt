@@ -16,18 +16,15 @@ import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
-import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
-import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Android 自动检查更新：直接查询 GitHub Releases，下载 APK 并调起系统安装器。
  *
- * <p>不经过工作台后端；GitHub 接口与下载均使用应用直连，下载完成校验 SHA-256。</p>
+ * <p>不经过工作台后端；GitHub 接口与下载均使用应用直连，下载完成校验 SHA-256。
+ * 下载放在 [UpdateService] 前台服务中执行，应用最小化或 Activity 被回收不会中断；
+ * 本类只负责检查、确认弹窗、进度展示与安装。</p>
  */
 class UpdateManager(
     private val activity: Activity,
@@ -38,7 +35,6 @@ class UpdateManager(
 
     companion object {
         private const val TAG = "JtUpdate"
-        private const val PREFS = "jt_app"
         private const val SUCCESS_KEY = "update:last-success"
         private const val ATTEMPT_KEY = "update:last-attempt"
         private const val CHECK_INTERVAL = 15 * 60 * 1000L
@@ -46,38 +42,51 @@ class UpdateManager(
         private const val GITHUB_API = "https://api.github.com"
     }
 
-    private val prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val prefs = activity.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE)
     private val executor = Executors.newSingleThreadExecutor()
     private val busy = AtomicBoolean(false)
     private var firstResume = true
 
     @Volatile
-    private var cancelled = false
+    private var foreground = false
 
-    @Volatile
-    private var pendingInstall: UpdateInfo? = null
+    private var pendingInstall: UpdateInfo? = loadPending()
+    private var progressDialog: AlertDialog? = null
+    private var progressBar: ProgressBar? = null
+    private var progressLabel: TextView? = null
+    private var permissionDialog: AlertDialog? = null
 
-    private data class UpdateInfo(
-        val version: String,
-        val size: Long,
-        val sha256: String,
-        val notes: String,
-        val downloadUrl: String,
-        val releaseUrl: String,
-    )
+    private val serviceListener: (UpdateSnapshot) -> Unit = { snapshot ->
+        onServiceSnapshot(snapshot)
+    }
+    private var listenerRegistered = false
 
-    /** 应用回到前台时调用：冷启动必查；失败 5 分钟后重试；正常 15 分钟最多一次 */
+    init {
+        UpdateService.addListener(serviceListener)
+        listenerRegistered = true
+    }
+
+    /** 应用回到前台时调用：恢复进行中的下载提示/待安装更新；冷启动必查，失败 5 分钟后重试，正常 15 分钟最多一次 */
     fun onResume() {
         if (debuggable) return
-        if (busy.get()) return
-        val pending = pendingInstall
-        if (pending != null) {
-            if (canInstallPackages()) {
-                pendingInstall = null
-                downloadAndInstall(pending)
-            }
+        foreground = true
+
+        val snapshot = UpdateService.currentSnapshot()
+        if (snapshot != null && snapshot.status.isActive) {
+            showProgressDialog(snapshot)
             return
         }
+        if (snapshot != null && (snapshot.status == UpdateStatus.FAILED || snapshot.status == UpdateStatus.CANCELLED)) {
+            UpdateService.dismissNotification(activity)
+        }
+        if (handleReadyUpdate()) return
+
+        val pending = pendingInstall
+        if (pending != null) {
+            downloadAndInstall(pending)
+            return
+        }
+
         val forced = firstResume
         firstResume = false
         val now = System.currentTimeMillis()
@@ -95,9 +104,18 @@ class UpdateManager(
         }
     }
 
+    fun onPause() {
+        foreground = false
+    }
+
     /** 手动检查（网页 AndroidApp.checkUpdate 调用） */
     fun checkNow() {
         if (debuggable) return
+        val snapshot = UpdateService.currentSnapshot()
+        if (snapshot != null && snapshot.status.isActive) {
+            showProgressDialog(snapshot)
+            return
+        }
         if (!busy.compareAndSet(false, true)) return
         activity.runOnUiThread {
             if (!activity.isFinishing && !activity.isDestroyed) {
@@ -114,15 +132,27 @@ class UpdateManager(
     }
 
     fun close() {
+        foreground = false
+        if (listenerRegistered) {
+            UpdateService.removeListener(serviceListener)
+            listenerRegistered = false
+        }
+        dismissProgressDialog()
+        try {
+            permissionDialog?.dismiss()
+        } catch (_: Exception) {
+        }
+        permissionDialog = null
         executor.shutdownNow()
     }
 
     private fun check(manual: Boolean = false) {
         prefs.edit().putLong(ATTEMPT_KEY, System.currentTimeMillis()).apply()
         try {
-            val connection = openConnection(
+            val connection = openUpdateConnection(
                 "$GITHUB_API/repos/${updateRepo}/releases?per_page=10",
                 "application/vnd.github+json",
+                "$UPDATE_USER_AGENT_PREFIX/$currentVersion",
                 readTimeout = 15_000
             )
             val code = connection.responseCode
@@ -149,9 +179,9 @@ class UpdateManager(
                 return
             }
             val version = latest.optString("version")
-            Log.i(TAG, "检查更新：最新=$version 当前=${currentVersion}")
+            Log.i(TAG, "检查更新：最新=$version 当前=$currentVersion")
             if (!isNewer(version, currentVersion)) {
-                if (manual) toast("当前已是最新版本 ${currentVersion}")
+                if (manual) toast("当前已是最新版本 $currentVersion")
                 return
             }
             val info = UpdateInfo(
@@ -200,36 +230,6 @@ class UpdateManager(
         return null
     }
 
-    /**
-     * 打开 URL 并手动跟随重定向；GitHub 下载会跳到 release-assets.githubusercontent.com。
-     * 返回的 connection 已完成重定向，调用方负责 disconnect。
-     */
-    private fun openConnection(
-        url: String,
-        accept: String,
-        readTimeout: Int = 30_000,
-    ): HttpURLConnection {
-        var target = URL(url)
-        repeat(6) {
-            val connection = target.openConnection() as HttpURLConnection
-            connection.instanceFollowRedirects = false
-            connection.connectTimeout = 15_000
-            connection.readTimeout = readTimeout
-            connection.setRequestProperty("User-Agent", "JtWorkbenchAndroid/${currentVersion}")
-            connection.setRequestProperty("Accept", accept)
-            val code = connection.responseCode
-            if (code in 300..399) {
-                val location = connection.getHeaderField("Location")
-                connection.disconnect()
-                if (location.isNullOrBlank()) throw IOException("重定向缺少 Location")
-                target = URL(target, location)
-            } else {
-                return connection
-            }
-        }
-        throw IOException("重定向次数过多")
-    }
-
     private fun toast(message: String) {
         activity.runOnUiThread {
             if (!activity.isFinishing && !activity.isDestroyed) {
@@ -245,7 +245,7 @@ class UpdateManager(
             append(info.version)
             if (info.size > 0) {
                 append("（")
-                append(formatSize(info.size))
+                append(formatUpdateSize(info.size))
                 append("）")
             }
             if (info.notes.isNotBlank()) {
@@ -270,38 +270,77 @@ class UpdateManager(
         builder.show()
     }
 
-    private fun downloadAndInstall(info: UpdateInfo) {
-        if (busy.getAndSet(true)) return
-        if (!canInstallPackages()) {
-            busy.set(false)
-            pendingInstall = info
-            AlertDialog.Builder(activity)
-                .setTitle("需要安装权限")
-                .setMessage("请允许本应用安装未知来源应用，返回后会自动继续下载。")
-                .setPositiveButton("去设置") { _, _ ->
-                    try {
-                        activity.startActivity(
-                            Intent(
-                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                Uri.parse("package:${activity.packageName}")
-                            )
+    private fun showInstallPermissionDialog() {
+        if (activity.isFinishing || activity.isDestroyed) return
+        if (permissionDialog?.isShowing == true) return
+        val dialog = AlertDialog.Builder(activity)
+            .setTitle("需要安装权限")
+            .setMessage("请允许本应用安装未知来源应用，返回后会自动继续更新。")
+            .setPositiveButton("去设置") { _, _ ->
+                try {
+                    activity.startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:${activity.packageName}")
                         )
-                    } catch (_: Exception) {
-                        Toast.makeText(activity, "无法打开安装权限设置", Toast.LENGTH_SHORT).show()
-                    }
+                    )
+                } catch (_: Exception) {
+                    Toast.makeText(activity, "无法打开安装权限设置", Toast.LENGTH_SHORT).show()
                 }
-                .setNegativeButton("取消") { _, _ -> pendingInstall = null }
-                .show()
+            }
+            .setNegativeButton("取消") { _, _ ->
+                pendingInstall = null
+                savePending(null)
+            }
+            .create()
+        permissionDialog = dialog
+        dialog.show()
+    }
+
+    private fun downloadAndInstall(info: UpdateInfo) {
+        if (debuggable) return
+        val active = UpdateService.currentSnapshot()
+        if (active != null && active.status.isActive) {
+            showProgressDialog(active)
             return
         }
+        if (!canInstallPackages()) {
+            pendingInstall = info
+            savePending(info)
+            showInstallPermissionDialog()
+            return
+        }
+        pendingInstall = null
+        savePending(null)
+        val existing = existingApk(info)
+        if (existing != null) {
+            installApk(existing)
+            return
+        }
+        UpdateService.start(activity, info)
+        showProgressDialog(
+            UpdateSnapshot(
+                version = info.version,
+                status = UpdateStatus.DOWNLOADING,
+                total = info.size,
+            )
+        )
+    }
 
+    private fun showProgressDialog(snapshot: UpdateSnapshot) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        val existingDialog = progressDialog
+        if (existingDialog != null && existingDialog.isShowing) {
+            updateProgressDialog(snapshot)
+            return
+        }
         val bar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
-            progress = 0
+            progress = snapshot.percent
             setPadding(dp(20), 0, dp(20), dp(8))
         }
         val label = TextView(activity).apply {
-            text = "正在下载 ${info.version}…"
+            text = progressText(snapshot)
             textSize = 13f
             gravity = Gravity.CENTER
             setPadding(dp(20), dp(12), dp(20), dp(8))
@@ -320,73 +359,103 @@ class UpdateManager(
         val dialog = AlertDialog.Builder(activity)
             .setTitle("下载更新")
             .setView(box)
-            .setNegativeButton("取消") { _, _ -> cancelled = true }
+            .setNegativeButton("取消") { _, _ -> UpdateService.cancel(activity) }
             .setCancelable(false)
             .create()
+        progressDialog = dialog
+        progressBar = bar
+        progressLabel = label
         dialog.show()
+        updateProgressDialog(snapshot)
+    }
 
-        cancelled = false
-        executor.execute {
-            val dir = File(activity.filesDir, "update").apply { mkdirs() }
-            val file = File(dir, "jt-workbench-${info.version}.apk")
-            var connection: HttpURLConnection? = null
-            try {
-                connection = openConnection(info.downloadUrl, "application/octet-stream", readTimeout = 60_000)
-                if (connection.responseCode !in 200..299) {
-                    throw IOException("下载 APK 失败：HTTP ${connection.responseCode}")
+    private fun updateProgressDialog(snapshot: UpdateSnapshot) {
+        val bar = progressBar ?: return
+        val label = progressLabel ?: return
+        if (snapshot.status == UpdateStatus.VERIFYING) {
+            bar.isIndeterminate = true
+            label.text = "正在校验 ${snapshot.version} 更新包…"
+        } else {
+            bar.isIndeterminate = false
+            bar.progress = snapshot.percent
+            label.text = progressText(snapshot)
+        }
+    }
+
+    private fun progressText(snapshot: UpdateSnapshot): String = when {
+        snapshot.total > 0L -> "正在下载 ${snapshot.version}… ${snapshot.percent}%（${formatUpdateSize(snapshot.downloaded)} / ${formatUpdateSize(snapshot.total)}）"
+        snapshot.downloaded > 0L -> "正在下载 ${snapshot.version}… 已下载 ${formatUpdateSize(snapshot.downloaded)}"
+        else -> "正在下载 ${snapshot.version}… 准备中"
+    }
+
+    private fun dismissProgressDialog() {
+        val dialog = progressDialog
+        progressDialog = null
+        progressBar = null
+        progressLabel = null
+        try {
+            dialog?.dismiss()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun onServiceSnapshot(snapshot: UpdateSnapshot) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        when (snapshot.status) {
+            UpdateStatus.DOWNLOADING, UpdateStatus.VERIFYING -> {
+                showProgressDialog(snapshot)
+            }
+            UpdateStatus.DONE -> {
+                dismissProgressDialog()
+                if (foreground) {
+                    handleReadyUpdate()
                 }
-                val total = connection.contentLengthLong.takeIf { it > 0 } ?: info.size
-                var downloaded = 0L
-                connection.inputStream.use { input ->
-                    FileOutputStream(file).use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            if (cancelled) {
-                                file.delete()
-                                activity.runOnUiThread {
-                                    if (!activity.isFinishing && !activity.isDestroyed) dialog.dismiss()
-                                }
-                                return@execute
-                            }
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            output.write(buffer, 0, read)
-                            downloaded += read
-                            val percent = if (total > 0) ((downloaded * 100) / total).toInt() else 0
-                            activity.runOnUiThread {
-                                bar.progress = percent
-                                label.text = "正在下载 ${info.version}… ${percent}%"
-                            }
-                        }
-                    }
+            }
+            UpdateStatus.FAILED -> {
+                dismissProgressDialog()
+                if (foreground) {
+                    val message = snapshot.message.ifBlank { "请稍后重试" }
+                    Toast.makeText(activity, "下载更新失败：$message", Toast.LENGTH_LONG).show()
+                    UpdateService.dismissNotification(activity)
                 }
-                if (info.sha256.isNotBlank() && !info.sha256.equals(sha256(file), ignoreCase = true)) {
-                    file.delete()
-                    throw IllegalStateException("更新包校验失败")
+            }
+            UpdateStatus.CANCELLED -> {
+                dismissProgressDialog()
+                UpdateService.dismissNotification(activity)
+                if (foreground) {
+                    Toast.makeText(activity, "已取消下载更新", Toast.LENGTH_SHORT).show()
                 }
-                activity.runOnUiThread {
-                    if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
-                    dialog.dismiss()
-                    installApk(file)
-                }
-            } catch (e: Exception) {
-                if (cancelled) {
-                    file.delete()
-                } else {
-                    Log.w(TAG, "下载更新失败", e)
-                    activity.runOnUiThread {
-                        if (!activity.isFinishing && !activity.isDestroyed) dialog.dismiss()
-                        Toast.makeText(activity, "下载更新失败：${e.message ?: "请稍后重试"}", Toast.LENGTH_LONG).show()
-                    }
-                }
-            } finally {
-                try {
-                    connection?.disconnect()
-                } catch (_: Exception) {
-                }
-                busy.set(false)
             }
         }
+    }
+
+    private fun handleReadyUpdate(): Boolean {
+        val ready = UpdateService.readReady(activity) ?: return false
+        val file = updateApkFile(activity, ready.version)
+        if (!file.isFile || file.length() <= 0L) {
+            UpdateService.clearReady(activity)
+            UpdateService.dismissNotification(activity)
+            return false
+        }
+        if (!isNewer(ready.version, currentVersion)) {
+            UpdateService.clearReady(activity)
+            UpdateService.dismissNotification(activity)
+            return false
+        }
+        UpdateService.clearReady(activity)
+        UpdateService.dismissNotification(activity)
+        downloadAndInstall(ready)
+        return true
+    }
+
+    private fun existingApk(info: UpdateInfo): File? {
+        val file = updateApkFile(activity, info.version)
+        if (!file.isFile || file.length() <= 0L) return null
+        if (info.sha256.isNotBlank() && !info.sha256.equals(sha256File(file), ignoreCase = true)) {
+            file.delete()
+            return null
+        }
+        return file
     }
 
     private fun installApk(file: File) {
@@ -433,23 +502,22 @@ class UpdateManager(
             .split('.')
             .map { it.toIntOrNull() ?: 0 }
 
-    private fun sha256(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                digest.update(buffer, 0, read)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
+    private fun loadPending(): UpdateInfo? = try {
+        val raw = prefs.getString(UPDATE_PENDING_KEY, null)
+        if (raw.isNullOrBlank()) null else updateInfoFromJson(JSONObject(raw))
+    } catch (e: Exception) {
+        Log.w(TAG, "读取待安装更新失败", e)
+        null
     }
 
-    private fun formatSize(bytes: Long): String {
-        if (bytes <= 0) return ""
-        if (bytes < 1024 * 1024) return "${(bytes + 1023) / 1024} KB"
-        return String.format("%.1f MB", bytes / 1024.0 / 1024.0)
+    private fun savePending(info: UpdateInfo?) {
+        val editor = prefs.edit()
+        if (info == null) {
+            editor.remove(UPDATE_PENDING_KEY)
+        } else {
+            editor.putString(UPDATE_PENDING_KEY, info.toJson().toString())
+        }
+        editor.apply()
     }
 
     private fun dp(value: Int): Int =
