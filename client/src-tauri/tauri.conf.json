@@ -23,7 +23,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://jt.soulsoup.cn; font-src 'self' data:; media-src 'self' blob: https://jt.soulsoup.cn; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost https://jt.soulsoup.cn; frame-src 'self' https://jt.soulsoup.cn; object-src 'none'; base-uri 'self'"
+      "csp": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline' data: blob: https://jt.soulsoup.cn; img-src 'self' data: blob: https://jt.soulsoup.cn; font-src 'self' data: blob: https://jt.soulsoup.cn; media-src 'self' blob: data: https://jt.soulsoup.cn; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost https://jt.soulsoup.cn; frame-src 'self' https://jt.soulsoup.cn; object-src 'none'; base-uri 'self' https://jt.soulsoup.cn"
     }
   },
   "bundle": {

@@ -2,6 +2,7 @@ import React from 'react'
 import {Button, Modal, Spin, message} from 'antd'
 import DownloadOutlined from '@ant-design/icons/DownloadOutlined'
 import ePub, {EpubCFI} from 'epubjs'
+import epubRequest from '../../../components/reader/epubRequest'
 import {HttpClient, UrlUtils, getApiOrigin, history} from '@jiangood/open-admin'
 import BookReader from '../../../components/reader/BookReader'
 import ImageViewer from '../../../components/reader/ImageViewer'
@@ -693,7 +694,12 @@ export default function BookReadPage({params}) {
                     `/admin/book/resource/${encodeURIComponent(id)}/${encodeURIComponent(version)}/${encodePathSegments(openData.opfPath)}`)
 
                 setLoadingText('正在打开…')
-                const epub = ePub(opfUrl, {openAs: 'opf'})
+                // 客户端内嵌前端与线上 API 跨源：epub.js 的请求必须始终携带会话 Cookie
+                const epub = ePub(opfUrl, {
+                    openAs: 'opf',
+                    requestCredentials: true,
+                    requestMethod: epubRequest,
+                })
                 epubRef.current = epub
                 const openBroken = new Promise((_, reject) => {
                     epub.on('openFailed', err => reject(err instanceof Error ? err : new Error('这本书解析失败（不是有效的 EPUB 文件）')))
