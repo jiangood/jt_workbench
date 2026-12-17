@@ -186,6 +186,7 @@ public void deleteById(String id) {
 - `openAdmin()` 默认把 `react`、`antd` 拆成独立 chunk（Rolldown `codeSplitting`），业务代码改动只让入口和对应页面 chunk 换哈希，稳定依赖继续命中浏览器缓存；项目自行配置了 `codeSplitting` / `manualChunks` 时不覆盖
 - 不要把 `@ant-design/icons` 并入 antd chunk：`NamedIcon` 通过 `import.meta.glob` 按需加载全部图标，合并会让首屏多加载约 1MB；也不要按 `/node_modules/` 兜底拆 vendor，避免把页面级依赖提前到首屏
 - 如需自行控制分块：`openAdmin({ chunkSplit: false })`
+- 页面默认按需加载（`React.lazy`）；内嵌本地资源的桌面端 / 移动端客户端可关闭按需加载，把页面静态打进主包，避免切换页面时的分块请求与 `Suspense` 等待：`openAdmin({ lazy: false })`
 - 构建产物文件名带内容哈希，`/assets/**` 已配置 `max-age=365d, immutable`；发版后可用 `curl -I` 确认反向代理没有覆盖缓存头
 - 部署后旧标签页懒加载已删除的 chunk 会触发 `vite:preloadError`，插件在构建时注入自动刷新脚本（10 秒内只刷新一次）
 
