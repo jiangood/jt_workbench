@@ -37,6 +37,14 @@ SKIP_TABLES = {
     "sys_browser_fingerprint",
     "sys_session",
     "sys_job_log",
+    # 已下线功能的遗留表（资讯 / RSS / TTS 合成），当前代码不再读取
+    "book_tts_task",
+    "news_block_word",
+    "news_item",
+    "news_source",
+    "rss_item",
+    "tts_work_job",
+    "tts_work_segment",
 }
 
 TABLE_ALIASES = {

@@ -41,8 +41,13 @@ def _cleanup_legacy_jobs(app) -> None:
             if job_class.startswith("io.github.jiangood.openadmin."):
                 db.delete(job)
                 continue
-            if job.job_key in JOB_CLASS_REMAP and job_class != JOB_CLASS_REMAP[job.job_key]:
-                job.job_class = JOB_CLASS_REMAP[job.job_key]
+            if job.job_key in JOB_CLASS_REMAP:
+                if job_class != JOB_CLASS_REMAP[job.job_key]:
+                    job.job_class = JOB_CLASS_REMAP[job.job_key]
+            elif job_class.startswith("com.jt.workbench.modules.job."):
+                # 已下线功能的遗留任务（资讯/RSS/质量标注等）：Python 端无对应实现，删除避免调度报错
+                db.delete(job)
+                continue
             if job.job_key == "jt.shortScan" and job.cron == "0 10 15 ? * MON-FRI":
                 job.cron = "0 40 15 ? * MON-FRI"
                 job.name = "短线形态扫描（兜底）"
