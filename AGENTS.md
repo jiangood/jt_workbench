@@ -23,8 +23,8 @@
 ## 开发约定
 
 - 遵循 open-admin Python 后端规范：`APIRouter` 挂载 `/api` 前缀、`ok/err` 响应壳、`Depends(require_perm("xxx:read"))`；模型继承 `Base` + `AuditMixin`；API 权限码定义在 `python/src/jt_workbench/menus/menu-jt.yml`（业务项目迁移指南见 `docs/open-admin/migrate-business-to-python.md`）。
-- 数据库：默认 SQLite（`OPEN_ADMIN_DATA_DIR/open-admin.db`），可通过 `OPEN_ADMIN_DATABASE_URL` 切换 MySQL；启动自动建表。时间按模块约定处理，布尔用 Python bool，JSON 以文本存储。
-- 对象存储：通过框架 `open_admin.core.files` 访问 R2（S3 兼容，`OPEN_ADMIN_FILE_STORE_TYPE=S3`）；部署后在 Web 管理界面配置，存量对象 key 保持不变。
+- 配置：仓库根目录 `application.yml` / `application-prod.yml` 使用与 Java 版相同的 `sys.*` / `server.*` / `spring.*` 键（支持 `SPRING_PROFILES_ACTIVE` 与环境变量覆盖）。数据库默认 SQLite（`${sys.data-dir}/open-admin.db`），可用 `spring.datasource.url` / `SPRING_DATASOURCE_URL` 切换 MySQL。
+- 对象存储：通过框架 `open_admin.core.files` 访问 R2（S3 兼容，`sys.file.store-type: S3` 或 `SYS_FILE_STORE_TYPE=S3`，`sys.file.s3.*` / `SYS_FILE_S3_*`）；存量对象 key 保持不变。
 - 调度：APScheduler + `@register_job`（框架定时任务页管理），作业实现位于 `python/src/jt_workbench/jobs.py`；单 worker 运行避免重复触发。
 - 分工红线：**服务端只做简单计算与展示**；浏览器承担展示类计算（DOMPurify / JSZip / lunar 等）。
 - **上传一律支持分片**：大文件走框架 SysFile 分片上传；新增上传入口保持一致。

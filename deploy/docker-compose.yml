@@ -1,7 +1,7 @@
 # Python 后端（open-admin-py）+ SQLite 数据卷：数据落在 ./data（容器内 /data）
 # :latest 镜像由 release 工作流（tag）推送至 GitHub Container Registry
 # 生产环境另有 Watchtower 自动拉取 :latest；首次从 Java 切换到 Python 前请先停 Watchtower，
-# 完成 H2 -> SQLite 迁移并更新本文件环境变量后手动重建 app，验证后再启动 Watchtower。
+# 完成 H2 -> SQLite 迁移后手动重建 app，验证后再启动 Watchtower。
 services:
   app:
     image: ghcr.io/jiangood/jt_workbench:latest
@@ -11,19 +11,14 @@ services:
     stop_grace_period: 60s
     environment:
       TZ: Asia/Shanghai
-      OPEN_ADMIN_DATA_DIR: /data
-      OPEN_ADMIN_ALLOWED_ORIGINS: https://jt.soulsoup.cn,https://tauri.localhost
-      OPEN_ADMIN_SESSION_COOKIE_SAME_SITE: none
-      OPEN_ADMIN_SESSION_COOKIE_SECURE: "true"
-      # 对象存储：原 Java 的 SYS_FILE_* 环境变量改名为 OPEN_ADMIN_S3_*（值保持一致）
-      # 请通过 .env 或直接在该文件内填入生产实际值
-      OPEN_ADMIN_FILE_STORE_TYPE: ${OPEN_ADMIN_FILE_STORE_TYPE:-S3}
-      OPEN_ADMIN_S3_ENDPOINT: ${OPEN_ADMIN_S3_ENDPOINT}
-      OPEN_ADMIN_S3_REGION: ${OPEN_ADMIN_S3_REGION:-auto}
-      OPEN_ADMIN_S3_ACCESS_KEY: ${OPEN_ADMIN_S3_ACCESS_KEY}
-      OPEN_ADMIN_S3_SECRET_KEY: ${OPEN_ADMIN_S3_SECRET_KEY}
-      OPEN_ADMIN_S3_BUCKET: ${OPEN_ADMIN_S3_BUCKET:-jt-workbench}
-      OPEN_ADMIN_S3_PATH_STYLE: ${OPEN_ADMIN_S3_PATH_STYLE:-false}
+      # 与 Java 相同的 Spring 环境变量名（application.yml / application-prod.yml 已提供基础配置）
+      SYS_FILE_STORE_TYPE: S3
+      SYS_FILE_S3_ENDPOINT: ${SYS_FILE_S3_ENDPOINT}
+      SYS_FILE_S3_REGION: ${SYS_FILE_S3_REGION:-auto}
+      SYS_FILE_S3_ACCESS_KEY: ${SYS_FILE_S3_ACCESS_KEY}
+      SYS_FILE_S3_SECRET_KEY: ${SYS_FILE_S3_SECRET_KEY}
+      SYS_FILE_S3_BUCKET_NAME: ${SYS_FILE_S3_BUCKET_NAME:-jt-workbench}
+      SYS_FILE_S3_PATH_STYLE_ACCESS: ${SYS_FILE_S3_PATH_STYLE_ACCESS:-false}
     volumes:
       - ./data:/data
     restart: unless-stopped

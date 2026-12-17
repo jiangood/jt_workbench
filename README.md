@@ -20,9 +20,10 @@
 
 ```bash
 # 后端（首次自动建表 + 种子数据；初始管理员密码输出在启动日志）
+# 配置读取仓库根目录的 application.yml（与 Java 版同名同键）
 cd python && python3 -m venv .venv && . .venv/bin/activate
 pip install --no-cache-dir -e '.[dev]'
-OPEN_ADMIN_DATA_DIR=../data uvicorn jt_workbench.main:build_app --factory --host 127.0.0.1 --port 8080
+cd .. && SYS_DATA_DIR=./data uvicorn jt_workbench.main:build_app --factory --host 127.0.0.1 --port 8080
 
 # 前端（另一个终端；Vite 只代理 /api 到 8080）
 cd web && npm install && npm run dev   # → http://localhost:7788
@@ -36,10 +37,10 @@ cd client && npm ci && npm run tauri build -- --ci --bundles nsis
 cd client && npx tauri android build --ci --apk --target aarch64
 ```
 
-- 客户端内嵌 `web/dist`，运行时注入 `window.__OPEN_ADMIN_API_BASE__` 指向线上源站；`application-prod.yml` 已开启 `sys.allowed-origins: [https://jt.soulsoup.cn, https://tauri.localhost]` 与跨站 Cookie（`same-site: none`、`secure: true`）。
+- 客户端内嵌 `web/dist`，运行时注入 `window.__OPEN_ADMIN_API_BASE__` 指向线上源站；`application-prod.yml` 已开启 `sys.allowed-origins: [https://jt.soulsoup.cn, https://tauri.localhost]` 与跨站 Cookie（`server.servlet.session.cookie.same-site: none`、`secure: true`），与 Java 版一致。
 - 发布时 `.github/workflows/clients.yml` 在 `v*` tag 上构建 Windows 安装包与 Android APK，并附加到同一 GitHub Release。
 
-- 默认使用 SQLite（`OPEN_ADMIN_DATA_DIR/open-admin.db`）；容器/生产环境可通过 `OPEN_ADMIN_DATABASE_URL` 切换为 MySQL（见 `deploy/README.md`）。
+- 配置与 Java 版一致：`application.yml` / `application-prod.yml` 使用同名同键（`sys.*` / `server.*` / `spring.*`），支持环境变量覆盖。默认 SQLite 文件为 `${sys.data-dir}/open-admin.db`（容器内 `/data/open-admin.db`）；MySQL 可通过 `SPRING_DATASOURCE_URL` 或 `spring.datasource.url` 配置（见 `deploy/README.md`）。
 - S3（对象存储）不在 compose/代码硬编码，部署后在 Web 管理界面配置；R2 bucket 为 `jt-workbench`（`zll-*` 属于另一个项目，勿混用）。
 
 ## 发布与运维

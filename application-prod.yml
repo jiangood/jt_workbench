@@ -1,0 +1,11 @@
+server:
+  servlet:
+    session:
+      cookie:
+        same-site: none
+        secure: true
+
+sys:
+  allowed-origins:
+    - https://jt.soulsoup.cn
+    - https://tauri.localhost

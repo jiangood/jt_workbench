@@ -1,0 +1,36 @@
+# jt_workbench 后端配置（与 Java open-admin 相同的 YAML 键；环境变量优先级更高）
+sys:
+  title: 个人工作台
+  data-dir: /data
+  maximum-sessions: 10
+  max-sessions-prevents-login: true
+  session-idle-time: 180
+  remember-me-days: 7
+  login-lock-minutes: 5
+  login-lock-max-attempts: 10
+  job-enable: true
+  job-auto-register: true
+  job-log-retain-days: 30
+  job-log-size-warn-mb: 1024
+  file:
+    # 生产环境通过 compose 的 SYS_FILE_STORE_TYPE=S3 / SYS_FILE_S3_* 覆盖
+    store-type: LOCAL
+    upload-path: "${sys.data-dir}/upload"
+    allow-upload: doc,docx,xls,xlsx,ppt,pptx,pdf,zip,rar,7z,epub,csv,md,json,txt,log,mp3,m4a,mp4,wav,png,jpg,jpeg,webp,gif
+    clean-temp-minutes: 120
+
+server:
+  address: 0.0.0.0
+  port: 8080
+  servlet:
+    session:
+      cookie:
+        name: JSESSIONID
+        same-site: lax
+        secure: false
+
+spring:
+  servlet:
+    multipart:
+      max-file-size: 100MB
+      max-request-size: 200MB
