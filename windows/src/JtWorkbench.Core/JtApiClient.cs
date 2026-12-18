@@ -195,11 +195,30 @@ public sealed class JtApiClient
         return result;
     }
 
-    public async Task<List<NoteItem>> GetNotesAsync(bool trash = false, bool starred = false, string? keyword = null, CancellationToken ct = default)
+    public async Task CreateFolderAsync(string name, string? parentId = null, CancellationToken ct = default)
+    {
+        var body = new JObject { ["name"] = name.Trim() };
+        if (!string.IsNullOrWhiteSpace(parentId)) body["parentId"] = parentId;
+        await PostJsonAsync("note/folders", body, null, ct).ConfigureAwait(false);
+    }
+
+    public async Task UpdateFolderAsync(string id, string name, CancellationToken ct = default)
+    {
+        await PostJsonAsync("note/folders/update", new JObject { ["id"] = id, ["name"] = name.Trim() }, null, ct).ConfigureAwait(false);
+    }
+
+    public async Task DeleteFolderAsync(string id, CancellationToken ct = default)
+    {
+        using var request = NewRequest(HttpMethod.Delete, "note/folders/" + Uri.EscapeDataString(id));
+        await SendForJsonAsync(request, ct).ConfigureAwait(false);
+    }
+
+    public async Task<List<NoteItem>> GetNotesAsync(bool trash = false, bool starred = false, string? keyword = null, string? folderId = null, CancellationToken ct = default)
     {
         var query = "page=1&size=100&sort=updateTime,desc";
         if (trash) query += "&trash=true";
         if (starred) query += "&starred=true";
+        if (!string.IsNullOrWhiteSpace(folderId)) query += "&folderId=" + Uri.EscapeDataString(folderId!);
         var body = new JObject();
         if (!string.IsNullOrWhiteSpace(keyword)) body["keyword"] = keyword!.Trim();
         var root = await PostJsonAsync("note/page", body, query, ct).ConfigureAwait(false);
@@ -290,6 +309,9 @@ public sealed class JtApiClient
                 Description = o.Value<string>("description"),
                 Type = o.Value<string>("type"),
                 Lunar = o.Value<bool?>("lunar") ?? false,
+                LunarMonth = o.Value<int?>("lunarMonth"),
+                LunarDay = o.Value<int?>("lunarDay"),
+                LunarLeap = o.Value<bool?>("lunarLeap") ?? false,
                 EventDate = o.Value<string>("eventDate"),
                 RemindOffsets = o.Value<int?>("remindOffsets"),
                 RemindOffsetsJson = o.Value<string>("remindOffsetsJson"),

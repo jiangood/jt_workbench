@@ -22,7 +22,10 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,6 +50,19 @@ import com.jt.workbench.data.ReminderItem
 import com.jt.workbench.data.UnauthorizedException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+
+private val lunarMonths = listOf("正", "二", "三", "四", "五", "六", "七", "八", "九", "十", "冬", "腊")
+private val lunarDays = listOf(
+    "初一", "初二", "初三", "初四", "初五", "初六", "初七", "初八", "初九", "初十",
+    "十一", "十二", "十三", "十四", "十五", "十六", "十七", "十八", "十九", "二十",
+    "廿一", "廿二", "廿三", "廿四", "廿五", "廿六", "廿七", "廿八", "廿九", "三十",
+)
+
+private fun lunarDateLabel(month: Int?, day: Int?, leap: Boolean): String {
+    val m = month?.takeIf { it in 1..12 }?.let { lunarMonths[it - 1] } ?: "?"
+    val d = day?.takeIf { it in 1..30 }?.let { lunarDays[it - 1] } ?: "?"
+    return "农历${if (leap) "闰" else ""}${m}月${d}"
+}
 
 private val typeLabels = mapOf(
     "" to "单次",
@@ -154,7 +170,9 @@ fun RemindersScreen(api: JtApi, onUnauthorized: () -> Unit) {
                         }
                         Spacer(Modifier.height(4.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            val repeat = if (item.lunar) "农历每年" else (typeLabels[item.type ?: ""] ?: item.type ?: "单次")
+                            val repeat = if (item.lunar)
+                            lunarDateLabel(item.lunarMonth, item.lunarDay, item.lunarLeap)
+                        else (typeLabels[item.type ?: ""] ?: item.type ?: "单次")
                             val next = item.nextOccurrenceDate?.let { date ->
                                 val days = item.countdownDays
                                 val suffix = when {
@@ -229,6 +247,12 @@ private fun ReminderEditorDialog(
     var title by remember { mutableStateOf(initial?.title ?: "") }
     var description by remember { mutableStateOf(initial?.description ?: "") }
     var type by remember { mutableStateOf(initial?.type ?: "") }
+    var lunar by remember { mutableStateOf(initial?.lunar ?: false) }
+    var lunarMonth by remember { mutableStateOf(initial?.lunarMonth ?: 1) }
+    var lunarDay by remember { mutableStateOf(initial?.lunarDay ?: 1) }
+    var lunarLeap by remember { mutableStateOf(initial?.lunarLeap ?: false) }
+    var monthMenu by remember { mutableStateOf(false) }
+    var dayMenu by remember { mutableStateOf(false) }
     var eventDate by remember { mutableStateOf(initial?.eventDate ?: "") }
     var remindAt by remember { mutableStateOf(initial?.remindAt ?: "09:00") }
     var offsets by remember { mutableStateOf(initial?.remindOffsetsJson ?: "0") }
@@ -261,20 +285,61 @@ private fun ReminderEditorDialog(
                 ) {
                     typeLabels.forEach { (value, label) ->
                         FilterChip(
-                            selected = type == value,
-                            onClick = { type = value },
+                            selected = !lunar && type == value,
+                            onClick = { lunar = false; type = value },
                             label = { Text(label) },
                         )
                     }
+                    FilterChip(
+                        selected = lunar,
+                        onClick = { lunar = !lunar; error = null },
+                        label = { Text("农历每年") },
+                    )
                 }
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = eventDate,
-                    onValueChange = { eventDate = it; error = null },
-                    label = { Text("日期（YYYY-MM-DD）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                if (lunar) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box {
+                            OutlinedButton(onClick = { monthMenu = true }) { Text("农历${lunarMonths[lunarMonth - 1]}月") }
+                            DropdownMenu(expanded = monthMenu, onDismissRequest = { monthMenu = false }) {
+                                lunarMonths.forEachIndexed { index, label ->
+                                    DropdownMenuItem(
+                                        text = { Text("${label}月") },
+                                        onClick = { lunarMonth = index + 1; monthMenu = false },
+                                    )
+                                }
+                            }
+                        }
+                        Box {
+                            OutlinedButton(onClick = { dayMenu = true }) { Text(lunarDays[lunarDay - 1]) }
+                            DropdownMenu(expanded = dayMenu, onDismissRequest = { dayMenu = false }) {
+                                lunarDays.forEachIndexed { index, label ->
+                                    DropdownMenuItem(
+                                        text = { Text(label) },
+                                        onClick = { lunarDay = index + 1; dayMenu = false },
+                                    )
+                                }
+                            }
+                        }
+                        FilterChip(
+                            selected = lunarLeap,
+                            onClick = { lunarLeap = !lunarLeap },
+                            label = { Text("闰月") },
+                        )
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = eventDate,
+                        onValueChange = { eventDate = it; error = null },
+                        label = { Text("日期（YYYY-MM-DD）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -313,7 +378,7 @@ private fun ReminderEditorDialog(
                     error = "日期格式应为 YYYY-MM-DD"
                     return@TextButton
                 }
-                if (type == "" && eventDate.isBlank()) {
+                if (!lunar && type == "" && eventDate.isBlank()) {
                     error = "单次提醒请选择日期"
                     return@TextButton
                 }
@@ -322,12 +387,15 @@ private fun ReminderEditorDialog(
                 val payload = JSONObject()
                     .put("title", title.trim())
                     .put("description", description.trim().ifBlank { JSONObject.NULL })
-                    .put("type", type.ifBlank { JSONObject.NULL })
-                    .put("lunar", false)
+                    .put("type", if (lunar) "yearly" else type.ifBlank { JSONObject.NULL })
+                    .put("lunar", lunar)
+                    .put("lunarMonth", if (lunar) lunarMonth else JSONObject.NULL)
+                    .put("lunarDay", if (lunar) lunarDay else JSONObject.NULL)
+                    .put("lunarLeap", if (lunar) lunarLeap else JSONObject.NULL)
                     .put("remindOffsets", offsetList.max())
                     .put("remindOffsetsJson", offsetList.joinToString(","))
                     .put("remindAt", remindAt.trim().ifBlank { "09:00" })
-                    .put("eventDate", eventDate.trim().ifBlank { JSONObject.NULL })
+                    .put("eventDate", if (lunar) JSONObject.NULL else eventDate.trim().ifBlank { JSONObject.NULL })
                     .put("enabled", enabled)
                 onSave(payload)
             }) { Text("保存") }

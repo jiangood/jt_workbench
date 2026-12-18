@@ -15,6 +15,8 @@ internal sealed class NotesPage : UserControl
     private readonly Action _onUnauthorized;
     private readonly TextBox _search;
     private readonly ComboBox _view;
+    private readonly ComboBox _folder;
+    private readonly Button _manageFolders;
     private readonly Button _newButton;
     private readonly Button _editButton;
     private readonly Button _deleteButton;
@@ -25,7 +27,9 @@ internal sealed class NotesPage : UserControl
     private readonly ListView _list;
     private readonly Label _status;
     private List<NoteItem> _notes = new();
+    private List<NoteFolder> _folders = new();
     private bool _loading;
+    private bool _updatingFolders;
 
     public NotesPage(JtApiClient api, Action onUnauthorized)
     {
@@ -47,7 +51,31 @@ internal sealed class NotesPage : UserControl
             Items = { "全部", "加星", "回收站" },
             SelectedIndex = 0,
         };
-        _view.SelectedIndexChanged += async (_, _) => await LoadAsync();
+        _view.SelectedIndexChanged += async (_, _) =>
+        {
+            if (_folder != null) _folder.Enabled = _view.SelectedIndex != 2;
+            await LoadAsync();
+        };
+
+        _folder = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Width = 150,
+            Font = Theme.BaseFont,
+        };
+        _folder.Items.Add(new FolderChoice(null, "全部文件夹"));
+        _folder.Items.Add(new FolderChoice("none", "未分类"));
+        _folder.SelectedIndex = 0;
+        _folder.SelectedIndexChanged += async (_, _) => { if (!_updatingFolders) await LoadAsync(); };
+
+        _manageFolders = Theme.CreateButton("管理文件夹");
+        _manageFolders.Click += (_, _) =>
+        {
+            using var form = new FolderManagerForm(_api);
+            form.ShowDialog(this);
+            if (form.Unauthorized) _onUnauthorized();
+            else if (form.Changed) _ = LoadAsync();
+        };
 
         _newButton = Theme.CreateButton("新建", true);
         _editButton = Theme.CreateButton("编辑");
@@ -68,16 +96,16 @@ internal sealed class NotesPage : UserControl
         var toolbar = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 48,
+            Height = 88,
             FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
+            WrapContents = true,
             Padding = new Padding(0, 8, 0, 4),
             BackColor = Theme.Background,
         };
         toolbar.Controls.AddRange(new Control[]
         {
-            _search, searchButton, _view, _newButton, _editButton, _deleteButton, _starButton,
-            _restoreButton, _purgeButton, _refreshButton,
+            _search, searchButton, _view, _folder, _manageFolders, _newButton, _editButton,
+            _deleteButton, _starButton, _restoreButton, _purgeButton, _refreshButton,
         });
 
         _status = new Label
@@ -115,7 +143,14 @@ internal sealed class NotesPage : UserControl
         {
             var trash = TrashMode;
             var starred = _view.SelectedIndex == 1;
-            _notes = await _api.GetNotesAsync(trash, starred, string.IsNullOrWhiteSpace(_search.Text) ? null : _search.Text);
+            _folders = await _api.GetNoteFoldersAsync();
+            RefreshFolderChoices();
+            var folderFilter = (_folder.SelectedItem as FolderChoice)?.Id;
+            _notes = await _api.GetNotesAsync(
+                trash,
+                starred,
+                string.IsNullOrWhiteSpace(_search.Text) ? null : _search.Text,
+                trash ? null : folderFilter);
             _list.BeginUpdate();
             _list.Items.Clear();
             foreach (var note in _notes)
@@ -145,6 +180,25 @@ internal sealed class NotesPage : UserControl
         {
             _loading = false;
         }
+    }
+
+    private void RefreshFolderChoices()
+    {
+        var current = (_folder.SelectedItem as FolderChoice)?.Id;
+        _updatingFolders = true;
+        _folder.Items.Clear();
+        _folder.Items.Add(new FolderChoice(null, "全部文件夹"));
+        _folder.Items.Add(new FolderChoice("none", "未分类"));
+        foreach (var folder in _folders) _folder.Items.Add(new FolderChoice(folder.Id, folder.Name));
+        var selected = 0;
+        if (current != null && current != "none" && _folders.All(f => f.Id != current)) current = null;
+        for (var i = 0; i < _folder.Items.Count; i++)
+        {
+            var id = ((FolderChoice)_folder.Items[i]).Id;
+            if (id == current) { selected = i; break; }
+        }
+        _folder.SelectedIndex = selected;
+        _updatingFolders = false;
     }
 
     private NoteItem? SelectedNote =>
@@ -305,5 +359,159 @@ internal sealed class PasswordDialog : Form
         AcceptButton = ok;
         CancelButton = cancel;
         Controls.AddRange(new Control[] { label, _input, ok, cancel });
+    }
+}
+
+internal sealed class FolderChoice
+{
+    public string? Id { get; }
+    private readonly string _name;
+
+    public FolderChoice(string? id, string name)
+    {
+        Id = id;
+        _name = name;
+    }
+
+    public override string ToString() => _name;
+}
+
+internal sealed class FolderManagerForm : Form
+{
+    private readonly JtApiClient _api;
+    private readonly ListBox _list;
+    private readonly TextBox _name;
+    private readonly Label _status;
+    private List<NoteFolder> _folders = new();
+
+    public bool Unauthorized { get; private set; }
+    public bool Changed { get; private set; }
+
+    public FolderManagerForm(JtApiClient api)
+    {
+        _api = api;
+        Theme.ApplyForm(this);
+        Text = "管理文件夹";
+        StartPosition = FormStartPosition.CenterParent;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+        MinimizeBox = false;
+        ClientSize = new Size(440, 460);
+
+        var inputLabel = new Label { Text = "文件夹名称", AutoSize = true, Location = new Point(18, 16) };
+        _name = Theme.CreateTextBox();
+        _name.Location = new Point(18, 40);
+        _name.Width = 280;
+        var add = Theme.CreateButton("新建", true);
+        add.Location = new Point(310, 38);
+        add.Click += async (_, _) => await AddFolderAsync();
+
+        _list = new ListBox
+        {
+            Location = new Point(18, 88),
+            Size = new Size(404, 300),
+            Font = Theme.BaseFont,
+            IntegralHeight = false,
+        };
+
+        var rename = Theme.CreateButton("重命名");
+        rename.Location = new Point(18, 402);
+        rename.Click += async (_, _) => await RenameFolderAsync();
+        var delete = Theme.CreateButton("删除");
+        delete.Location = new Point(108, 402);
+        delete.Click += async (_, _) => await DeleteFolderAsync();
+        var close = Theme.CreateButton("关闭");
+        close.Location = new Point(338, 402);
+        close.DialogResult = DialogResult.OK;
+        CancelButton = close;
+
+        _status = new Label
+        {
+            Location = new Point(198, 408),
+            Size = new Size(260, 24),
+            ForeColor = Theme.Muted,
+        };
+
+        Controls.AddRange(new Control[]
+        {
+            inputLabel, _name, add, _list, rename, delete, close, _status,
+        });
+        Load += async (_, _) => await LoadAsync();
+        _list.SelectedIndexChanged += (_, _) =>
+        {
+            if (_list.SelectedItem is FolderRow row) _name.Text = row.Name;
+        };
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            _folders = await _api.GetNoteFoldersAsync();
+            _list.Items.Clear();
+            foreach (var folder in _folders) _list.Items.Add(new FolderRow(folder.Id, folder.Name));
+            _status.Text = $"共 {_folders.Count} 个文件夹";
+        }
+        catch (Exception ex) { HandleError(ex); }
+    }
+
+    private async Task AddFolderAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_name.Text)) return;
+        try
+        {
+            await _api.CreateFolderAsync(_name.Text);
+            Changed = true;
+            _name.Text = "";
+            await LoadAsync();
+        }
+        catch (Exception ex) { HandleError(ex); }
+    }
+
+    private async Task RenameFolderAsync()
+    {
+        if (_list.SelectedItem is not FolderRow row || string.IsNullOrWhiteSpace(_name.Text)) return;
+        try
+        {
+            await _api.UpdateFolderAsync(row.Id, _name.Text);
+            Changed = true;
+            await LoadAsync();
+        }
+        catch (Exception ex) { HandleError(ex); }
+    }
+
+    private async Task DeleteFolderAsync()
+    {
+        if (_list.SelectedItem is not FolderRow row) return;
+        if (MessageBox.Show(this, $"确定删除文件夹「{row.Name}」？其中的笔记会变为未分类。", "个人工作台",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+        try
+        {
+            await _api.DeleteFolderAsync(row.Id);
+            Changed = true;
+            await LoadAsync();
+        }
+        catch (Exception ex) { HandleError(ex); }
+    }
+
+    private void HandleError(Exception ex)
+    {
+        if (ex is UnauthorizedException)
+        {
+            Unauthorized = true;
+            DialogResult = DialogResult.Abort;
+            Close();
+            return;
+        }
+        _status.Text = ex.Message;
+        MessageBox.Show(this, ex.Message, "个人工作台", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+    }
+
+    private sealed class FolderRow
+    {
+        public string Id { get; }
+        public string Name { get; }
+        public FolderRow(string id, string name) { Id = id; Name = name; }
+        public override string ToString() => Name;
     }
 }

@@ -73,9 +73,22 @@ internal sealed class RemindersPage : UserControl
     private ReminderItem? SelectedItem =>
         _list.SelectedItems.Count > 0 ? _list.SelectedItems[0].Tag as ReminderItem : null;
 
+    private static readonly string[] LunarMonths = { "正", "二", "三", "四", "五", "六", "七", "八", "九", "十", "冬", "腊" };
+    private static readonly string[] LunarDays =
+    {
+        "初一", "初二", "初三", "初四", "初五", "初六", "初七", "初八", "初九", "初十",
+        "十一", "十二", "十三", "十四", "十五", "十六", "十七", "十八", "十九", "二十",
+        "廿一", "廿二", "廿三", "廿四", "廿五", "廿六", "廿七", "廿八", "廿九", "三十",
+    };
+
     private static string TypeLabel(ReminderItem item)
     {
-        if (item.Lunar) return "农历每年";
+        if (item.Lunar)
+        {
+            var m = item.LunarMonth is >= 1 and <= 12 ? LunarMonths[item.LunarMonth!.Value - 1] : "?";
+            var d = item.LunarDay is >= 1 and <= 30 ? LunarDays[item.LunarDay!.Value - 1] : "?";
+            return $"农历{(item.LunarLeap ? "闰" : "")}{m}月{d}日";
+        }
         return item.Type switch
         {
             "daily" => "每天",
@@ -172,6 +185,10 @@ internal sealed class ReminderEditForm : Form
     private readonly TextBox _title;
     private readonly TextBox _description;
     private readonly ComboBox _type;
+    private readonly CheckBox _lunar;
+    private readonly ComboBox _lunarMonth;
+    private readonly ComboBox _lunarDay;
+    private readonly CheckBox _lunarLeap;
     private readonly DateTimePicker _date;
     private readonly CheckBox _hasDate;
     private readonly TextBox _remindAt;
@@ -192,7 +209,7 @@ internal sealed class ReminderEditForm : Form
         MaximizeBox = false;
         MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(480, 430);
+        ClientSize = new Size(500, 500);
 
         int y = 18;
         Controls.Add(new Label { Text = "标题", Location = new Point(22, y), AutoSize = true });
@@ -246,6 +263,56 @@ internal sealed class ReminderEditForm : Form
         Controls.Add(_date);
         y += 66;
 
+        _lunar = new CheckBox
+        {
+            Text = "农历每年",
+            Location = new Point(22, y + 2),
+            AutoSize = true,
+            Checked = item?.Lunar ?? false,
+        };
+        _lunar.CheckedChanged += (_, _) => UpdateLunarEnabled();
+        Controls.Add(_lunar);
+
+        _lunarMonth = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Location = new Point(140, y),
+            Width = 86,
+            Font = Theme.BaseFont,
+        };
+        var lunarMonths = new[] { "正", "二", "三", "四", "五", "六", "七", "八", "九", "十", "冬", "腊" };
+        var lunarDays = new[]
+        {
+            "初一", "初二", "初三", "初四", "初五", "初六", "初七", "初八", "初九", "初十",
+            "十一", "十二", "十三", "十四", "十五", "十六", "十七", "十八", "十九", "二十",
+            "廿一", "廿二", "廿三", "廿四", "廿五", "廿六", "廿七", "廿八", "廿九", "三十",
+        };
+        for (var i = 0; i < lunarMonths.Length; i++) _lunarMonth.Items.Add($"{(i + 1)}月({lunarMonths[i]})");
+        _lunarMonth.SelectedIndex = Math.Min(11, Math.Max(0, (item?.LunarMonth ?? 1) - 1));
+        Controls.Add(_lunarMonth);
+
+        _lunarDay = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Location = new Point(236, y),
+            Width = 86,
+            Font = Theme.BaseFont,
+        };
+        for (var i = 0; i < lunarDays.Length; i++) _lunarDay.Items.Add(lunarDays[i]);
+        _lunarDay.SelectedIndex = Math.Min(29, Math.Max(0, (item?.LunarDay ?? 1) - 1));
+        Controls.Add(_lunarDay);
+
+        _lunarLeap = new CheckBox
+        {
+            Text = "闰月",
+            Location = new Point(334, y + 2),
+            AutoSize = true,
+            Checked = item?.LunarLeap ?? false,
+        };
+        Controls.Add(_lunarLeap);
+        y += 46;
+        UpdateLunarEnabled();
+
         Controls.Add(new Label { Text = "提醒时间", Location = new Point(22, y), AutoSize = true });
         _remindAt = Theme.CreateTextBox();
         _remindAt.Location = new Point(22, y + 22);
@@ -291,6 +358,17 @@ internal sealed class ReminderEditForm : Form
         Controls.AddRange(new Control[] { _save, cancel });
     }
 
+    private void UpdateLunarEnabled()
+    {
+        var lunar = _lunar.Checked;
+        _lunarMonth.Enabled = lunar;
+        _lunarDay.Enabled = lunar;
+        _lunarLeap.Enabled = lunar;
+        _hasDate.Enabled = !lunar;
+        _date.Enabled = !lunar && _hasDate.Checked;
+        _type.Enabled = !lunar;
+    }
+
     private async Task SaveAsync()
     {
         if (string.IsNullOrWhiteSpace(_title.Text))
@@ -306,16 +384,25 @@ internal sealed class ReminderEditForm : Form
         if (offsetList.Count == 0) offsetList.Add(0);
         offsetList.Sort((a, b) => b.CompareTo(a));
         var type = _type.SelectedIndex switch { 1 => "daily", 2 => "weekly", 3 => "monthly", 4 => "yearly", _ => "" };
+        var lunar = _lunar.Checked;
+        if (!lunar && type == "" && !_hasDate.Checked)
+        {
+            _status.Text = "单次提醒需要设置日期";
+            return;
+        }
         var payload = new JObject
         {
             ["title"] = _title.Text.Trim(),
             ["description"] = string.IsNullOrWhiteSpace(_description.Text) ? null : _description.Text.Trim(),
-            ["type"] = string.IsNullOrEmpty(type) ? null : type,
-            ["lunar"] = false,
+            ["type"] = lunar ? "yearly" : (string.IsNullOrEmpty(type) ? null : type),
+            ["lunar"] = lunar,
+            ["lunarMonth"] = lunar ? _lunarMonth.SelectedIndex + 1 : null,
+            ["lunarDay"] = lunar ? _lunarDay.SelectedIndex + 1 : null,
+            ["lunarLeap"] = lunar ? _lunarLeap.Checked : null,
             ["remindOffsets"] = offsetList[0],
             ["remindOffsetsJson"] = string.Join(",", offsetList),
             ["remindAt"] = string.IsNullOrWhiteSpace(_remindAt.Text) ? "09:00" : _remindAt.Text.Trim(),
-            ["eventDate"] = _hasDate.Checked ? _date.Value.ToString("yyyy-MM-dd") : null,
+            ["eventDate"] = !lunar && _hasDate.Checked ? _date.Value.ToString("yyyy-MM-dd") : null,
             ["enabled"] = _enabled.Checked,
         };
         if (_item != null) payload["id"] = _item.Id;

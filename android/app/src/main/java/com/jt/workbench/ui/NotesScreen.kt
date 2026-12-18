@@ -1,5 +1,6 @@
 package com.jt.workbench.ui
 
+import android.content.Intent
 import android.widget.TextView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.AlertDialog
@@ -74,6 +76,9 @@ fun NotesScreen(api: JtApi, onUnauthorized: () -> Unit) {
     var view by remember { mutableStateOf(NoteView.ALL) }
     var keyword by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf<List<NoteItem>>(emptyList()) }
+    var folders by remember { mutableStateOf<List<NoteFolder>>(emptyList()) }
+    var selectedFolder by remember { mutableStateOf<String?>(null) }
+    var manageFolders by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var refreshKey by remember { mutableStateOf(0) }
@@ -87,10 +92,15 @@ fun NotesScreen(api: JtApi, onUnauthorized: () -> Unit) {
             loading = true
             error = null
             try {
+                folders = api.noteFolders()
+                if (selectedFolder != null && selectedFolder != "none" && folders.none { it.id == selectedFolder }) {
+                    selectedFolder = null
+                }
                 notes = api.notesPage(
                     trash = view == NoteView.TRASH,
                     starred = view == NoteView.STARRED,
                     keyword = keyword.takeIf { it.isNotBlank() },
+                    folderId = selectedFolder.takeIf { view == NoteView.ALL },
                 )
             } catch (e: UnauthorizedException) {
                 onUnauthorized()
@@ -104,7 +114,7 @@ fun NotesScreen(api: JtApi, onUnauthorized: () -> Unit) {
         }
     }
 
-    LaunchedEffect(view, refreshKey, keyword) {
+    LaunchedEffect(view, refreshKey, keyword, selectedFolder) {
         if (keyword.isNotBlank()) delay(300)
         load()
     }
@@ -155,9 +165,32 @@ fun NotesScreen(api: JtApi, onUnauthorized: () -> Unit) {
             NoteView.entries.forEach { item ->
                 FilterChip(
                     selected = view == item,
-                    onClick = { view = item },
+                    onClick = {
+                        view = item
+                        if (item != NoteView.ALL) selectedFolder = null
+                    },
                     label = { Text(item.label) },
                 )
+            }
+            if (view == NoteView.ALL) {
+                FilterChip(
+                    selected = selectedFolder == null,
+                    onClick = { selectedFolder = null },
+                    label = { Text("全部文件夹") },
+                )
+                FilterChip(
+                    selected = selectedFolder == "none",
+                    onClick = { selectedFolder = "none" },
+                    label = { Text("未分类") },
+                )
+                folders.forEach { folder ->
+                    FilterChip(
+                        selected = selectedFolder == folder.id,
+                        onClick = { selectedFolder = folder.id },
+                        label = { Text(folder.name) },
+                    )
+                }
+                TextButton(onClick = { manageFolders = true }) { Text("管理文件夹") }
             }
         }
 
@@ -385,6 +418,19 @@ fun NotesScreen(api: JtApi, onUnauthorized: () -> Unit) {
             dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("取消") } },
         )
     }
+
+    if (manageFolders) {
+        FolderManagerDialog(
+            api = api,
+            initial = folders,
+            onDismiss = { manageFolders = false },
+            onChanged = { updated ->
+                folders = updated
+                refreshKey++
+            },
+            onUnauthorized = onUnauthorized,
+        )
+    }
 }
 
 data class NoteEditorSeed(
@@ -406,12 +452,15 @@ private fun NoteEditor(
     var content by remember(seed.note?.id) { mutableStateOf(seed.note?.content ?: "") }
     var folderId by remember(seed.note?.id) { mutableStateOf(seed.note?.folderId) }
     var folders by remember { mutableStateOf<List<NoteFolder>>(emptyList()) }
+    var encryptNote by remember(seed.note?.id) { mutableStateOf(seed.encrypted || (seed.note?.encrypted ?: false)) }
+    var notePassword by remember(seed.note?.id) { mutableStateOf(seed.password ?: "") }
     var preview by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var uploading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    val encrypted = seed.encrypted || (seed.note?.encrypted ?: false)
+    val wasEncrypted = seed.encrypted || (seed.note?.encrypted ?: false)
+    val existingId = seed.note?.id
 
     val markwon = remember(context) {
         Markwon.builder(context)
@@ -466,6 +515,17 @@ private fun NoteEditor(
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.weight(1f),
             )
+            IconButton(onClick = {
+                val shareText = "# ${title.ifBlank { "无标题笔记" }}\n\n$content"
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, title.ifBlank { "无标题笔记" })
+                    putExtra(Intent.EXTRA_TEXT, shareText)
+                }
+                runCatching { context.startActivity(Intent.createChooser(intent, "导出 Markdown")) }
+            }) {
+                Icon(Icons.Filled.Share, contentDescription = "导出 Markdown")
+            }
             TextButton(onClick = { preview = !preview }) { Text(if (preview) "编辑" else "预览") }
         }
         OutlinedTextField(
@@ -493,6 +553,33 @@ private fun NoteEditor(
                 Icon(Icons.Filled.Image, contentDescription = null)
                 Spacer(Modifier.width(4.dp))
                 Text(if (uploading) "上传中…" else "插入图片")
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FilterChip(
+                selected = encryptNote,
+                onClick = { encryptNote = !encryptNote; error = null },
+                label = { Text("加密笔记") },
+            )
+            if (encryptNote && wasEncrypted) {
+                Text(
+                    "使用原密码加密，保存需原密码",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else if (encryptNote) {
+                OutlinedTextField(
+                    value = notePassword,
+                    onValueChange = { notePassword = it; error = null },
+                    label = { Text("设置密码（至少 4 位）") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.width(210.dp),
+                )
             }
         }
         if (error != null) {
@@ -533,28 +620,29 @@ private fun NoteEditor(
             modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
             horizontalArrangement = Arrangement.End,
         ) {
-            if (encrypted) {
-                Text(
-                    "加密笔记",
-                    color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.padding(end = 12.dp),
-                )
-            }
             Button(
                 enabled = !saving && !uploading,
                 onClick = {
+                    if (encryptNote && !wasEncrypted && notePassword.trim().length < 4) {
+                        error = "加密密码至少 4 位"
+                        return@Button
+                    }
+                    val savePassword = when {
+                        !encryptNote && !wasEncrypted -> null
+                        wasEncrypted -> seed.password ?: notePassword
+                        else -> notePassword
+                    }
                     saving = true
                     error = null
                     scope.launch {
                         try {
                             api.saveNote(
-                                id = seed.note?.id,
+                                id = existingId,
                                 title = title,
                                 content = content,
                                 folderId = folderId,
-                                encrypted = encrypted,
-                                password = if (encrypted) seed.password else null,
+                                encrypted = encryptNote,
+                                password = savePassword,
                             )
                             onSaved()
                         } catch (e: UnauthorizedException) {
@@ -571,4 +659,137 @@ private fun NoteEditor(
             }
         }
     }
+}
+
+@Composable
+private fun FolderManagerDialog(
+    api: JtApi,
+    initial: List<NoteFolder>,
+    onDismiss: () -> Unit,
+    onChanged: (List<NoteFolder>) -> Unit,
+    onUnauthorized: () -> Unit,
+) {
+    var folders by remember { mutableStateOf(initial) }
+    var newName by remember { mutableStateOf("") }
+    var editingId by remember { mutableStateOf<String?>(null) }
+    var editingName by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    fun refresh() {
+        scope.launch {
+            try {
+                val latest = api.noteFolders()
+                folders = latest
+                onChanged(latest)
+                error = null
+            } catch (e: UnauthorizedException) {
+                onUnauthorized()
+            } catch (e: Throwable) {
+                error = e.message ?: "加载文件夹失败"
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("管理文件夹") },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { newName = it; error = null },
+                        label = { Text("新文件夹") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Button(
+                        enabled = !busy && newName.isNotBlank(),
+                        onClick = {
+                            busy = true
+                            scope.launch {
+                                try {
+                                    api.createFolder(newName)
+                                    newName = ""
+                                    refresh()
+                                } catch (e: UnauthorizedException) {
+                                    onUnauthorized()
+                                } catch (e: Throwable) {
+                                    error = e.message ?: "创建失败"
+                                } finally {
+                                    busy = false
+                                }
+                            }
+                        },
+                    ) { Text("新建") }
+                }
+                if (error != null) {
+                    Text(error ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                Spacer(Modifier.height(8.dp))
+                if (folders.isEmpty()) {
+                    Text("暂无文件夹", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                }
+                folders.forEach { folder ->
+                    if (editingId == folder.id) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = editingName,
+                                onValueChange = { editingName = it },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                enabled = editingName.isNotBlank(),
+                                onClick = {
+                                    busy = true
+                                    scope.launch {
+                                        try {
+                                            api.updateFolder(folder.id, editingName)
+                                            editingId = null
+                                            refresh()
+                                        } catch (e: UnauthorizedException) {
+                                            onUnauthorized()
+                                        } catch (e: Throwable) {
+                                            error = e.message ?: "保存失败"
+                                        } finally {
+                                            busy = false
+                                        }
+                                    }
+                                },
+                            ) { Text("保存") }
+                            TextButton(onClick = { editingId = null }) { Text("取消") }
+                        }
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(folder.name, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { editingId = folder.id; editingName = folder.name }) { Text("重命名") }
+                            TextButton(
+                                enabled = !busy,
+                                onClick = {
+                                    busy = true
+                                    scope.launch {
+                                        try {
+                                            api.deleteFolder(folder.id)
+                                            refresh()
+                                        } catch (e: UnauthorizedException) {
+                                            onUnauthorized()
+                                        } catch (e: Throwable) {
+                                            error = e.message ?: "删除失败"
+                                        } finally {
+                                            busy = false
+                                        }
+                                    }
+                                },
+                            ) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } },
+    )
 }

@@ -33,6 +33,7 @@ class JtApi(
     val baseUrl: String = BuildConfig.API_BASE.trimEnd('/'),
 ) {
     private val jsonType = "application/json; charset=utf-8".toMediaType()
+    private val apiHost = baseUrl.toHttpUrl().host.lowercase()
 
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -42,7 +43,7 @@ class JtApi(
             val builder = chain.request().newBuilder()
                 .header("User-Agent", "JtWorkbench-Android/${BuildConfig.VERSION_NAME}")
             val token = tokenStore.get()
-            if (!token.isNullOrBlank()) {
+            if (!token.isNullOrBlank() && chain.request().url.host.equals(apiHost, ignoreCase = true)) {
                 builder.header("Cookie", "JSESSIONID=$token")
             }
             chain.proceed(builder.build())
@@ -159,6 +160,7 @@ class JtApi(
         trash: Boolean = false,
         starred: Boolean = false,
         keyword: String? = null,
+        folderId: String? = null,
     ): List<NoteItem> {
         val query = mutableMapOf(
             "page" to "1",
@@ -167,6 +169,7 @@ class JtApi(
         )
         if (trash) query["trash"] = "true"
         if (starred) query["starred"] = "true"
+        if (!folderId.isNullOrBlank()) query["folderId"] = folderId
         val body = JSONObject()
         if (!keyword.isNullOrBlank()) body.put("keyword", keyword.trim())
         val data = postJson("note/page", body, query).optJSONObject("data")
@@ -189,6 +192,20 @@ class JtApi(
                 updateTime = if (o.isNull("updateTime")) null else o.optString("updateTime"),
                 createTime = if (o.isNull("createTime")) null else o.optString("createTime"),
             )
+        }
+    }
+
+    suspend fun createFolder(name: String) {
+        postJson("note/folders", JSONObject().put("name", name.trim()))
+    }
+
+    suspend fun updateFolder(id: String, name: String) {
+        postJson("note/folders/update", JSONObject().put("id", id).put("name", name.trim()))
+    }
+
+    suspend fun deleteFolder(id: String) {
+        withContext(Dispatchers.IO) {
+            execute(Request.Builder().url(url("note/folders/$id")).delete().build())
         }
     }
 
@@ -245,6 +262,9 @@ class JtApi(
                 description = if (o.isNull("description")) null else o.optString("description"),
                 type = if (o.isNull("type")) null else o.optString("type"),
                 lunar = o.optBoolean("lunar", false),
+                lunarMonth = if (o.isNull("lunarMonth")) null else o.optInt("lunarMonth"),
+                lunarDay = if (o.isNull("lunarDay")) null else o.optInt("lunarDay"),
+                lunarLeap = o.optBoolean("lunarLeap", false),
                 eventDate = if (o.isNull("eventDate")) null else o.optString("eventDate"),
                 remindOffsets = if (o.isNull("remindOffsets")) null else o.optInt("remindOffsets"),
                 remindOffsetsJson = if (o.isNull("remindOffsetsJson")) null else o.optString("remindOffsetsJson"),
@@ -346,6 +366,27 @@ class JtApi(
 
     suspend fun markBookReading(bookId: String) {
         runCatching { postJson("book/reading/$bookId", JSONObject()) }
+    }
+
+    suspend fun fetchImageBytes(coverUrl: String): ByteArray? = withContext(Dispatchers.IO) {
+        val trimmed = coverUrl.trim()
+        if (trimmed.isEmpty()) return@withContext null
+        val resolved = when {
+            trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+            trimmed.startsWith("/api/") -> baseUrl + trimmed
+            trimmed.startsWith("/") -> baseUrl + "/api" + trimmed
+            else -> "$baseUrl/api/${trimmed.trimStart('/')}"
+        }
+        // 豆瓣封面直接走地址需要走服务端代理，避免外链防盗链；后端返回的 coverUrl 通常已是代理地址
+        val finalUrl = if (resolved.contains("douban", ignoreCase = true) && !resolved.contains("/book/cover/proxy")) {
+            "$baseUrl/api/book/cover/proxy?url=" + java.net.URLEncoder.encode(trimmed, "UTF-8")
+        } else resolved
+        val request = Request.Builder().url(finalUrl).get().build()
+        client.newCall(request).execute().use { response ->
+            if (response.code == 401) throw UnauthorizedException()
+            if (!response.isSuccessful) return@use null
+            response.body?.bytes()
+        }
     }
 
     suspend fun uploadImage(fileName: String, mime: String, bytes: ByteArray): String = withContext(Dispatchers.IO) {

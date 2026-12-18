@@ -1,5 +1,6 @@
 package com.jt.workbench.ui
 
+import android.graphics.BitmapFactory
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -10,9 +11,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
@@ -36,6 +40,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import com.jt.workbench.data.ApiException
 import com.jt.workbench.data.BookItem
@@ -152,43 +159,47 @@ fun BooksScreen(
             items(books.size, key = { books[it].id }) { index ->
                 val book = books[index]
                 Card(modifier = Modifier.fillMaxWidth().clickable { onOpenBook(book) }) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                book.title,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f),
-                            )
-                            val statusLabel = when (book.status) {
-                                "reading" -> "在读"
-                                "read" -> "已读"
-                                else -> "未读"
+                    Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        BookCover(api = api, book = book)
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    book.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                val statusLabel = when (book.status) {
+                                    "reading" -> "在读"
+                                    "read" -> "已读"
+                                    else -> "未读"
+                                }
+                                Text(statusLabel, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                             }
-                            Text(statusLabel, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                        }
-                        if (!book.author.isNullOrBlank()) {
+                            if (!book.author.isNullOrBlank()) {
+                                Text(
+                                    book.author ?: "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            LinearProgressIndicator(
+                                progress = { book.progress.coerceIn(0, 100) / 100f },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(Modifier.height(4.dp))
                             Text(
-                                book.author ?: "",
-                                style = MaterialTheme.typography.bodySmall,
+                                buildString {
+                                    append("进度 ${book.progress}%")
+                                    if (!book.category.isNullOrBlank()) append(" · ${book.category}")
+                                    if (!book.lastReadAt.isNullOrZero()) append(" · 最近阅读")
+                                },
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Spacer(Modifier.height(6.dp))
-                        LinearProgressIndicator(
-                            progress = { book.progress.coerceIn(0, 100) / 100f },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            buildString {
-                                append("进度 ${book.progress}%")
-                                if (!book.category.isNullOrBlank()) append(" · ${book.category}")
-                                if (!book.lastReadAt.isNullOrZero()) append(" · 最近阅读")
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                     }
                 }
             }
@@ -197,3 +208,35 @@ fun BooksScreen(
 }
 
 private fun Long?.isNullOrZero(): Boolean = this == null || this <= 0L
+
+@Composable
+private fun BookCover(api: JtApi, book: BookItem) {
+    var bitmap by remember(book.coverUrl) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(book.coverUrl) {
+        val url = book.coverUrl
+        if (url.isNullOrBlank()) return@LaunchedEffect
+        val image = withContext(Dispatchers.IO) {
+            val bytes = runCatching { api.fetchImageBytes(url) }.getOrNull()
+            bytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }.getOrNull() }
+        }
+        bitmap = image
+    }
+    Box(
+        modifier = Modifier
+            .size(width = 56.dp, height = 78.dp)
+            .background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center,
+    ) {
+        val image = bitmap
+        if (image != null) {
+            Image(
+                bitmap = image,
+                contentDescription = book.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Text(book.title.take(1), style = MaterialTheme.typography.titleLarge)
+        }
+    }
+}

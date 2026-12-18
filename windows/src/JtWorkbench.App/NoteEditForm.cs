@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using JtWorkbench.Core;
@@ -16,10 +17,12 @@ internal sealed class NoteEditForm : Form
 
     private readonly JtApiClient _api;
     private readonly NoteItem? _note;
-    private readonly string? _password;
-    private readonly bool _encrypted;
+    private readonly string? _originalPassword;
+    private readonly bool _wasEncrypted;
     private readonly TextBox _title;
     private readonly ComboBox _folder;
+    private readonly CheckBox _encryptBox;
+    private readonly TextBox _passwordBox;
     private readonly TextBox _body;
     private readonly HtmlPanel _preview;
     private readonly TabControl _tabs;
@@ -33,28 +36,26 @@ internal sealed class NoteEditForm : Form
     {
         _api = api;
         _note = note;
-        _password = password;
-        _encrypted = encrypted || (note?.Encrypted ?? false);
+        _originalPassword = password;
+        _wasEncrypted = encrypted || (note?.Encrypted ?? false);
         Theme.ApplyForm(this);
         Text = note == null ? "新建笔记" : "编辑笔记";
         StartPosition = FormStartPosition.CenterParent;
-        Width = 920;
-        Height = 700;
-        MinimumSize = new Size(720, 520);
+        Width = 940;
+        Height = 720;
+        MinimumSize = new Size(740, 540);
 
-        var titleLabel = new Label { Text = "标题", AutoSize = true, Location = new Point(16, 16) };
+        var titleLabel = new Label { Text = "标题", AutoSize = true };
         _title = Theme.CreateTextBox();
-        _title.Location = new Point(64, 12);
-        _title.Width = 560;
+        _title.Width = 470;
         _title.Font = new Font("Microsoft YaHei UI", 11f);
         _title.Text = note?.Title ?? "";
 
-        var folderLabel = new Label { Text = "文件夹", AutoSize = true, Location = new Point(640, 16) };
+        var folderLabel = new Label { Text = "文件夹", AutoSize = true, };
         _folder = new ComboBox
         {
             DropDownStyle = ComboBoxStyle.DropDownList,
-            Location = new Point(700, 12),
-            Width = 180,
+            Width = 170,
             Font = Theme.BaseFont,
         };
 
@@ -63,12 +64,51 @@ internal sealed class NoteEditForm : Form
         var top = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 48,
+            Height = 46,
             Padding = new Padding(12, 8, 12, 4),
             BackColor = Theme.Background,
             WrapContents = false,
         };
         top.Controls.AddRange(new Control[] { titleLabel, _title, folderLabel, _folder, insertImage });
+
+        _encryptBox = new CheckBox
+        {
+            Text = "加密笔记",
+            AutoSize = true,
+            Checked = _wasEncrypted,
+        };
+        _encryptBox.CheckedChanged += (_, _) => UpdateSecurityControls();
+        _passwordBox = Theme.CreateTextBox();
+        _passwordBox.Width = 180;
+        _passwordBox.UseSystemPasswordChar = true;
+        _passwordBox.Text = password ?? "";
+        if (_wasEncrypted)
+        {
+            _passwordBox.ReadOnly = true;
+            _passwordBox.TabStop = false;
+        }
+        var passwordLabel = new Label { Text = "密码", AutoSize = true, Margin = new Padding(8, 8, 0, 0) };
+        var exportButton = Theme.CreateButton("导出 Markdown");
+        exportButton.Click += (_, _) => ExportMarkdown();
+        var securityBar = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 42,
+            Padding = new Padding(12, 4, 12, 2),
+            BackColor = Theme.Background,
+            WrapContents = false,
+        };
+        securityBar.Controls.AddRange(new Control[] { _encryptBox, passwordLabel, _passwordBox, exportButton });
+        UpdateSecurityControls();
+
+        var header = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = 88,
+            BackColor = Theme.Background,
+        };
+        header.Controls.Add(securityBar);
+        header.Controls.Add(top);
 
         _body = new TextBox
         {
@@ -130,9 +170,20 @@ internal sealed class NoteEditForm : Form
         Controls.Add(_tabs);
         Controls.Add(footer);
         Controls.Add(_status);
-        Controls.Add(top);
+        Controls.Add(header);
 
         Load += async (_, _) => await LoadFoldersAsync();
+    }
+
+    private void UpdateSecurityControls()
+    {
+        var on = _encryptBox.Checked;
+        _passwordBox.Visible = on;
+        if (!_wasEncrypted)
+        {
+            _passwordBox.ReadOnly = false;
+            _passwordBox.TabStop = true;
+        }
     }
 
     private async Task LoadFoldersAsync()
@@ -165,6 +216,26 @@ internal sealed class NoteEditForm : Form
     {
         var html = Markdown.ToHtml(_body.Text ?? "", Pipeline);
         _preview.Text = "<html><body>" + html + "</body></html>";
+    }
+
+    private void ExportMarkdown()
+    {
+        using var dialog = new SaveFileDialog
+        {
+            Title = "导出 Markdown",
+            Filter = "Markdown 文件 (*.md)|*.md",
+            FileName = (string.IsNullOrWhiteSpace(_title.Text) ? "无标题笔记" : _title.Text.Trim()) + ".md",
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            File.WriteAllText(dialog.FileName, _body.Text ?? "", new UTF8Encoding(false));
+            _status.Text = "已导出 Markdown";
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "导出失败：" + ex.Message, "个人工作台", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     private async Task InsertImageAsync()
@@ -205,18 +276,31 @@ internal sealed class NoteEditForm : Form
 
     private async Task SaveAsync()
     {
+        var targetEncrypted = _encryptBox.Checked;
+        var newPassword = _passwordBox.Text;
+        if (targetEncrypted && !_wasEncrypted && newPassword.Trim().Length < 4)
+        {
+            _status.Text = "加密密码至少 4 位";
+            return;
+        }
+        if (targetEncrypted && _wasEncrypted && string.IsNullOrEmpty(_originalPassword))
+        {
+            _status.Text = "缺少原笔记密码";
+            return;
+        }
+        var passwordToSend = _wasEncrypted ? _originalPassword : (targetEncrypted ? newPassword : null);
         _saveButton.Enabled = false;
         _status.Text = "保存中…";
         try
         {
             var folderId = (_folder.SelectedItem as FolderChoice)?.Id;
-            var saved = await _api.SaveNoteAsync(
+            await _api.SaveNoteAsync(
                 _note?.Id,
                 _title.Text,
                 _body.Text,
                 folderId,
-                _encrypted,
-                _encrypted ? _password : null);
+                targetEncrypted,
+                passwordToSend);
             DialogResult = DialogResult.OK;
             Close();
         }

@@ -5,6 +5,7 @@ import android.speech.tts.TextToSpeech
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,14 +20,17 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -42,6 +46,7 @@ import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -72,7 +77,9 @@ fun ReaderScreen(
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var chapterIndex by remember { mutableIntStateOf(0) }
-    var fontSize by remember { mutableIntStateOf(17) }
+    val prefs = remember(context) { context.getSharedPreferences("reader_prefs", android.content.Context.MODE_PRIVATE) }
+    var fontSize by remember { mutableIntStateOf(prefs.getInt("font_size", 17)) }
+    var showToc by remember { mutableStateOf(false) }
     var speaking by remember { mutableStateOf(false) }
     var ttsReady by remember { mutableStateOf(false) }
     var tts by remember { mutableStateOf<TextToSpeech?>(null) }
@@ -120,6 +127,10 @@ fun ReaderScreen(
             error = e.message ?: "打开书籍失败"
             loading = false
         }
+    }
+
+    LaunchedEffect(fontSize) {
+        prefs.edit().putInt("font_size", fontSize).apply()
     }
 
     LaunchedEffect(chapterIndex, parsed) {
@@ -170,6 +181,9 @@ fun ReaderScreen(
                 maxLines = 1,
                 modifier = Modifier.weight(1f),
             )
+            IconButton(onClick = { showToc = true }, enabled = parsed != null) {
+                Icon(Icons.AutoMirrored.Filled.List, contentDescription = "目录")
+            }
             IconButton(onClick = { fontSize = (fontSize - 1).coerceAtLeast(12) }) {
                 Text("A-", style = MaterialTheme.typography.labelLarge)
             }
@@ -247,6 +261,48 @@ fun ReaderScreen(
                 if (total > 0 && chapterIndex < total - 1) chapterIndex++
             }, enabled = !loading && total > 0 && chapterIndex < total - 1) { Text("下一章") }
         }
+    }
+
+    if (showToc) {
+        val current = parsed
+        AlertDialog(
+            onDismissRequest = { showToc = false },
+            title = { Text("目录") },
+            text = {
+                if (current == null) {
+                    Text("暂无目录")
+                } else {
+                    LazyColumn(modifier = Modifier.height(420.dp)) {
+                        itemsIndexed(current.chapters) { index, chapter ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        if (index == chapterIndex) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.surface
+                                    )
+                                    .clickable {
+                                        chapterIndex = index
+                                        showToc = false
+                                    }
+                                    .padding(vertical = 10.dp, horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "${index + 1}. ${chapter.title}",
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showToc = false }) { Text("关闭") }
+            },
+        )
     }
 }
 

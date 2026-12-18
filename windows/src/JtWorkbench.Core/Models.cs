@@ -80,6 +80,9 @@ public sealed class ReminderItem
     public string? Description { get; set; }
     public string? Type { get; set; }
     public bool Lunar { get; set; }
+    public int? LunarMonth { get; set; }
+    public int? LunarDay { get; set; }
+    public bool LunarLeap { get; set; }
     public string? EventDate { get; set; }
     public int? RemindOffsets { get; set; }
     public string? RemindOffsetsJson { get; set; }
