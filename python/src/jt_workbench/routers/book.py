@@ -281,13 +281,13 @@ async def upload(request: Request, db: DbSession, _perm=Depends(require_perm("bo
     if book_id and row is None:
         raise BusinessException("书籍不存在")
 
-    key = object_storage.new_object_key(settings, "book", filename)
+    old_key = row.r2_key if row is not None else None
+    key = object_storage.reserve_object_key(settings, "book", filename, avoid_key=old_key)
     try:
         object_storage.save_object(settings, key, data)
     except Exception as exc:
         raise BusinessException(f"上传失败：{exc}") from exc
 
-    old_key = row.r2_key if row is not None else None
     current = now()
     if row is None:
         row = Book(
@@ -530,7 +530,7 @@ async def remove_section(book_id: str, request: Request, db: DbSession, _perm=De
         raise BusinessException(str(exc)) from exc
     old_key = row.r2_key
     filename = row.filename or "book.epub"
-    new_key = object_storage.new_object_key(settings, "book", filename)
+    new_key = object_storage.reserve_object_key(settings, "book", filename, avoid_key=old_key)
     try:
         object_storage.save_object(settings, new_key, modified)
     except Exception as exc:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import html
 import io
 import json
@@ -100,6 +101,9 @@ def version_of(book) -> str:
     match = VERSION_UUID.search(key)
     if match:
         return match.group(1)
+    if key.startswith("baidu:"):
+        digest = hashlib.sha1(f"{key}:{book.size or 0}".encode("utf-8")).hexdigest()[:16]
+        return f"baidu-{digest}"
     if key.strip():
         return key
     return f"book-{book.id or ''}-{book.size or 0}"

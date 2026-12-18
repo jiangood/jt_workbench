@@ -172,7 +172,7 @@ async def upload(request: Request, db: DbSession, _perm=Depends(require_perm("mu
         raise BusinessException("音乐不存在")
 
     old_key = row.r2_key if row is not None else None
-    key = object_storage.new_object_key(settings, "music", filename)
+    key = object_storage.reserve_object_key(settings, "music", filename, avoid_key=old_key)
     try:
         object_storage.save_object(settings, key, data)
     except Exception as exc:

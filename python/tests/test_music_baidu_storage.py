@@ -58,6 +58,22 @@ class FakeBaidu:
                 return self._filemetas(self._form(request))
             if method == "filemanager":
                 return self._filemanager(self._form(request), url.params.get("opera"))
+            if method == "list":
+                remote_dir = (url.params.get("dir") or "").rstrip("/") + "/"
+                items = []
+                seen_dirs: set[str] = set()
+                for path in self.files:
+                    if not path.startswith(remote_dir):
+                        continue
+                    rest = path[len(remote_dir):]
+                    if "/" in rest:
+                        first = rest.split("/", 1)[0]
+                        if first not in seen_dirs:
+                            seen_dirs.add(first)
+                            items.append({"isdir": 1, "path": remote_dir + first})
+                    else:
+                        items.append({"isdir": 0, "path": path})
+                return httpx.Response(200, json={"errno": 0, "list": items})
         if path == "/rest/2.0/pcs/file" and url.params.get("method") == "locateupload":
             return httpx.Response(200, json={"error_code": 0, "servers": [{"server": "https://upload.test"}]})
         if path == "/rest/2.0/pcs/superfile2":
@@ -163,11 +179,31 @@ class FakeBaidu:
         return httpx.Response(200, json={"errno": 0, "info": info})
 
     def _filemanager(self, form: dict[str, str], opera: str | None) -> httpx.Response:
+        if opera == "move":
+            info = []
+            for item in json.loads(form.get("filelist", "[]")):
+                old_path = str(item.get("path") or "")
+                dest = str(item.get("dest") or "").rstrip("/")
+                new_name = str(item.get("newname") or "")
+                new_path = f"{dest}/{new_name}" if dest else new_name
+                data = self.files.pop(old_path, None)
+                if data is None:
+                    info.append({"errno": -9, "path": old_path})
+                    continue
+                self.files[new_path] = data
+                info.append({"errno": 0, "path": old_path})
+            return httpx.Response(200, json={"errno": 0, "info": info})
         if opera != "delete":
             return httpx.Response(200, json={"errno": 0, "info": []})
         info = []
         for target in json.loads(form.get("filelist", "[]")):
+            if target.endswith("/"):
+                target = target.rstrip("/")
             existed = self.files.pop(target, None) is not None
+            prefix = target + "/"
+            for path in [p for p in self.files if p.startswith(prefix)]:
+                self.files.pop(path, None)
+                existed = True
             info.append({"errno": 0 if existed else -9, "path": target})
         return httpx.Response(200, json={"errno": 0, "info": info})
 
@@ -286,11 +322,12 @@ def test_music_baidu_chunked_upload_download_replace_delete(fake_baidu, tmp_path
         assert music["format"] == "mp3"
         assert music["size"] == len(data)
         key = music["r2Key"]
-        assert key.startswith("music/baidu/")
-        remote = [path for path in fake_baidu.files if path.startswith("/apps/music-test-app/music/baidu/")]
+        assert key == "baidu:音乐/周杰伦 - 稻香.mp3"
+        assert music["version"].startswith("baidu-")
+        remote = [path for path in fake_baidu.files if path == "/apps/music-test-app/音乐/周杰伦 - 稻香.mp3"]
         assert len(remote) == 1
         assert fake_baidu.files[remote[0]] == data
-        cache_file = tmp_path / "baidu-cache" / key
+        cache_file = tmp_path / "baidu-cache" / "音乐" / "周杰伦 - 稻香.mp3"
         assert cache_file.read_bytes() == data
 
         # 不经过 SysFile：上传后不应产生 SysFile 记录
@@ -314,17 +351,17 @@ def test_music_baidu_chunked_upload_download_replace_delete(fake_baidu, tmp_path
         replaced = _upload_by_session(client, "live.flac", new_data, music_id=music_id)
         assert replaced["id"] == music_id
         assert replaced["format"] == "flac"
+        assert replaced["r2Key"] == "baidu:音乐/live.flac"
         assert replaced["r2Key"] != key
-        assert replaced["r2Key"].startswith("music/baidu/")
         assert len(fake_baidu.files) == 1
-        assert not (tmp_path / "baidu-cache" / key).exists()
+        assert not cache_file.exists()
         assert client.get(f"/api/music/file/{music_id}").content == new_data
 
         # 删除音乐同时删除百度远端对象和本地缓存
         deleted = client.post("/api/music/delete", json={"id": music_id}).json()
         assert deleted["success"] is True
         assert fake_baidu.files == {}
-        assert not (tmp_path / "baidu-cache" / replaced["r2Key"]).exists()
+        assert not (tmp_path / "baidu-cache" / "音乐" / "live.flac").exists()
     finally:
         client.__exit__(None, None, None)
 
@@ -341,8 +378,8 @@ def test_music_baidu_direct_client_tickets(fake_baidu, tmp_path):
         assert prepared["success"] is True, prepared
         info = prepared["data"]
         assert info["supported"] is True
-        assert info["objectName"].startswith("music/baidu/")
-        assert info["remotePath"] == "/apps/music-test-app/" + info["objectName"]
+        assert info["objectName"] == "baidu:音乐/周杰伦 - 晴天.mp3"
+        assert info["remotePath"] == "/apps/music-test-app/音乐/周杰伦 - 晴天.mp3"
         assert info["accessToken"] == "access-1"
         assert info["chunkSize"] == 4 * 1024 * 1024
         assert info["totalChunks"] == 1
@@ -369,7 +406,7 @@ def test_music_baidu_direct_client_tickets(fake_baidu, tmp_path):
         assert ticket_resp["success"] is True, ticket_resp
         ticket = ticket_resp["data"]
         assert ticket["supported"] is True
-        assert ticket["version"] == info["objectName"]
+        assert ticket["version"] == music["version"]
         assert ticket["size"] == len(data)
         assert ticket["headers"]["User-Agent"] == "pan.baidu.com"
         assert "access_token=access-1" in ticket["url"]
@@ -663,9 +700,9 @@ def test_book_uses_generic_baidu_storage_and_migration(fake_baidu, tmp_path):
         book = uploaded["data"]
         book_id = book["id"]
         key = book["r2Key"]
-        assert key.startswith("book/baidu/")
-        assert book["version"] == key.split("/")[2]
-        remote_path = "/apps/music-test-app/" + key
+        assert key == "baidu:书籍/测试之书.epub"
+        assert book["version"].startswith("baidu-")
+        remote_path = "/apps/music-test-app/书籍/测试之书.epub"
         assert fake_baidu.files[remote_path] == epub
         assert client.get(f"/api/book/file/{book_id}").content == epub
 
@@ -705,15 +742,59 @@ def test_book_uses_generic_baidu_storage_and_migration(fake_baidu, tmp_path):
         while time.time() < deadline:
             with app.state.session_factory() as db:
                 row = db.get(Book, "legacy-book-1")
-                if row is not None and row.r2_key and row.r2_key.startswith("book/baidu/"):
+                if row is not None and row.r2_key and row.r2_key.startswith("baidu:"):
                     new_key = row.r2_key
                     break
             time.sleep(0.1)
-        assert new_key == f"book/baidu/{legacy_uuid}/legacy.epub"
-        assert fake_baidu.files["/apps/music-test-app/" + new_key] == epub
+        assert new_key == "baidu:书籍/legacy.epub"
+        assert fake_baidu.files["/apps/music-test-app/书籍/legacy.epub"] == epub
         assert exists_physical(settings, legacy_key) is True
         legacy_detail = client.get("/api/book/info/legacy-book-1").json()["data"]
-        assert legacy_detail["version"] == legacy_uuid
+        assert legacy_detail["version"].startswith("baidu-")
+    finally:
+        client.__exit__(None, None, None)
+
+
+
+def test_storage_paths_reorganize_old_baidu_keys(fake_baidu, tmp_path):
+    import urllib.parse
+
+    from jt_workbench.models import Book, Music
+
+    app, client = _build_client(tmp_path)
+    try:
+        _set_token(client)
+        old_book_key = "book/baidu/11111111-1111-4111-8111-111111111111/" + urllib.parse.quote("旧书.epub")
+        old_music_key = "music/baidu/22222222-2222-4222-8222-222222222222/" + urllib.parse.quote("旧歌.mp3")
+        fake_baidu.files["/apps/music-test-app/" + old_book_key] = b"book-data"
+        fake_baidu.files["/apps/music-test-app/" + old_music_key] = b"music-data"
+        with app.state.session_factory() as db:
+            db.add(Book(id="old-book-1", title="旧书", status="unread", r2_key=old_book_key,
+                        filename="旧书.epub", fmt="epub", format="epub", size=9))
+            db.add(Music(id="old-music-1", title="旧歌", r2_key=old_music_key,
+                         filename="旧歌.mp3", format="mp3", size=10))
+            db.commit()
+
+        resp = client.post("/api/storage/reorganize").json()
+        assert resp["success"] is True, resp
+        log_id = resp["data"]["logId"]
+        import time
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            with app.state.session_factory() as db:
+                book = db.get(Book, "old-book-1")
+                music = db.get(Music, "old-music-1")
+                if book and music and book.r2_key == "baidu:书籍/旧书.epub" and music.r2_key == "baidu:音乐/旧歌.mp3":
+                    break
+            time.sleep(0.1)
+        assert book.r2_key == "baidu:书籍/旧书.epub"
+        assert music.r2_key == "baidu:音乐/旧歌.mp3"
+        assert fake_baidu.files.get("/apps/music-test-app/书籍/旧书.epub") == b"book-data"
+        assert fake_baidu.files.get("/apps/music-test-app/音乐/旧歌.mp3") == b"music-data"
+        assert not any("book/baidu/" in key for key in fake_baidu.files)
+        assert not any("music/baidu/" in key for key in fake_baidu.files)
+        log = client.get(f"/api/sys/log/raw/task/{log_id}").text
+        assert "存储路径整理完成" in log
     finally:
         client.__exit__(None, None, None)
 

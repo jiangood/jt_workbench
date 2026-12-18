@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import re
 import urllib.parse
 
@@ -104,6 +105,9 @@ def serialize_music(row) -> dict:
 
 def version_of(music) -> str:
     key = (music.r2_key or "").strip()
+    if key.startswith("baidu:"):
+        digest = hashlib.sha1(f"{key}:{music.size or 0}".encode("utf-8")).hexdigest()[:16]
+        return f"baidu-{digest}"
     if key:
         return key
     return f"music-{music.id or ''}-{music.size or 0}"

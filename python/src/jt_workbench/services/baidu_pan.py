@@ -98,6 +98,8 @@ class BaiduConfig:
 
 def _normalize_object_name(object_name: str) -> str:
     name = str(object_name or "").strip()
+    if name.startswith("baidu:"):
+        name = name[len("baidu:"):]
     if not name:
         raise BusinessException("对象名称不能为空")
     if "\\" in name or "\x00" in name:
@@ -815,25 +817,92 @@ class BaiduBackend:
         except OSError as exc:
             raise BusinessException("读取文件失败") from exc
 
+    def _delete_remote_paths(self, remote_paths: list[str], what: str = "删除文件") -> None:
+        payload = self._api_call(
+            what,
+            lambda token: self._send(
+                "POST",
+                f"{API_BASE}/rest/2.0/xpan/file",
+                token,
+                params={"method": "filemanager", "opera": "delete"},
+                data={"async": "0", "filelist": json.dumps(remote_paths, ensure_ascii=False)},
+            ),
+        )
+        errno = _errno_of(payload)
+        if errno not in (0, None) and errno not in NOT_FOUND_ERROR_CODES:
+            self._raise_api_error(what, payload)
+
     def delete(self, object_name: str) -> None:
         self.cfg.require()
         try:
             remote = self._remote_path(object_name)
-            payload = self._api_call(
-                "删除文件",
-                lambda token: self._send(
-                    "POST",
-                    f"{API_BASE}/rest/2.0/xpan/file",
-                    token,
-                    params={"method": "filemanager", "opera": "delete"},
-                    data={"async": "0", "filelist": json.dumps([remote], ensure_ascii=False)},
-                ),
-            )
-            errno = _errno_of(payload)
-            if errno not in (0, None) and errno not in NOT_FOUND_ERROR_CODES:
-                self._raise_api_error("删除文件", payload)
+            self._delete_remote_paths([remote])
         finally:
             self.remove_cached(object_name)
+
+    def move(self, old_key: str, new_key: str) -> None:
+        self.cfg.require()
+        old_remote = self._remote_path(old_key)
+        new_remote = self._remote_path(new_key)
+        if old_remote == new_remote:
+            return
+        self._ensure_parent_dirs(new_remote)
+        dest, _slash, new_name = new_remote.rpartition("/")
+        payload = self._api_call(
+            "移动文件",
+            lambda token: self._send(
+                "POST",
+                f"{API_BASE}/rest/2.0/xpan/file",
+                token,
+                params={"method": "filemanager", "opera": "move"},
+                data={
+                    "async": "0",
+                    "filelist": json.dumps(
+                        [{"path": old_remote, "dest": dest, "newname": new_name}],
+                        ensure_ascii=False,
+                    ),
+                },
+            ),
+        )
+        self._expect_ok("移动文件", payload)
+        info = payload.get("info")
+        if isinstance(info, list) and info:
+            first = info[0]
+            if isinstance(first, dict):
+                item_errno = _errno_of(first)
+                if item_errno not in (0, None):
+                    self._raise_api_error("移动文件", first)
+
+    def list_dir(self, remote_dir: str) -> list[dict[str, Any]] | None:
+        self.cfg.require()
+        payload = self._api_call(
+            "列目录",
+            lambda token: self._send(
+                "GET",
+                f"{API_BASE}/rest/2.0/xpan/file",
+                token,
+                params={"method": "list", "dir": remote_dir, "start": "0", "limit": "100"},
+            ),
+        )
+        errno = _errno_of(payload)
+        if errno in NOT_FOUND_ERROR_CODES:
+            return None
+        if errno not in (0, None):
+            self._raise_api_error("列目录", payload)
+        items = payload.get("list")
+        return items if isinstance(items, list) else []
+
+    def remove_dir_if_empty(self, remote_dir: str) -> bool:
+        try:
+            items = self.list_dir(remote_dir)
+            if items is None:
+                return True
+            if items:
+                return False
+            self._delete_remote_paths([remote_dir], "清理空目录")
+            return True
+        except Exception:
+            return False
 
     def token_info(self) -> dict[str, Any]:
         token = self.access_token()

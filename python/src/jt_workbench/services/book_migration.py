@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import re
 import threading
 import urllib.parse
-import uuid
 
 from sqlalchemy import select
 
@@ -13,9 +11,6 @@ from jt_workbench.services import object_storage
 
 _LOCK = threading.Lock()
 _RUNNING = False
-_BOOK_KEY_RE = re.compile(
-    r"^book/(?:baidu/)?([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/(.+)$"
-)
 
 
 def is_migrating() -> bool:
@@ -23,17 +18,13 @@ def is_migrating() -> bool:
         return _RUNNING
 
 
-def _target_key(old_key: str, filename: str | None) -> str:
-    key = str(old_key or "").strip()
-    match = _BOOK_KEY_RE.match(key)
-    if match:
-        object_id = match.group(1)
-        tail = match.group(2)
-    else:
-        tail_name = filename or key.rsplit("/", 1)[-1] or "book.epub"
-        object_id = uuid.uuid5(uuid.NAMESPACE_URL, key or tail_name).hex
-        tail = urllib.parse.quote(tail_name)
-    return f"book/baidu/{object_id}/{tail}"
+def _display_name(old_key: str, filename: str | None) -> str:
+    name = str(filename or "").strip()
+    if name:
+        return name
+    tail = old_key.rsplit("/", 1)[-1]
+    decoded = urllib.parse.unquote(tail).strip()
+    return decoded or "book.epub"
 
 
 def migrate_legacy_books(
@@ -71,8 +62,24 @@ def migrate_legacy_books(
         for index, book in enumerate(pending, 1):
             old_key = str(book.r2_key or "")
             try:
-                target_key = _target_key(old_key, book.filename)
+                filename = _display_name(old_key, book.filename)
                 expected_size = int(book.size) if book.size else None
+                base_key = object_storage.new_object_key(settings, "book", filename)
+                owner = db.execute(
+                    select(Book).where(Book.r2_key == base_key, Book.id != book.id)
+                ).scalars().first()
+                meta = object_storage.remote_meta(settings, base_key)
+                if owner is not None:
+                    target_key = object_storage.reserve_object_key(
+                        settings, "book", filename, avoid_key=base_key
+                    )
+                elif meta is not None and not (
+                    expected_size and int(meta.get("size") or 0) == expected_size
+                ):
+                    target_key = object_storage.reserve_object_key(settings, "book", filename)
+                else:
+                    target_key = base_key
+
                 meta = object_storage.remote_meta(settings, target_key)
                 uploaded = False
                 if meta is not None and expected_size and int(meta.get("size") or 0) == expected_size:
@@ -103,7 +110,7 @@ def migrate_legacy_books(
                         except Exception:
                             pass
                 try:
-                    logger.info(f"[{index}/{len(pending)}] 已迁移《{book.title or book.filename or book.id}》({book.id})")
+                    logger.info(f"[{index}/{len(pending)}] 已迁移《{book.title or filename}》到 {target_key}")
                 except Exception:
                     pass
             except Exception as exc:

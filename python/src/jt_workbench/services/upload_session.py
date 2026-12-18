@@ -84,7 +84,7 @@ def create_session(
         "filename": filename,
         "size": int(size),
         "namespace": namespace,
-        "key": object_storage.new_object_key(settings, namespace, filename),
+        "key": object_storage.reserve_object_key(settings, namespace, filename),
         "targetId": str(target_id) if target_id else None,
         "chunkSize": CHUNK_SIZE,
         "createdAt": time.time(),
