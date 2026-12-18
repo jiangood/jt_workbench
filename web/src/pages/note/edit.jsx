@@ -62,7 +62,7 @@ function countChars(text) {
     return String(text || '').replace(/\s/g, '').length
 }
 
-export default class NoteEditPage extends React.Component {
+export class NoteEditorPane extends React.Component {
 
     state = {
         id: null,
@@ -91,11 +91,11 @@ export default class NoteEditPage extends React.Component {
     autoSaveTimer = null
     mobileMediaQuery = null
     handleMobileChange = null
+    session = 0
     /** 当前笔记密码：只在内存中保留，用于保存时重新加密 */
     password = ''
 
     componentDidMount() {
-        const params = readQueryParams()
         if (typeof window.matchMedia === 'function') {
             this.mobileMediaQuery = window.matchMedia('(max-width: 768px)')
             this.handleMobileChange = e => this.setState({isMobile: e.matches})
@@ -104,6 +104,19 @@ export default class NoteEditPage extends React.Component {
         window.addEventListener('keydown', this.handleKeyDown)
         window.addEventListener('beforeunload', this.handleBeforeUnload)
 
+        if (this.props.embedded) {
+            const id = this.props.noteId ? String(this.props.noteId) : null
+            this.setState({id})
+            this.loadFolders()
+            if (id) {
+                void this.loadDetail(id)
+            } else {
+                window.setTimeout(() => this.resetNewNote(this.props.folderId), 0)
+            }
+            return
+        }
+
+        const params = readQueryParams()
         const id = params.id ? String(params.id) : null
         const folderId = params.folderId ? String(params.folderId) : null
         this.setState({id})
@@ -121,11 +134,68 @@ export default class NoteEditPage extends React.Component {
         }
     }
 
+    componentDidUpdate(prevProps) {
+        if (!this.props.embedded) return
+        const prevId = prevProps.noteId ? String(prevProps.noteId) : null
+        const nextId = this.props.noteId ? String(this.props.noteId) : null
+        if (prevId !== nextId) {
+            if (nextId && this.state.id === nextId) return
+            void this.switchToNote(nextId)
+            return
+        }
+        if (prevProps.newNoteKey !== this.props.newNoteKey && !nextId) {
+            void this.switchToNote(null)
+        }
+    }
+
     componentWillUnmount() {
         this.clearAutoSave()
         this.mobileMediaQuery?.removeEventListener('change', this.handleMobileChange)
         window.removeEventListener('keydown', this.handleKeyDown)
         window.removeEventListener('beforeunload', this.handleBeforeUnload)
+    }
+
+    resetNewNote = (folderId) => {
+        this.clearAutoSave()
+        this.session += 1
+        this.password = ''
+        this.setState({
+            id: null,
+            loading: false,
+            saving: false,
+            unlocking: false,
+            locked: false,
+            originalEncrypted: false,
+            encrypted: false,
+            unlockPassword: '',
+            lockedTitle: '',
+            previewOpen: false,
+            settingsOpen: false,
+            content: '',
+            dirty: false,
+            starred: false,
+            uploadingImage: false,
+        }, () => {
+            this.formRef.current?.resetFields()
+            if (folderId) this.formRef.current?.setFieldsValue({folderId})
+            if (!this.state.isMobile) {
+                window.setTimeout(() => document.getElementById('note-title-input')?.focus(), 60)
+            }
+        })
+    }
+
+    switchToNote = async (nextId) => {
+        this.clearAutoSave()
+        if (this.state.dirty) {
+            await this.handleAutoSave(false)
+        }
+        this.session += 1
+        if (nextId) {
+            this.setState({id: nextId, dirty: false, content: '', previewOpen: false, settingsOpen: false})
+            await this.loadDetail(nextId)
+        } else {
+            this.resetNewNote(this.props.folderId)
+        }
     }
 
     handleKeyDown = (e) => {
@@ -150,9 +220,11 @@ export default class NoteEditPage extends React.Component {
     }
 
     loadDetail = async (id) => {
+        const session = this.session
         this.setState({loading: true})
         try {
             const rs = await HttpClient.get(`note/info/${id}`)
+            if (session !== this.session) return
             const data = rs.data
             if (!data) {
                 message.error('笔记不存在或已删除')
@@ -164,11 +236,13 @@ export default class NoteEditPage extends React.Component {
                     try {
                         const ur = await HttpClient.post('note/unlock', {id, password: remembered},
                             {autoShowErrorMessage: false})
+                        if (session !== this.session) return
                         if (!ur.data) throw new Error('unlock failed')
                         this.password = remembered
                         this.fillForm(ur.data)
                         return
                     } catch {
+                        if (session !== this.session) return
                         forgetPassword(id)
                         this.password = ''
                     }
@@ -180,7 +254,7 @@ export default class NoteEditPage extends React.Component {
         } catch {
             // HttpClient 已提示错误
         } finally {
-            this.setState({loading: false})
+            if (session === this.session) this.setState({loading: false})
         }
     }
 
@@ -240,7 +314,7 @@ export default class NoteEditPage extends React.Component {
     scheduleAutoSave = () => {
         this.clearAutoSave()
         const {id, dirty, locked, saving, encrypted, originalEncrypted} = this.state
-        if (!id || !dirty || locked || saving || encrypted !== originalEncrypted) return
+        if ((!id && !this.props.embedded) || !dirty || locked || saving || encrypted !== originalEncrypted) return
         this.autoSaveTimer = window.setTimeout(() => {
             this.autoSaveTimer = null
             void this.handleAutoSave()
@@ -260,6 +334,7 @@ export default class NoteEditPage extends React.Component {
 
     handleSave = async () => {
         this.clearAutoSave()
+        const session = this.session
         try {
             const values = await this.formRef.current?.validateFields()
             if (!values) return
@@ -268,20 +343,33 @@ export default class NoteEditPage extends React.Component {
             const payload = this.buildSavePayload(values, originalEncrypted)
             const url = values.id ? 'note/update' : 'note/create'
             const rs = await HttpClient.post(url, payload)
+            if (session !== this.session) return
+            const saved = rs?.data
 
             const effectivePassword = payload.newPassword
                 || (originalEncrypted ? this.password : payload.password)
-            const noteId = values.id || rs?.data?.id
+            const noteId = values.id || saved?.id
             if (payload.encrypted && noteId && effectivePassword) {
                 rememberPassword(noteId, effectivePassword)
+                this.password = effectivePassword
             } else if (!payload.encrypted && noteId) {
                 forgetPassword(noteId)
             }
-            if (values.id) {
+            if (this.props.embedded) {
+                if (saved?.id) {
+                    this.formRef.current?.setFieldsValue({id: saved.id})
+                    this.setState({id: saved.id})
+                }
                 message.success('已保存')
+                this.setState({dirty: false})
+                this.props.onSaved?.(saved)
+            } else {
+                if (values.id) {
+                    message.success('已保存')
+                }
+                this.setState({dirty: false})
+                history.push('/note')
             }
-            this.setState({dirty: false})
-            history.push('/note')
         } catch (error) {
             // 校验失败时如果错误在设置抽屉中，自动打开抽屉定位；提交失败由 HttpClient 提示
             const errorFields = error?.errorFields
@@ -292,33 +380,60 @@ export default class NoteEditPage extends React.Component {
                 }
             }
         } finally {
-            this.setState({saving: false})
+            if (session === this.session) this.setState({saving: false})
         }
     }
 
-    /** 已有笔记编辑停顿 1.5 秒后自动保存（加密开关变化时不自动保存，等待手动确认密码） */
-    handleAutoSave = async () => {
+    /** 编辑停顿 1.5 秒后自动保存；内嵌工作区支持新建笔记自动创建（加密开关变化时等待手动确认密码） */
+    handleAutoSave = async (notify = true) => {
         const {id, dirty, saving, locked, originalEncrypted, encrypted} = this.state
-        if (!id || !dirty || saving || locked || encrypted !== originalEncrypted) return
-        try {
-            await this.formRef.current?.validateFields(['title', 'sourceUrl'])
-        } catch {
-            return
+        if (!dirty || saving || locked || encrypted !== originalEncrypted) return
+        if (!id && !this.props.embedded) return
+        const session = this.session
+        const rawValues = this.formRef.current?.getFieldsValue(true)
+        if (!rawValues) return
+        if (!id) {
+            if (!String(rawValues.title || '').trim() && !String(rawValues.content || '').trim()) return
+            try {
+                await this.formRef.current?.validateFields(['sourceUrl'])
+            } catch {
+                return
+            }
+        } else {
+            try {
+                await this.formRef.current?.validateFields(['title', 'sourceUrl'])
+            } catch {
+                return
+            }
         }
         const values = this.formRef.current?.getFieldsValue(true)
         if (!values) return
+        const isNew = !id
+        if (isNew && !String(values.title || '').trim()) {
+            values.title = '无标题笔记'
+            this.formRef.current?.setFieldsValue({title: values.title})
+        }
         const payload = this.buildSavePayload(values, originalEncrypted)
         this.setState({saving: true})
         let needsReschedule = false
         try {
-            const rs = await HttpClient.post('note/update', payload, null, {autoShowErrorMessage: false})
+            const url = isNew ? 'note/create' : 'note/update'
+            const rs = await HttpClient.post(url, payload, null, {autoShowErrorMessage: false})
+            if (session !== this.session) return
             if (!rs?.success || rs?.data == null) return
+            const saved = rs.data
+            const noteId = isNew ? saved.id : id
+            if (isNew) {
+                payload.id = noteId
+                this.formRef.current?.setFieldsValue({id: noteId})
+                this.setState({id: noteId})
+            }
             const effectivePassword = payload.newPassword
                 || (originalEncrypted ? this.password : payload.password)
             if (payload.encrypted && effectivePassword) {
-                rememberPassword(id, effectivePassword)
+                rememberPassword(noteId, effectivePassword)
                 this.password = effectivePassword
-            } else if (!payload.encrypted) forgetPassword(id)
+            } else if (!payload.encrypted) forgetPassword(noteId)
 
             const currentValues = this.formRef.current?.getFieldsValue(true)
             const currentPayload = currentValues
@@ -334,16 +449,24 @@ export default class NoteEditPage extends React.Component {
                 encrypted: latestEncrypted,
                 dirty: stillDirty,
             })
+            if (notify) this.props.onSaved?.(saved)
+            else this.props.onChanged?.()
         } catch {
             // 自动保存失败时保持未保存状态，手动保存时再展示错误
         } finally {
-            this.setState({saving: false}, () => {
-                if (needsReschedule && this.state.dirty) this.scheduleAutoSave()
-            })
+            if (session === this.session) {
+                this.setState({saving: false}, () => {
+                    if (needsReschedule && this.state.dirty) this.scheduleAutoSave()
+                })
+            }
         }
     }
 
     handleBack = () => {
+        if (this.props.embedded && this.props.onBack) {
+            this.props.onBack()
+            return
+        }
         if (this.state.dirty && !this.state.saving) {
             Modal.confirm({
                 title: '放弃未保存的更改？',
@@ -370,6 +493,10 @@ export default class NoteEditPage extends React.Component {
 
     closeSettings = () => this.setState({settingsOpen: false})
 
+    setStarred = (starred) => {
+        this.setState({starred: !!starred})
+    }
+
     handleToggleStar = () => {
         const {id, starred} = this.state
         if (!id) return
@@ -377,6 +504,7 @@ export default class NoteEditPage extends React.Component {
             if (!rs.data) return
             this.setState({starred: !!rs.data.starred})
             message.success(rs.data.starred ? '已加星' : '已取消加星')
+            this.props.onChanged?.()
         })
     }
 
@@ -677,12 +805,11 @@ export default class NoteEditPage extends React.Component {
         const statusText = saving ? '保存中…' : (dirty ? '有未保存修改' : (isEdit ? '已保存' : '新笔记'))
         const previewLabel = previewOpen ? (isMobile ? '编辑' : '关闭预览') : '预览'
 
-        return <Page padding={false}>
-            <div className='note-edit-page'>
+        const editorBody = <div className={`note-edit-page${this.props.embedded ? ' is-embedded' : ''}`}>
                 <header className='note-editor-topbar'>
                     <div className='note-editor-topbar-left'>
-                        <Button type='text' icon={<ArrowLeftOutlined/>} onClick={this.handleBack}
-                                aria-label='返回笔记列表'/>
+                        {!this.props.embedded ? <Button type='text' icon={<ArrowLeftOutlined/>} onClick={this.handleBack}
+                                aria-label='返回笔记列表'/> : null}
                         <span className='note-editor-heading'>{title}</span>
                         {!locked ? <span className={`note-editor-status${dirty ? ' is-dirty' : ''}`}>{statusText}</span> : null}
                     </div>
@@ -827,6 +954,10 @@ export default class NoteEditPage extends React.Component {
                     </Spin>
                 </div>
             </div>
-        </Page>
+        return this.props.embedded ? editorBody : <Page padding={false}>{editorBody}</Page>
     }
+}
+
+export default function NoteEditPage() {
+    return <NoteEditorPane/>
 }

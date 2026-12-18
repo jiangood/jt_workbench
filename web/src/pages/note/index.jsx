@@ -1,7 +1,10 @@
 import DeleteOutlined from '@ant-design/icons/DeleteOutlined';
 import EditOutlined from '@ant-design/icons/EditOutlined';
+import EllipsisOutlined from '@ant-design/icons/EllipsisOutlined';
+import FileTextOutlined from '@ant-design/icons/FileTextOutlined';
 import FolderAddOutlined from '@ant-design/icons/FolderAddOutlined';
-import LinkOutlined from '@ant-design/icons/LinkOutlined';
+import FolderOutlined from '@ant-design/icons/FolderOutlined';
+import InboxOutlined from '@ant-design/icons/InboxOutlined';
 import LockOutlined from '@ant-design/icons/LockOutlined';
 import PaperClipOutlined from '@ant-design/icons/PaperClipOutlined';
 import PlusOutlined from '@ant-design/icons/PlusOutlined';
@@ -10,25 +13,43 @@ import SettingOutlined from '@ant-design/icons/SettingOutlined';
 import StarFilled from '@ant-design/icons/StarFilled';
 import StarOutlined from '@ant-design/icons/StarOutlined';
 import UndoOutlined from '@ant-design/icons/UndoOutlined';
-import {Button, Form, Input, Modal, Select, Segmented, Space, Tooltip, Tree, Typography, message} from 'antd'
+import {Button, Dropdown, Empty, Form, Input, Modal, Select, Segmented, Space, Spin, Tooltip, Tree, Typography, message} from 'antd'
 import React from 'react'
-import {FormModal, HttpClient, Page, PermActions, ProTable, history} from '@jiangood/open-admin'
+import {FormModal, HttpClient, Page, PermUtils, history} from '@jiangood/open-admin'
+import {NoteEditorPane} from './edit'
 import {safeExternalUrl} from './html'
 import './note.css'
 
 const MOBILE_QUERY = '(max-width: 768px)'
 
-const FOLDER_ALL = 'all'
-const FOLDER_NONE = 'none'
-const FOLDER_STARRED = '__starred__'
-const FOLDER_TRASH = '__trash__'
+const VIEW_ALL = 'all'
+const VIEW_NONE = 'none'
+const VIEW_STARRED = '__starred__'
+const VIEW_TRASH = '__trash__'
 
-/** 笔记：顶部扁平目录筛选 + 笔记列表；新增/编辑打开独立页面 */
-export default class NotePage extends React.Component {
+export const pageMeta = {title: '笔记'}
+
+function shortTime(value) {
+    if (!value) return ''
+    const text = String(value)
+    if (text.includes('T')) return text.replace('T', ' ').slice(5, 16)
+    return text.length > 16 ? text.slice(5, 16) : text
+}
+
+/** 笔记工作区：左侧目录导航 + 中间笔记列表 + 右侧编辑器（参考有道云笔记桌面布局） */
+export default class NoteWorkspacePage extends React.Component {
 
     state = {
         folders: [],
-        folderId: FOLDER_ALL,
+        view: VIEW_ALL,
+        keyword: '',
+        notes: [],
+        total: 0,
+        page: 1,
+        loadingList: false,
+        selectedId: null,
+        creatingNew: false,
+        newNoteKey: 0,
         folderModalOpen: false,
         folderParentId: null,
         folderEditing: null,
@@ -38,10 +59,11 @@ export default class NotePage extends React.Component {
             : false,
     }
 
-    tableRef = React.createRef()
+    editorRef = React.createRef()
     folderModalRef = React.createRef()
     mobileMediaQuery = null
     handleMobileChange = null
+    searchTimer = null
 
     componentDidMount() {
         if (typeof window.matchMedia === 'function') {
@@ -50,10 +72,16 @@ export default class NotePage extends React.Component {
             this.mobileMediaQuery.addEventListener('change', this.handleMobileChange)
         }
         this.loadFolders()
+        this.loadNotes(true)
     }
 
     componentWillUnmount() {
+        if (this.searchTimer) window.clearTimeout(this.searchTimer)
         this.mobileMediaQuery?.removeEventListener('change', this.handleMobileChange)
+    }
+
+    get canEdit() {
+        return PermUtils.hasPermission('note:edit')
     }
 
     loadFolders = () => {
@@ -62,28 +90,91 @@ export default class NotePage extends React.Component {
         })
     }
 
-    /** 平铺目录 → 按 seq、名称排序的目录选项（含全部/未分类两个虚拟项） */
-    folderOptionsWithVirtual = () => {
-        const options = [...this.state.folders]
-            .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || String(a.name).localeCompare(String(b.name)))
-            .map(folder => ({label: folder.name, value: String(folder.id)}))
-        return [
-            {label: '全部笔记', value: FOLDER_ALL},
-            {label: '加星', value: FOLDER_STARRED},
-            {label: '未分类', value: FOLDER_NONE},
-            ...options,
-            {label: '回收站', value: FOLDER_TRASH},
-        ]
+    loadNotes = async (reset = true) => {
+        const {view, keyword, page, notes} = this.state
+        const nextPage = reset ? 1 : page + 1
+        const params = {page: nextPage, size: 50}
+        if (keyword.trim()) params.keyword = keyword.trim()
+        if (view === VIEW_TRASH) params.trash = true
+        else if (view === VIEW_STARRED) params.starred = true
+        else if (view === VIEW_NONE) params.folderId = 'none'
+        else if (view !== VIEW_ALL) params.folderId = view
+
+        this.setState({loadingList: true})
+        try {
+            const rs = await HttpClient.post('note/page', null, params)
+            const payload = rs.data || {}
+            const rows = payload.content || []
+            const nextNotes = reset ? rows : [...notes, ...rows]
+            this.setState({
+                notes: nextNotes,
+                total: payload.totalElements ?? nextNotes.length,
+                page: nextPage,
+                loadingList: false,
+            }, () => {
+                if (!reset) return
+                const {selectedId, creatingNew, view: currentView, isMobile} = this.state
+                if (!selectedId && !creatingNew && !isMobile && currentView !== VIEW_TRASH) {
+                    this.setState({selectedId: nextNotes.length ? nextNotes[0].id : null})
+                }
+            })
+        } catch {
+            this.setState({loadingList: false})
+        }
     }
 
-    folderName = (folderId) => {
-        if (!folderId) return '未分类'
-        const f = this.state.folders.find(x => x.id === folderId)
-        return f ? f.name : '（已删除目录）'
+    handleViewChange = (value) => {
+        const view = String(value)
+        const isTrash = view === VIEW_TRASH
+        this.setState({
+            view,
+            ...(isTrash ? {selectedId: null, creatingNew: false} : {}),
+        }, () => this.loadNotes(true))
     }
 
-    handleSelectFolder = (value) => {
-        this.setState({folderId: String(value)}, () => this.tableRef.current?.reload())
+    handleKeywordChange = (e) => {
+        const keyword = e.target.value
+        this.setState({keyword})
+        if (this.searchTimer) window.clearTimeout(this.searchTimer)
+        this.searchTimer = window.setTimeout(() => this.loadNotes(true), 300)
+    }
+
+    openNote = (note) => {
+        if (!note?.id) return
+        if (this.state.isMobile) {
+            history.push(`/note/view?id=${encodeURIComponent(note.id)}`)
+            return
+        }
+        this.setState({selectedId: note.id, creatingNew: false})
+    }
+
+    handleNewNote = () => {
+        const {view, isMobile} = this.state
+        const folderId = view !== VIEW_ALL && view !== VIEW_STARRED && view !== VIEW_NONE && view !== VIEW_TRASH
+            ? view
+            : null
+        if (isMobile) {
+            history.push(folderId ? `/note/edit?folderId=${encodeURIComponent(folderId)}` : '/note/edit')
+            return
+        }
+        if (view === VIEW_TRASH) {
+            this.setState({view: VIEW_ALL}, () => this.loadNotes(true))
+        }
+        this.setState(prev => ({selectedId: null, creatingNew: true, newNoteKey: prev.newNoteKey + 1}))
+    }
+
+    handleEditorSaved = (saved) => {
+        const updates = {}
+        if (saved?.id && (this.state.creatingNew || !this.state.selectedId)) {
+            updates.selectedId = saved.id
+            updates.creatingNew = false
+        }
+        if (Object.keys(updates).length) this.setState(updates, () => this.loadNotes(true))
+        else this.loadNotes(true)
+    }
+
+    handleEditorChanged = () => {
+        this.loadNotes(true)
     }
 
     handleToggleStar = (record) => {
@@ -91,7 +182,27 @@ export default class NotePage extends React.Component {
         HttpClient.post('note/star', {id: record.id, starred: next}).then(rs => {
             if (!rs.data) return
             message.success(rs.data.starred ? '已加星' : '已取消加星')
-            this.tableRef.current?.reload()
+            if (this.state.selectedId === record.id) {
+                this.editorRef.current?.setStarred?.(rs.data.starred)
+            }
+            this.loadNotes(true)
+        })
+    }
+
+    handleDeleteNote = (record) => {
+        Modal.confirm({
+            title: '移入回收站',
+            content: `确定将「${record.title || '无标题'}」移入回收站？可在回收站中恢复。`,
+            okText: '移入回收站',
+            okButtonProps: {danger: true},
+            onOk: () => HttpClient.post('note/delete', {id: record.id}).then(() => {
+                message.success('已移入回收站')
+                if (this.state.selectedId === record.id) {
+                    this.setState({selectedId: null, creatingNew: false}, () => this.loadNotes(true))
+                } else {
+                    this.loadNotes(true)
+                }
+            }),
         })
     }
 
@@ -99,7 +210,7 @@ export default class NotePage extends React.Component {
         HttpClient.post('note/restore', {id: record.id}).then(rs => {
             if (!rs.data) return
             message.success('已恢复到笔记列表')
-            this.tableRef.current?.reload()
+            this.loadNotes(true)
         })
     }
 
@@ -111,7 +222,7 @@ export default class NotePage extends React.Component {
             okButtonProps: {danger: true},
             onOk: () => HttpClient.post('note/purge', {id: record.id}).then(() => {
                 message.success('已彻底删除')
-                this.tableRef.current?.reload()
+                this.loadNotes(true)
             }),
         })
     }
@@ -124,23 +235,9 @@ export default class NotePage extends React.Component {
             okButtonProps: {danger: true},
             onOk: () => HttpClient.post('note/trash/clear', {}, null).then(rs => {
                 message.success(`已清空 ${rs.data?.count ?? 0} 篇笔记`)
-                this.tableRef.current?.reload()
+                this.setState({selectedId: null, creatingNew: false}, () => this.loadNotes(true))
             }),
         })
-    }
-
-    openAddNote = () => {
-        const {folderId} = this.state
-        if (folderId && folderId !== FOLDER_ALL && folderId !== FOLDER_NONE) {
-            history.push(`/note/edit?folderId=${encodeURIComponent(folderId)}`)
-        } else {
-            history.push('/note/edit')
-        }
-    }
-
-    openViewNote = (record) => {
-        if (!record?.id) return
-        history.push(`/note/view?id=${encodeURIComponent(record.id)}`)
     }
 
     // ---------- 目录维护 ----------
@@ -172,14 +269,20 @@ export default class NotePage extends React.Component {
             okButtonProps: {danger: true},
             onOk: () => HttpClient.ajax({url: 'note/folders/' + folderId, method: 'DELETE'})
                 .then(() => {
-                    this.setState({folderId: this.state.folderId === folderId ? FOLDER_ALL : this.state.folderId})
                     this.loadFolders()
-                    this.tableRef.current?.reload()
+                    if (this.state.view === folderId) {
+                        this.setState({view: VIEW_ALL}, () => this.loadNotes(true))
+                    }
                 }),
         })
     }
 
-    /** 目录管理保留树形结构，便于维护父子目录 */
+    folderName = (folderId) => {
+        if (!folderId) return '未分类'
+        const folder = this.state.folders.find(f => f.id === folderId)
+        return folder ? folder.name : '（已删除目录）'
+    }
+
     buildFolderTree = () => {
         const byParent = new Map()
         this.state.folders.forEach(folder => {
@@ -198,134 +301,268 @@ export default class NotePage extends React.Component {
         return build('')
     }
 
-    render() {
-        const {folders, folderId, folderEditing, folderManageOpen, isMobile} = this.state
-        const folderOptions = folders.map(f => ({label: f.name, value: f.id}))
-        const isTrash = folderId === FOLDER_TRASH
-        const isStarred = folderId === FOLDER_STARRED
+    flattenFolders = (nodes, depth = 0, out = []) => {
+        nodes.forEach(node => {
+            out.push({...node, depth})
+            this.flattenFolders(node.children || [], depth + 1, out)
+        })
+        return out
+    }
 
-        const columns = [
+    folderOptionsWithVirtual = () => {
+        const options = [...this.state.folders]
+            .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || String(a.name).localeCompare(String(b.name)))
+            .map(folder => ({label: folder.name, value: String(folder.id)}))
+        return [
+            {label: '全部', value: VIEW_ALL},
+            {label: '加星', value: VIEW_STARRED},
+            {label: '未分类', value: VIEW_NONE},
+            ...options,
+            {label: '回收站', value: VIEW_TRASH},
+        ]
+    }
+
+    viewTitle = () => {
+        const {view} = this.state
+        if (view === VIEW_ALL) return '全部笔记'
+        if (view === VIEW_STARRED) return '加星'
+        if (view === VIEW_NONE) return '未分类'
+        if (view === VIEW_TRASH) return '回收站'
+        return this.folderName(view)
+    }
+
+    renderCard(note) {
+        const {selectedId, creatingNew, view} = this.state
+        const inTrash = view === VIEW_TRASH
+        const active = !creatingNew && selectedId === note.id
+        const sourceUrl = safeExternalUrl(note.sourceUrl)
+        const menuItems = inTrash ? [
             {
-                title: '标题', dataIndex: 'title', className: 'note-cell-title',
-                render: (v, record) => {
-                    const sourceUrl = safeExternalUrl(record.sourceUrl)
-                    return <span className='note-title-cell'>
-                        {isTrash
-                            ? <span className='note-title-text'>{v || '无标题'}</span>
-                            : <a className='note-title-link' onClick={() => this.openViewNote(record)}>{v || '无标题'}</a>}
-                        {record.encrypted ? <Tooltip title='正文已加密'>
-                            <LockOutlined className='note-title-lock' aria-label='正文已加密'/>
-                        </Tooltip> : null}
-                        {Number(record.attachmentCount) > 0
-                            ? <PaperClipOutlined className='note-title-attachment'
-                                                 aria-label={`${record.attachmentCount} 个附件`}/>
-                            : null}
-                        {sourceUrl ? <Tooltip title='查看原文'>
-                            <a className='note-title-source' href={sourceUrl} target='_blank'
-                               rel='noreferrer' aria-label='查看原文'>
-                                <LinkOutlined/>
-                            </a>
-                        </Tooltip> : null}
-                        {!isTrash ? <Tooltip title={record.starred ? '取消加星' : '加星'}>
-                            <Button
-                                type='text'
-                                size='small'
-                                perm='note:edit'
-                                className={`note-title-star${record.starred ? ' is-starred' : ''}`}
-                                icon={record.starred ? <StarFilled/> : <StarOutlined/>}
-                                aria-label={record.starred ? '取消加星' : '加星'}
-                                onClick={e => {
-                                    e.stopPropagation()
-                                    this.handleToggleStar(record)
-                                }}
-                            />
-                        </Tooltip> : null}
-                    </span>
-                },
+                key: 'restore', label: '恢复到笔记列表', icon: <UndoOutlined/>,
+                onClick: () => this.handleRestore(note),
             },
             {
-                title: '内容', dataIndex: 'contentSummary', ellipsis: true, className: 'note-cell-content',
-                render: (v, record) => record.encrypted
-                    ? <Typography.Text type='secondary'>已加密，需密码查看</Typography.Text>
-                    : (v || '-'),
+                key: 'purge', label: '彻底删除', icon: <DeleteOutlined/>, danger: true,
+                onClick: () => this.handlePurge(note),
             },
+        ] : [
             {
-                title: '目录', dataIndex: 'folderId', width: 96, ellipsis: true, className: 'note-cell-folder',
-                render: (v) => <Typography.Text type='secondary'>{this.folderName(v)}</Typography.Text>,
+                key: 'star',
+                label: note.starred ? '取消加星' : '加星',
+                icon: note.starred ? <StarFilled className='note-star-active'/> : <StarOutlined/>,
+                onClick: () => this.handleToggleStar(note),
             },
+            {type: 'divider'},
             {
-                title: isTrash ? '删除时间' : '更新时间', dataIndex: 'updateTimeText', width: 160,
-                ellipsis: true, className: 'note-cell-updated',
-                render: (v, record) => {
-                    const raw = isTrash ? record.deletedAt : (v || record.updateTime)
-                    if (!raw) return <span>-</span>
-                    const text = isTrash ? String(raw).slice(0, 16) : raw
-                    return <Tooltip title={isTrash ? record.deletedAt : (record.updateTime || raw)}>
-                        <span>{text}</span>
-                    </Tooltip>
-                },
+                key: 'delete', label: '移入回收站', icon: <DeleteOutlined/>, danger: true,
+                onClick: () => this.handleDeleteNote(note),
             },
         ]
-        if (isTrash) {
-            columns.push({
-                title: '操作', key: 'actions', width: 168, className: 'note-cell-actions',
-                render: (_, record) => <Space size={2} className='note-trash-actions'>
-                    <Button type='link' size='small' icon={<UndoOutlined/>} perm='note:edit'
-                            onClick={() => this.handleRestore(record)}>恢复</Button>
-                    <Button type='link' size='small' danger icon={<DeleteOutlined/>} perm='note:edit'
-                            onClick={() => this.handlePurge(record)}>彻底删除</Button>
-                </Space>,
-            })
-        }
-
-        return <Page>
-            <div className='note-page'>
-                <div className='note-filters'>
-                    <Segmented
-                        value={folderId}
-                        options={this.folderOptionsWithVirtual()}
-                        onChange={this.handleSelectFolder}
-                        aria-label='按笔记目录筛选'
-                    />
-                    {isStarred ? <Typography.Text type='secondary' className='note-filter-hint'>已加星的笔记会集中显示在这里</Typography.Text> : null}
+        return <article key={note.id} className={`note-ws-card${active ? ' is-active' : ''}`}
+                        onClick={() => this.openNote(note)}>
+            <div className='note-ws-card-head'>
+                <div className='note-ws-card-title-row'>
+                    {note.encrypted
+                        ? <LockOutlined className='note-ws-card-type is-lock'/>
+                        : <FileTextOutlined className='note-ws-card-type'/>}
+                    <span className='note-ws-card-title'>{note.title || '无标题'}</span>
+                    {note.starred ? <StarFilled className='note-ws-card-star'/> : null}
                 </div>
-
-                <ProTable
-                    actionRef={this.tableRef}
-                    rowKey='id'
-                    searchInline
-                    scrollX={isTrash ? 860 : 700}
-                    searchFormRender={() => (
-                        <Form.Item name='keyword' noStyle>
-                            <Input prefix={<SearchOutlined/>} placeholder='搜索标题或正文' allowClear/>
-                        </Form.Item>
-                    )}
-                    toolBarRightRender={() => (
-                        <PermActions actions={[
-                            ...(!isTrash ? [{
-                                label: isMobile ? <span className='note-sr-only'>新增笔记</span> : '新增笔记',
-                                type: 'primary', icon: <PlusOutlined/>, perm: 'note:edit', onClick: this.openAddNote,
-                            }] : []),
-                            ...(isTrash ? [{
-                                label: isMobile ? <span className='note-sr-only'>清空回收站</span> : '清空回收站',
-                                danger: true, icon: <DeleteOutlined/>, perm: 'note:edit', onClick: this.handleClearTrash,
-                            }] : []),
-                            {
-                                label: <span className='note-sr-only'>目录管理</span>,
-                                icon: <SettingOutlined/>, perm: 'note:edit', onClick: () => this.setState({folderManageOpen: true}),
-                            },
-                        ]}/>
-                    )}
-                    request={(params) => {
-                        const query = {...params}
-                        if (isTrash) query.trash = true
-                        else if (isStarred) query.starred = true
-                        else if (folderId === FOLDER_NONE) query.folderId = 'none'
-                        else if (folderId !== FOLDER_ALL) query.folderId = folderId
-                        return HttpClient.post('note/page', null, query)
+                <Dropdown
+                    menu={{
+                        items: menuItems,
+                        onClick: ({domEvent}) => {
+                            domEvent?.stopPropagation?.()
+                        },
                     }}
-                    columns={columns}
+                    trigger={['click']}
+                    placement='bottomRight'
+                >
+                    <Button
+                        type='text'
+                        size='small'
+                        className='note-ws-card-more'
+                        icon={<EllipsisOutlined/>}
+                        aria-label='更多操作'
+                        onClick={e => e.stopPropagation()}
+                    />
+                </Dropdown>
+            </div>
+            <div className='note-ws-card-summary'>
+                {note.encrypted ? '正文已加密，点击查看或解锁' : (note.contentSummary || '暂无正文')}
+            </div>
+            <div className='note-ws-card-meta'>
+                <span className='note-ws-card-folder'><FolderOutlined/> {this.folderName(note.folderId)}</span>
+                {Number(note.attachmentCount) > 0
+                    ? <span className='note-ws-card-attach'><PaperClipOutlined/> {note.attachmentCount}</span>
+                    : null}
+                {sourceUrl ? <Tooltip title='查看原文'>
+                    <a className='note-ws-card-source' href={sourceUrl} target='_blank' rel='noreferrer'
+                       aria-label='查看原文' onClick={e => e.stopPropagation()}>
+                        <FileTextOutlined/>
+                    </a>
+                </Tooltip> : null}
+                <span className='note-ws-card-time' title={inTrash ? note.deletedAt : note.updateTime}>
+                    {inTrash ? shortTime(note.deletedAt) : (note.updateTimeText || shortTime(note.updateTime))}
+                </span>
+            </div>
+            {inTrash ? <div className='note-ws-card-actions'>
+                <Button type='link' size='small' icon={<UndoOutlined/>} perm='note:edit'
+                        onClick={e => { e.stopPropagation(); this.handleRestore(note) }}>恢复</Button>
+                <Button type='link' size='small' danger icon={<DeleteOutlined/>} perm='note:edit'
+                        onClick={e => { e.stopPropagation(); this.handlePurge(note) }}>彻底删除</Button>
+            </div> : null}
+        </article>
+    }
+
+    renderEmptyMain() {
+        const {view} = this.state
+        if (view === VIEW_TRASH) {
+            return <div className='note-ws-empty'>
+                <DeleteOutlined/>
+                <div className='note-ws-empty-title'>回收站中的笔记不可编辑</div>
+                <p>可在左侧列表恢复到笔记列表，或彻底删除。</p>
+            </div>
+        }
+        return <div className='note-ws-empty'>
+            <FileTextOutlined/>
+            <div className='note-ws-empty-title'>选择一篇笔记开始阅读或编辑</div>
+            <p>也可以新建一篇笔记，内容会自动保存。</p>
+            <Button type='primary' icon={<PlusOutlined/>} perm='note:edit' onClick={this.handleNewNote}>新建笔记</Button>
+        </div>
+    }
+
+    render() {
+        const {
+            folders, view, keyword, notes, total, loadingList, selectedId, creatingNew,
+            newNoteKey, folderEditing, folderManageOpen, isMobile,
+        } = this.state
+        const isTrash = view === VIEW_TRASH
+        const folderOptions = folders.map(f => ({label: f.name, value: f.id}))
+        const folderList = this.flattenFolders(this.buildFolderTree())
+        const newFolderId = view !== VIEW_ALL && view !== VIEW_STARRED && view !== VIEW_NONE && view !== VIEW_TRASH
+            ? view
+            : null
+        const canEdit = this.canEdit
+
+        const sidebar = <aside className='note-ws-sidebar'>
+            <Button type='primary' block icon={<PlusOutlined/>} perm='note:edit'
+                    onClick={this.handleNewNote}>
+                新建笔记
+            </Button>
+            <nav className='note-ws-nav' aria-label='笔记视图'>
+                <button type='button' className={`note-ws-nav-item${view === VIEW_ALL ? ' is-active' : ''}`}
+                        onClick={() => this.handleViewChange(VIEW_ALL)}>
+                    <FileTextOutlined/><span>全部笔记</span>
+                </button>
+                <button type='button' className={`note-ws-nav-item${view === VIEW_STARRED ? ' is-active' : ''}`}
+                        onClick={() => this.handleViewChange(VIEW_STARRED)}>
+                    <StarOutlined/><span>加星</span>
+                </button>
+                <button type='button' className={`note-ws-nav-item${view === VIEW_NONE ? ' is-active' : ''}`}
+                        onClick={() => this.handleViewChange(VIEW_NONE)}>
+                    <InboxOutlined/><span>未分类</span>
+                </button>
+            </nav>
+            <div className='note-ws-folders'>
+                <div className='note-ws-section-head'>
+                    <span>我的文件夹</span>
+                    <Tooltip title='目录管理'>
+                        <Button type='text' size='small' icon={<SettingOutlined/>} perm='note:edit'
+                                aria-label='目录管理' onClick={() => this.setState({folderManageOpen: true})}/>
+                    </Tooltip>
+                </div>
+                <div className='note-ws-folder-list'>
+                    {folderList.length
+                        ? folderList.map(folder => <button
+                            key={folder.key}
+                            type='button'
+                            className={`note-ws-folder-item${view === folder.key ? ' is-active' : ''}`}
+                            style={{paddingLeft: 10 + folder.depth * 14}}
+                            onClick={() => this.handleViewChange(folder.key)}
+                        >
+                            <FolderOutlined/><span>{folder.title}</span>
+                        </button>)
+                        : <div className='note-ws-folder-empty'>暂无文件夹</div>}
+                </div>
+            </div>
+            <nav className='note-ws-nav note-ws-nav-bottom' aria-label='回收站'>
+                <button type='button' className={`note-ws-nav-item${view === VIEW_TRASH ? ' is-active' : ''}`}
+                        onClick={() => this.handleViewChange(VIEW_TRASH)}>
+                    <DeleteOutlined/><span>回收站</span>
+                </button>
+            </nav>
+        </aside>
+
+        const listPane = <section className='note-ws-list'>
+            {isMobile ? <div className='note-ws-mobile-nav'>
+                <Segmented
+                    value={view}
+                    options={this.folderOptionsWithVirtual()}
+                    onChange={this.handleViewChange}
+                    aria-label='按目录筛选笔记'
                 />
+            </div> : null}
+            <div className='note-ws-list-top'>
+                <Input
+                    prefix={<SearchOutlined/>}
+                    placeholder='搜索标题或正文'
+                    allowClear
+                    value={keyword}
+                    onChange={this.handleKeywordChange}
+                    aria-label='搜索笔记'
+                />
+                <Tooltip title='新建笔记'>
+                    <Button type='primary' shape='circle' icon={<PlusOutlined/>} perm='note:edit'
+                            aria-label='新建笔记' onClick={this.handleNewNote}/>
+                </Tooltip>
+                {isMobile ? <Tooltip title='目录管理'>
+                    <Button icon={<SettingOutlined/>} perm='note:edit' aria-label='目录管理'
+                            onClick={() => this.setState({folderManageOpen: true})}/>
+                </Tooltip> : null}
+            </div>
+            <div className='note-ws-list-heading'>
+                <span className='note-ws-list-title'>{this.viewTitle()}</span>
+                <span className='note-ws-list-sub'>
+                    {loadingList ? '加载中…' : `${total} 篇`}
+                    {isTrash && canEdit ? <Button type='link' size='small' danger
+                                                  onClick={this.handleClearTrash}>清空</Button> : null}
+                </span>
+            </div>
+            <div className='note-ws-list-scroll'>
+                <Spin spinning={loadingList && !notes.length}>
+                    {notes.length
+                        ? notes.map(note => this.renderCard(note))
+                        : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
+                                 description={keyword.trim() ? '没有找到匹配的笔记' : (isTrash ? '回收站是空的' : '暂无笔记')}/>}
+                    {notes.length > 0 && notes.length < total
+                        ? <Button type='text' block loading={loadingList} onClick={() => this.loadNotes(false)}>加载更多</Button>
+                        : null}
+                </Spin>
+            </div>
+        </section>
+
+        const mainPane = <main className='note-ws-main'>
+            {isTrash
+                ? this.renderEmptyMain()
+                : (selectedId || creatingNew)
+                    ? <NoteEditorPane
+                        ref={this.editorRef}
+                        embedded
+                        noteId={creatingNew ? null : selectedId}
+                        newNoteKey={newNoteKey}
+                        folderId={newFolderId}
+                        onSaved={this.handleEditorSaved}
+                        onChanged={this.handleEditorChanged}
+                    />
+                    : this.renderEmptyMain()}
+        </main>
+
+        return <Page padding={false}>
+            <div className={`note-workspace${isMobile ? ' is-mobile' : ''}`}>
+                {isMobile ? null : sidebar}
+                {listPane}
+                {isMobile ? null : mainPane}
             </div>
 
             <FormModal ref={this.folderModalRef} title={folderEditing ? '编辑目录' : '新建目录'}
@@ -367,6 +604,4 @@ export default class NotePage extends React.Component {
             </Modal>
         </Page>
     }
-
-
 }
