@@ -1,6 +1,8 @@
 package com.jt.workbench.ui
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
@@ -58,6 +60,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -136,6 +139,8 @@ fun ReaderScreen(
     var ttsChunkIndex by remember { mutableIntStateOf(-1) }
     var ttsDoneTick by remember { mutableIntStateOf(0) }
     var pendingTtsContinue by remember { mutableStateOf(false) }
+    var menuBlockIndex by remember { mutableStateOf<Int?>(null) }
+    var menuOffset by remember { mutableStateOf(IntOffset.Zero) }
     val notifyPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     fun saveCurrentPosition() {
@@ -164,10 +169,6 @@ fun ReaderScreen(
         ttsChunkIndex = -1
         ttsPlan = null
     }
-
-    fun topVisibleBlockIndex(): Int =
-        listState.layoutInfo.visibleItemsInfo.firstOrNull()?.index
-            ?: listState.firstVisibleItemIndex
 
     fun startSpeechForChapter(
         service: TtsService,
@@ -213,17 +214,8 @@ fun ReaderScreen(
                 ttsState = TtsUiState.PAUSED
             }
             TtsUiState.PAUSED -> {
-                val current = parsed
-                val speakingBlock = ttsPlan?.blockIndices?.getOrNull(ttsChunkIndex) ?: -1
-                val speechVisible = speakingBlock >= 0 &&
-                    listState.layoutInfo.visibleItemsInfo.any { it.index == speakingBlock }
-                if (current != null && !speechVisible) {
-                    // 暂停后已翻走：从当前页面重新开始，而不是跳回旧位置
-                    startSpeechForChapter(service, current, chapterIndex, topVisibleBlockIndex())
-                } else {
-                    runCatching { service.resume() }
-                    ttsState = TtsUiState.PLAYING
-                }
+                runCatching { service.resume() }
+                ttsState = TtsUiState.PLAYING
             }
             TtsUiState.IDLE -> {
                 val current = parsed ?: return
@@ -231,7 +223,7 @@ fun ReaderScreen(
                     notice = "本章没有可朗读的内容"
                     return
                 }
-                startSpeechForChapter(service, current, chapterIndex, topVisibleBlockIndex())
+                startSpeechForChapter(service, current, chapterIndex)
             }
         }
     }
@@ -239,6 +231,7 @@ fun ReaderScreen(
     fun goToChapter(target: Int, fromTts: Boolean = false, atEnd: Boolean = false) {
         val current = parsed ?: return
         if (target !in current.chapters.indices || target == chapterIndex) return
+        menuBlockIndex = null
         if (!fromTts) {
             saveCurrentPosition()
             stopSpeechInternal()
@@ -664,7 +657,7 @@ fun ReaderScreen(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .pointerInput(controlsVisible, chapterIndex, current) {
-                                    detectTapGestures { offset ->
+                                    detectTapGestures(onTap = { offset ->
                                         if (controlsVisible) {
                                             controlsVisible = false
                                             return@detectTapGestures
@@ -688,7 +681,17 @@ fun ReaderScreen(
                                             }
                                             else -> controlsVisible = true
                                         }
-                                    }
+                                    }, onLongPress = { offset ->
+                                        val chapter = current.chapters.getOrNull(chapterIndex) ?: return@detectTapGestures
+                                        val hit = listState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                                            offset.y >= item.offset && offset.y < item.offset + item.size
+                                        }
+                                        val index = hit?.index ?: return@detectTapGestures
+                                        if (index in chapter.blocks.indices && chapter.blocks[index] is EpubBlock.Text) {
+                                            menuOffset = IntOffset(offset.x.roundToInt(), offset.y.roundToInt())
+                                            menuBlockIndex = index
+                                        }
+                                    })
                                 },
                             contentPadding = PaddingValues(horizontal = marginDp.dp, vertical = 18.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -732,6 +735,34 @@ fun ReaderScreen(
                     else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text("暂无内容", color = theme.sub)
                     }
+                }
+
+                val contextMenuBlock = menuBlockIndex
+                if (current != null && activeChapter != null && contextMenuBlock != null) {
+                    val blockText = (activeChapter.blocks.getOrNull(contextMenuBlock) as? EpubBlock.Text)?.text.orEmpty()
+                    ReaderTextContextMenu(
+                        offset = menuOffset,
+                        theme = theme,
+                        ttsAvailable = ttsService != null,
+                        onStartSpeech = {
+                            menuBlockIndex = null
+                            val service = ttsService
+                            if (service == null) {
+                                notice = "语音服务尚未就绪"
+                            } else {
+                                startSpeechForChapter(service, current, chapterIndex, contextMenuBlock)
+                            }
+                        },
+                        onCopy = {
+                            menuBlockIndex = null
+                            if (blockText.isNotBlank()) {
+                                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                clipboard?.setPrimaryClip(ClipData.newPlainText("段落", blockText))
+                                notice = "已复制本段"
+                            }
+                        },
+                        onDismiss = { menuBlockIndex = null },
+                    )
                 }
             }
 
