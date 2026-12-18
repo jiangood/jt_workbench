@@ -155,6 +155,7 @@ private enum class NoteView(val label: String) {
 
 private data class NotePalette(
     val background: Color,
+    val editorBackground: Color,
     val card: Color,
     val toolbar: Color,
     val pill: Color,
@@ -174,6 +175,7 @@ private fun notePalette(): NotePalette {
     return if (isSystemInDarkTheme()) {
         NotePalette(
             background = Color(0xFF101010),
+            editorBackground = Color(0xFF101010),
             card = Color(0xFF242424),
             toolbar = Color(0xFF1A1A1A),
             pill = Color(0xFF282828),
@@ -189,15 +191,16 @@ private fun notePalette(): NotePalette {
         )
     } else {
         NotePalette(
-            background = Color(0xFFF5F5F3),
+            background = Color(0xFFF2F2F2),
+            editorBackground = Color(0xFFFFFFFF),
             card = Color(0xFFFFFFFF),
             toolbar = Color(0xFFFFFFFF),
-            pill = Color(0xFFE6E6E4),
-            pillSelected = Color(0xFFD2D2CF),
-            text = Color(0xFF1B1B1B),
-            secondary = Color(0xFF6F6F6F),
-            muted = Color(0xFF9A9A9A),
-            divider = Color(0xFFECECEA),
+            pill = Color(0xFFFFFFFF),
+            pillSelected = Color(0xFFD9D9D9),
+            text = Color(0xFF151515),
+            secondary = Color(0xFF767676),
+            muted = Color(0xFFA0A0A0),
+            divider = Color(0xFFEEEEEE),
             accent = Color(0xFFFFB300),
             onAccent = Color.White,
             error = Color(0xFFB3261E),
@@ -1235,6 +1238,12 @@ private fun NoteEditor(
     val folderLabel = folders.firstOrNull { it.id == folderId }?.name
         ?: seed.note?.folderName?.takeIf { folderId != null && seed.note.folderId == folderId }
         ?: "未分类"
+    val wordCount = (title + currentContent).count { !it.isWhitespace() }
+    val metaText = buildString {
+        append(metaTime)
+        if (wordCount > 0) append(" | ").append(wordCount).append(" 字")
+        append(" | ").append(folderLabel)
+    }
 
     LaunchedEffect(existingId, pendingDraft) {
         if (existingId == null && pendingDraft == null) {
@@ -1492,7 +1501,7 @@ private fun NoteEditor(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.background)
+            .background(palette.editorBackground)
             .imePadding(),
     ) {
         Row(
@@ -1528,6 +1537,11 @@ private fun NoteEditor(
                     contentDescription = "重做",
                     tint = if (redoStack.isNotEmpty() && !saving) palette.secondary else palette.muted.copy(alpha = 0.4f),
                 )
+            }
+            if (existingId != null) {
+                IconButton(onClick = { shareMarkdown() }, enabled = !saving) {
+                    Icon(Icons.Filled.Share, contentDescription = "分享笔记", tint = palette.text)
+                }
             }
             Box {
                 IconButton(onClick = { editorMenuOpen = true }, enabled = !saving) {
@@ -1613,7 +1627,7 @@ private fun NoteEditor(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "$metaTime | $folderLabel",
+                metaText,
                 color = palette.secondary,
                 fontSize = 13.sp,
                 maxLines = 1,
@@ -1759,39 +1773,54 @@ private fun NoteEditor(
         }
 
         if (uploading) {
-            Row(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(palette.toolbar)
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(14.dp),
-                    strokeWidth = 2.dp,
-                    color = palette.accent,
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    uploadProgress ?: "正在上传图片…",
-                    color = palette.secondary,
-                    fontSize = 12.sp,
-                )
+                Surface(
+                    color = palette.toolbar,
+                    shape = RoundedCornerShape(20.dp),
+                    shadowElevation = 4.dp,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = palette.accent,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            uploadProgress ?: "正在上传图片…",
+                            color = palette.secondary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
             }
         }
 
-        Surface(
-            color = palette.toolbar,
-            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
-            modifier = Modifier.fillMaxWidth(),
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceEvenly,
+            Surface(
+                color = palette.toolbar,
+                shape = RoundedCornerShape(32.dp),
+                shadowElevation = if (isSystemInDarkTheme()) 6.dp else 10.dp,
+                tonalElevation = if (isSystemInDarkTheme()) 2.dp else 0.dp,
             ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
                 NoteToolbarButton(
                     icon = Icons.Filled.CheckBox,
                     description = "待办",
@@ -1962,6 +1991,7 @@ private fun NoteEditor(
             }
         }
     }
+    }
 
     if (settingsOpen) {
         NoteSettingsDialog(
@@ -2107,7 +2137,7 @@ private fun NoteToolbarButton(
         Icon(
             icon,
             contentDescription = description,
-            tint = if (enabled) palette.secondary else palette.muted.copy(alpha = 0.4f),
+            tint = if (enabled) palette.text else palette.muted.copy(alpha = 0.4f),
             modifier = Modifier.size(22.dp),
         )
     }
