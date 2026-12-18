@@ -10,6 +10,7 @@ namespace JtWorkbench.Core;
 public sealed class JtApiClient
 {
     private readonly HttpClient _http;
+    private readonly HttpClient _downloadHttp;
     private readonly string _baseUrl;
 
     public string? SessionToken { get; set; }
@@ -29,6 +30,11 @@ public sealed class JtApiClient
             Timeout = TimeSpan.FromMinutes(5),
         };
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("JtWorkbench-Windows");
+        _downloadHttp = new HttpClient(handler)
+        {
+            Timeout = TimeSpan.FromMinutes(30),
+        };
+        _downloadHttp.DefaultRequestHeaders.UserAgent.ParseAdd("JtWorkbench-Windows");
     }
 
     private string BuildUrl(string path, string? query = null)
@@ -492,6 +498,65 @@ public sealed class JtApiClient
         catch (HttpRequestException ex) { throw new ApiException("检查更新失败：" + ex.Message); }
     }
 
+    public async Task DownloadFileAsync(
+        string url,
+        string targetPath,
+        IProgress<DownloadProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            using var response = await _downloadHttp.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new ApiException($"下载失败（HTTP {(int)response.StatusCode}）");
+            }
+            var total = response.Content.Headers.ContentLength;
+            if (total is <= 0) total = null;
+            using var input = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+            using var output = File.Create(targetPath);
+            var buffer = new byte[64 * 1024];
+            long received = 0;
+            var lastReport = 0L;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            progress?.Report(new DownloadProgress(0, total));
+            while (true)
+            {
+                var read = await input.ReadAsync(buffer, 0, buffer.Length, ct).ConfigureAwait(false);
+                if (read <= 0) break;
+                await output.WriteAsync(buffer, 0, read, ct).ConfigureAwait(false);
+                received += read;
+                if (watch.ElapsedMilliseconds - lastReport >= 100)
+                {
+                    lastReport = watch.ElapsedMilliseconds;
+                    progress?.Report(new DownloadProgress(received, total));
+                }
+            }
+            await output.FlushAsync(ct).ConfigureAwait(false);
+            progress?.Report(new DownloadProgress(received, total));
+        }
+        catch (ApiException) { throw; }
+        catch (TaskCanceledException) { throw new ApiException("下载失败：请求超时"); }
+        catch (HttpRequestException ex) { throw new ApiException("下载失败：" + ex.Message); }
+    }
+
     private static string BlankTo(string? value, string fallback) =>
         string.IsNullOrWhiteSpace(value) ? fallback : value!;
+}
+
+public sealed class DownloadProgress
+{
+    public DownloadProgress(long bytesReceived, long? totalBytes)
+    {
+        BytesReceived = Math.Max(0, bytesReceived);
+        TotalBytes = totalBytes is > 0 ? totalBytes : null;
+    }
+
+    public long BytesReceived { get; }
+
+    public long? TotalBytes { get; }
+
+    public double? Percent => TotalBytes is { } total
+        ? Math.Min(100.0, BytesReceived * 100.0 / total)
+        : null;
 }

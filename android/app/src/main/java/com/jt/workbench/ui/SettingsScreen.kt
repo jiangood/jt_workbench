@@ -2,6 +2,8 @@ package com.jt.workbench.ui
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -36,6 +39,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 private const val RELEASES_API = "https://api.github.com/repos/jiangood/jt_workbench/releases/latest"
@@ -54,6 +58,23 @@ private fun isNewer(latest: String, current: String): Boolean {
     return false
 }
 
+private fun formatBytes(bytes: Long): String {
+    if (bytes < 1024) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024) return String.format(Locale.US, "%.1f KB", kb)
+    val mb = kb / 1024.0
+    if (mb < 1024) return String.format(Locale.US, "%.1f MB", mb)
+    return String.format(Locale.US, "%.2f GB", mb / 1024.0)
+}
+
+private fun downloadStatus(received: Long, total: Long): String =
+    if (total > 0) {
+        val percent = (received * 100 / total).coerceIn(0, 100)
+        "正在下载更新包… $percent%（${formatBytes(received)} / ${formatBytes(total)}）"
+    } else {
+        "正在下载更新包… ${formatBytes(received)}"
+    }
+
 @Composable
 fun SettingsScreen(api: JtApi, user: UserInfo, onLogout: () -> Unit) {
     val context = LocalContext.current
@@ -63,8 +84,10 @@ fun SettingsScreen(api: JtApi, user: UserInfo, onLogout: () -> Unit) {
     var updateVersion by remember { mutableStateOf<String?>(null) }
     var checking by remember { mutableStateOf(false) }
     var downloading by remember { mutableStateOf(false) }
+    var downloadPercent by remember { mutableStateOf<Float?>(null) }
     var readyApk by remember { mutableStateOf<File?>(null) }
     var installMessage by remember { mutableStateOf<String?>(null) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     val http = remember {
         OkHttpClient.Builder()
@@ -112,6 +135,18 @@ fun SettingsScreen(api: JtApi, user: UserInfo, onLogout: () -> Unit) {
                 }
                 if (installMessage != null) {
                     Text(installMessage ?: "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+                if (downloading) {
+                    Spacer(Modifier.height(8.dp))
+                    val percent = downloadPercent
+                    if (percent != null) {
+                        LinearProgressIndicator(
+                            progress = { percent / 100f },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -178,6 +213,7 @@ fun SettingsScreen(api: JtApi, user: UserInfo, onLogout: () -> Unit) {
                             enabled = !downloading,
                             onClick = {
                                 downloading = true
+                                downloadPercent = null
                                 installMessage = "正在下载更新包…"
                                 scope.launch {
                                     try {
@@ -187,15 +223,46 @@ fun SettingsScreen(api: JtApi, user: UserInfo, onLogout: () -> Unit) {
                                             val request = Request.Builder().url(url).header("User-Agent", "JtWorkbench-Android/${BuildConfig.VERSION_NAME}").build()
                                             http.newCall(request).execute().use { response ->
                                                 if (!response.isSuccessful) error("下载失败（HTTP ${response.code}）")
-                                                response.body?.byteStream()?.use { input ->
-                                                    target.outputStream().use { output -> input.copyTo(output) }
-                                                } ?: error("下载失败")
+                                                val body = response.body ?: error("下载失败")
+                                                val total = body.contentLength().takeIf { it > 0 } ?: -1L
+                                                var received = 0L
+                                                var lastReport = 0L
+                                                fun report(force: Boolean) {
+                                                    val now = System.currentTimeMillis()
+                                                    if (!force && now - lastReport < 100) return
+                                                    lastReport = now
+                                                    val percent = if (total > 0) {
+                                                        (received * 100f / total).coerceIn(0f, 100f)
+                                                    } else {
+                                                        null
+                                                    }
+                                                    mainHandler.post {
+                                                        downloadPercent = percent
+                                                        installMessage = downloadStatus(received, total)
+                                                    }
+                                                }
+                                                report(true)
+                                                body.byteStream().use { input ->
+                                                    target.outputStream().use { output ->
+                                                        val buffer = ByteArray(64 * 1024)
+                                                        while (true) {
+                                                            val read = input.read(buffer)
+                                                            if (read < 0) break
+                                                            output.write(buffer, 0, read)
+                                                            received += read
+                                                            report(false)
+                                                        }
+                                                    }
+                                                }
+                                                report(true)
+                                                target
                                             }
-                                            target
                                         }
+                                        downloadPercent = null
                                         readyApk = apk
                                         installMessage = "下载完成，点击「立即安装」"
                                     } catch (e: Throwable) {
+                                        downloadPercent = null
                                         installMessage = e.message ?: "下载失败"
                                     } finally {
                                         downloading = false

@@ -2,7 +2,6 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
-using System.Net.Http;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using JtWorkbench.Core;
@@ -13,6 +12,7 @@ internal sealed class SettingsPage : UserControl
 {
     private readonly JtApiClient _api;
     private readonly Label _updateStatus;
+    private readonly ProgressBar _downloadProgress;
     private readonly Button _checkUpdateButton;
     private readonly Button _downloadButton;
     private string? _downloadUrl;
@@ -72,26 +72,35 @@ internal sealed class SettingsPage : UserControl
         {
             AutoSize = false,
             Location = new Point(20, 238),
-            Size = new Size(680, 44),
+            Size = new Size(680, 40),
             ForeColor = Theme.Muted,
         };
 
+        _downloadProgress = new ProgressBar
+        {
+            Location = new Point(20, 282),
+            Size = new Size(680, 14),
+            Minimum = 0,
+            Maximum = 100,
+            Visible = false,
+        };
+
         var releaseButton = Theme.CreateButton("打开 GitHub Releases");
-        releaseButton.Location = new Point(20, 288);
+        releaseButton.Location = new Point(20, 314);
         releaseButton.Click += (_, _) =>
         {
             try { Process.Start(new ProcessStartInfo("https://github.com/jiangood/jt_workbench/releases") { UseShellExecute = true }); }
             catch { }
         };
         var logout = Theme.CreateButton("退出登录");
-        logout.Location = new Point(180, 288);
+        logout.Location = new Point(180, 314);
         logout.Size = new Size(130, 34);
         logout.Click += (_, _) => onLogout();
 
         Controls.AddRange(new Control[]
         {
             title, account, server, version, sessionTip, _checkUpdateButton, _downloadButton, _updateStatus,
-            releaseButton, logout,
+            _downloadProgress, releaseButton, logout,
         });
     }
 
@@ -115,6 +124,7 @@ internal sealed class SettingsPage : UserControl
     {
         _checkUpdateButton.Enabled = false;
         _downloadButton.Visible = false;
+        _downloadProgress.Visible = false;
         _updateStatus.Text = "正在检查更新…";
         try
         {
@@ -155,6 +165,9 @@ internal sealed class SettingsPage : UserControl
         if (string.IsNullOrWhiteSpace(_downloadUrl) || string.IsNullOrWhiteSpace(_downloadFileName)) return;
         _downloadButton.Enabled = false;
         _checkUpdateButton.Enabled = false;
+        _downloadProgress.Style = ProgressBarStyle.Marquee;
+        _downloadProgress.Value = 0;
+        _downloadProgress.Visible = true;
         _updateStatus.Text = "正在下载更新包…";
         try
         {
@@ -163,16 +176,24 @@ internal sealed class SettingsPage : UserControl
             var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "JtWorkbench", "updates");
             Directory.CreateDirectory(dir);
             var target = Path.Combine(dir, fileName);
-            await Task.Run(async () =>
+            var progress = new Progress<DownloadProgress>(p =>
             {
-                using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
-                http.DefaultRequestHeaders.UserAgent.ParseAdd("JtWorkbench-Windows");
-                using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
-                response.EnsureSuccessStatusCode();
-                using var input = await response.Content.ReadAsStreamAsync();
-                using var output = File.Create(target);
-                await input.CopyToAsync(output);
+                if (IsDisposed) return;
+                if (p.TotalBytes is { } total)
+                {
+                    var percent = p.Percent ?? 0;
+                    _downloadProgress.Style = ProgressBarStyle.Continuous;
+                    _downloadProgress.Value = Math.Max(0, Math.Min(100, (int)Math.Round(percent)));
+                    _updateStatus.Text = $"正在下载更新包… {percent:0}%（{FormatBytes(p.BytesReceived)} / {FormatBytes(total)}）";
+                }
+                else
+                {
+                    _downloadProgress.Style = ProgressBarStyle.Marquee;
+                    _updateStatus.Text = $"正在下载更新包… 已下载 {FormatBytes(p.BytesReceived)}";
+                }
             });
+            await _api.DownloadFileAsync(url, target, progress);
+            _downloadProgress.Visible = false;
             _updateStatus.Text = "下载完成，正在启动安装程序…";
             try
             {
@@ -189,12 +210,24 @@ internal sealed class SettingsPage : UserControl
         }
         catch (Exception ex)
         {
-            _updateStatus.Text = "下载失败：" + ex.Message;
+            _downloadProgress.Visible = false;
+            _updateStatus.Text = ex is ApiException ? ex.Message : "下载失败：" + ex.Message;
         }
         finally
         {
+            if (!_downloadProgress.Visible) _downloadProgress.Value = 0;
             _downloadButton.Enabled = true;
             _checkUpdateButton.Enabled = true;
         }
+    }
+
+    private static string FormatBytes(long bytes)
+    {
+        if (bytes < 1024) return bytes + " B";
+        double value = bytes / 1024.0;
+        if (value < 1024) return value.ToString("0.0") + " KB";
+        value /= 1024.0;
+        if (value < 1024) return value.ToString("0.0") + " MB";
+        return (value / 1024.0).ToString("0.00") + " GB";
     }
 }

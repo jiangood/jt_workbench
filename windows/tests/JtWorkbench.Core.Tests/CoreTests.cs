@@ -31,6 +31,15 @@ internal sealed class FakeHandler : HttpMessageHandler
         => Task.FromResult(_handler(request));
 }
 
+internal sealed class InlineProgress<T> : IProgress<T>
+{
+    private readonly Action<T> _handler;
+
+    public InlineProgress(Action<T> handler) => _handler = handler;
+
+    public void Report(T value) => _handler(value);
+}
+
 public class JtApiClientTests
 {
     [Fact]
@@ -127,6 +136,66 @@ public class JtApiClientTests
         Assert.Equal("2.3.1", release.Version);
         Assert.Equal("https://github.com/jiangood/jt_workbench/releases/download/v2.3.1/jt-workbench-2.3.1-windows-x64-setup.exe", release.WindowsInstallerUrl);
         Assert.Equal("https://github.com/jiangood/jt_workbench/releases/download/v2.3.1/jt-workbench-2.3.1.apk", release.ApkUrl);
+    }
+
+    [Fact]
+    public async Task DownloadFileReportsProgressAndWritesContent()
+    {
+        var payload = new byte[150 * 1024];
+        for (var i = 0; i < payload.Length; i++) payload[i] = (byte)(i % 251);
+        var handler = new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(payload),
+        });
+        var api = new JtApiClient("https://example.test", handler);
+        var path = Path.Combine(Path.GetTempPath(), $"jt-workbench-download-{Guid.NewGuid():N}.bin");
+        var reports = new List<DownloadProgress>();
+        var progress = new InlineProgress<DownloadProgress>(reports.Add);
+        try
+        {
+            await api.DownloadFileAsync("https://github.com/jiangood/jt_workbench/releases/download/v2.3.1/test.exe", path, progress);
+            Assert.Equal(payload, await File.ReadAllBytesAsync(path));
+            Assert.NotEmpty(reports);
+            var last = reports[^1];
+            Assert.Equal(payload.Length, last.BytesReceived);
+            Assert.Equal(payload.Length, last.TotalBytes);
+            Assert.Equal(100, last.Percent);
+            Assert.Equal(0, reports[0].BytesReceived);
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void DownloadProgressWithoutTotalHasNoPercent()
+    {
+        var progress = new DownloadProgress(1024, null);
+        Assert.Null(progress.Percent);
+        Assert.Null(progress.TotalBytes);
+        Assert.Equal(50, new DownloadProgress(512, 1024).Percent);
+    }
+
+    [Fact]
+    public async Task DownloadFileFailureSurfacesStatus()
+    {
+        var handler = new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.NotFound)
+        {
+            Content = new ByteArrayContent(Array.Empty<byte>()),
+        });
+        var api = new JtApiClient("https://example.test", handler);
+        var path = Path.Combine(Path.GetTempPath(), $"jt-workbench-download-{Guid.NewGuid():N}.bin");
+        try
+        {
+            var ex = await Assert.ThrowsAsync<ApiException>(() => api.DownloadFileAsync("https://example.test/missing.exe", path));
+            Assert.Contains("HTTP 404", ex.Message);
+            Assert.False(File.Exists(path));
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
     }
 
     [Fact]
