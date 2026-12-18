@@ -60,6 +60,18 @@ class Music(AuditMixin, Base):
     size = Column(BigInteger, nullable=True)
 
 
+class MusicLyric(AuditMixin, Base):
+    __tablename__ = "music_lyric"
+    __table_args__ = (
+        UniqueConstraint("music_id", name="uk_music_lyric_music"),
+    )
+
+    music_id = Column(String(36), nullable=False)
+    lrc_key = Column(String(1024), nullable=True)
+    filename = Column(String(255), nullable=True)
+    size = Column(BigInteger, nullable=True)
+
+
 class Note(AuditMixin, Base):
     __tablename__ = "note"
 

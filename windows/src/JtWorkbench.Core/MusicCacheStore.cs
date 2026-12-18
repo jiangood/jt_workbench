@@ -73,6 +73,9 @@ public sealed class MusicCacheStore
                 if (!name.StartsWith(prefix, StringComparison.Ordinal)) continue;
                 if (name.EndsWith(".meta.json", StringComparison.OrdinalIgnoreCase) ||
                     name.EndsWith(".part", StringComparison.OrdinalIgnoreCase) ||
+                    name.EndsWith(".lrc", StringComparison.OrdinalIgnoreCase) ||
+                    name.EndsWith(".lrc.version", StringComparison.OrdinalIgnoreCase) ||
+                    name.IndexOf(".lrc.tmp-", StringComparison.OrdinalIgnoreCase) >= 0 ||
                     name.IndexOf(".download-", StringComparison.OrdinalIgnoreCase) >= 0 ||
                     name.IndexOf(".tmp-", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
@@ -93,6 +96,57 @@ public sealed class MusicCacheStore
             CachedAt = meta?.CachedAt ?? 0,
             FileName = fileName,
         };
+    }
+
+    public string? ReadLyric(string musicId)
+    {
+        var path = Path.Combine(_rootDir, SafeId(musicId) + ".lrc");
+        return File.Exists(path) ? File.ReadAllText(path, Encoding.UTF8) : null;
+    }
+
+    public string? GetLyricVersion(string musicId)
+    {
+        var path = Path.Combine(_rootDir, SafeId(musicId) + ".lrc.version");
+        if (!File.Exists(path)) return null;
+        var text = File.ReadAllText(path, Encoding.UTF8).Trim();
+        return string.IsNullOrWhiteSpace(text) ? null : text;
+    }
+
+    public void CommitLyric(string musicId, string text, string? version = null)
+    {
+        if (string.IsNullOrWhiteSpace(text)) throw new InvalidDataException("歌词内容为空");
+        Directory.CreateDirectory(_rootDir);
+        var target = Path.Combine(_rootDir, SafeId(musicId) + ".lrc");
+        var tmp = target + ".tmp-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            File.WriteAllText(tmp, text, new UTF8Encoding(false));
+            if (File.Exists(target))
+            {
+                try { File.Replace(tmp, target, null); }
+                catch { File.Delete(target); File.Move(tmp, target); }
+            }
+            else File.Move(tmp, target);
+        }
+        finally
+        {
+            if (File.Exists(tmp)) TryDeleteFile(tmp);
+        }
+        var versionPath = Path.Combine(_rootDir, SafeId(musicId) + ".lrc.version");
+        if (string.IsNullOrWhiteSpace(version))
+        {
+            if (File.Exists(versionPath)) TryDeleteFile(versionPath);
+        }
+        else
+        {
+            File.WriteAllText(versionPath, version!.Trim(), new UTF8Encoding(false));
+        }
+    }
+
+    public void RemoveLyric(string musicId)
+    {
+        TryDeleteFile(Path.Combine(_rootDir, SafeId(musicId) + ".lrc"));
+        TryDeleteFile(Path.Combine(_rootDir, SafeId(musicId) + ".lrc.version"));
     }
 
     public static bool IsStale(MusicCacheEntry? cached, string? remoteVersion)
@@ -171,6 +225,8 @@ public sealed class MusicCacheStore
                 if (!name.StartsWith(prefix, StringComparison.Ordinal)) continue;
                 if (string.Equals(name, fileName, StringComparison.Ordinal)) continue;
                 if (name.EndsWith(".meta.json", StringComparison.OrdinalIgnoreCase)) continue;
+                if (name.EndsWith(".lrc", StringComparison.OrdinalIgnoreCase)) continue;
+                if (name.EndsWith(".lrc.version", StringComparison.OrdinalIgnoreCase)) continue;
                 if (name.EndsWith(".part", StringComparison.OrdinalIgnoreCase))
                 {
                     TryDeleteFile(file);

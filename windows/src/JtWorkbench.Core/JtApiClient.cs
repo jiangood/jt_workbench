@@ -696,7 +696,58 @@ public sealed class JtApiClient
         Size = o.Value<long?>("size"),
         UpdateTime = o.Value<string>("updateTime"),
         Version = o.Value<string>("version"),
+        HasLrc = o.Value<bool?>("hasLrc") ?? false,
+        LrcFilename = o.Value<string>("lrcFilename"),
+        LrcSize = o.Value<long?>("lrcSize"),
+        LrcVersion = o.Value<string>("lrcVersion"),
     };
+
+    public async Task<string?> DownloadMusicLrcAsync(string musicId, CancellationToken ct = default)
+    {
+        using var request = NewRequest(HttpMethod.Get, "music/lrc/" + Uri.EscapeDataString(musicId));
+        using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.Unauthorized) throw new UnauthorizedException();
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        var raw = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode) throw new ApiException($"下载歌词失败（HTTP {(int)response.StatusCode}）");
+        return string.IsNullOrWhiteSpace(raw) ? null : raw;
+    }
+
+    public async Task<LyricUploadResult> UploadMusicLyricsBatchAsync(IEnumerable<string> filePaths, CancellationToken ct = default)
+    {
+        var paths = new List<string>();
+        foreach (var path in filePaths) paths.Add(path);
+        if (paths.Count == 0) return new LyricUploadResult();
+        using var content = new MultipartFormDataContent();
+        foreach (var path in paths)
+        {
+            var part = new ByteArrayContent(File.ReadAllBytes(path));
+            part.Headers.ContentType = new MediaTypeHeaderValue("text/plain");
+            content.Add(part, "files", Path.GetFileName(path));
+        }
+        using var request = NewRequest(HttpMethod.Post, "music/lrc/batch-upload");
+        request.Content = content;
+        var root = await SendForJsonAsync(request, ct, _uploadHttp).ConfigureAwait(false);
+        var data = root["data"] as JObject ?? throw new ApiException("上传歌词失败");
+        var result = new LyricUploadResult
+        {
+            Total = data.Value<int?>("total") ?? paths.Count,
+            Success = data.Value<int?>("success") ?? 0,
+        };
+        if (data["failed"] is JArray failed)
+        {
+            foreach (var token in failed)
+            {
+                if (token is not JObject item) continue;
+                result.Failures.Add(new LyricUploadFailure
+                {
+                    Filename = item.Value<string>("filename") ?? "",
+                    Message = item.Value<string>("message") ?? "",
+                });
+            }
+        }
+        return result;
+    }
 
     private static readonly HashSet<string> AudioExtensions = new(StringComparer.OrdinalIgnoreCase)
     {

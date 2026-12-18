@@ -85,7 +85,40 @@ def title_artist_from_filename(filename: str | None) -> tuple[str, str | None]:
     return base, None
 
 
-def serialize_music(row) -> dict:
+def decode_lrc(data: bytes) -> str:
+    if not data:
+        raise BusinessException("歌词文件为空")
+    if len(data) > 2 * 1024 * 1024:
+        raise BusinessException("歌词文件过大")
+    text = None
+    for encoding in ("utf-8-sig", "utf-8", "gb18030", "big5"):
+        try:
+            text = data.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
+        raise BusinessException("歌词文件编码不支持，请使用 UTF-8")
+    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\ufeff", "").strip()
+    if not text:
+        raise BusinessException("歌词文件为空")
+    if "\x00" in text:
+        raise BusinessException("歌词文件包含非法字符")
+    if len(text) > 500000:
+        raise BusinessException("歌词内容过长")
+    return text
+
+
+def lyric_version_of(lyric) -> str | None:
+    if lyric is None or not getattr(lyric, "lrc_key", None):
+        return None
+    digest = hashlib.sha1(
+        f"{lyric.lrc_key}:{lyric.size or 0}:{lyric.update_time or ''}".encode("utf-8")
+    ).hexdigest()[:16]
+    return f"lrc-{digest}"
+
+
+def serialize_music(row, lyric=None) -> dict:
     data = audit_fields(row)
     data.update(
         {
@@ -98,6 +131,10 @@ def serialize_music(row) -> dict:
             "version": version_of(row),
             "filename": row.filename,
             "size": row.size,
+            "hasLrc": bool(lyric is not None and getattr(lyric, "lrc_key", None)),
+            "lrcFilename": getattr(lyric, "filename", None) if lyric is not None else None,
+            "lrcSize": getattr(lyric, "size", None) if lyric is not None else None,
+            "lrcVersion": lyric_version_of(lyric),
         }
     )
     return data

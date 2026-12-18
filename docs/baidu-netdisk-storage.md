@@ -132,6 +132,18 @@ POST /api/storage/reorganize
 - 全部整理完成后会清理空的旧 `book`/`music`/`baidu` 目录，重复执行幂等
 - 旧 S3/本地 key 不受影响
 
+
+## LRC 歌词支持
+
+- 新增独立表 `music_lyric`（不改动存量 `music` 表），每首歌一份 LRC；歌词文件走通用对象存储，百度模式保存到 `/apps/<产品名称>/音乐/<中文歌词文件名>.lrc`，旧存储模式同其他对象。
+- 后台接口：
+  - `POST /api/music/lrc/upload`：单曲上传/更换歌词（表单 `id` + `file`）
+  - `POST /api/music/lrc/batch-upload`：批量上传多个 `files`，按 LRC 文件名与歌曲文件名/歌名/“歌手 - 歌名”匹配，返回成功与失败明细
+  - `GET /api/music/lrc/{music_id}`：获取 UTF-8 纯文本 LRC 及版本头
+  - `POST /api/music/lrc/delete`：删除歌词并清理对象
+- 音乐序列化新增 `hasLrc / lrcFilename / lrcSize / lrcVersion`；删除音乐时一并删除歌词对象；同名歌词文件按规则拒绝，不覆盖其他歌曲。
+- Web 音乐页支持单曲菜单上传/更换/删除歌词与顶部「批量上传歌词」；Android / Windows 客户端支持「上传歌词/歌词」批量选择上传、同步下载时缓存 LRC，并在播放栏显示当前歌词行、点击查看完整同步歌词。
+
 ## 后续待办
 
 - 真实凭证验证已完成最小链路（服务端分片上传/下载/删除 4MB+ 实测通过，客户端直连代码已编译测试）；

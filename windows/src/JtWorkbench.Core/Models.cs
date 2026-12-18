@@ -132,6 +132,23 @@ public sealed class MusicItem
     public long? Size { get; set; }
     public string? UpdateTime { get; set; }
     public string? Version { get; set; }
+    public bool HasLrc { get; set; }
+    public string? LrcFilename { get; set; }
+    public long? LrcSize { get; set; }
+    public string? LrcVersion { get; set; }
+}
+
+public sealed class LyricUploadFailure
+{
+    public string Filename { get; set; } = "";
+    public string Message { get; set; } = "";
+}
+
+public sealed class LyricUploadResult
+{
+    public int Total { get; set; }
+    public int Success { get; set; }
+    public List<LyricUploadFailure> Failures { get; set; } = new();
 }
 
 public sealed class DownloadedMusic

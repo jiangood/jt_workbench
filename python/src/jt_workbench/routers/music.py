@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import os
+import re
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
 from sqlalchemy import func, or_, select
 
 from open_admin import (
@@ -24,11 +25,28 @@ from open_admin.core.files import (
 )
 from open_admin.core.utils import now
 from open_admin.models import uuid7
-from jt_workbench.models import Music
+from jt_workbench.models import Music, MusicLyric
 from jt_workbench.services import music as music_service
 from jt_workbench.services import object_storage, upload_session
 
 router = APIRouter(prefix="/music", dependencies=[Depends(get_current_user)])
+
+
+def _lyric_of(db, music_id: str) -> MusicLyric | None:
+    return db.execute(
+        select(MusicLyric).where(MusicLyric.music_id == music_id)
+    ).scalars().first()
+
+
+def _serialize(db, row: Music) -> dict:
+    return music_service.serialize_music(row, _lyric_of(db, row.id))
+
+
+def _lyrics_by_ids(db, ids: list[str]) -> dict[str, MusicLyric]:
+    if not ids:
+        return {}
+    rows = db.execute(select(MusicLyric).where(MusicLyric.music_id.in_(ids))).scalars().all()
+    return {row.music_id: row for row in rows}
 
 
 def _apply_music_fields(row: Music, payload: dict) -> None:
@@ -94,7 +112,8 @@ async def page(request: Request, db: DbSession, _perm=Depends(require_perm("musi
     size = max(1, min(int(size or 50), 200))
     total = db.scalar(select(func.count()).select_from(stmt.order_by(None).subquery())) or 0
     rows = db.execute(stmt.offset((page_no - 1) * size).limit(size)).scalars().all()
-    content = [music_service.serialize_music(row) for row in rows]
+    lyrics = _lyrics_by_ids(db, [row.id for row in rows])
+    content = [music_service.serialize_music(row, lyrics.get(row.id)) for row in rows]
     return ok(page_payload(content, int(total), page_no, size))
 
 
@@ -108,7 +127,7 @@ def stats(db: DbSession, _perm=Depends(require_perm("music:read"))):
 @router.get("/info/{music_id}")
 def info(music_id: str, db: DbSession, _perm=Depends(require_perm("music:read"))):
     row = db.get(Music, music_id)
-    return ok(music_service.serialize_music(row)) if row is not None else ok(None)
+    return ok(_serialize(db, row)) if row is not None else ok(None)
 
 
 @router.post("/create")
@@ -122,7 +141,7 @@ async def create(request: Request, db: DbSession, _perm=Depends(require_perm("mu
         row.title = music_service._clean_text(payload.get("filename") or payload.get("title"), 512) or "未命名音乐"
     db.add(row)
     db.flush()
-    return ok(music_service.serialize_music(row))
+    return ok(_serialize(db, row))
 
 
 @router.post("/update")
@@ -134,7 +153,7 @@ async def update(request: Request, db: DbSession, _perm=Depends(require_perm("mu
         _apply_music_fields(row, payload)
         row.update_time = now()
         db.flush()
-    return ok(music_service.serialize_music(row)) if row is not None else ok(None)
+    return ok(_serialize(db, row)) if row is not None else ok(None)
 
 
 @router.post("/delete")
@@ -144,11 +163,20 @@ async def delete(request: Request, db: DbSession, _perm=Depends(require_perm("mu
     music_id = payload.get("id")
     row = db.get(Music, str(music_id)) if music_id else None
     if row is not None:
+        settings = request.app.state.settings
         old_key = row.r2_key
         title = row.title or row.filename or ""
+        lyric = _lyric_of(db, row.id)
+        if lyric is not None:
+            if lyric.lrc_key:
+                try:
+                    object_storage.delete_object(settings, lyric.lrc_key)
+                except Exception:
+                    pass
+            db.delete(lyric)
         db.delete(row)
         db.flush()
-        _remove_stored_file(db, request.app.state.settings, old_key)
+        _remove_stored_file(db, settings, old_key)
         write_log(db, "音乐-删除", f"删除音乐「{title}」", request=request)
     return ok()
 
@@ -198,7 +226,7 @@ async def upload(request: Request, db: DbSession, _perm=Depends(require_perm("mu
     if old_key and old_key != key:
         _remove_stored_file(db, settings, old_key)
     write_log(db, "音乐-上传", f"上传音乐「{row.title or filename}」", request=request)
-    return ok(music_service.serialize_music(row), msg="已上传")
+    return ok(_serialize(db, row), msg="已上传")
 
 
 @router.post("/upload/prepare")
@@ -321,7 +349,7 @@ async def upload_complete(request: Request, db: DbSession, _perm=Depends(require
         int(meta.get("size") or assembled.stat().st_size),
     )
     upload_session.cleanup_session(settings, upload_id)
-    return ok(music_service.serialize_music(row), msg="已上传")
+    return ok(_serialize(db, row), msg="已上传")
 
 
 @router.post("/upload/direct/prepare")
@@ -398,7 +426,7 @@ async def upload_direct_complete(request: Request, db: DbSession, _perm=Depends(
         raise BusinessException("远端文件大小不一致，请重新上传")
     row = _commit_music_upload(db, settings, request, meta, expected_size)
     upload_session.cleanup_session(settings, upload_id)
-    return ok(music_service.serialize_music(row), msg="已上传")
+    return ok(_serialize(db, row), msg="已上传")
 
 
 @router.post("/baidu/token")
@@ -487,7 +515,172 @@ async def import_uploaded(request: Request, db: DbSession, _perm=Depends(require
     if old_key and old_key != object_name:
         _remove_stored_file(db, settings, old_key)
     write_log(db, "音乐-上传", f"上传音乐「{row.title or filename}」", request=request)
-    return ok(music_service.serialize_music(row), msg="已上传")
+    return ok(_serialize(db, row), msg="已上传")
+
+
+def _store_lyric(db, settings, row: Music, filename: str, data: bytes) -> MusicLyric:
+    filename = os.path.basename(str(filename or "").replace("\\", "/")).strip() or f"{row.title or row.id}.lrc"
+    if not filename.lower().endswith(".lrc"):
+        raise BusinessException("仅支持 .lrc 歌词文件")
+    text = music_service.decode_lrc(data)
+    lyric = _lyric_of(db, row.id)
+    old_key = lyric.lrc_key if lyric is not None else None
+    new_key = object_storage.reserve_object_key(settings, "music", filename, overwrite_key=old_key)
+    try:
+        object_storage.save_object(settings, new_key, text.encode("utf-8"))
+    except Exception as exc:
+        raise BusinessException(f"歌词上传失败：{exc}") from exc
+    current = now()
+    if lyric is None:
+        lyric = MusicLyric(
+            id=uuid7(),
+            music_id=row.id,
+            create_time=current,
+            update_time=current,
+        )
+        db.add(lyric)
+    lyric.lrc_key = new_key
+    lyric.filename = filename
+    lyric.size = len(data)
+    lyric.update_time = current
+    db.flush()
+    if old_key and old_key != new_key:
+        try:
+            object_storage.delete_object(settings, old_key)
+        except Exception:
+            pass
+    return lyric
+
+
+@router.post("/lrc/upload")
+async def upload_lrc(request: Request, db: DbSession, _perm=Depends(require_perm("music:edit"))):
+    settings = request.app.state.settings
+    form = await request.form()
+    file = form.get("file")
+    if file is None:
+        raise BusinessException("请选择 LRC 歌词文件")
+    music_id = str(form.get("id") or request.query_params.get("id") or "").strip()
+    row = db.get(Music, music_id) if music_id else None
+    if row is None:
+        raise BusinessException("音乐不存在")
+    filename = getattr(file, "filename", None) or f"{row.title or row.id}.lrc"
+    data = await file.read()
+    _store_lyric(db, settings, row, filename, data)
+    write_log(db, "音乐-上传歌词", f"上传歌词《{row.title or row.filename or filename}》", request=request)
+    return ok(_serialize(db, row), msg="歌词已上传")
+
+
+def _lyric_stem(name: str | None) -> str:
+    base = os.path.basename(str(name or "").replace("\\", "/")).strip()
+    if "." in base:
+        base = base.rsplit(".", 1)[0]
+    return re.sub(r"\s+", " ", base).casefold()
+
+
+@router.post("/lrc/batch-upload")
+async def batch_upload_lrc(
+    request: Request,
+    db: DbSession,
+    files: list[UploadFile] = File(...),
+    _perm=Depends(require_perm("music:edit")),
+):
+    settings = request.app.state.settings
+    if not files:
+        raise BusinessException("请选择 LRC 歌词文件")
+    if len(files) > 200:
+        raise BusinessException("一次最多上传 200 个歌词文件")
+    rows = db.execute(select(Music)).scalars().all()
+    index: dict[str, dict[str, Music]] = {}
+
+    def add_key(key: str, row: Music) -> None:
+        if not key:
+            return
+        index.setdefault(key, {})[row.id] = row
+
+    for row in rows:
+        if row.filename:
+            add_key(_lyric_stem(row.filename), row)
+        if row.title:
+            add_key(_lyric_stem(row.title), row)
+            if row.artist:
+                add_key(_lyric_stem(f"{row.artist} - {row.title}"), row)
+
+    uploaded: list[dict] = []
+    failed: list[dict] = []
+    for file in files:
+        filename = getattr(file, "filename", None) or "lyric.lrc"
+        try:
+            if not filename.lower().endswith(".lrc"):
+                raise BusinessException("仅支持 .lrc 歌词文件")
+            candidates = index.get(_lyric_stem(filename), {})
+            if not candidates:
+                raise BusinessException("未找到同名歌曲")
+            if len(candidates) > 1:
+                raise BusinessException("匹配到多首同名歌曲，请改名或在歌曲操作中单独上传")
+            row = next(iter(candidates.values()))
+            data = await file.read()
+            _store_lyric(db, settings, row, filename, data)
+            db.commit()
+            uploaded.append({"id": row.id, "title": row.title, "filename": filename})
+            write_log(db, "音乐-上传歌词", f"上传歌词《{row.title or row.filename or filename}》", request=request)
+        except Exception as exc:
+            try:
+                db.rollback()
+            except Exception:
+                pass
+            failed.append({"filename": filename, "message": str(exc)})
+    return ok(
+        {
+            "total": len(files),
+            "success": len(uploaded),
+            "uploaded": uploaded,
+            "failed": failed,
+        },
+        msg=f"歌词上传完成：成功 {len(uploaded)} 个，失败 {len(failed)} 个",
+    )
+
+
+@router.post("/lrc/delete")
+async def delete_lrc(request: Request, db: DbSession, _perm=Depends(require_perm("music:edit"))):
+    payload = await request.json() if request.headers.get("content-type") else {}
+    payload = payload if isinstance(payload, dict) else {}
+    music_id = str(payload.get("id") or "").strip()
+    row = db.get(Music, music_id) if music_id else None
+    if row is None:
+        raise BusinessException("音乐不存在")
+    lyric = _lyric_of(db, row.id)
+    if lyric is not None:
+        if lyric.lrc_key:
+            try:
+                object_storage.delete_object(request.app.state.settings, lyric.lrc_key)
+            except Exception:
+                pass
+        db.delete(lyric)
+        db.flush()
+        write_log(db, "音乐-删除歌词", f"删除歌词《{row.title or row.filename or row.id}》", request=request)
+    return ok(_serialize(db, row), msg="歌词已删除")
+
+
+@router.get("/lrc/{music_id}")
+def get_lrc(music_id: str, request: Request, db: DbSession, _perm=Depends(require_perm("music:read"))):
+    row = db.get(Music, music_id)
+    lyric = _lyric_of(db, music_id) if row is not None else None
+    if row is None or lyric is None or not lyric.lrc_key:
+        return Response(status_code=404)
+    try:
+        data = object_storage.read_object(request.app.state.settings, lyric.lrc_key)
+    except Exception:
+        return Response(status_code=404)
+    text = data.decode("utf-8-sig", errors="replace")
+    filename = lyric.filename or f"{row.title or row.id}.lrc"
+    version = music_service.lyric_version_of(lyric) or ""
+    headers = {
+        "Content-Disposition": music_service.content_disposition("inline", filename),
+        "Cache-Control": "private, max-age=86400",
+        "X-Music-Lyric-Version": version,
+        "ETag": f'"{version}"',
+    }
+    return Response(content=text.encode("utf-8"), media_type="text/plain; charset=utf-8", headers=headers)
 
 
 @router.get("/file/{music_id}")

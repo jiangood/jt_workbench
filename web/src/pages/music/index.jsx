@@ -21,6 +21,7 @@ import {
     Select,
     Space,
     Table,
+    Tag,
     Tooltip,
     Typography,
     Upload,
@@ -92,6 +93,9 @@ export default class MusicPage extends React.Component {
     uploadQueue = []
     queueRunning = false
     modalRef = React.createRef()
+    lrcInputRef = React.createRef()
+    batchLrcInputRef = React.createRef()
+    lrcTarget = null
 
     componentDidMount() {
         this.loadStats()
@@ -278,6 +282,8 @@ export default class MusicPage extends React.Component {
         return [
             {key: 'edit', icon: <EditOutlined/>, label: '编辑信息'},
             {key: 'replace', icon: <CloudUploadOutlined/>, label: '更换音频文件'},
+            {key: 'lrc', icon: <FileTextOutlined/>, label: record.hasLrc ? '更换歌词' : '上传歌词'},
+            ...(record.hasLrc ? [{key: 'lrc-delete', icon: <DeleteOutlined/>, label: '删除歌词'}] : []),
             {type: 'divider'},
             {key: 'delete', icon: <DeleteOutlined/>, label: '删除', danger: true},
         ]
@@ -286,7 +292,77 @@ export default class MusicPage extends React.Component {
     onRowMenu = (record, key) => {
         if (key === 'edit') this.openEdit(record)
         else if (key === 'replace') this.openUpload(record)
+        else if (key === 'lrc') {
+            this.lrcTarget = record
+            this.lrcInputRef.current?.click()
+        } else if (key === 'lrc-delete') this.confirmDeleteLrc(record)
         else if (key === 'delete') this.confirmDelete(record)
+    }
+
+    confirmDeleteLrc = (record) => {
+        getModalApi().confirm({
+            title: '删除歌词',
+            content: `确定删除《${record.title || record.filename || '未命名'}》的歌词吗？`,
+            okText: '删除',
+            okButtonProps: {danger: true},
+            cancelText: '取消',
+            onOk: async () => {
+                await HttpClient.post('music/lrc/delete', {id: record.id}, null)
+                message.success('歌词已删除')
+                this.reload()
+            },
+        })
+    }
+
+    handleLrcSelected = async (e) => {
+        const file = e.target.files?.[0]
+        const target = this.lrcTarget
+        this.lrcTarget = null
+        e.target.value = ''
+        if (!file || !target) return
+        if (!/\.lrc$/i.test(file.name)) {
+            message.error('仅支持 .lrc 歌词文件')
+            return
+        }
+        const form = new FormData()
+        form.append('id', target.id)
+        form.append('file', file)
+        try {
+            await HttpClient.post('music/lrc/upload', form, null, {autoShowErrorMessage: false})
+            message.success('歌词已上传')
+            this.reload()
+        } catch (err) {
+            message.error(err?.message || '歌词上传失败')
+        }
+    }
+
+    handleBatchLrcSelected = async (e) => {
+        const files = Array.from(e.target.files || [])
+        e.target.value = ''
+        if (!files.length) return
+        const form = new FormData()
+        files.forEach(file => form.append('files', file))
+        try {
+            const rs = await HttpClient.post('music/lrc/batch-upload', form, null, {autoShowErrorMessage: false})
+            const data = rs?.data || {}
+            const failed = Array.isArray(data.failed) ? data.failed : []
+            if (failed.length) {
+                Modal.warning({
+                    title: `部分歌词未上传（成功 ${data.success || 0} 个，失败 ${failed.length} 个）`,
+                    width: 520,
+                    content: <div style={{maxHeight: 280, overflow: 'auto'}}>
+                        {failed.map((item, index) => <div key={index} style={{marginBottom: 4}}>
+                            {item.filename}：{item.message}
+                        </div>)}
+                    </div>,
+                })
+            } else {
+                message.success(`已上传 ${data.success || files.length} 个歌词`)
+            }
+            this.reload()
+        } catch (err) {
+            message.error(err?.message || '批量上传歌词失败')
+        }
     }
 
     renderEmpty() {
@@ -386,6 +462,7 @@ export default class MusicPage extends React.Component {
                     <div className='jt-music-title-main'>
                         <div className='jt-music-title' title={record.title || '未命名音乐'}>
                             {record.title || '未命名音乐'}
+                            {record.hasLrc ? <Tag color='green' style={{marginLeft: 6, verticalAlign: 'middle'}}>LRC</Tag> : null}
                         </div>
                         {record.filename
                             ? <div className='jt-music-filename' title={record.filename}>{record.filename}</div>
@@ -475,9 +552,14 @@ export default class MusicPage extends React.Component {
                         <h1>音乐</h1>
                         <div className='jt-music-desc'>Web 端支持管理、上传和下载；Windows / Android 客户端也支持上传，并在「同步下载」后离线播放。</div>
                     </div>
-                    {canEdit && <Button type='primary' icon={<CloudUploadOutlined/>} onClick={() => this.openUpload()}>
-                        上传音乐
-                    </Button>}
+                    {canEdit && <Space>
+                        <Button icon={<FileTextOutlined/>} onClick={() => this.batchLrcInputRef.current?.click()}>
+                            批量上传歌词
+                        </Button>
+                        <Button type='primary' icon={<CloudUploadOutlined/>} onClick={() => this.openUpload()}>
+                            上传音乐
+                        </Button>
+                    </Space>}
                 </header>
 
                 <div className='jt-music-overview'>
@@ -582,6 +664,21 @@ export default class MusicPage extends React.Component {
                     <InputNumber min={0} precision={0} style={{width: 160}} addonAfter='秒'/>
                 </Form.Item>
             </FormModal>
+            <input
+                ref={this.lrcInputRef}
+                type='file'
+                accept='.lrc,text/plain'
+                style={{display: 'none'}}
+                onChange={this.handleLrcSelected}
+            />
+            <input
+                ref={this.batchLrcInputRef}
+                type='file'
+                accept='.lrc,text/plain'
+                multiple
+                style={{display: 'none'}}
+                onChange={this.handleBatchLrcSelected}
+            />
         </Page>
     }
 }

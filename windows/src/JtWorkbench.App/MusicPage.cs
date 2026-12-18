@@ -19,6 +19,7 @@ internal sealed class MusicPage : UserControl
     private readonly SearchBox _search;
     private readonly Button _refreshButton;
     private readonly Button _uploadButton;
+    private readonly Button _uploadLyricButton;
     private readonly Button _playButton;
     private readonly Button _syncButton;
     private readonly Button _syncAllButton;
@@ -28,6 +29,7 @@ internal sealed class MusicPage : UserControl
     private readonly CardPanel _playerPanel;
     private readonly Label _nowPlaying;
     private readonly Label _nowSubtitle;
+    private readonly Label _lyricLine;
     private readonly Label _position;
     private readonly Label _duration;
     private readonly TrackBar _seekBar;
@@ -56,6 +58,8 @@ internal sealed class MusicPage : UserControl
     private string _defaultStatus = "";
     private string? _downloadingId;
     private float _downloadPercent = -1;
+    private List<LrcLine> _lyricLines = new();
+    private string? _lyricMusicId;
 
     public MusicPage(JtApiClient api, Action onUnauthorized, MusicCacheStore? cache = null, bool canUpload = true)
     {
@@ -98,7 +102,12 @@ internal sealed class MusicPage : UserControl
         _uploadButton.Size = new Size(108, 36);
         _uploadButton.Visible = _canUpload;
         _uploadButton.Click += async (_, _) => await UploadAsync();
-        topBar.Controls.AddRange(new Control[] { _search, _refreshButton, _uploadButton });
+        _uploadLyricButton = Theme.CreateButton("上传歌词", ButtonKind.Secondary);
+        _uploadLyricButton.AutoSize = false;
+        _uploadLyricButton.Size = new Size(108, 36);
+        _uploadLyricButton.Visible = _canUpload;
+        _uploadLyricButton.Click += async (_, _) => await UploadLyricsAsync();
+        topBar.Controls.AddRange(new Control[] { _search, _refreshButton, _uploadLyricButton, _uploadButton });
         topBar.Resize += (_, _) => LayoutTopBar(topBar);
         topBar.Layout += (_, _) => LayoutTopBar(topBar);
 
@@ -184,7 +193,7 @@ internal sealed class MusicPage : UserControl
         _playerPanel = new CardPanel
         {
             Dock = DockStyle.Bottom,
-            Height = 98,
+            Height = 116,
             CornerRadius = 12,
             Padding = new Padding(0),
         };
@@ -208,6 +217,18 @@ internal sealed class MusicPage : UserControl
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft,
         };
+        _lyricLine = new Label
+        {
+            Text = "",
+            ForeColor = Theme.Primary,
+            Font = Theme.SmallFont,
+            AutoSize = false,
+            BackColor = Color.Transparent,
+            AutoEllipsis = true,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Cursor = Cursors.Hand,
+        };
+        _lyricLine.Click += (_, _) => ShowLyricsWindow();
         _position = new Label
         {
             Text = "0:00",
@@ -253,7 +274,7 @@ internal sealed class MusicPage : UserControl
         _nextButton.Click += (_, _) => PlayRelative(1);
         _playerPanel.Controls.AddRange(new Control[]
         {
-            _nowPlaying, _nowSubtitle, _seekBar, _position, _duration, _prevButton, _playToggleButton, _nextButton,
+            _nowPlaying, _nowSubtitle, _lyricLine, _seekBar, _position, _duration, _prevButton, _playToggleButton, _nextButton,
         });
         _playerPanel.Resize += (_, _) => LayoutPlayerPanel();
 
@@ -315,8 +336,10 @@ internal sealed class MusicPage : UserControl
         const int uploadW = 108;
         var right = topBar.Width;
         var uploadX = right - uploadW;
-        var refreshX = uploadX - 8 - icon;
+        var lyricX = uploadX - 8 - uploadW;
+        var refreshX = lyricX - 8 - icon;
         _uploadButton.SetBounds(uploadX, y, uploadW, icon);
+        _uploadLyricButton.SetBounds(lyricX, y, uploadW, icon);
         _refreshButton.SetBounds(refreshX, y, icon, icon);
         _search.SetBounds(0, y, Math.Min(300, Math.Max(140, refreshX - 16)), icon);
     }
@@ -328,8 +351,9 @@ internal sealed class MusicPage : UserControl
         if (w <= 0 || h <= 0) return;
         var buttonsW = 38 + 4 + 46 + 4 + 38;
         var titleW = Math.Max(100, w - 20 - 16 - buttonsW - 16);
-        _nowPlaying.SetBounds(18, 8, titleW, 22);
-        _nowSubtitle.SetBounds(18, 29, titleW, 18);
+        _nowPlaying.SetBounds(18, 6, titleW, 22);
+        _nowSubtitle.SetBounds(18, 27, titleW, 18);
+        _lyricLine.SetBounds(18, 47, Math.Max(100, w - 36), 20);
         var nextX = w - 18 - 38;
         var playX = nextX - 4 - 46;
         var prevX = playX - 4 - 38;
@@ -337,7 +361,7 @@ internal sealed class MusicPage : UserControl
         _playToggleButton.SetBounds(playX, 10, 46, 36);
         _nextButton.SetBounds(nextX, 10, 38, 36);
         const int timeW = 40;
-        var seekY = h - 36;
+        var seekY = h - 32;
         _position.SetBounds(18, seekY + 4, timeW, 22);
         _duration.SetBounds(w - 18 - timeW, seekY + 4, timeW, 22);
         _seekBar.SetBounds(18 + timeW + 8, seekY, Math.Max(60, w - 36 - timeW * 2 - 16), 28);
@@ -416,6 +440,7 @@ internal sealed class MusicPage : UserControl
         var meta = new List<string> { FormatDuration(music.Duration) };
         if (!string.IsNullOrWhiteSpace(music.Format)) meta.Add(music.Format!.ToUpperInvariant());
         if (music.Size is { } size && size > 0) meta.Add(BookCacheStore.FormatSize(size));
+        if (music.HasLrc) meta.Add("歌词");
         if (cached != null) meta.Add($"本地 {BookCacheStore.FormatSize(cached.Size)}");
         var metaRect = new Rectangle(textLeft, b.Y + 51, textWidth, 18);
         TextRenderer.DrawText(g, string.Join(" · ", meta), Theme.SmallFont, metaRect, Theme.Subtle,
@@ -546,6 +571,8 @@ internal sealed class MusicPage : UserControl
         _deleteCacheButton.Enabled = selected != null && cached && !busy;
         _uploadButton.Enabled = _canUpload && !busy;
         _uploadButton.Text = _uploading ? "上传中…" : "上传音乐";
+        _uploadLyricButton.Enabled = _canUpload && !busy;
+        _uploadLyricButton.Text = _uploading ? "处理中…" : "上传歌词";
 
         _menuPlay.Enabled = selected != null && cached && !busy;
         _menuPlay.Text = currentPlaying ? "暂停" : "播放";
@@ -651,6 +678,18 @@ internal sealed class MusicPage : UserControl
             var downloaded = await _api.DownloadMusicToFileAsync(music.Id, temp, progress);
             var ext = MusicCacheStore.ResolveExtension(music.Format, music.Filename);
             var entry = _cache.Commit(music.Id, temp, downloaded.Version, ext);
+            if (music.HasLrc)
+            {
+                try
+                {
+                    var lrc = await _api.DownloadMusicLrcAsync(music.Id);
+                    if (lrc != null) _cache.CommitLyric(music.Id, lrc, music.LrcVersion);
+                }
+                catch
+                {
+                    /* 歌词下载失败不阻断音频同步，播放时会再次尝试 */
+                }
+            }
             RefreshCacheView();
             _status.ForeColor = Theme.Muted;
             _status.Text = $"已同步《{music.Title}》 {BookCacheStore.FormatSize(entry.Size)}";
@@ -755,6 +794,141 @@ internal sealed class MusicPage : UserControl
         }
     }
 
+    private async Task UploadLyricsAsync()
+    {
+        if (!_canUpload || _uploading || _syncing) return;
+        using var dialog = new OpenFileDialog
+        {
+            Title = "选择 LRC 歌词文件（支持批量，按歌曲同名匹配）",
+            Filter = "LRC 歌词 (*.lrc)|*.lrc|所有文件 (*.*)|*.*",
+            CheckFileExists = true,
+            Multiselect = true,
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK || dialog.FileNames.Length == 0) return;
+        var files = dialog.FileNames;
+        _uploading = true;
+        UpdateActionButtons();
+        SetStatus(files.Length > 1 ? $"正在上传 {files.Length} 个歌词…" : "正在上传歌词…");
+        try
+        {
+            var result = await _api.UploadMusicLyricsBatchAsync(files);
+            await LoadAsync();
+            var summary = result.Failures.Count > 0
+                ? $"歌词上传完成：成功 {result.Success} 个，失败 {result.Failures.Count} 个"
+                : $"歌词上传完成：成功 {result.Success} 个";
+            SetStatus(summary);
+            if (result.Failures.Count > 0)
+            {
+                var detail = string.Join("\n", result.Failures.Take(6).Select(f => $"{f.Filename}：{f.Message}"));
+                MessageBox.Show(this, summary + "\n" + detail, "个人工作台", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+        catch (UnauthorizedException)
+        {
+            _onUnauthorized();
+        }
+        catch (Exception ex)
+        {
+            HandleError(ex);
+        }
+        finally
+        {
+            _uploading = false;
+            if (!IsDisposed) UpdateActionButtons();
+        }
+    }
+
+    private async Task LoadLyricForAsync(MusicItem music)
+    {
+        if (IsDisposed) return;
+        _lyricMusicId = music.Id;
+        _lyricLines = new List<LrcLine>();
+        if (!music.HasLrc)
+        {
+            if (_currentMusic?.Id == music.Id)
+            {
+                _lyricLine.Text = "";
+                _currentLyricIndex = -1;
+            }
+            return;
+        }
+        string? text = _cache.ReadLyric(music.Id);
+        var cachedVersion = _cache.GetLyricVersion(music.Id);
+        if (text == null || (!string.IsNullOrWhiteSpace(music.LrcVersion) &&
+            !string.Equals(cachedVersion, music.LrcVersion, StringComparison.Ordinal)))
+        {
+            try
+            {
+                var fetched = await _api.DownloadMusicLrcAsync(music.Id);
+                if (fetched != null)
+                {
+                    _cache.CommitLyric(music.Id, fetched, music.LrcVersion);
+                    text = fetched;
+                }
+            }
+            catch (UnauthorizedException)
+            {
+                _onUnauthorized();
+                return;
+            }
+            catch
+            {
+                /* 歌词下载失败不影响播放 */
+            }
+        }
+        if (IsDisposed || _currentMusic?.Id != music.Id) return;
+        _lyricLines = text == null ? new List<LrcLine>() : LrcParser.Parse(text);
+        UpdatePlayerLyric((long)_player.Position.TotalMilliseconds);
+    }
+
+    private int _currentLyricIndex = -1;
+
+    private void UpdatePlayerLyric(long positionMs)
+    {
+        if (IsDisposed) return;
+        if (_lyricLines.Count == 0)
+        {
+            _lyricLine.Text = "";
+            _currentLyricIndex = -1;
+            return;
+        }
+        var index = LrcParser.CurrentIndex(_lyricLines, positionMs);
+        _currentLyricIndex = index;
+        _lyricLine.Text = index >= 0 ? _lyricLines[index].Text : "";
+    }
+
+    private void ShowLyricsWindow()
+    {
+        if (_lyricLines.Count == 0)
+        {
+            SetStatus("当前歌曲暂无歌词", false, true);
+            return;
+        }
+        using var form = new Form
+        {
+            Text = $"歌词 · {_currentMusic?.Title}",
+            Size = new Size(420, 520),
+            StartPosition = FormStartPosition.CenterParent,
+            BackColor = Theme.Background,
+            MinimizeBox = false,
+            MaximizeBox = false,
+        };
+        var box = new TextBox
+        {
+            Multiline = true,
+            ReadOnly = true,
+            ScrollBars = ScrollBars.Vertical,
+            Dock = DockStyle.Fill,
+            BorderStyle = BorderStyle.None,
+            BackColor = Theme.Surface,
+            ForeColor = Theme.Text,
+            Font = new Font(Theme.UiFontFamily, 10f),
+            Text = string.Join(Environment.NewLine, _lyricLines.Select(line => line.Text)),
+        };
+        form.Controls.Add(box);
+        form.ShowDialog(this);
+    }
+
     private void DeleteLocalCache()
     {
         var music = SelectedMusic;
@@ -827,6 +1001,9 @@ internal sealed class MusicPage : UserControl
         {
             _player.Play(path!);
             _currentMusic = music;
+            _lyricLines = new List<LrcLine>();
+            _lyricLine.Text = "";
+            _ = LoadLyricForAsync(music);
             _nowPlaying.Text = music.Title;
             _nowSubtitle.Text = Subtitle(music);
             _position.Text = "0:00";
@@ -850,6 +1027,8 @@ internal sealed class MusicPage : UserControl
         _timer.Stop();
         _player.Stop();
         _currentMusic = null;
+        _lyricLines = new List<LrcLine>();
+        _lyricLine.Text = "";
         _nowPlaying.Text = "未在播放";
         _nowSubtitle.Text = "先同步下载歌曲到本地，再选择曲目播放";
         _position.Text = "0:00";
@@ -870,6 +1049,8 @@ internal sealed class MusicPage : UserControl
                 var title = _currentMusic?.Title;
                 _timer.Stop();
                 _currentMusic = null;
+                _lyricLines = new List<LrcLine>();
+                _lyricLine.Text = "";
                 _nowPlaying.Text = "未在播放";
                 _nowSubtitle.Text = "先同步下载歌曲到本地，再选择曲目播放";
                 _position.Text = "0:00";
@@ -911,6 +1092,7 @@ internal sealed class MusicPage : UserControl
         }
         _position.Text = FormatClock(position);
         _duration.Text = FormatClock(duration);
+        UpdatePlayerLyric((long)position.TotalMilliseconds);
         if (_playToggleButton.Text != (_player.IsPlaying ? Icons.Pause : Icons.Play))
         {
             _playToggleButton.Text = _player.IsPlaying ? Icons.Pause : Icons.Play;

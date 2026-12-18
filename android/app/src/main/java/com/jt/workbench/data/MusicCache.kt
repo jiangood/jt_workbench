@@ -29,6 +29,48 @@ class MusicCache(private val rootDir: File) {
 
     private fun metaFile(musicId: String): File = File(rootDir, "${safeId(musicId)}.meta")
 
+    fun lyricFile(musicId: String): File? {
+        val file = File(rootDir, "${safeId(musicId)}.lrc")
+        return if (file.isFile && file.length() > 0L) file else null
+    }
+
+    fun lyricVersion(musicId: String): String? {
+        val file = File(rootDir, "${safeId(musicId)}.lrc.ver")
+        return if (file.isFile) file.readText().trim().takeIf { it.isNotEmpty() } else null
+    }
+
+    fun commitLyric(musicId: String, text: String, version: String?) {
+        if (text.isBlank()) throw IOException("歌词内容为空")
+        rootDir.mkdirs()
+        val tmp = File(rootDir, "${safeId(musicId)}.lrc.tmp-${UUID.randomUUID()}")
+        try {
+            tmp.writeText(text)
+            val target = File(rootDir, "${safeId(musicId)}.lrc")
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) throw IOException("保存歌词失败")
+        } finally {
+            if (tmp.exists()) tmp.delete()
+        }
+        val versionFile = File(rootDir, "${safeId(musicId)}.lrc.ver")
+        if (version.isNullOrBlank()) {
+            if (versionFile.exists()) versionFile.delete()
+        } else {
+            val vtmp = File(rootDir, "${safeId(musicId)}.lrc.ver.tmp-${UUID.randomUUID()}")
+            try {
+                vtmp.writeText(version)
+                if (versionFile.exists()) versionFile.delete()
+                vtmp.renameTo(versionFile)
+            } finally {
+                if (vtmp.exists()) vtmp.delete()
+            }
+        }
+    }
+
+    fun removeLyric(musicId: String) {
+        File(rootDir, "${safeId(musicId)}.lrc").delete()
+        File(rootDir, "${safeId(musicId)}.lrc.ver").delete()
+    }
+
     fun newTempFile(musicId: String): File {
         rootDir.mkdirs()
         return File(rootDir, "${safeId(musicId)}.tmp-${UUID.randomUUID()}")
@@ -112,6 +154,9 @@ class MusicCache(private val rootDir: File) {
         val lower = name.lowercase()
         return !lower.endsWith(".meta") &&
             !lower.endsWith(".part") &&
+            !lower.endsWith(".lrc") &&
+            !lower.endsWith(".lrc.ver") &&
+            !lower.contains(".lrc.tmp-") &&
             !lower.contains(".tmp-") &&
             !lower.contains(".bak-")
     }

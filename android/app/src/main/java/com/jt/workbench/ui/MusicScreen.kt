@@ -18,10 +18,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -78,6 +81,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import com.jt.workbench.data.ApiException
 import com.jt.workbench.data.CachedMusic
 import com.jt.workbench.data.JtApi
+import com.jt.workbench.data.LrcLine
+import com.jt.workbench.data.LrcParser
 import com.jt.workbench.data.MusicCache
 import com.jt.workbench.data.MusicItem
 import com.jt.workbench.data.UnauthorizedException
@@ -137,6 +142,11 @@ fun MusicScreen(
     var uploadStatus by remember { mutableStateOf<String?>(null) }
     var uploadStatusIsError by remember { mutableStateOf(false) }
     var pendingRemoval by remember { mutableStateOf<MusicItem?>(null) }
+    var currentLyricLines by remember { mutableStateOf<List<LrcLine>>(emptyList()) }
+    var showLyrics by remember { mutableStateOf(false) }
+    var lyricUploading by remember { mutableStateOf(false) }
+    var lyricStatus by remember { mutableStateOf<String?>(null) }
+    val lyricListState = rememberLazyListState()
 
     // 开源播放器：Media3 ExoPlayer，只读取已同步下载到本地的文件，不直接播放远端 URL。
     val player = remember { ExoPlayer.Builder(context).build() }
@@ -202,6 +212,36 @@ fun MusicScreen(
         }
     }
 
+    fun loadLyricFor(music: MusicItem) {
+        currentLyricLines = emptyList()
+        if (!music.hasLrc) return
+        scope.launch {
+            try {
+                val parsed = withContext(Dispatchers.IO) {
+                    val version = music.lrcVersion
+                    val cachedFile = cache.lyricFile(music.id)
+                    val cachedVersion = cache.lyricVersion(music.id)
+                    if (cachedFile != null && (version.isNullOrBlank() || cachedVersion == version)) {
+                        LrcParser.parse(cachedFile.readText())
+                    } else {
+                        val text = api.downloadMusicLrc(music.id)
+                        if (text != null) {
+                            cache.commitLyric(music.id, text, version)
+                            LrcParser.parse(text)
+                        } else {
+                            emptyList()
+                        }
+                    }
+                }
+                if (currentTrackId == music.id) currentLyricLines = parsed
+            } catch (e: UnauthorizedException) {
+                onUnauthorized()
+            } catch (_: Throwable) {
+                if (currentTrackId == music.id) currentLyricLines = emptyList()
+            }
+        }
+    }
+
     fun playTrack(music: MusicItem) {
         val cached = cacheInfo[music.id] ?: cache.info(music.id)
         val file = cache.audioFile(music.id)
@@ -212,6 +252,7 @@ fun MusicScreen(
         error = null
         playerError = null
         currentTrackId = music.id
+        loadLyricFor(music)
         positionMs = 0L
         dragging = false
         durationMs = (music.duration ?: 0).toLong() * 1000L
@@ -269,6 +310,16 @@ fun MusicScreen(
             }
             val entry = withContext(Dispatchers.IO) { cache.commit(music.id, temp, result.version, ext) }
             cacheInfo = cacheInfo + (music.id to entry)
+            if (music.hasLrc) {
+                try {
+                    val text = api.downloadMusicLrc(music.id)
+                    if (text != null) {
+                        withContext(Dispatchers.IO) { cache.commitLyric(music.id, text, music.lrcVersion) }
+                    }
+                } catch (_: Throwable) {
+                    // 歌词下载失败不阻断音频同步，播放时会再次尝试
+                }
+            }
             true
         } catch (e: UnauthorizedException) {
             onUnauthorized()
@@ -320,6 +371,7 @@ fun MusicScreen(
             isPlaying = false
             positionMs = 0L
             durationMs = 0L
+            currentLyricLines = emptyList()
         }
         scope.launch {
             withContext(Dispatchers.IO) { cache.remove(music.id) }
@@ -395,7 +447,49 @@ fun MusicScreen(
         }
     }
 
+    val lyricPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isEmpty() || lyricUploading) return@rememberLauncherForActivityResult
+        scope.launch {
+            lyricUploading = true
+            lyricStatus = "正在上传歌词…"
+            try {
+                val items = withContext(Dispatchers.IO) {
+                    val resolver = context.contentResolver
+                    uris.map { uri ->
+                        var name = "lyric.lrc"
+                        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                            if (cursor.moveToFirst()) {
+                                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                if (idx >= 0) name = cursor.getString(idx) ?: name
+                            }
+                        }
+                        val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+                        name to bytes
+                    }
+                }
+                val result = api.uploadMusicLyricsBatch(items)
+                lyricStatus = if (result.failures.isEmpty()) {
+                    "歌词上传完成：成功 ${result.success} 首"
+                } else {
+                    val detail = result.failures.take(2).joinToString("；") { "${it.filename}：${it.message}" }
+                    "歌词上传完成：成功 ${result.success} 首，失败 ${result.failures.size} 个（$detail）"
+                }
+                if (result.success > 0) refreshKey++
+            } catch (e: UnauthorizedException) {
+                onUnauthorized()
+            } catch (e: Throwable) {
+                lyricStatus = "歌词上传失败：${e.message ?: "未知错误"}"
+            } finally {
+                lyricUploading = false
+            }
+        }
+    }
+
     val currentTrack = tracks.firstOrNull { it.id == currentTrackId }
+    val currentLyricIndex = if (currentLyricLines.isEmpty()) -1 else LrcParser.currentIndex(currentLyricLines, positionMs)
+    val currentLyricText = currentLyricLines.getOrNull(currentLyricIndex)?.text
 
     Column(modifier = Modifier.fillMaxSize()) {
         ScreenHeader(title = "音乐") {
@@ -403,6 +497,15 @@ fun MusicScreen(
                 Icon(Icons.Filled.Refresh, contentDescription = "刷新音乐")
             }
             if (canUpload) {
+                FilledTonalButton(
+                    onClick = { if (!lyricUploading) lyricPicker.launch(arrayOf("*/*")) },
+                    enabled = !lyricUploading && !uploading && !syncingAll && downloadingId == null,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                ) {
+                    Icon(Icons.Filled.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (lyricUploading) "歌词中" else "歌词")
+                }
                 FilledTonalButton(
                     onClick = {
                         if (!uploading && !syncingAll && downloadingId == null) {
@@ -451,7 +554,8 @@ fun MusicScreen(
                 val pct = uploadPercent
                 if (pct != null) "正在上传《$name》 ${pct.roundToInt()}%" else "正在准备上传《$name》…"
             } ?: "正在上传音乐…"
-            else -> syncStatus ?: uploadStatus
+            lyricUploading -> "正在上传歌词…"
+            else -> syncStatus ?: lyricStatus ?: uploadStatus
         }
         if (message != null) {
             StatusBanner(
@@ -581,6 +685,7 @@ fun MusicScreen(
                                             if (!music.format.isNullOrBlank()) {
                                                 append(" · ${music.format.uppercase()}")
                                             }
+                                            if (music.hasLrc) append(" · LRC")
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -695,8 +800,43 @@ fun MusicScreen(
                 onPrev = { playSibling(-1) },
                 onToggle = { togglePlayPause() },
                 onNext = { playSibling(1) },
+                lyricLine = currentLyricText,
+                hasLyrics = currentLyricLines.isNotEmpty(),
+                onShowLyrics = { showLyrics = true },
             )
         }
+    }
+
+    if (showLyrics) {
+        LaunchedEffect(currentLyricIndex) {
+            if (currentLyricIndex >= 0) lyricListState.animateScrollToItem(currentLyricIndex)
+        }
+        AlertDialog(
+            onDismissRequest = { showLyrics = false },
+            title = { Text(currentTrack?.let { "歌词 · ${it.title}" } ?: "歌词") },
+            text = {
+                if (currentLyricLines.isEmpty()) {
+                    Text("暂无歌词")
+                } else {
+                    LazyColumn(
+                        state = lyricListState,
+                        modifier = Modifier.heightIn(max = 360.dp),
+                    ) {
+                        itemsIndexed(currentLyricLines) { index, line ->
+                            Text(
+                                line.text,
+                                color = if (index == currentLyricIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                fontWeight = if (index == currentLyricIndex) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLyrics = false }) { Text("关闭") }
+            },
+        )
     }
 
     val removing = pendingRemoval
@@ -729,6 +869,9 @@ private fun PlayerBar(
     onPrev: () -> Unit,
     onToggle: () -> Unit,
     onNext: () -> Unit,
+    lyricLine: String? = null,
+    hasLyrics: Boolean = false,
+    onShowLyrics: () -> Unit = {},
 ) {
     val maxValue = durationMs.coerceAtLeast(1L).toFloat()
     Card(
@@ -740,20 +883,38 @@ private fun PlayerBar(
         elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
     ) {
         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-            Text(
-                music.title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                trackSubtitle(music),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        music.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        trackSubtitle(music),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (hasLyrics) {
+                    TextButton(onClick = onShowLyrics) { Text("歌词") }
+                }
+            }
+            if (!lyricLine.isNullOrBlank()) {
+                Text(
+                    lyricLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
             Slider(
                 value = positionMs.toFloat().coerceIn(0f, maxValue),
                 onValueChange = onPositionChange,

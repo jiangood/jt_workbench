@@ -846,6 +846,66 @@ def test_storage_paths_reorganize_old_baidu_keys(fake_baidu, tmp_path):
         client.__exit__(None, None, None)
 
 
+
+
+def test_music_lrc_upload_batch_download_and_delete(fake_baidu, tmp_path):
+    app, client = _build_client(tmp_path)
+    try:
+        _set_token(client)
+        music = _upload_by_session(client, "周杰伦 - 晴天.mp3", b"ID3" + b"a" * 100)
+        assert music["hasLrc"] is False
+        lrc_text = "[00:01.00]故事的小黄花\n[00:05.50]从出生那年就飘着\n"
+        up = client.post(
+            "/api/music/lrc/upload",
+            data={"id": music["id"]},
+            files={"file": ("周杰伦 - 晴天.lrc", lrc_text.encode("gb18030"), "text/plain")},
+        ).json()
+        assert up["success"] is True, up
+        assert up["data"]["hasLrc"] is True
+        assert up["data"]["lrcFilename"] == "周杰伦 - 晴天.lrc"
+        assert up["data"]["lrcVersion"].startswith("lrc-")
+        assert fake_baidu.files["/apps/music-test-app/音乐/周杰伦 - 晴天.lrc"].decode("utf-8") == lrc_text.strip()
+        got = client.get(f"/api/music/lrc/{music['id']}")
+        assert got.status_code == 200
+        assert got.text == lrc_text.strip()
+        assert got.headers["x-music-lyric-version"] == up["data"]["lrcVersion"]
+
+        music2 = _upload_by_session(client, "周杰伦 - 七里香.mp3", b"ID3" + b"b" * 100)
+        batch = client.post(
+            "/api/music/lrc/batch-upload",
+            files=[
+                ("files", ("周杰伦 - 七里香.lrc", "[00:02.00]窗外的麻雀".encode(), "text/plain")),
+                ("files", ("不存在.lrc", b"[00:01.00]x", "text/plain")),
+            ],
+        ).json()
+        assert batch["success"] is True, batch
+        assert batch["data"]["success"] == 1
+        assert len(batch["data"]["failed"]) == 1
+        assert "未找到同名歌曲" in batch["data"]["failed"][0]["message"]
+        assert client.get(f"/api/music/lrc/{music2['id']}").text == "[00:02.00]窗外的麻雀"
+
+        # 同名歌词文件不允许覆盖其他歌曲
+        conflict = client.post(
+            "/api/music/lrc/upload",
+            data={"id": music2["id"]},
+            files={"file": ("周杰伦 - 晴天.lrc", b"[00:01.00]other", "text/plain")},
+        ).json()
+        assert conflict["success"] is False
+        assert "同名" in conflict["message"]
+
+        deleted_lrc = client.post("/api/music/lrc/delete", json={"id": music["id"]}).json()
+        assert deleted_lrc["success"] is True
+        assert deleted_lrc["data"]["hasLrc"] is False
+        assert "/apps/music-test-app/音乐/周杰伦 - 晴天.lrc" not in fake_baidu.files
+        assert client.get(f"/api/music/lrc/{music['id']}").status_code == 404
+
+        # 删除音乐时一并清理歌词
+        assert client.post("/api/music/delete", json={"id": music2["id"]}).json()["success"] is True
+        assert "/apps/music-test-app/音乐/周杰伦 - 七里香.lrc" not in fake_baidu.files
+    finally:
+        client.__exit__(None, None, None)
+
+
 def test_music_legacy_prepare_not_supported(monkeypatch, tmp_path):
     monkeypatch.delenv("SYS_STORAGE_BACKEND", raising=False)
     monkeypatch.delenv("SYS_MUSIC_STORE_TYPE", raising=False)

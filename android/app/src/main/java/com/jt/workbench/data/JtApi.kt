@@ -479,7 +479,59 @@ class JtApi(
         size = if (o.isNull("size")) null else o.optLong("size"),
         updateTime = if (o.isNull("updateTime")) null else o.optString("updateTime"),
         version = if (o.isNull("version")) null else o.optString("version").ifBlank { null },
+        hasLrc = o.optBoolean("hasLrc", false),
+        lrcFilename = if (o.isNull("lrcFilename")) null else o.optString("lrcFilename").ifBlank { null },
+        lrcSize = if (o.isNull("lrcSize")) null else o.optLong("lrcSize"),
+        lrcVersion = if (o.isNull("lrcVersion")) null else o.optString("lrcVersion").ifBlank { null },
     )
+
+    suspend fun downloadMusicLrc(musicId: String): String? = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url(url("music/lrc/$musicId")).get().build()
+        try {
+            client.newCall(request).execute().use { response ->
+                if (response.code == 401) throw UnauthorizedException()
+                if (response.code == 404) return@withContext null
+                if (!response.isSuccessful) throw ApiException("下载歌词失败（HTTP ${response.code}）")
+                val text = response.body?.string().orEmpty()
+                text.takeIf { it.isNotBlank() }
+            }
+        } catch (e: UnauthorizedException) {
+            throw e
+        } catch (e: ApiException) {
+            throw e
+        } catch (e: IOException) {
+            throw ApiException("下载歌词失败：${e.message ?: "网络错误"}")
+        }
+    }
+
+    suspend fun uploadMusicLyricsBatch(files: List<Pair<String, ByteArray>>): LyricUploadResult =
+        withContext(Dispatchers.IO) {
+            if (files.isEmpty()) return@withContext LyricUploadResult(0, 0, emptyList())
+            val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+            files.forEach { (name, bytes) ->
+                val fileName = name.ifBlank { "lyric.lrc" }
+                body.addFormDataPart(
+                    "files",
+                    fileName,
+                    bytes.toRequestBody("text/plain; charset=utf-8".toMediaTypeOrNull()),
+                )
+            }
+            val request = Request.Builder().url(url("music/lrc/batch-upload")).post(body.build()).build()
+            val root = execute(request, uploadClient)
+            val data = root.optJSONObject("data") ?: throw ApiException("上传歌词失败")
+            val failures = mutableListOf<LyricUploadFailure>()
+            data.optJSONArray("failed")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    failures.add(LyricUploadFailure(item.optString("filename"), item.optString("message")))
+                }
+            }
+            LyricUploadResult(
+                total = data.optInt("total", files.size),
+                success = data.optInt("success", 0),
+                failures = failures,
+            )
+        }
 
     private fun musicTicketHeader(headers: JSONObject?, name: String): String? {
         if (headers == null) return null

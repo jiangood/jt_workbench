@@ -43,6 +43,24 @@ internal sealed class InlineProgress<T> : IProgress<T>
     public void Report(T value) => _handler(value);
 }
 
+public class LrcParserTests
+{
+    [Fact]
+    public void ParsesTimestampsAndFindsCurrentLine()
+    {
+        var lines = JtWorkbench.Core.LrcParser.Parse("[ti:测试]\n[00:01.00]第一句\n[00:05.500][00:10.25]第二句\n[01:02.3]第三句\n");
+        Assert.Equal(4, lines.Count);
+        Assert.Equal(1000, lines[0].TimeMs);
+        Assert.Equal("第一句", lines[0].Text);
+        Assert.Equal(5500, lines[1].TimeMs);
+        Assert.Equal(10250, lines[2].TimeMs);
+        Assert.Equal(62300, lines[3].TimeMs);
+        Assert.Equal(-1, JtWorkbench.Core.LrcParser.CurrentIndex(lines, 500));
+        Assert.Equal(0, JtWorkbench.Core.LrcParser.CurrentIndex(lines, 1000));
+        Assert.Equal(2, JtWorkbench.Core.LrcParser.CurrentIndex(lines, 12000));
+    }
+}
+
 public class JtApiClientTests
 {
     [Fact]

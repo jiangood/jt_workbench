@@ -86,9 +86,25 @@ data class MusicItem(
     val size: Long?,
     val updateTime: String?,
     val version: String?,
+    val hasLrc: Boolean = false,
+    val lrcFilename: String? = null,
+    val lrcSize: Long? = null,
+    val lrcVersion: String? = null,
 )
 
 data class MusicDownloadResult(
     val version: String?,
     val size: Long,
+)
+
+
+data class LyricUploadFailure(
+    val filename: String,
+    val message: String,
+)
+
+data class LyricUploadResult(
+    val total: Int,
+    val success: Int,
+    val failures: List<LyricUploadFailure>,
 )
