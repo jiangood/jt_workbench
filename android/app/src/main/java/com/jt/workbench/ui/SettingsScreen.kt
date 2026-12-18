@@ -1,10 +1,13 @@
 package com.jt.workbench.ui
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
+import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,6 +38,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,6 +52,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.jt.workbench.BuildConfig
+import com.jt.workbench.UpdateDownloadService
+import com.jt.workbench.UpdateDownloadTracker
 import com.jt.workbench.data.JtApi
 import com.jt.workbench.data.UserInfo
 import kotlinx.coroutines.Dispatchers
@@ -101,13 +108,15 @@ fun SettingsScreen(api: JtApi, user: UserInfo, onLogout: () -> Unit) {
     var updateUrl by remember { mutableStateOf<String?>(null) }
     var updateVersion by remember { mutableStateOf<String?>(null) }
     var checking by remember { mutableStateOf(false) }
-    var downloading by remember { mutableStateOf(false) }
-    var downloadPercent by remember { mutableStateOf<Float?>(null) }
+    var preparingDownload by remember { mutableStateOf(false) }
     var readyApk by remember { mutableStateOf<File?>(null) }
     var installMessage by remember { mutableStateOf<String?>(null) }
     var installIsError by remember { mutableStateOf(false) }
     var confirmLogout by remember { mutableStateOf(false) }
-    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val downloadState by UpdateDownloadTracker.state.collectAsState()
+    val downloading = downloadState.active || preparingDownload
+    val downloadPercent = if (downloadState.active) downloadState.percent else null
+    val notifyPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     val http = remember {
         OkHttpClient.Builder()
@@ -115,6 +124,32 @@ fun SettingsScreen(api: JtApi, user: UserInfo, onLogout: () -> Unit) {
             .readTimeout(180, TimeUnit.SECONDS)
             .build()
     }
+
+    LaunchedEffect(downloadState.active, downloadState.completed, downloadState.error) {
+        if (downloadState.active) {
+            preparingDownload = false
+            readyApk = null
+        } else if (downloadState.completed) {
+            preparingDownload = false
+            readyApk = downloadState.apkPath?.let { File(it) }
+        } else if (downloadState.error != null) {
+            preparingDownload = false
+        }
+    }
+
+    val shownInstallMessage = when {
+        downloadState.active -> downloadStatus(downloadState.received, downloadState.total)
+        downloadState.error != null -> downloadState.error
+        downloadState.completed -> "下载完成，点击「立即安装」"
+        else -> installMessage
+    }
+    val shownInstallIsError = when {
+        downloadState.active || downloadState.completed -> false
+        downloadState.error != null -> true
+        else -> installIsError
+    }
+    val currentReadyApk = readyApk
+        ?: if (downloadState.completed) downloadState.apkPath?.let { File(it) } else null
 
     Column(modifier = Modifier.fillMaxSize()) {
         ScreenHeader(title = "设置")
@@ -198,10 +233,10 @@ fun SettingsScreen(api: JtApi, user: UserInfo, onLogout: () -> Unit) {
                         modifier = Modifier.padding(bottom = 8.dp),
                     )
                 }
-                if (installMessage != null) {
+                if (shownInstallMessage != null) {
                     StatusBanner(
-                        message = installMessage ?: "",
-                        isError = installIsError,
+                        message = shownInstallMessage,
+                        isError = shownInstallIsError,
                         modifier = Modifier.padding(bottom = 8.dp),
                     )
                 }
@@ -225,6 +260,7 @@ fun SettingsScreen(api: JtApi, user: UserInfo, onLogout: () -> Unit) {
                             updateIsError = false
                             updateMessage = "正在检查更新…"
                             updateUrl = null
+                            UpdateDownloadTracker.reset()
                             readyApk = null
                             installMessage = null
                             installIsError = false
@@ -268,6 +304,11 @@ fun SettingsScreen(api: JtApi, user: UserInfo, onLogout: () -> Unit) {
                                         updateMessage = "发现新版本 $tag"
                                         updateVersion = tag
                                         updateUrl = apkUrl
+                                        val cached = File(File(context.cacheDir, "updates"), "jt-workbench-$tag.apk")
+                                        if (cached.isFile && cached.length() > 0) {
+                                            readyApk = cached
+                                            installMessage = "已下载更新包，点击「立即安装」"
+                                        }
                                     }
                                 } catch (e: Throwable) {
                                     updateIsError = true
@@ -281,75 +322,29 @@ fun SettingsScreen(api: JtApi, user: UserInfo, onLogout: () -> Unit) {
                     ) { Text(if (checking) "检查中…" else "检查更新") }
 
                     val url = updateUrl
-                    if (!url.isNullOrBlank() && updateVersion != null && readyApk == null) {
+                    val version = updateVersion
+                    if (!url.isNullOrBlank() && version != null && currentReadyApk == null) {
                         Button(
                             enabled = !downloading,
                             onClick = {
-                                downloading = true
-                                downloadPercent = null
+                                preparingDownload = true
+                                readyApk = null
                                 installIsError = false
                                 installMessage = "准备下载更新包…"
-                                scope.launch {
-                                    try {
-                                        val apk = withContext(Dispatchers.IO) {
-                                            val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-                                            val target = File(dir, "jt-workbench-${updateVersion}.apk")
-                                            val request = Request.Builder().url(url).header("User-Agent", "JtWorkbench-Android/${BuildConfig.VERSION_NAME}").build()
-                                            http.newCall(request).execute().use { response ->
-                                                if (!response.isSuccessful) error("下载失败（HTTP ${response.code}）")
-                                                val body = response.body ?: error("下载失败")
-                                                val total = body.contentLength().takeIf { it > 0 } ?: -1L
-                                                var received = 0L
-                                                var lastReport = 0L
-                                                fun report(force: Boolean) {
-                                                    val now = System.currentTimeMillis()
-                                                    if (!force && now - lastReport < 100) return
-                                                    lastReport = now
-                                                    val percent = if (total > 0) {
-                                                        (received * 100f / total).coerceIn(0f, 100f)
-                                                    } else {
-                                                        null
-                                                    }
-                                                    mainHandler.post {
-                                                        downloadPercent = percent
-                                                        installMessage = downloadStatus(received, total)
-                                                    }
-                                                }
-                                                report(true)
-                                                body.byteStream().use { input ->
-                                                    target.outputStream().use { output ->
-                                                        val buffer = ByteArray(64 * 1024)
-                                                        while (true) {
-                                                            val read = input.read(buffer)
-                                                            if (read < 0) break
-                                                            output.write(buffer, 0, read)
-                                                            received += read
-                                                            report(false)
-                                                        }
-                                                    }
-                                                }
-                                                report(true)
-                                                target
-                                            }
-                                        }
-                                        downloadPercent = null
-                                        readyApk = apk
-                                        installIsError = false
-                                        installMessage = "下载完成，点击「立即安装」"
-                                    } catch (e: Throwable) {
-                                        downloadPercent = null
-                                        installIsError = true
-                                        installMessage = e.message ?: "下载失败"
-                                    } finally {
-                                        downloading = false
-                                    }
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    runCatching { notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS) }
                                 }
+                                val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+                                val target = File(dir, "jt-workbench-$version.apk")
+                                UpdateDownloadService.start(context, url, version, target)
                             },
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text(if (downloading) "下载中…" else "下载更新") }
                     }
 
-                    val apk = readyApk
+                    val apk = currentReadyApk
                     if (apk != null) {
                         Button(
                             onClick = {
