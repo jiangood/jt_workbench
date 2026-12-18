@@ -1,8 +1,16 @@
 package com.jt.workbench.ui
 
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
-import android.speech.tts.TextToSpeech
+import android.os.Build
+import android.os.IBinder
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -58,6 +66,7 @@ import com.jt.workbench.data.EpubParser
 import com.jt.workbench.data.JtApi
 import com.jt.workbench.data.ParsedEpub
 import com.jt.workbench.data.UnauthorizedException
+import com.jt.workbench.TtsService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -81,23 +90,43 @@ fun ReaderScreen(
     var fontSize by remember { mutableIntStateOf(prefs.getInt("font_size", 17)) }
     var showToc by remember { mutableStateOf(false) }
     var speaking by remember { mutableStateOf(false) }
-    var ttsReady by remember { mutableStateOf(false) }
-    var tts by remember { mutableStateOf<TextToSpeech?>(null) }
-    val scrollState = androidx.compose.foundation.rememberScrollState()
+    var ttsService by remember { mutableStateOf<TtsService?>(null) }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val notifyPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     DisposableEffect(Unit) {
-        val engine = TextToSpeech(context) { status -> ttsReady = status == TextToSpeech.SUCCESS }
-        runCatching { engine.language = java.util.Locale.SIMPLIFIED_CHINESE }
-        tts = engine
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                val svc = (service as? TtsService.LocalBinder)?.service()
+                ttsService = svc
+                svc?.listener = object : TtsService.Listener {
+                    override fun onEvent(event: String, index: Int) {
+                        speaking = when (event) {
+                            "start", "resumed", "ready", "chunk", "progress" -> true
+                            "paused", "stopped", "done", "error" -> false
+                            else -> speaking
+                        }
+                    }
+                }
+            }
+
+            override fun onServiceDisconnected(name: ComponentName?) {
+                ttsService = null
+                speaking = false
+            }
+        }
+        val bound = runCatching {
+            context.bindService(Intent(context, TtsService::class.java), connection, Context.BIND_AUTO_CREATE)
+        }.getOrDefault(false)
         onDispose {
-            runCatching { engine.stop() }
-            runCatching { engine.shutdown() }
+            runCatching { ttsService?.stop() }
+            if (bound) runCatching { context.unbindService(connection) }
+            ttsService = null
         }
     }
 
     BackHandler {
-        runCatching { tts?.stop() }
+        runCatching { ttsService?.stop() }
         onBack()
     }
 
@@ -136,7 +165,7 @@ fun ReaderScreen(
     LaunchedEffect(chapterIndex, parsed) {
         val current = parsed ?: return@LaunchedEffect
         if (current.chapters.isEmpty()) return@LaunchedEffect
-        runCatching { tts?.stop() }
+        runCatching { ttsService?.stop() }
         speaking = false
         listState.scrollToItem(0)
         delay(500)
@@ -147,20 +176,26 @@ fun ReaderScreen(
     }
 
     fun toggleSpeech() {
-        val engine = tts ?: return
+        val service = ttsService ?: return
         if (speaking) {
-            runCatching { engine.stop() }
+            runCatching { service.stop() }
             speaking = false
             return
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notifyPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
         val current = parsed ?: return
         val chapter = current.chapters.getOrNull(chapterIndex) ?: return
         val text = chapter.blocks.mapNotNull { block ->
             (block as? EpubBlock.Text)?.text
         }.joinToString("\n")
-        if (text.isBlank()) return
+        val chunks = splitSpeechText(text)
+        if (chunks.isEmpty()) return
         speaking = true
-        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jt-chapter-$chapterIndex")
+        service.startQueue(chunks, chapter.title)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -169,7 +204,7 @@ fun ReaderScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = {
-                runCatching { tts?.stop() }
+                runCatching { ttsService?.stop() }
                 onBack()
             }) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
@@ -190,7 +225,7 @@ fun ReaderScreen(
             IconButton(onClick = { fontSize = (fontSize + 1).coerceAtMost(28) }) {
                 Text("A+", style = MaterialTheme.typography.labelLarge)
             }
-            IconButton(onClick = { toggleSpeech() }, enabled = ttsReady) {
+            IconButton(onClick = { toggleSpeech() }, enabled = ttsService != null) {
                 Icon(
                     if (speaking) Icons.Filled.Stop else Icons.Filled.PlayArrow,
                     contentDescription = if (speaking) "停止朗读" else "朗读本章",
@@ -363,4 +398,28 @@ private fun ReaderTextBlock(block: EpubBlock.Text, fontSize: Int) {
             color = baseColor,
         )
     }
+}
+
+private fun splitSpeechText(text: String): List<String> {
+    if (text.isBlank()) return emptyList()
+    val parts = Regex("[^。！？!?\\n]+[。！？!?\\n]?").findAll(text)
+        .map { it.value.trim() }
+        .filter { it.isNotEmpty() }
+        .toList()
+    val out = ArrayList<String>()
+    val buffer = StringBuilder()
+    for (part in parts) {
+        if (part.length > 180) {
+            if (buffer.isNotEmpty()) { out.add(buffer.toString()); buffer.clear() }
+            part.chunked(180).forEach { out.add(it) }
+            continue
+        }
+        if (buffer.length + part.length > 180 && buffer.isNotEmpty()) {
+            out.add(buffer.toString())
+            buffer.clear()
+        }
+        buffer.append(part)
+    }
+    if (buffer.isNotEmpty()) out.add(buffer.toString())
+    return out
 }
