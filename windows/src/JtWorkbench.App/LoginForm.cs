@@ -27,7 +27,7 @@ internal sealed class LoginForm : Form
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
-        ClientSize = new Size(448, 428);
+        ClientSize = new Size(448, 440);
         DoubleBuffered = true;
 
         var accent = new Panel
@@ -85,22 +85,42 @@ internal sealed class LoginForm : Form
         _password.Font = new Font(Theme.UiFontFamily, 11f);
         _password.UseSystemPasswordChar = true;
         _password.AccessibleName = "密码";
+        _password.TabIndex = 1;
         _password.TextChanged += (_, _) => ClearError();
+
+        var showPassword = new CheckBox
+        {
+            Text = "显示密码",
+            AutoSize = true,
+            Font = Theme.SmallFont,
+            ForeColor = Theme.Muted,
+            BackColor = Theme.Background,
+            FlatStyle = FlatStyle.System,
+            Location = new Point(360, 256),
+            Cursor = Cursors.Hand,
+            AccessibleName = "显示密码",
+            TabIndex = 2,
+        };
+        showPassword.CheckedChanged += (_, _) => _password.UseSystemPasswordChar = !showPassword.Checked;
+        _username.TabIndex = 0;
 
         _errorLabel = new Label
         {
             ForeColor = Theme.Danger,
             Font = Theme.BaseFont,
             AutoSize = false,
-            Location = new Point(46, 266),
-            Size = new Size(352, 24),
+            Location = new Point(46, 286),
+            Size = new Size(352, 28),
             TextAlign = ContentAlignment.MiddleLeft,
+            AutoEllipsis = true,
+            AccessibleRole = AccessibleRole.Alert,
         };
 
         _loginButton = Theme.CreateBlockButton("登录", ButtonKind.Primary);
-        _loginButton.Location = new Point(46, 300);
+        _loginButton.Location = new Point(46, 322);
         _loginButton.Size = new Size(352, 42);
         _loginButton.Font = new Font(Theme.UiFontFamily, 10.5f, FontStyle.Bold);
+        _loginButton.TabIndex = 3;
         _loginButton.Click += async (_, _) => await LoginAsync();
 
         var hint = new Label
@@ -109,7 +129,7 @@ internal sealed class LoginForm : Form
             ForeColor = Theme.Subtle,
             Font = Theme.SmallFont,
             AutoSize = false,
-            Location = new Point(46, 358),
+            Location = new Point(46, 384),
             Size = new Size(352, 20),
             TextAlign = ContentAlignment.MiddleCenter,
         };
@@ -117,7 +137,7 @@ internal sealed class LoginForm : Form
         AcceptButton = _loginButton;
         Controls.AddRange(new Control[]
         {
-            accent, title, subtitle, userLabel, _username, pwdLabel, _password, _errorLabel, _loginButton, hint,
+            accent, title, subtitle, userLabel, _username, pwdLabel, _password, showPassword, _errorLabel, _loginButton, hint,
         });
         Shown += (_, _) =>
         {

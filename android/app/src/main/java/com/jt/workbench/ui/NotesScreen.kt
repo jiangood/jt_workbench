@@ -13,29 +13,48 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -59,10 +78,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
-import com.jt.workbench.data.Attachment
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.FileProvider
 import com.jt.workbench.data.ApiException
+import com.jt.workbench.data.Attachment
 import com.jt.workbench.data.JtApi
 import com.jt.workbench.data.NoteFolder
 import com.jt.workbench.data.NoteItem
@@ -95,7 +114,8 @@ fun NotesScreen(api: JtApi, onUnauthorized: () -> Unit) {
     var refreshKey by remember { mutableStateOf(0) }
     var editing by remember { mutableStateOf<NoteEditorSeed?>(null) }
     var unlockTarget by remember { mutableStateOf<NoteItem?>(null) }
-    var pendingDelete by remember { mutableStateOf<NoteItem?>(null) }
+    var pendingTrash by remember { mutableStateOf<NoteItem?>(null) }
+    var pendingPurge by remember { mutableStateOf<NoteItem?>(null) }
     val scope = rememberCoroutineScope()
 
     fun load() {
@@ -125,6 +145,19 @@ fun NotesScreen(api: JtApi, onUnauthorized: () -> Unit) {
         }
     }
 
+    fun toggleStar(note: NoteItem) {
+        scope.launch {
+            try {
+                api.starNote(note.id, !note.starred)
+                refreshKey++
+            } catch (e: UnauthorizedException) {
+                onUnauthorized()
+            } catch (e: Throwable) {
+                error = e.message ?: "操作失败"
+            }
+        }
+    }
+
     LaunchedEffect(view, refreshKey, keyword, selectedFolder) {
         if (keyword.isNotBlank()) delay(300)
         load()
@@ -146,34 +179,37 @@ fun NotesScreen(api: JtApi, onUnauthorized: () -> Unit) {
         return
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OutlinedTextField(
-                value = keyword,
-                onValueChange = { keyword = it },
-                modifier = Modifier.weight(1f),
-                singleLine = true,
-                placeholder = { Text("搜索笔记") },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-            )
-            IconButton(onClick = { refreshKey++ }) {
-                Icon(Icons.Filled.Refresh, contentDescription = "刷新")
-            }
-            Button(onClick = { editing = NoteEditorSeed(null) }) {
-                Icon(Icons.Filled.Add, contentDescription = null)
-                Spacer(Modifier.width(4.dp))
-                Text("新建")
+    Column(modifier = Modifier.fillMaxSize()) {
+        ScreenHeader(title = "笔记") {
+            IconButton(onClick = { refreshKey++ }, enabled = !loading) {
+                Icon(Icons.Filled.Refresh, contentDescription = "刷新笔记")
             }
         }
+        OutlinedTextField(
+            value = keyword,
+            onValueChange = { keyword = it },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            placeholder = { Text("搜索笔记标题或内容") },
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            trailingIcon = {
+                if (keyword.isNotBlank()) {
+                    IconButton(onClick = { keyword = "" }) {
+                        Icon(Icons.Filled.Close, contentDescription = "清空搜索")
+                    }
+                }
+            },
+        )
 
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).horizontalScroll(rememberScrollState()),
+        LazyRow(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            NoteView.entries.forEach { item ->
+            items(NoteView.entries) { item ->
                 FilterChip(
                     selected = view == item,
                     onClick = {
@@ -184,114 +220,99 @@ fun NotesScreen(api: JtApi, onUnauthorized: () -> Unit) {
                 )
             }
             if (view == NoteView.ALL) {
-                FilterChip(
-                    selected = selectedFolder == null,
-                    onClick = { selectedFolder = null },
-                    label = { Text("全部文件夹") },
-                )
-                FilterChip(
-                    selected = selectedFolder == "none",
-                    onClick = { selectedFolder = "none" },
-                    label = { Text("未分类") },
-                )
-                folders.forEach { folder ->
+                item {
+                    FilterChip(
+                        selected = selectedFolder == null,
+                        onClick = { selectedFolder = null },
+                        label = { Text("全部文件夹") },
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = selectedFolder == "none",
+                        onClick = { selectedFolder = "none" },
+                        label = { Text("未分类") },
+                    )
+                }
+                items(folders, key = { it.id }) { folder ->
                     FilterChip(
                         selected = selectedFolder == folder.id,
                         onClick = { selectedFolder = folder.id },
                         label = { Text(folder.name) },
                     )
                 }
-                TextButton(onClick = { manageFolders = true }) { Text("管理文件夹") }
+                item {
+                    AssistChip(
+                        onClick = { manageFolders = true },
+                        label = { Text("管理文件夹") },
+                        leadingIcon = {
+                            Icon(Icons.Outlined.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                        },
+                    )
+                }
             }
         }
 
-        if (error != null) {
-            Text(error ?: "", color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 6.dp))
-        }
-        if (loading && notes.isEmpty()) {
-            Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                Text("加载中…", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        } else if (notes.isEmpty() && !loading) {
-            Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    if (view == NoteView.TRASH) "回收站为空" else "暂无笔记",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-
-        androidx.compose.foundation.lazy.LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 16.dp),
-        ) {
-            items(notes.size, key = { notes[it].id }) { index ->
-                val note = notes[index]
-                Card(
-                    modifier = Modifier.fillMaxWidth().clickable {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (error != null) {
+                    StatusBanner(
+                        message = error ?: "",
+                        isError = true,
+                        actionLabel = "重试",
+                        onAction = { refreshKey++ },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    )
+                }
+                when {
+                    loading && notes.isEmpty() -> LoadingState("正在加载笔记…")
+                    notes.isEmpty() && !loading -> {
                         if (view == NoteView.TRASH) {
-                            scope.launch {
-                                try {
-                                    api.restoreNote(note.id)
-                                    refreshKey++
-                                } catch (e: UnauthorizedException) {
-                                    onUnauthorized()
-                                } catch (e: Throwable) {
-                                    error = e.message
-                                }
-                            }
-                        } else if (note.encrypted) {
-                            unlockTarget = note
+                            EmptyState(
+                                icon = Icons.Outlined.DeleteOutline,
+                                title = "回收站为空",
+                                description = "删除的笔记会先移到这里，可随时恢复",
+                            )
+                        } else if (keyword.isNotBlank()) {
+                            EmptyState(
+                                icon = Icons.Outlined.SearchOff,
+                                title = "没有找到匹配的笔记",
+                                description = "换个关键词试试，或清空搜索条件",
+                                actionLabel = "清空搜索",
+                                onAction = { keyword = "" },
+                            )
                         } else {
-                            editing = NoteEditorSeed(note = note)
+                            EmptyState(
+                                icon = Icons.Filled.EditNote,
+                                title = if (view == NoteView.STARRED) "还没有加星笔记" else "还没有笔记",
+                                description = if (view == NoteView.STARRED) "在笔记的更多菜单中选择「加星」即可收藏到这里" else "记录下此刻的想法，随时可以回来修改",
+                                actionLabel = if (view == NoteView.ALL) "新建笔记" else null,
+                                onAction = { editing = NoteEditorSeed(null) },
+                            )
                         }
                     }
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = note.title,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (note.encrypted) {
-                                Text("加密", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                                Spacer(Modifier.width(6.dp))
-                            }
-                            if (note.starred && view != NoteView.TRASH) {
-                                Icon(
-                                    Icons.Filled.Star,
-                                    contentDescription = "已加星",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                        }
-                        val preview = note.content?.replace('\n', ' ')?.take(120)
-                        if (!preview.isNullOrBlank()) {
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                preview,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                            )
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            val meta = buildString {
-                                if (!note.folderName.isNullOrBlank()) append("${note.folderName} · ")
-                                append(note.updateTime?.take(16)?.replace('T', ' ') ?: "")
-                            }
-                            Text(
-                                meta,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (view == NoteView.TRASH) {
-                                IconButton(onClick = {
+                    else -> LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = 2.dp,
+                            bottom = if (view == NoteView.TRASH) 16.dp else 96.dp,
+                        ),
+                    ) {
+                        items(notes, key = { it.id }) { note ->
+                            NoteCard(
+                                note = note,
+                                trash = view == NoteView.TRASH,
+                                onClick = {
+                                    if (view == NoteView.TRASH) return@NoteCard
+                                    if (note.encrypted) unlockTarget = note
+                                    else editing = NoteEditorSeed(note = note)
+                                },
+                                onToggleStar = { toggleStar(note) },
+                                onRequestTrash = { pendingTrash = note },
+                                onRestore = {
                                     scope.launch {
                                         try {
                                             api.restoreNote(note.id)
@@ -299,51 +320,25 @@ fun NotesScreen(api: JtApi, onUnauthorized: () -> Unit) {
                                         } catch (e: UnauthorizedException) {
                                             onUnauthorized()
                                         } catch (e: Throwable) {
-                                            error = e.message
+                                            error = e.message ?: "恢复失败"
                                         }
                                     }
-                                }) {
-                                    Icon(Icons.Filled.Restore, contentDescription = "恢复")
-                                }
-                                IconButton(onClick = { pendingDelete = note }) {
-                                    Icon(Icons.Filled.Delete, contentDescription = "彻底删除")
-                                }
-                            } else {
-                                IconButton(onClick = {
-                                    scope.launch {
-                                        try {
-                                            api.starNote(note.id, !note.starred)
-                                            refreshKey++
-                                        } catch (e: UnauthorizedException) {
-                                            onUnauthorized()
-                                        } catch (e: Throwable) {
-                                            error = e.message
-                                        }
-                                    }
-                                }) {
-                                    Icon(
-                                        if (note.starred) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                                        contentDescription = "加星",
-                                    )
-                                }
-                                IconButton(onClick = {
-                                    scope.launch {
-                                        try {
-                                            api.deleteNote(note.id)
-                                            refreshKey++
-                                        } catch (e: UnauthorizedException) {
-                                            onUnauthorized()
-                                        } catch (e: Throwable) {
-                                            error = e.message
-                                        }
-                                    }
-                                }) {
-                                    Icon(Icons.Filled.Delete, contentDescription = "删除")
-                                }
-                            }
+                                },
+                                onRequestPurge = { pendingPurge = note },
+                            )
                         }
                     }
                 }
+            }
+            if (view != NoteView.TRASH) {
+                ExtendedFloatingActionButton(
+                    onClick = { editing = NoteEditorSeed(null) },
+                    icon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                    text = { Text("新建") },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(16.dp),
+                )
             }
         }
     }
@@ -358,16 +353,22 @@ fun NotesScreen(api: JtApi, onUnauthorized: () -> Unit) {
             title = { Text("解锁加密笔记") },
             text = {
                 Column {
-                    Text(target.title, style = MaterialTheme.typography.bodyMedium)
-                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        target.title.ifBlank { "无标题笔记" },
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
                         value = password,
                         onValueChange = { password = it; unlockError = null },
                         label = { Text("笔记密码") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                     if (unlockError != null) {
+                        Spacer(Modifier.height(6.dp))
                         Text(unlockError ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
                 }
@@ -388,7 +389,7 @@ fun NotesScreen(api: JtApi, onUnauthorized: () -> Unit) {
                                         password = password,
                                     )
                                 } else {
-                                    unlockError = "密码不正确"
+                                    unlockError = "密码不正确，请重试"
                                 }
                             } catch (e: UnauthorizedException) {
                                 onUnauthorized()
@@ -399,34 +400,59 @@ fun NotesScreen(api: JtApi, onUnauthorized: () -> Unit) {
                             }
                         }
                     },
-                ) { Text("解锁") }
+                ) { Text(if (busy) "解锁中…" else "解锁") }
             },
             dismissButton = { TextButton(onClick = { unlockTarget = null }, enabled = !busy) { Text("取消") } },
         )
     }
 
-    val deleteTarget = pendingDelete
+    val trashTarget = pendingTrash
+    if (trashTarget != null) {
+        AlertDialog(
+            onDismissRequest = { pendingTrash = null },
+            title = { Text("移入回收站") },
+            text = { Text("确定将「${trashTarget.title.ifBlank { "无标题笔记" }}」移入回收站吗？之后可以随时恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingTrash = null
+                    scope.launch {
+                        try {
+                            api.deleteNote(trashTarget.id)
+                            refreshKey++
+                        } catch (e: UnauthorizedException) {
+                            onUnauthorized()
+                        } catch (e: Throwable) {
+                            error = e.message ?: "删除失败"
+                        }
+                    }
+                }) { Text("移入回收站", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { pendingTrash = null }) { Text("取消") } },
+        )
+    }
+
+    val deleteTarget = pendingPurge
     if (deleteTarget != null) {
         AlertDialog(
-            onDismissRequest = { pendingDelete = null },
+            onDismissRequest = { pendingPurge = null },
             title = { Text("彻底删除") },
-            text = { Text("确定彻底删除「${deleteTarget.title}」？此操作不可恢复。") },
+            text = { Text("确定彻底删除「${deleteTarget.title.ifBlank { "无标题笔记" }}」？此操作不可恢复。") },
             confirmButton = {
                 TextButton(onClick = {
                     scope.launch {
                         try {
                             api.purgeNote(deleteTarget.id)
-                            pendingDelete = null
+                            pendingPurge = null
                             refreshKey++
                         } catch (e: UnauthorizedException) {
                             onUnauthorized()
                         } catch (e: Throwable) {
-                            error = e.message
+                            error = e.message ?: "删除失败"
                         }
                     }
-                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                }) { Text("彻底删除", color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { pendingPurge = null }) { Text("取消") } },
         )
     }
 
@@ -441,6 +467,140 @@ fun NotesScreen(api: JtApi, onUnauthorized: () -> Unit) {
             },
             onUnauthorized = onUnauthorized,
         )
+    }
+}
+
+@Composable
+private fun NoteCard(
+    note: NoteItem,
+    trash: Boolean,
+    onClick: () -> Unit,
+    onToggleStar: () -> Unit,
+    onRequestTrash: () -> Unit,
+    onRestore: () -> Unit,
+    onRequestPurge: () -> Unit,
+) {
+    var menuOpen by remember(note.id) { mutableStateOf(false) }
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = !trash, onClick = onClick),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    ) {
+        Column(modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp)) {
+            Row(verticalAlignment = Alignment.Top) {
+                Column(modifier = Modifier.weight(1f).padding(top = 4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = note.title.ifBlank { "无标题笔记" },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (note.encrypted) {
+                            Spacer(Modifier.width(6.dp))
+                            Icon(
+                                Icons.Filled.Lock,
+                                contentDescription = "已加密",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                        if (note.starred && !trash) {
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                Icons.Filled.Star,
+                                contentDescription = "已加星",
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                    val preview = note.content?.replace('\n', ' ')?.take(120)
+                    if (!preview.isNullOrBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            preview,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    val meta = buildString {
+                        append(note.folderName?.takeIf { it.isNotBlank() } ?: "未分类")
+                        note.updateTime?.takeIf { it.isNotBlank() }?.let { append(" · ${it.take(16).replace('T', ' ')}") }
+                    }
+                    Text(
+                        meta,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (!trash) {
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) {
+                            Icon(Icons.Filled.MoreVert, contentDescription = "笔记操作")
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text(if (note.starred) "取消加星" else "加星") },
+                                leadingIcon = {
+                                    Icon(
+                                        if (note.starred) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    menuOpen = false
+                                    onToggleStar()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("移入回收站", color = MaterialTheme.colorScheme.error) },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Outlined.DeleteOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                    )
+                                },
+                                onClick = {
+                                    menuOpen = false
+                                    onRequestTrash()
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            if (trash) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp, end = 8.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(onClick = onRestore) {
+                        Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("恢复")
+                    }
+                    TextButton(onClick = onRequestPurge) {
+                        Icon(
+                            Icons.Filled.Delete,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("彻底删除", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -555,17 +715,23 @@ private fun NoteEditor(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
+            .padding(horizontal = 12.dp),
+    ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回笔记列表")
             }
             Text(
-                if (seed.note?.id == null) "新建笔记" else "编辑笔记",
-                style = MaterialTheme.typography.titleMedium,
+                if (existingId == null) "新建笔记" else "编辑笔记",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
             )
             IconButton(onClick = {
@@ -586,6 +752,7 @@ private fun NoteEditor(
             onValueChange = { title = it },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
+            shape = RoundedCornerShape(12.dp),
             placeholder = { Text("标题") },
         )
         Spacer(Modifier.height(6.dp))
@@ -603,7 +770,7 @@ private fun NoteEditor(
                 )
             }
             TextButton(onClick = { imagePicker.launch("image/*") }, enabled = !uploading) {
-                Icon(Icons.Filled.Image, contentDescription = null)
+                Icon(Icons.Filled.Image, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
                 Text(if (uploading) "上传中…" else "插入图片")
             }
@@ -673,7 +840,11 @@ private fun NoteEditor(
             }
         }
         if (error != null) {
-            Text(error ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            StatusBanner(
+                message = error ?: "",
+                isError = true,
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
         }
         Spacer(Modifier.height(4.dp))
         if (preview) {
@@ -708,6 +879,7 @@ private fun NoteEditor(
                 value = content,
                 onValueChange = { content = it },
                 modifier = Modifier.fillMaxWidth().weight(1f),
+                shape = RoundedCornerShape(12.dp),
                 placeholder = { Text("Markdown 正文…") },
                 enabled = !uploading,
             )
@@ -715,7 +887,16 @@ private fun NoteEditor(
         Row(
             modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
             horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (saving) {
+                Text(
+                    "正在保存…",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(end = 12.dp),
+                )
+            }
             Button(
                 enabled = !saving && !uploading,
                 onClick = {
@@ -823,11 +1004,16 @@ private fun FolderManagerDialog(
                     ) { Text("新建") }
                 }
                 if (error != null) {
-                    Text(error ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(6.dp))
+                    StatusBanner(message = error ?: "", isError = true)
                 }
                 Spacer(Modifier.height(8.dp))
                 if (folders.isEmpty()) {
-                    Text("暂无文件夹", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "暂无文件夹，可在上方输入名称后新建",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
                 folders.forEach { folder ->
                     if (editingId == folder.id) {
@@ -839,7 +1025,7 @@ private fun FolderManagerDialog(
                                 modifier = Modifier.weight(1f),
                             )
                             TextButton(
-                                enabled = editingName.isNotBlank(),
+                                enabled = editingName.isNotBlank() && !busy,
                                 onClick = {
                                     busy = true
                                     scope.launch {
@@ -861,7 +1047,13 @@ private fun FolderManagerDialog(
                         }
                     } else {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(folder.name, modifier = Modifier.weight(1f))
+                            Text(
+                                folder.name,
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                             TextButton(onClick = { editingId = folder.id; editingName = folder.name }) { Text("重命名") }
                             TextButton(
                                 enabled = !busy,
@@ -928,7 +1120,7 @@ private fun NotePreviewImage(api: JtApi, path: String, onUnauthorized: () -> Uni
     if (image != null) {
         Image(
             bitmap = image,
-            contentDescription = null,
+            contentDescription = "笔记插图",
             contentScale = ContentScale.FillWidth,
             modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
         )

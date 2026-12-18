@@ -4,7 +4,11 @@ data class UserInfo(
     val id: String,
     val name: String,
     val account: String,
-)
+    val permissions: List<String> = emptyList(),
+) {
+    fun hasPermission(code: String): Boolean =
+        permissions.contains("*") || permissions.contains(code)
+}
 
 data class Attachment(
     val objectName: String,

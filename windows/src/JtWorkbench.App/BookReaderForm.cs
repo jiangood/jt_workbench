@@ -55,18 +55,31 @@ internal sealed class BookReaderForm : Form
         var sidebar = new Panel
         {
             Dock = DockStyle.Left,
-            Width = 240,
+            Width = 244,
             BackColor = Theme.Surface,
-            Padding = new Padding(8),
         };
-        sidebar.Controls.Add(new Label
+        sidebar.Paint += (_, e) =>
+        {
+            using var pen = new Pen(Theme.Border, 1f);
+            e.Graphics.DrawLine(pen, sidebar.Width - 1, 0, sidebar.Width - 1, sidebar.Height);
+        };
+        var sidebarHeader = new Label
         {
             Text = "目录",
             Dock = DockStyle.Top,
-            Height = 30,
-            Font = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Bold),
-            ForeColor = Theme.PrimaryDark,
-        });
+            Height = 46,
+            Padding = new Padding(16, 0, 0, 0),
+            Font = new Font(Theme.UiFontFamily, 11f, FontStyle.Bold),
+            ForeColor = Theme.Text,
+            BackColor = Theme.Surface,
+            TextAlign = ContentAlignment.MiddleLeft,
+        };
+        var tocHost = new Panel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(8, 2, 8, 8),
+            BackColor = Theme.Surface,
+        };
         _toc = new ListBox
         {
             Dock = DockStyle.Fill,
@@ -75,24 +88,43 @@ internal sealed class BookReaderForm : Form
             BackColor = Theme.Surface,
             ForeColor = Theme.Text,
             IntegralHeight = false,
+            ItemHeight = 28,
         };
         _toc.SelectedIndexChanged += (_, _) => { if (!_loading && _toc.SelectedIndex >= 0) ShowChapter(_toc.SelectedIndex); };
-        sidebar.Controls.Add(_toc);
+        tocHost.Controls.Add(_toc);
+        sidebar.Controls.Add(tocHost);
+        sidebar.Controls.Add(sidebarHeader);
 
         var toolbar = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 46,
-            Padding = new Padding(8, 6, 8, 2),
-            BackColor = Theme.Background,
+            Height = 52,
+            Padding = new Padding(12, 8, 12, 4),
+            BackColor = Theme.Surface,
             WrapContents = false,
         };
-        var prev = Theme.CreateButton("上一章");
-        var next = Theme.CreateButton("下一章");
-        _fontDown = Theme.CreateButton("A-");
-        _fontUp = Theme.CreateButton("A+");
-        _themeButton = Theme.CreateButton("深浅色");
-        _playButton = Theme.CreateButton("朗读");
+        toolbar.Paint += (_, e) =>
+        {
+            using var pen = new Pen(Theme.Border, 1f);
+            e.Graphics.DrawLine(pen, 0, toolbar.Height - 1, toolbar.Width, toolbar.Height - 1);
+        };
+        var prev = Theme.CreateButton("上一章", ButtonKind.Secondary);
+        var next = Theme.CreateButton("下一章", ButtonKind.Secondary);
+        _fontDown = Theme.CreateButton("A-", ButtonKind.Ghost);
+        _fontUp = Theme.CreateButton("A+", ButtonKind.Ghost);
+        _themeButton = Theme.CreateButton("深浅色", ButtonKind.Ghost);
+        _playButton = Theme.CreateButton("朗读", ButtonKind.Secondary);
+        prev.Margin = new Padding(0, 0, 6, 0);
+        next.Margin = new Padding(0, 0, 14, 0);
+        _fontDown.Margin = new Padding(0, 0, 4, 0);
+        _fontUp.Margin = new Padding(0, 0, 10, 0);
+        _themeButton.Margin = new Padding(0, 0, 6, 0);
+        Theme.Tips.SetToolTip(prev, "上一章（Ctrl+←）");
+        Theme.Tips.SetToolTip(next, "下一章（Ctrl+→）");
+        Theme.Tips.SetToolTip(_fontDown, "缩小字号（Ctrl+-）");
+        Theme.Tips.SetToolTip(_fontUp, "放大字号（Ctrl+=）");
+        Theme.Tips.SetToolTip(_themeButton, "切换深色 / 浅色阅读背景");
+        Theme.Tips.SetToolTip(_playButton, "朗读当前章节");
         prev.Click += (_, _) => { if (_index > 0) ShowChapter(_index - 1); };
         next.Click += (_, _) => { if (_index < _chapters.Count - 1) ShowChapter(_index + 1); };
         _fontDown.Click += (_, _) => { _fontSize = Math.Max(11f, _fontSize - 1f); RenderChapter(); };
@@ -110,10 +142,12 @@ internal sealed class BookReaderForm : Form
         _status = new Label
         {
             Dock = DockStyle.Bottom,
-            Height = 26,
-            Padding = new Padding(12, 0, 0, 0),
+            Height = 28,
+            Padding = new Padding(14, 0, 0, 0),
             TextAlign = ContentAlignment.MiddleLeft,
             ForeColor = Theme.Muted,
+            BackColor = Theme.Background,
+            Font = Theme.SmallFont,
         };
 
         var contentHost = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Background };
@@ -262,6 +296,7 @@ internal sealed class BookReaderForm : Form
         var html = BuildChapterHtml(raw, chapter.FilePath ?? "");
         var bg = _dark ? "#121512" : "#FFFDF8";
         var fg = _dark ? "#E3E5E0" : "#1E2420";
+        _panel.BackColor = _dark ? Color.FromArgb(0x12, 0x15, 0x12) : Theme.Surface;
         var css = $"body{{font-family:'Microsoft YaHei',sans-serif;font-size:{_fontSize}px;line-height:1.8;padding:26px;color:{fg};background:{bg};margin:0}}" +
                   "img{max-width:100%;height:auto} h1,h2,h3{line-height:1.4}" +
                   "blockquote{border-left:4px solid #2f6b4f;margin-left:0;padding-left:12px;color:#6b746d}" +
@@ -319,6 +354,33 @@ internal sealed class BookReaderForm : Form
             }
             return match.Value;
         });
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == (Keys.Control | Keys.Left) && _index > 0)
+        {
+            ShowChapter(_index - 1);
+            return true;
+        }
+        if (keyData == (Keys.Control | Keys.Right) && _index < _chapters.Count - 1)
+        {
+            ShowChapter(_index + 1);
+            return true;
+        }
+        if (keyData == (Keys.Control | Keys.Oemplus) || keyData == (Keys.Control | Keys.Add))
+        {
+            _fontSize = Math.Min(30f, _fontSize + 1f);
+            RenderChapter();
+            return true;
+        }
+        if (keyData == (Keys.Control | Keys.OemMinus) || keyData == (Keys.Control | Keys.Subtract))
+        {
+            _fontSize = Math.Max(11f, _fontSize - 1f);
+            RenderChapter();
+            return true;
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
     }
 
     private void ToggleSpeech()

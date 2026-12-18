@@ -78,7 +78,7 @@ internal sealed class MainForm : Form
         _navSettings = new NavItem("设置", Icons.Settings);
         _navNotes.Click += (_, _) => ShowPage(new NotesPage(_api, HandleUnauthorized));
         _navBooks.Click += (_, _) => ShowPage(new BooksPage(_api, HandleUnauthorized));
-        _navMusic.Click += (_, _) => ShowPage(new MusicPage(_api, HandleUnauthorized));
+        _navMusic.Click += (_, _) => ShowPage(new MusicPage(_api, HandleUnauthorized, canUpload: _user.HasPermission("music:edit")));
         _navReminders.Click += (_, _) => ShowPage(new RemindersPage(_api, HandleUnauthorized));
         _navSettings.Click += (_, _) => ShowPage(new SettingsPage(_api, _user, DoLogout));
 
@@ -260,6 +260,16 @@ internal sealed class MainForm : Form
         else if (page == "music") _navMusic.PerformClick();
         else if (page == "reminders") _navReminders.PerformClick();
         else if (page == "settings") _navSettings.PerformClick();
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == (Keys.Control | Keys.D1)) { _navNotes.PerformClick(); return true; }
+        if (keyData == (Keys.Control | Keys.D2)) { _navBooks.PerformClick(); return true; }
+        if (keyData == (Keys.Control | Keys.D3)) { _navMusic.PerformClick(); return true; }
+        if (keyData == (Keys.Control | Keys.D4)) { _navReminders.PerformClick(); return true; }
+        if (keyData == (Keys.Control | Keys.D5)) { _navSettings.PerformClick(); return true; }
+        return base.ProcessCmdKey(ref msg, keyData);
     }
 
     private void HighlightNav(UserControl page)

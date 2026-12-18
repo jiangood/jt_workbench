@@ -66,7 +66,7 @@ function formatSize(bytes) {
     return `${(value / 1024 / 1024).toFixed(1)} MB`
 }
 
-/** 音乐管理：纯 Web 端只负责管理、上传（大文件分片直传）和下载，播放仅在原生客户端同步下载后进行。 */
+/** 音乐管理：Web 端负责管理、上传（大文件分片直传）和下载，播放仅在原生客户端同步下载后进行。 */
 export default class MusicPage extends React.Component {
     state = {
         tracks: [],
@@ -463,7 +463,7 @@ export default class MusicPage extends React.Component {
                 <header className='jt-music-head'>
                     <div className='jt-music-heading'>
                         <h1>音乐</h1>
-                        <div className='jt-music-desc'>Web 端仅用于管理、上传和下载；请在 Windows / Android 客户端「同步下载」后离线播放。</div>
+                        <div className='jt-music-desc'>Web 端支持管理、上传和下载；Windows / Android 客户端也支持上传，并在「同步下载」后离线播放。</div>
                     </div>
                     {canEdit && <Button type='primary' icon={<CloudUploadOutlined/>} onClick={() => this.openUpload()}>
                         上传音乐

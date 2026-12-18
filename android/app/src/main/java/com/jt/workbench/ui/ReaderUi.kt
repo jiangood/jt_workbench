@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -56,6 +58,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -73,6 +76,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -328,20 +332,21 @@ internal fun TtsMiniBar(
         }
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
+                .minimumInteractiveComponentSize()
+                .clip(RoundedCornerShape(10.dp))
                 .clickable(onClick = onCycleRate)
-                .padding(horizontal = 6.dp, vertical = 4.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
         ) {
-            Text(formatSpeechRate(speechRate), color = theme.fg, style = MaterialTheme.typography.labelSmall)
+            Text(formatSpeechRate(speechRate), color = theme.fg, style = MaterialTheme.typography.labelMedium)
         }
-        IconButton(onClick = onToggle, modifier = Modifier.size(36.dp)) {
+        IconButton(onClick = onToggle) {
             Icon(
                 if (state == TtsUiState.PLAYING) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                 contentDescription = if (state == TtsUiState.PLAYING) "暂停听书" else "继续听书",
                 tint = theme.fg,
             )
         }
-        IconButton(onClick = onStop, modifier = Modifier.size(36.dp)) {
+        IconButton(onClick = onStop) {
             Icon(Icons.Filled.Stop, contentDescription = "停止听书", tint = theme.fg)
         }
     }
@@ -462,15 +467,18 @@ internal fun ReaderSettingsSheet(
                         READER_THEMES.forEach { item ->
                             Box(
                                 modifier = Modifier
-                                    .size(26.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .size(width = 34.dp, height = 34.dp)
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.RadioButton) { onChange(prefs.copy(theme = item.key)) }
+                                    .padding(4.dp)
                                     .clip(CircleShape)
                                     .background(item.bg)
                                     .border(
                                         width = if (item.key == prefs.theme) 2.dp else 1.dp,
                                         color = if (item.key == prefs.theme) theme.fg else theme.border,
                                         shape = CircleShape,
-                                    )
-                                    .clickable { onChange(prefs.copy(theme = item.key)) },
+                                    ),
                             )
                         }
                     }
@@ -579,7 +587,9 @@ private fun SettingsRow(
             modifier = Modifier.width(66.dp),
         )
         Row(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -597,11 +607,12 @@ internal fun ReaderPillButton(
 ) {
     Box(
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(16.dp))
             .background(if (enabled) theme.fg.copy(alpha = 0.08f) else Color.Transparent)
             .border(1.dp, if (enabled) theme.border else theme.border.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
         Text(
             text = text,
@@ -620,11 +631,12 @@ private fun ChoiceChip(
 ) {
     Box(
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(16.dp))
             .background(if (selected) theme.fg else theme.panel)
             .border(1.dp, if (selected) theme.fg else theme.border, RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
         Text(
             text = text,
@@ -848,6 +860,19 @@ internal fun ReaderImageBlock(
                 .clip(RoundedCornerShape(6.dp))
                 .clickable { onOpen(image) },
         )
+    } else if (bytes == null) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(theme.panel)
+                .border(1.dp, theme.border, RoundedCornerShape(6.dp))
+                .padding(14.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(alt?.let { "图片缺失：$it" } ?: "图片缺失", color = theme.sub, style = MaterialTheme.typography.labelSmall)
+        }
     } else {
         Box(
             modifier = Modifier

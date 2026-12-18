@@ -361,6 +361,150 @@ public class MusicApiAndCacheTests
         }
     }
 
+    [Fact]
+    public async Task UploadMusicUsesDirectPutAndImports()
+    {
+        var audio = new byte[] { 1, 2, 3, 4, 5 };
+        string? prepareBody = null;
+        string? importBody = null;
+        byte[]? putBody = null;
+        string? putCookie = null;
+        var handler = new FakeHandler(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/api/sys-file/direct-upload/prepare"))
+            {
+                prepareBody = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                return JsonResponse("{\"success\":true,\"code\":200,\"data\":{\"supported\":true,\"mode\":\"put\",\"objectName\":\"private/202612/song.mp3\",\"uploadUrl\":\"https://s3.test/put/song\",\"headers\":{\"Content-Type\":\"audio/mpeg\"}}}");
+            }
+            if (request.Method == HttpMethod.Put && request.RequestUri!.Host == "s3.test")
+            {
+                putBody = request.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+                putCookie = request.Headers.TryGetValues("Cookie", out var values) ? string.Join(";", values) : null;
+                var response = new HttpResponseMessage(HttpStatusCode.OK);
+                response.Headers.TryAddWithoutValidation("ETag", "\"put-etag\"");
+                return response;
+            }
+            if (path.EndsWith("/api/sys-file/direct-upload/complete"))
+            {
+                return JsonResponse("{\"success\":true,\"code\":200,\"data\":{\"objectName\":\"private/202612/song.mp3\"}}");
+            }
+            if (path.EndsWith("/api/music/import"))
+            {
+                importBody = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                return JsonResponse("{\"success\":true,\"code\":200,\"data\":{\"id\":\"m1\",\"title\":\"稻香\",\"artist\":\"周杰伦\",\"format\":\"mp3\",\"size\":5,\"version\":\"v1\"}}");
+            }
+            return JsonResponse("{\"success\":true,\"code\":200,\"data\":null}");
+        });
+        var api = new JtApiClient("https://example.test", handler) { SessionToken = "tok" };
+        var reports = new List<UploadProgress>();
+        var music = await api.UploadMusicAsync("周杰伦 - 稻香.mp3", audio, new InlineProgress<UploadProgress>(reports.Add));
+        Assert.Equal("m1", music.Id);
+        Assert.Equal("v1", music.Version);
+        Assert.Equal(audio, putBody);
+        Assert.Null(putCookie);
+        Assert.Contains("周杰伦 - 稻香.mp3", prepareBody);
+        Assert.Contains("\"isPublic\":false", prepareBody);
+        Assert.Contains("\"size\":5", prepareBody);
+        Assert.Contains("private/202612/song.mp3", importBody);
+        Assert.Contains("周杰伦 - 稻香.mp3", importBody);
+        Assert.NotEmpty(reports);
+        Assert.Equal(100, reports[^1].Percent);
+    }
+
+    [Fact]
+    public async Task UploadMusicMultipartUploadsPartsAndCompletes()
+    {
+        var audio = Encoding.UTF8.GetBytes("0123456789");
+        var uploadedParts = new Dictionary<int, string>();
+        string? completeBody = null;
+        var handler = new FakeHandler(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/api/sys-file/direct-upload/prepare"))
+            {
+                return JsonResponse("{\"success\":true,\"code\":200,\"data\":{\"supported\":true,\"mode\":\"multipart\",\"objectName\":\"private/202612/big.flac\",\"uploadId\":\"up-1\",\"partSize\":4}}");
+            }
+            if (path.EndsWith("/api/sys-file/direct-upload/multipart/part-url"))
+            {
+                var body = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                var partNumber = body.Contains("\"partNumber\":2") ? 2 : body.Contains("\"partNumber\":3") ? 3 : 1;
+                return JsonResponse($"{{\"success\":true,\"code\":200,\"data\":{{\"partNumber\":{partNumber},\"uploadUrl\":\"https://s3.test/part/{partNumber}\",\"headers\":{{}}}}}}");
+            }
+            if (request.Method == HttpMethod.Put && request.RequestUri!.Host == "s3.test")
+            {
+                var part = int.Parse(request.RequestUri.AbsolutePath.Split('/').Last());
+                uploadedParts[part] = Encoding.UTF8.GetString(request.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult());
+                var response = new HttpResponseMessage(HttpStatusCode.OK);
+                response.Headers.TryAddWithoutValidation("ETag", $"\"etag-{part}\"");
+                return response;
+            }
+            if (path.EndsWith("/api/sys-file/direct-upload/multipart/complete"))
+            {
+                completeBody = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                return JsonResponse("{\"success\":true,\"code\":200,\"data\":{\"objectName\":\"private/202612/big.flac\"}}");
+            }
+            if (path.EndsWith("/api/music/import"))
+            {
+                return JsonResponse("{\"success\":true,\"code\":200,\"data\":{\"id\":\"m2\",\"title\":\"长曲\",\"format\":\"flac\",\"version\":\"v2\"}}");
+            }
+            return JsonResponse("{\"success\":true,\"code\":200,\"data\":null}");
+        });
+        var api = new JtApiClient("https://example.test", handler) { SessionToken = "tok" };
+        var reports = new List<UploadProgress>();
+        await api.UploadMusicAsync("big.flac", audio, new InlineProgress<UploadProgress>(reports.Add));
+        Assert.Equal("0123", uploadedParts[1]);
+        Assert.Equal("4567", uploadedParts[2]);
+        Assert.Equal("89", uploadedParts[3]);
+        Assert.Contains("\"etag\":\"etag-1\"", completeBody);
+        Assert.Contains("\"etag\":\"etag-2\"", completeBody);
+        Assert.Contains("\"etag\":\"etag-3\"", completeBody);
+        Assert.Equal(100, reports[^1].Percent);
+    }
+
+    [Fact]
+    public async Task UploadMusicFallsBackToProxyWhenDirectUnsupported()
+    {
+        string? proxyRaw = null;
+        string? proxyCookie = null;
+        string? importBody = null;
+        var handler = new FakeHandler(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/api/sys-file/direct-upload/prepare"))
+            {
+                return JsonResponse("{\"success\":true,\"code\":200,\"data\":{\"supported\":false}}");
+            }
+            if (path.EndsWith("/api/sys-file/upload"))
+            {
+                proxyRaw = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                proxyCookie = request.Headers.TryGetValues("Cookie", out var values) ? string.Join(";", values) : null;
+                return JsonResponse("{\"success\":true,\"code\":200,\"data\":{\"objectName\":\"private/202612/proxy.mp3\"}}");
+            }
+            if (path.EndsWith("/api/music/import"))
+            {
+                importBody = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                return JsonResponse("{\"success\":true,\"code\":200,\"data\":{\"id\":\"m3\",\"title\":\"代理\",\"format\":\"mp3\",\"version\":\"v3\"}}");
+            }
+            return JsonResponse("{\"success\":true,\"code\":200,\"data\":null}");
+        });
+        var api = new JtApiClient("https://example.test", handler) { SessionToken = "tok" };
+        var reports = new List<UploadProgress>();
+        await api.UploadMusicAsync("陈奕迅 - 十年.mp3", Encoding.UTF8.GetBytes("proxy-audio-content"), new InlineProgress<UploadProgress>(reports.Add));
+        Assert.Contains("proxy-audio-content", proxyRaw);
+        Assert.Contains("name=file", proxyRaw);
+        Assert.Contains("isPublic", proxyRaw);
+        Assert.Equal("JSESSIONID=tok", proxyCookie);
+        Assert.Contains("private/202612/proxy.mp3", importBody);
+        Assert.Contains("陈奕迅 - 十年.mp3", importBody);
+        Assert.Equal(100, reports[^1].Percent);
+    }
+
+    private static HttpResponseMessage JsonResponse(string json) => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent(json, Encoding.UTF8, "application/json"),
+    };
+
     private static string TempMusicDir() => Path.Combine(Path.GetTempPath(), "jt-music-cache-" + Guid.NewGuid().ToString("N"));
 
     [Fact]

@@ -9,15 +9,23 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
 import java.util.concurrent.TimeUnit
+import kotlin.math.max
+import kotlin.math.min
 
 class ApiException(message: String, val code: Int = 500) : Exception(message)
 class UnauthorizedException : Exception("登录已过期，请重新登录")
@@ -53,6 +61,12 @@ class JtApi(
         }
         .build()
 
+    // 大文件分片/代理上传使用更长的超时；拦截器只对 API 主机附带会话 Cookie，S3 预签名地址不会泄露 Cookie。
+    private val uploadClient: OkHttpClient = client.newBuilder()
+        .readTimeout(30, TimeUnit.MINUTES)
+        .writeTimeout(30, TimeUnit.MINUTES)
+        .build()
+
     fun imageClient(): OkHttpClient = client
 
     private fun url(path: String, query: Map<String, String?> = emptyMap()): okhttp3.HttpUrl {
@@ -61,8 +75,8 @@ class JtApi(
         return builder.build()
     }
 
-    private fun execute(request: Request): JSONObject = runCatching {
-        client.newCall(request).execute().use { response ->
+    private fun execute(request: Request, httpClient: OkHttpClient = client): JSONObject = runCatching {
+        httpClient.newCall(request).execute().use { response ->
             val raw = response.body?.string().orEmpty()
             if (response.code == 401) throw UnauthorizedException()
             val json = runCatching { JSONObject(raw) }.getOrElse {
@@ -137,10 +151,19 @@ class JtApi(
     suspend fun loginInfo(): UserInfo {
         val data = getJson("public/login-info").optJSONObject("data") ?: throw UnauthorizedException()
         val info = data.optJSONObject("loginInfo") ?: data
+        val permissionArray = info.optJSONArray("permissions")
+        val permissions = if (permissionArray != null) {
+            (0 until permissionArray.length()).mapNotNull { i ->
+                permissionArray.optString(i).trim().takeIf { it.isNotEmpty() }
+            }
+        } else {
+            emptyList()
+        }
         return UserInfo(
             id = info.optString("id"),
             name = info.optString("name").ifBlank { info.optString("account") },
             account = info.optString("account"),
+            permissions = permissions,
         )
     }
 
@@ -500,6 +523,278 @@ class JtApi(
         } catch (e: Throwable) {
             runCatching { target.delete() }
             throw ApiException(e.message ?: "下载音乐失败")
+        }
+    }
+
+    private val audioExtensions = setOf(
+        "mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "wma", "ape", "aif", "aiff",
+    )
+
+    private fun audioExtension(fileName: String): String {
+        val ext = fileName.substringAfterLast('.', "").trim().lowercase()
+        if (ext !in audioExtensions) {
+            throw ApiException("仅支持常见音频格式（MP3/FLAC/WAV/M4A/AAC/OGG/OPUS/WMA/APE/AIFF）")
+        }
+        return ext
+    }
+
+    private fun audioContentType(fileName: String): String {
+        val ext = audioExtension(fileName)
+        return when (ext) {
+            "mp3" -> "audio/mpeg"
+            "flac" -> "audio/flac"
+            "wav" -> "audio/wav"
+            "m4a" -> "audio/mp4"
+            "aac" -> "audio/aac"
+            "ogg", "opus" -> "audio/ogg"
+            "wma" -> "audio/x-ms-wma"
+            "ape" -> "audio/x-ape"
+            "aif", "aiff" -> "audio/aiff"
+            else -> "application/octet-stream"
+        }
+    }
+
+    private fun safeAsciiFileName(fileName: String, fallbackExt: String): String {
+        val ext = fileName.substringAfterLast('.', "").trim().lowercase()
+            .takeIf { it.matches(Regex("[a-z0-9]{1,8}")) } ?: fallbackExt
+        val stem = fileName.substringBeforeLast('.', "music")
+            .map { ch -> if (ch.code in 32..126 && ch != '"' && ch != '\\') ch else '_' }
+            .joinToString("")
+            .take(80)
+            .ifBlank { "music" }
+        return if (stem.endsWith(".$ext", ignoreCase = true)) stem else "$stem.$ext"
+    }
+
+    private fun readFilePart(file: File, offset: Long, length: Int): ByteArray {
+        val bytes = ByteArray(length)
+        RandomAccessFile(file, "r").use { raf ->
+            raf.seek(offset)
+            raf.readFully(bytes)
+        }
+        return bytes
+    }
+
+    private fun applyDirectHeaders(builder: Request.Builder, headers: JSONObject?) {
+        if (headers == null) return
+        val keys = headers.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val lower = key.lowercase()
+            if (lower == "host" || lower == "content-length") continue
+            val value = headers.optString(key)
+            if (value.isNotEmpty()) builder.header(key, value)
+        }
+    }
+
+    private fun putDirect(url: String, body: RequestBody, headers: JSONObject?): String? {
+        val builder = Request.Builder().url(url).put(body)
+        applyDirectHeaders(builder, headers)
+        val response = try {
+            uploadClient.newCall(builder.build()).execute()
+        } catch (e: IOException) {
+            throw DirectUploadException("直传失败：网络错误")
+        }
+        response.use { resp ->
+            if (!resp.isSuccessful) throw DirectUploadException("直传失败：HTTP ${resp.code}")
+            return resp.header("ETag")?.trim()?.trim('"')?.takeIf { it.isNotEmpty() }
+        }
+    }
+
+    private suspend fun uploadPutDirect(
+        info: JSONObject,
+        file: File,
+        size: Long,
+        contentType: String,
+        onProgress: ((Long, Long) -> Unit)?,
+    ): String {
+        val objectName = info.optString("objectName")
+        val uploadUrl = info.optString("uploadUrl")
+        if (uploadUrl.isBlank()) throw ApiException("直传地址为空")
+        putDirect(
+            uploadUrl,
+            ProgressFileRequestBody(file, contentType.toMediaTypeOrNull(), 0L, size, onProgress),
+            info.optJSONObject("headers"),
+        )
+        val complete = postJson("sys-file/direct-upload/complete", JSONObject().put("objectName", objectName))
+        onProgress?.invoke(size, size)
+        return complete.optJSONObject("data")?.optString("objectName")?.ifBlank { objectName } ?: objectName
+    }
+
+    private suspend fun uploadMultipartDirect(
+        info: JSONObject,
+        file: File,
+        size: Long,
+        onProgress: ((Long, Long) -> Unit)?,
+    ): String {
+        val objectName = info.optString("objectName")
+        val uploadId = info.optString("uploadId")
+        val rawPartSize = info.optLong("partSize", 0L)
+        val partSize = if (rawPartSize > 0L) rawPartSize else 5L * 1024 * 1024
+        val totalParts = max(1, ((size + partSize - 1) / partSize).toInt())
+        val parts = JSONArray()
+        var uploaded = 0L
+        try {
+            for (partNumber in 1..totalParts) {
+                val start = (partNumber - 1) * partSize
+                val length = min(partSize, size - start).toInt()
+                val partJson = postJson(
+                    "sys-file/direct-upload/multipart/part-url",
+                    JSONObject()
+                        .put("objectName", objectName)
+                        .put("uploadId", uploadId)
+                        .put("partNumber", partNumber),
+                )
+                val pdata = partJson.optJSONObject("data") ?: throw ApiException("获取分片上传地址失败")
+                val uploadUrl = pdata.optString("uploadUrl")
+                if (uploadUrl.isBlank()) throw ApiException("分片上传地址为空")
+                val partBytes = readFilePart(file, start, length)
+                val etag = putDirect(
+                    uploadUrl,
+                    ProgressBytesRequestBody(partBytes, null, uploaded, size, onProgress),
+                    pdata.optJSONObject("headers"),
+                ) ?: throw ApiException("分片上传未返回 ETag")
+                parts.put(JSONObject().put("partNumber", partNumber).put("etag", etag))
+                uploaded = min(size, uploaded + length)
+                onProgress?.invoke(uploaded, size)
+            }
+            val complete = postJson(
+                "sys-file/direct-upload/multipart/complete",
+                JSONObject()
+                    .put("objectName", objectName)
+                    .put("uploadId", uploadId)
+                    .put("parts", parts),
+            )
+            onProgress?.invoke(size, size)
+            return complete.optJSONObject("data")?.optString("objectName")?.ifBlank { objectName } ?: objectName
+        } catch (e: Throwable) {
+            runCatching {
+                postJson(
+                    "sys-file/direct-upload/multipart/abort",
+                    JSONObject().put("objectName", objectName).put("uploadId", uploadId),
+                )
+            }
+            throw e
+        }
+    }
+
+    private suspend fun uploadMusicByProxy(
+        fileName: String,
+        file: File,
+        size: Long,
+        contentType: String,
+        onProgress: ((Long, Long) -> Unit)?,
+    ): String {
+        val part = MultipartBody.Part.createFormData(
+            "file",
+            safeAsciiFileName(fileName, audioExtension(fileName)),
+            ProgressFileRequestBody(file, contentType.toMediaTypeOrNull(), 0L, size, onProgress),
+        )
+        val body = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addPart(part)
+            .addFormDataPart("isPublic", "false")
+            .build()
+        val request = Request.Builder().url(url("sys-file/upload")).post(body).build()
+        val data = execute(request, uploadClient).optJSONObject("data") ?: throw ApiException("上传失败")
+        val objectName = data.optString("objectName")
+        if (objectName.isBlank()) throw ApiException("上传失败")
+        onProgress?.invoke(size, size)
+        return objectName
+    }
+
+    /**
+     * 上传音频文件到音乐库：优先使用框架 SysFile 直传（S3 大文件自动分片），
+     * 本地存储或不支持直传时回退代理上传，再通过 music/import 登记曲目。
+     */
+    suspend fun uploadMusic(
+        fileName: String,
+        file: File,
+        onProgress: ((Long, Long) -> Unit)? = null,
+    ): MusicItem = withContext(Dispatchers.IO) {
+        audioExtension(fileName)
+        val size = file.length()
+        if (size <= 0L) throw ApiException("音频文件为空")
+        val contentType = audioContentType(fileName)
+        var objectName: String? = null
+        val prepare = try {
+            postJson(
+                "sys-file/direct-upload/prepare",
+                JSONObject()
+                    .put("originName", fileName)
+                    .put("size", size)
+                    .put("isPublic", false)
+                    .put("contentType", contentType),
+            )
+        } catch (e: ApiException) {
+            if (e.code == 404 || e.code == 405) null else throw e
+        }
+        val info = prepare?.optJSONObject("data")
+        if (prepare != null && info?.optBoolean("supported", false) == true) {
+            try {
+                objectName = if (info.optString("mode") == "multipart") {
+                    uploadMultipartDirect(info, file, size, onProgress)
+                } else {
+                    uploadPutDirect(info, file, size, contentType, onProgress)
+                }
+            } catch (e: DirectUploadException) {
+                objectName = null
+            }
+        }
+        if (objectName.isNullOrBlank()) {
+            objectName = uploadMusicByProxy(fileName, file, size, contentType, onProgress)
+        }
+        val imported = postJson(
+            "music/import",
+            JSONObject().put("objectName", objectName).put("filename", fileName),
+        )
+        val data = imported.optJSONObject("data") ?: throw ApiException("保存音乐失败")
+        onProgress?.invoke(size, size)
+        parseMusic(data)
+    }
+
+    private class DirectUploadException(message: String) : Exception(message)
+
+    private class ProgressFileRequestBody(
+        private val file: File,
+        private val mediaType: MediaType?,
+        private val startSent: Long,
+        private val totalBytes: Long,
+        private val onProgress: ((Long, Long) -> Unit)?,
+    ) : RequestBody() {
+        override fun contentType(): MediaType? = mediaType
+        override fun contentLength(): Long = file.length()
+        override fun writeTo(sink: BufferedSink) {
+            var sent = 0L
+            file.inputStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    sink.write(buffer, 0, read)
+                    sent += read
+                    onProgress?.invoke(min(totalBytes, startSent + sent), totalBytes)
+                }
+            }
+        }
+    }
+
+    private class ProgressBytesRequestBody(
+        private val bytes: ByteArray,
+        private val mediaType: MediaType?,
+        private val startSent: Long,
+        private val totalBytes: Long,
+        private val onProgress: ((Long, Long) -> Unit)?,
+    ) : RequestBody() {
+        override fun contentType(): MediaType? = mediaType
+        override fun contentLength(): Long = bytes.size.toLong()
+        override fun writeTo(sink: BufferedSink) {
+            var offset = 0
+            while (offset < bytes.size) {
+                val count = min(64 * 1024, bytes.size - offset)
+                sink.write(bytes, offset, count)
+                offset += count
+                onProgress?.invoke(min(totalBytes, startSent + offset), totalBytes)
+            }
         }
     }
 

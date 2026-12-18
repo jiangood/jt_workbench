@@ -29,6 +29,8 @@ internal static class Icons
     public const string Restore = "\uE7A7";
     public const string Play = "\uE768";
     public const string Pause = "\uE769";
+    public const string Previous = "\uE892";
+    public const string Next = "\uE893";
     public const string Download = "\uE896";
     public const string Upload = "\uE898";
     public const string Image = "\uE8B9";

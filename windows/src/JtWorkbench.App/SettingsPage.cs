@@ -210,7 +210,11 @@ internal sealed class SettingsPage : UserControl
         logout.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         logout.BackColor = Theme.Surface;
         logout.FlatAppearance.BorderColor = Theme.Surface;
-        logout.Click += (_, _) => onLogout();
+        logout.Click += (_, _) =>
+        {
+            if (MessageBox.Show(this, "确定退出登录？", "个人工作台", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                onLogout();
+        };
         aboutCard.Controls.AddRange(new Control[] { aboutTitle, aboutText, releaseButton, logout });
 
         Panel Gap() => new() { Dock = DockStyle.Top, Height = 12, BackColor = Theme.Background };
@@ -249,6 +253,8 @@ internal sealed class SettingsPage : UserControl
     private async Task CheckUpdateAsync()
     {
         _checkUpdateButton.Enabled = false;
+        var previousText = _checkUpdateButton.Text;
+        _checkUpdateButton.Text = "检查中…";
         _downloadButton.Visible = false;
         _downloadProgress.Visible = false;
         _updateStatus.ForeColor = Theme.Muted;
@@ -286,6 +292,7 @@ internal sealed class SettingsPage : UserControl
         finally
         {
             _checkUpdateButton.Enabled = true;
+            _checkUpdateButton.Text = previousText;
         }
     }
 

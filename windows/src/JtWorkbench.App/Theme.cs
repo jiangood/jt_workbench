@@ -76,6 +76,15 @@ internal static class Theme
         form.ForeColor = Text;
         form.Font = BaseFont;
         form.AutoScaleMode = AutoScaleMode.Dpi;
+        try
+        {
+            var icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            if (icon != null) form.Icon = icon;
+        }
+        catch
+        {
+            /* 无法提取图标时使用系统默认图标 */
+        }
     }
 
     public static void StyleDialog(Form form, string title, Size clientSize, bool resizable = false)
@@ -275,6 +284,8 @@ internal static class Theme
         };
     }
 
+    private static readonly System.Collections.Generic.Dictionary<string, Bitmap> GlyphMenuImages = new();
+
     public static ContextMenuStrip CreateContextMenu()
     {
         return new ContextMenuStrip
@@ -283,9 +294,27 @@ internal static class Theme
             BackColor = Surface,
             ForeColor = Text,
             Font = BaseFont,
-            ShowImageMargin = false,
+            ShowImageMargin = true,
+            ImageScalingSize = new Size(16, 16),
             Padding = new Padding(4),
         };
+    }
+
+    private static Bitmap GlyphMenuImage(string glyph)
+    {
+        if (GlyphMenuImages.TryGetValue(glyph, out var cached)) return cached;
+        var bitmap = new Bitmap(16, 16);
+        using (var g = Graphics.FromImage(bitmap))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Color.Transparent);
+            using var font = new Font("Segoe MDL2 Assets", 10f);
+            using var brush = new SolidBrush(Theme.Muted);
+            using var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            g.DrawString(glyph, font, brush, new RectangleF(0, 0, 16, 16), format);
+        }
+        GlyphMenuImages[glyph] = bitmap;
+        return bitmap;
     }
 
     public static ToolStripMenuItem CreateMenuItem(string text, string? glyph = null, EventHandler? onClick = null)
@@ -295,7 +324,9 @@ internal static class Theme
             ForeColor = Text,
             Padding = new Padding(4, 4, 8, 4),
             Font = BaseFont,
+            ImageScaling = ToolStripItemImageScaling.None,
         };
+        if (!string.IsNullOrEmpty(glyph)) item.Image = GlyphMenuImage(glyph!);
         if (onClick != null) item.Click += onClick;
         return item;
     }

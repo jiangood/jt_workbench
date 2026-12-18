@@ -56,7 +56,7 @@ internal static class SmokeRunner
     {
         var api = new JtApiClient("https://smoke.test", new SmokeHandler()) { SessionToken = "smoke-token" };
         var store = new SessionStore();
-        var user = new UserInfo { Id = "1", Name = "冒烟管理员", Account = "admin" };
+        var user = new UserInfo { Id = "1", Name = "冒烟管理员", Account = "admin", Permissions = new List<string> { "*" } };
         var form = new MainForm(api, store, user);
         Exception? failure = null;
         form.Shown += async (_, _) =>

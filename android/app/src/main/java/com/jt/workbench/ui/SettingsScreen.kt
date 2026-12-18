@@ -5,25 +5,42 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -80,6 +97,7 @@ fun SettingsScreen(api: JtApi, user: UserInfo, onLogout: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var updateMessage by remember { mutableStateOf<String?>(null) }
+    var updateIsError by remember { mutableStateOf(false) }
     var updateUrl by remember { mutableStateOf<String?>(null) }
     var updateVersion by remember { mutableStateOf<String?>(null) }
     var checking by remember { mutableStateOf(false) }
@@ -87,6 +105,8 @@ fun SettingsScreen(api: JtApi, user: UserInfo, onLogout: () -> Unit) {
     var downloadPercent by remember { mutableStateOf<Float?>(null) }
     var readyApk by remember { mutableStateOf<File?>(null) }
     var installMessage by remember { mutableStateOf<String?>(null) }
+    var installIsError by remember { mutableStateOf(false) }
+    var confirmLogout by remember { mutableStateOf(false) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     val http = remember {
@@ -96,48 +116,96 @@ fun SettingsScreen(api: JtApi, user: UserInfo, onLogout: () -> Unit) {
             .build()
     }
 
-    Column(
-        modifier = Modifier.fillMaxSize().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text("设置", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text("当前账号", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(4.dp))
-                Text(user.name.ifBlank { user.account }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                if (user.account.isNotBlank()) {
-                    Text(user.account, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Column(modifier = Modifier.fillMaxSize()) {
+        ScreenHeader(title = "设置")
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SettingsCard(title = "账号") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val displayName = user.name.ifBlank { user.account }
+                        val initial = displayName.trim().take(1).uppercase()
+                        if (initial.isNotBlank()) {
+                            Text(
+                                initial,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        } else {
+                            Icon(
+                                Icons.Outlined.Person,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            user.name.ifBlank { user.account.ifBlank { "未设置名称" } },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (user.name.isNotBlank() && user.account.isNotBlank()) {
+                            Text(
+                                user.account,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Text(
+                            "登录状态长期保持；退出登录或连续 180 天未使用后需要重新登录。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
                 }
             }
-        }
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text("服务地址", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(4.dp))
-                Text(BuildConfig.API_BASE, style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.height(10.dp))
-                Text("客户端版本 ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(4.dp))
+
+            SettingsCard(title = "服务与版本") {
                 Text(
-                    "登录状态长期保持；退出登录或连续 180 天未使用后需要重新登录。",
+                    "服务地址",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(BuildConfig.API_BASE, style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "客户端版本 ${BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-        }
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text("应用更新", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(4.dp))
+
+            SettingsCard(title = "应用更新") {
                 if (updateMessage != null) {
-                    Text(updateMessage ?: "", style = MaterialTheme.typography.bodySmall)
+                    StatusBanner(
+                        message = updateMessage ?: "",
+                        isError = updateIsError,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
                 }
                 if (installMessage != null) {
-                    Text(installMessage ?: "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    StatusBanner(
+                        message = installMessage ?: "",
+                        isError = installIsError,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
                 }
                 if (downloading) {
-                    Spacer(Modifier.height(8.dp))
                     val percent = downloadPercent
                     if (percent != null) {
                         LinearProgressIndicator(
@@ -147,17 +215,19 @@ fun SettingsScreen(api: JtApi, user: UserInfo, onLogout: () -> Unit) {
                     } else {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
+                    Spacer(Modifier.height(8.dp))
                 }
-                Spacer(Modifier.height(8.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         enabled = !checking && !downloading,
                         onClick = {
                             checking = true
+                            updateIsError = false
                             updateMessage = "正在检查更新…"
                             updateUrl = null
                             readyApk = null
                             installMessage = null
+                            installIsError = false
                             scope.launch {
                                 try {
                                     val result = withContext(Dispatchers.IO) {
@@ -186,10 +256,12 @@ fun SettingsScreen(api: JtApi, user: UserInfo, onLogout: () -> Unit) {
                                     }
                                     val (tag, apkUrl, htmlUrl) = result
                                     if (tag.isBlank()) {
+                                        updateIsError = true
                                         updateMessage = "未找到发布版本"
                                     } else if (!isNewer(tag, BuildConfig.VERSION_NAME)) {
                                         updateMessage = "已是最新版本（$tag）"
                                     } else if (apkUrl.isNullOrBlank()) {
+                                        updateIsError = true
                                         updateMessage = "发现新版本 $tag，但 Release 中没有 APK 资产"
                                         updateUrl = htmlUrl.takeIf { it.isNotBlank() }
                                     } else {
@@ -198,6 +270,7 @@ fun SettingsScreen(api: JtApi, user: UserInfo, onLogout: () -> Unit) {
                                         updateUrl = apkUrl
                                     }
                                 } catch (e: Throwable) {
+                                    updateIsError = true
                                     updateMessage = e.message ?: "检查更新失败"
                                 } finally {
                                     checking = false
@@ -214,7 +287,8 @@ fun SettingsScreen(api: JtApi, user: UserInfo, onLogout: () -> Unit) {
                             onClick = {
                                 downloading = true
                                 downloadPercent = null
-                                installMessage = "正在下载更新包…"
+                                installIsError = false
+                                installMessage = "准备下载更新包…"
                                 scope.launch {
                                     try {
                                         val apk = withContext(Dispatchers.IO) {
@@ -260,9 +334,11 @@ fun SettingsScreen(api: JtApi, user: UserInfo, onLogout: () -> Unit) {
                                         }
                                         downloadPercent = null
                                         readyApk = apk
+                                        installIsError = false
                                         installMessage = "下载完成，点击「立即安装」"
                                     } catch (e: Throwable) {
                                         downloadPercent = null
+                                        installIsError = true
                                         installMessage = e.message ?: "下载失败"
                                     } finally {
                                         downloading = false
@@ -279,6 +355,7 @@ fun SettingsScreen(api: JtApi, user: UserInfo, onLogout: () -> Unit) {
                             onClick = {
                                 try {
                                     if (!context.packageManager.canRequestPackageInstalls()) {
+                                        installIsError = false
                                         installMessage = "请在系统设置中允许本应用安装未知应用后返回再点击安装"
                                         val intent = Intent(
                                             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -293,6 +370,7 @@ fun SettingsScreen(api: JtApi, user: UserInfo, onLogout: () -> Unit) {
                                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                                     context.startActivity(intent)
                                 } catch (e: Throwable) {
+                                    installIsError = true
                                     installMessage = e.message ?: "无法调起安装器"
                                 }
                             },
@@ -301,18 +379,72 @@ fun SettingsScreen(api: JtApi, user: UserInfo, onLogout: () -> Unit) {
                     }
                 }
             }
-        }
-        Spacer(Modifier.height(8.dp))
-        Button(
-            onClick = {
-                scope.launch {
-                    api.logout()
-                    onLogout()
+
+            SettingsCard(title = "关于") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Outlined.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "个人工作台 Android 客户端 · 笔记、书籍、音乐与提醒",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
+            }
+
+            OutlinedButton(
+                onClick = { confirmLogout = true },
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+            ) {
+                Text("退出登录", color = MaterialTheme.colorScheme.error)
+            }
+        }
+    }
+
+    if (confirmLogout) {
+        AlertDialog(
+            onDismissRequest = { confirmLogout = false },
+            title = { Text("退出登录") },
+            text = { Text("退出后需要重新输入账号密码登录，本地已下载的书籍与音乐缓存会保留。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmLogout = false
+                    scope.launch {
+                        runCatching { api.logout() }
+                        onLogout()
+                    }
+                }) { Text("退出登录", color = MaterialTheme.colorScheme.error) }
             },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text("退出登录")
+            dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text("取消") } },
+        )
+    }
+}
+
+@Composable
+private fun SettingsCard(
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        shape = RoundedCornerShape(16.dp),
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+            content()
         }
     }
 }

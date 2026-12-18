@@ -3,7 +3,11 @@ package com.jt.workbench.ui
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,19 +22,32 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -58,6 +75,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import com.jt.workbench.data.ApiException
 import com.jt.workbench.data.CachedMusic
 import com.jt.workbench.data.JtApi
 import com.jt.workbench.data.MusicCache
@@ -89,10 +107,14 @@ private fun formatMusicSize(bytes: Long): String = when {
     else -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
 }
 
+private fun trackSubtitle(music: MusicItem): String =
+    listOfNotNull(music.artist, music.album).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "未知歌手" }
+
 @Composable
 fun MusicScreen(
     api: JtApi,
     onUnauthorized: () -> Unit,
+    canUpload: Boolean = false,
 ) {
     val context = LocalContext.current
     val cache = remember(context) { MusicCache(File(context.filesDir, "music")) }
@@ -109,6 +131,11 @@ fun MusicScreen(
     var downloadPercent by remember { mutableStateOf<Float?>(null) }
     var syncingAll by remember { mutableStateOf(false) }
     var syncStatus by remember { mutableStateOf<String?>(null) }
+    var uploading by remember { mutableStateOf(false) }
+    var uploadPercent by remember { mutableStateOf<Float?>(null) }
+    var uploadName by remember { mutableStateOf<String?>(null) }
+    var uploadStatus by remember { mutableStateOf<String?>(null) }
+    var uploadStatusIsError by remember { mutableStateOf(false) }
     var pendingRemoval by remember { mutableStateOf<MusicItem?>(null) }
 
     // 开源播放器：Media3 ExoPlayer，只读取已同步下载到本地的文件，不直接播放远端 URL。
@@ -223,7 +250,7 @@ fun MusicScreen(
     }
 
     suspend fun downloadTrack(music: MusicItem): Boolean {
-        if (downloadingId != null) return false
+        if (downloadingId != null || uploading) return false
         downloadingId = music.id
         downloadPercent = null
         error = null
@@ -258,7 +285,7 @@ fun MusicScreen(
     }
 
     fun syncAll() {
-        if (syncingAll || downloadingId != null) return
+        if (syncingAll || downloadingId != null || uploading) return
         val targets = tracks.filter { track ->
             val cached = cacheInfo[track.id]
             cached == null || MusicCache.isStale(cached.version, track.version)
@@ -307,236 +334,370 @@ fun MusicScreen(
         load()
     }
 
+    val uploadPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isEmpty() || uploading) return@rememberLauncherForActivityResult
+        scope.launch {
+            uploading = true
+            uploadPercent = null
+            uploadStatus = null
+            uploadStatusIsError = false
+            var okCount = 0
+            var failedCount = 0
+            var firstError: String? = null
+            val resolver = context.contentResolver
+            val dir = File(context.cacheDir, "uploads").apply { mkdirs() }
+            for (uri in uris) {
+                var temp: File? = null
+                try {
+                    var name = "audio.mp3"
+                    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (idx >= 0) name = cursor.getString(idx) ?: name
+                        }
+                    }
+                    uploadName = name
+                    uploadPercent = 0f
+                    temp = File(dir, "${System.currentTimeMillis()}_${name.replace(Regex("[^A-Za-z0-9._-]"), "_")}")
+                    val target = temp
+                    withContext(Dispatchers.IO) {
+                        resolver.openInputStream(uri)?.use { input ->
+                            target.outputStream().use { output -> input.copyTo(output) }
+                        } ?: throw ApiException("读取音频文件失败")
+                    }
+                    api.uploadMusic(name, target) { received, total ->
+                        if (total > 0L) {
+                            val pct = (received * 100f / total).coerceIn(0f, 100f)
+                            mainHandler.post { uploadPercent = pct }
+                        }
+                    }
+                    okCount++
+                } catch (e: UnauthorizedException) {
+                    onUnauthorized()
+                    break
+                } catch (e: Throwable) {
+                    failedCount++
+                    if (firstError == null) firstError = e.message ?: "上传失败"
+                } finally {
+                    runCatching { temp?.delete() }
+                }
+            }
+            uploading = false
+            uploadPercent = null
+            uploadName = null
+            uploadStatus = when {
+                okCount > 0 && failedCount > 0 -> "上传完成：成功 $okCount 首，失败 $failedCount 首"
+                okCount > 0 -> "已上传 $okCount 首音乐"
+                else -> "上传失败：${firstError ?: "未知错误"}"
+            }
+            uploadStatusIsError = okCount == 0
+            if (okCount > 0) refreshKey++
+        }
+    }
+
     val currentTrack = tracks.firstOrNull { it.id == currentTrackId }
 
-    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OutlinedTextField(
-                value = keyword,
-                onValueChange = { keyword = it },
-                modifier = Modifier.weight(1f),
-                singleLine = true,
-                placeholder = { Text("搜索歌名、歌手或专辑") },
-            )
-            IconButton(onClick = { refreshKey++ }) {
-                Icon(Icons.Filled.Refresh, contentDescription = "刷新")
+    Column(modifier = Modifier.fillMaxSize()) {
+        ScreenHeader(title = "音乐") {
+            IconButton(onClick = { refreshKey++ }, enabled = !loading) {
+                Icon(Icons.Filled.Refresh, contentDescription = "刷新音乐")
             }
-            Button(
+            if (canUpload) {
+                FilledTonalButton(
+                    onClick = {
+                        if (!uploading && !syncingAll && downloadingId == null) {
+                            uploadPicker.launch(arrayOf("audio/*", "*/*"))
+                        }
+                    },
+                    enabled = !uploading && !syncingAll && downloadingId == null,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (uploading) "上传中" else "上传")
+                }
+            }
+            FilledTonalButton(
                 onClick = { syncAll() },
-                enabled = !syncingAll && downloadingId == null && tracks.isNotEmpty(),
+                enabled = !syncingAll && !uploading && downloadingId == null && tracks.isNotEmpty(),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             ) {
-                Icon(Icons.Filled.Sync, contentDescription = null)
+                Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
-                Text(if (syncingAll) "同步中…" else "同步全部")
+                Text(if (syncingAll) "同步中" else "同步")
+            }
+        }
+        OutlinedTextField(
+            value = keyword,
+            onValueChange = { keyword = it },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            placeholder = { Text("搜索歌名、歌手或专辑") },
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            trailingIcon = {
+                if (keyword.isNotBlank()) {
+                    IconButton(onClick = { keyword = "" }) {
+                        Icon(Icons.Filled.Close, contentDescription = "清空搜索")
+                    }
+                }
+            },
+        )
+
+        val bannerError = error ?: playerError ?: uploadStatus?.takeIf { uploadStatusIsError }
+        val message = when {
+            bannerError != null -> bannerError
+            uploading -> uploadName?.let { name ->
+                val pct = uploadPercent
+                if (pct != null) "正在上传《$name》 ${pct.roundToInt()}%" else "正在准备上传《$name》…"
+            } ?: "正在上传音乐…"
+            else -> syncStatus ?: uploadStatus
+        }
+        if (message != null) {
+            StatusBanner(
+                message = message,
+                isError = bannerError != null,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
+        }
+        if (uploading) {
+            val pct = uploadPercent
+            if (pct != null) {
+                LinearProgressIndicator(
+                    progress = { pct / 100f },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                )
             }
         }
 
-        val message = error ?: playerError ?: syncStatus
-        if (message != null) {
-            Text(
-                message,
-                color = if (error != null || playerError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 4.dp),
-            )
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when {
+                tracks.isEmpty() && loading -> LoadingState("正在加载音乐…")
+                tracks.isEmpty() && !loading -> {
+                    if (keyword.isNotBlank()) {
+                        EmptyState(
+                            icon = Icons.Outlined.SearchOff,
+                            title = "没有找到匹配的音乐",
+                            description = "换个关键词试试，或清空搜索条件",
+                            actionLabel = "清空搜索",
+                            onAction = { keyword = "" },
+                        )
+                    } else {
+                        EmptyState(
+                            icon = Icons.Outlined.LibraryMusic,
+                            title = "音乐库为空",
+                            description = if (canUpload) {
+                                "点击右上角「上传」添加音频，同步下载到本地后离线播放"
+                            } else {
+                                "请在 Web 管理页上传音乐，再回到这里同步下载后离线播放"
+                            },
+                            actionLabel = if (canUpload) (if (uploading) "上传中…" else "上传音乐") else null,
+                            onAction = if (canUpload) {
+                                {
+                                    if (!uploading && !syncingAll && downloadingId == null) {
+                                        uploadPicker.launch(arrayOf("audio/*", "*/*"))
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                        )
+                    }
+                }
+                else -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
+                ) {
+                    items(tracks.size, key = { tracks[it].id }) { index ->
+                        val music = tracks[index]
+                        val cached = cacheInfo[music.id]
+                        val stale = cached != null && MusicCache.isStale(cached.version, music.version)
+                        val downloading = downloadingId == music.id
+                        val busy = syncingAll || uploading || downloadingId != null
+                        val isCurrent = currentTrackId == music.id
+                        var menuOpen by remember(music.id) { mutableStateOf(false) }
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (isCurrent) {
+                                        Modifier.border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .clickable(enabled = !downloading) {
+                                    if (cached != null) {
+                                        if (isCurrent) togglePlayPause() else playTrack(music)
+                                    } else if (!busy) {
+                                        scope.launch { downloadTrack(music) }
+                                    }
+                                },
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                        ) {
+                            Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .background(
+                                            if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer,
+                                            RoundedCornerShape(12.dp),
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        if (isCurrent && isPlaying) Icons.Filled.GraphicEq else Icons.Filled.MusicNote,
+                                        contentDescription = null,
+                                        tint = if (isCurrent) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        music.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        trackSubtitle(music),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(
+                                        buildString {
+                                            append(formatDurationSeconds(music.duration))
+                                            if (!music.format.isNullOrBlank()) {
+                                                append(" · ${music.format.uppercase()}")
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        when {
+                                            cached == null -> "未同步到本地"
+                                            stale -> "已同步 ${formatMusicSize(cached.size)} · 有新版本"
+                                            else -> "已同步到本地 ${formatMusicSize(cached.size)}"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = when {
+                                            stale -> MaterialTheme.colorScheme.tertiary
+                                            cached != null -> MaterialTheme.colorScheme.primary
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                    )
+                                    if (downloading) {
+                                        Spacer(Modifier.height(6.dp))
+                                        val pct = downloadPercent
+                                        if (pct != null) {
+                                            LinearProgressIndicator(
+                                                progress = { pct / 100f },
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        } else {
+                                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                        }
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            pct?.let { "同步中 ${it.roundToInt()}%" } ?: "同步中…",
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(4.dp))
+                                when {
+                                    downloading -> CircularProgressIndicator(
+                                        modifier = Modifier.size(26.dp),
+                                        strokeWidth = 3.dp,
+                                    )
+                                    cached == null || stale -> IconButton(
+                                        onClick = {
+                                            scope.launch { downloadTrack(music) }
+                                        },
+                                        enabled = !busy,
+                                    ) {
+                                        Icon(
+                                            if (stale) Icons.Filled.Refresh else Icons.Filled.Download,
+                                            contentDescription = if (stale) "更新本地音乐" else "同步下载到本地",
+                                        )
+                                    }
+                                    else -> Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = { if (isCurrent) togglePlayPause() else playTrack(music) },
+                                            enabled = !busy,
+                                        ) {
+                                            Icon(
+                                                if (isCurrent && isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                                contentDescription = if (isCurrent && isPlaying) "暂停" else "播放本地音乐",
+                                            )
+                                        }
+                                        Box {
+                                            IconButton(onClick = { menuOpen = true }, enabled = !busy) {
+                                                Icon(Icons.Filled.MoreVert, contentDescription = "歌曲操作")
+                                            }
+                                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                                DropdownMenuItem(
+                                                    text = { Text("删除本地缓存", color = MaterialTheme.colorScheme.error) },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            Icons.Filled.DeleteOutline,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.error,
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        menuOpen = false
+                                                        pendingRemoval = music
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         val active = currentTrack
         if (active != null) {
-            Card(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Text(
-                        active.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val subtitle = listOfNotNull(active.artist, active.album).filter { it.isNotBlank() }.joinToString(" · ")
-                    if (subtitle.isNotBlank()) {
-                        Text(
-                            subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    val maxDuration = durationMs.coerceAtLeast(1L).toFloat()
-                    Slider(
-                        value = (if (dragging) dragValue else positionMs.toFloat()).coerceIn(0f, maxDuration),
-                        onValueChange = {
-                            dragging = true
-                            dragValue = it
-                        },
-                        onValueChangeFinished = {
-                            dragging = false
-                            if (durationMs > 0L) {
-                                positionMs = dragValue.toLong()
-                                player.seekTo(positionMs)
-                            }
-                        },
-                        valueRange = 0f..maxDuration,
-                        enabled = durationMs > 0L,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(formatClock(positionMs), style = MaterialTheme.typography.labelSmall)
-                        Text(formatClock(durationMs), style = MaterialTheme.typography.labelSmall)
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        IconButton(onClick = { playSibling(-1) }) {
-                            Icon(Icons.Filled.SkipPrevious, contentDescription = "上一首")
-                        }
-                        IconButton(onClick = { togglePlayPause() }) {
-                            Icon(
-                                if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = if (isPlaying) "暂停" else "播放",
-                                modifier = Modifier.size(32.dp),
-                            )
-                        }
-                        IconButton(onClick = { playSibling(1) }) {
-                            Icon(Icons.Filled.SkipNext, contentDescription = "下一首")
-                        }
-                    }
-                }
-            }
-        }
-
-        if (tracks.isEmpty() && loading) {
-            Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { Text("加载中…") }
-        }
-        if (tracks.isEmpty() && !loading && error == null) {
-            Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                Text("音乐库为空，请在 Web 管理页上传音乐", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(top = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(bottom = 16.dp),
-        ) {
-            items(tracks.size, key = { tracks[it].id }) { index ->
-                val music = tracks[index]
-                val cached = cacheInfo[music.id]
-                val stale = cached != null && MusicCache.isStale(cached.version, music.version)
-                val downloading = downloadingId == music.id
-                val busy = syncingAll || (downloadingId != null && !downloading)
-                val isCurrent = currentTrackId == music.id
-                Card(modifier = Modifier.fillMaxWidth().clickable { playTrack(music) }) {
-                    Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(width = 44.dp, height = 44.dp)
-                                .background(MaterialTheme.colorScheme.primaryContainer),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                if (isCurrent && isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                music.title,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val subtitle = listOfNotNull(music.artist, music.album).filter { it.isNotBlank() }.joinToString(" · ")
-                            Text(
-                                if (subtitle.isBlank()) "未知歌手" else subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                buildString {
-                                    append(formatDurationSeconds(music.duration))
-                                    if (!music.format.isNullOrBlank()) append(" · ${music.format.uppercase()}") else music.filename?.let { append(" · $it") }
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                when {
-                                    cached == null -> "未同步下载（需先同步后才能播放）"
-                                    stale -> "已下载 ${formatMusicSize(cached.size)} · 有新版本"
-                                    else -> "已下载到本地 ${formatMusicSize(cached.size)}"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = when {
-                                    stale -> MaterialTheme.colorScheme.tertiary
-                                    cached != null -> MaterialTheme.colorScheme.primary
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
-                            if (downloading) {
-                                Spacer(Modifier.height(6.dp))
-                                val pct = downloadPercent
-                                if (pct != null) {
-                                    LinearProgressIndicator(
-                                        progress = { pct / 100f },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                } else {
-                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                                }
-                                Text(
-                                    pct?.let { "同步中 ${it.roundToInt()}%" } ?: "同步中…",
-                                    style = MaterialTheme.typography.labelSmall,
-                                )
-                            }
-                        }
-                        Spacer(Modifier.width(4.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(
-                                onClick = {
-                                    if (isCurrent) togglePlayPause() else playTrack(music)
-                                },
-                                enabled = cached != null && !downloading,
-                            ) {
-                                Icon(
-                                    if (isCurrent && isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                    contentDescription = if (isCurrent && isPlaying) "暂停" else "播放本地音乐",
-                                )
-                            }
-                            when {
-                                downloading -> CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 3.dp)
-                                cached == null || stale -> IconButton(
-                                    onClick = { scope.launch { downloadTrack(music) } },
-                                    enabled = !busy,
-                                ) {
-                                    Icon(
-                                        if (stale) Icons.Filled.Refresh else Icons.Filled.Download,
-                                        contentDescription = if (stale) "更新本地音乐" else "同步下载到本地",
-                                    )
-                                }
-                                else -> IconButton(
-                                    onClick = { pendingRemoval = music },
-                                    enabled = !busy,
-                                ) {
-                                    Icon(Icons.Filled.DeleteOutline, contentDescription = "删除本地缓存")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            PlayerBar(
+                music = active,
+                isPlaying = isPlaying,
+                positionMs = if (dragging) dragValue.toLong() else positionMs,
+                durationMs = durationMs,
+                onPositionChange = { value ->
+                    dragging = true
+                    dragValue = value
+                },
+                onSeekFinished = {
+                    val target = dragValue.coerceIn(0f, durationMs.coerceAtLeast(1L).toFloat())
+                    dragging = false
+                    positionMs = target.toLong()
+                    player.seekTo(positionMs)
+                },
+                onPrev = { playSibling(-1) },
+                onToggle = { togglePlayPause() },
+                onNext = { playSibling(1) },
+            )
         }
     }
 
@@ -550,11 +711,90 @@ fun MusicScreen(
                 TextButton(onClick = {
                     pendingRemoval = null
                     removeCache(removing)
-                }) { Text("删除") }
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { pendingRemoval = null }) { Text("取消") }
             },
         )
+    }
+}
+
+@Composable
+private fun PlayerBar(
+    music: MusicItem,
+    isPlaying: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    onPositionChange: (Float) -> Unit,
+    onSeekFinished: () -> Unit,
+    onPrev: () -> Unit,
+    onToggle: () -> Unit,
+    onNext: () -> Unit,
+) {
+    val maxValue = durationMs.coerceAtLeast(1L).toFloat()
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Text(
+                music.title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                trackSubtitle(music),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Slider(
+                value = positionMs.toFloat().coerceIn(0f, maxValue),
+                onValueChange = onPositionChange,
+                onValueChangeFinished = onSeekFinished,
+                valueRange = 0f..maxValue,
+                enabled = durationMs > 0L,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(formatClock(positionMs), style = MaterialTheme.typography.labelSmall)
+                Text(formatClock(durationMs), style = MaterialTheme.typography.labelSmall)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onPrev) {
+                    Icon(Icons.Filled.SkipPrevious, contentDescription = "上一首")
+                }
+                Spacer(Modifier.width(12.dp))
+                FilledIconButton(
+                    onClick = onToggle,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = if (isPlaying) "暂停" else "播放",
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                IconButton(onClick = onNext) {
+                    Icon(Icons.Filled.SkipNext, contentDescription = "下一首")
+                }
+            }
+        }
     }
 }

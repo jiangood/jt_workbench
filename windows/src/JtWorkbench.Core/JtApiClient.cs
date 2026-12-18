@@ -11,6 +11,7 @@ public sealed class JtApiClient
 {
     private readonly HttpClient _http;
     private readonly HttpClient _downloadHttp;
+    private readonly HttpClient _uploadHttp;
     private readonly string _baseUrl;
 
     public string? SessionToken { get; set; }
@@ -35,6 +36,11 @@ public sealed class JtApiClient
             Timeout = TimeSpan.FromMinutes(30),
         };
         _downloadHttp.DefaultRequestHeaders.UserAgent.ParseAdd("JtWorkbench-Windows");
+        _uploadHttp = new HttpClient(handler)
+        {
+            Timeout = TimeSpan.FromMinutes(30),
+        };
+        _uploadHttp.DefaultRequestHeaders.UserAgent.ParseAdd("JtWorkbench-Windows");
     }
 
     private string BuildUrl(string path, string? query = null)
@@ -59,11 +65,11 @@ public sealed class JtApiClient
         return new StringContent(payload.ToString(Formatting.None), Encoding.UTF8, "application/json");
     }
 
-    private async Task<JObject> SendForJsonAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    private async Task<JObject> SendForJsonAsync(HttpRequestMessage request, CancellationToken cancellationToken, HttpClient? httpClient = null)
     {
         try
         {
-            using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            using var response = await (httpClient ?? _http).SendAsync(request, cancellationToken).ConfigureAwait(false);
             var raw = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.Unauthorized)
             {
@@ -168,11 +174,16 @@ public sealed class JtApiClient
         var root = await GetJsonAsync("public/login-info", null, ct).ConfigureAwait(false);
         var data = root["data"] as JObject ?? throw new UnauthorizedException();
         var info = data["loginInfo"] as JObject ?? data;
+        var permissions = (info["permissions"] as JArray)?
+            .Select(token => token.Value<string>() ?? "")
+            .Where(code => !string.IsNullOrWhiteSpace(code))
+            .ToList() ?? new List<string>();
         return new UserInfo
         {
             Id = info.Value<string>("id") ?? "",
             Name = BlankTo(info.Value<string>("name"), info.Value<string>("account") ?? ""),
             Account = info.Value<string>("account") ?? "",
+            Permissions = permissions,
         };
     }
 
@@ -666,6 +677,395 @@ public sealed class JtApiClient
         Version = o.Value<string>("version"),
     };
 
+    private static readonly HashSet<string> AudioExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "wma", "ape", "aif", "aiff",
+    };
+
+    private static readonly Dictionary<string, string> AudioMimeTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["mp3"] = "audio/mpeg",
+        ["flac"] = "audio/flac",
+        ["wav"] = "audio/wav",
+        ["m4a"] = "audio/mp4",
+        ["aac"] = "audio/aac",
+        ["ogg"] = "audio/ogg",
+        ["opus"] = "audio/ogg",
+        ["wma"] = "audio/x-ms-wma",
+        ["ape"] = "audio/x-ape",
+        ["aif"] = "audio/aiff",
+        ["aiff"] = "audio/aiff",
+    };
+
+    private static string AudioExtension(string fileName)
+    {
+        var ext = Path.GetExtension(fileName ?? "").TrimStart('.').ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(ext) || !AudioExtensions.Contains(ext))
+        {
+            throw new ApiException("仅支持常见音频格式（MP3/FLAC/WAV/M4A/AAC/OGG/OPUS/WMA/APE/AIFF）");
+        }
+        return ext;
+    }
+
+    private static string AudioContentType(string fileName)
+    {
+        var ext = AudioExtension(fileName);
+        return AudioMimeTypes.TryGetValue(ext, out var mime) ? mime : "application/octet-stream";
+    }
+
+    private static string SafeAsciiFileName(string fileName, string fallbackExt)
+    {
+        var ext = Path.GetExtension(fileName ?? "").TrimStart('.').ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(ext) || !ext.All(ch => char.IsLetterOrDigit(ch))) ext = fallbackExt;
+        var stem = Path.GetFileNameWithoutExtension(fileName ?? "");
+        var safeStem = new string(stem.Select(ch => ch < 128 && ch >= 32 && ch != '"' && ch != '\\' ? ch : '_').ToArray());
+        if (string.IsNullOrWhiteSpace(safeStem)) safeStem = "music";
+        if (safeStem.Length > 80) safeStem = safeStem.Substring(0, 80);
+        return safeStem + "." + ext;
+    }
+
+    /// <summary>
+    /// 上传本地音频文件到音乐库：优先走框架 SysFile 直传（S3 大文件自动分片），
+    /// 本地存储或不支持直传时回退到代理上传，再通过 music/import 登记。
+    /// </summary>
+    public async Task<MusicItem> UploadMusicFileAsync(
+        string filePath,
+        IProgress<UploadProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        var fileName = Path.GetFileName(filePath ?? "");
+        AudioExtension(fileName);
+        var info = new FileInfo(filePath ?? "");
+        if (!info.Exists) throw new ApiException("音频文件不存在");
+        if (info.Length <= 0) throw new ApiException("音频文件为空");
+        return await UploadMusicCoreAsync(fileName, info.Length, () => File.OpenRead(filePath!), progress, ct).ConfigureAwait(false);
+    }
+
+    public async Task<MusicItem> UploadMusicAsync(
+        string fileName,
+        byte[] bytes,
+        IProgress<UploadProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        AudioExtension(fileName);
+        if (bytes == null || bytes.Length == 0) throw new ApiException("音频文件为空");
+        return await UploadMusicCoreAsync(fileName, bytes.Length, () => new MemoryStream(bytes, false), progress, ct).ConfigureAwait(false);
+    }
+
+    private async Task<MusicItem> UploadMusicCoreAsync(
+        string fileName,
+        long size,
+        Func<Stream> openStream,
+        IProgress<UploadProgress>? progress,
+        CancellationToken ct)
+    {
+        var contentType = AudioContentType(fileName);
+        string? objectName = null;
+        var info = await PrepareDirectUploadAsync(fileName, size, contentType, ct).ConfigureAwait(false);
+        if (info != null && info.Value<bool?>("supported") == true)
+        {
+            var mode = info.Value<string>("mode");
+            try
+            {
+                objectName = string.Equals(mode, "multipart", StringComparison.OrdinalIgnoreCase)
+                    ? await UploadMultipartDirectAsync(info, size, contentType, openStream, progress, ct).ConfigureAwait(false)
+                    : await UploadPutDirectAsync(info, size, contentType, openStream, progress, ct).ConfigureAwait(false);
+            }
+            catch (DirectUploadException)
+            {
+                objectName = null;
+            }
+        }
+        if (string.IsNullOrWhiteSpace(objectName))
+        {
+            objectName = await UploadMusicByProxyAsync(fileName, size, contentType, openStream, progress, ct).ConfigureAwait(false);
+        }
+        var root = await PostJsonAsync("music/import", new JObject
+        {
+            ["objectName"] = objectName,
+            ["filename"] = fileName,
+        }, null, ct).ConfigureAwait(false);
+        var data = root["data"] as JObject ?? throw new ApiException("保存音乐失败");
+        progress?.Report(new UploadProgress(size, size));
+        return ParseMusic(data);
+    }
+
+    private async Task<JObject?> PrepareDirectUploadAsync(string fileName, long size, string contentType, CancellationToken ct)
+    {
+        try
+        {
+            using var request = NewRequest(HttpMethod.Post, "sys-file/direct-upload/prepare");
+            request.Content = JsonBody(new JObject
+            {
+                ["originName"] = fileName,
+                ["size"] = size,
+                ["isPublic"] = false,
+                ["contentType"] = contentType,
+            });
+            var root = await SendForJsonAsync(request, ct).ConfigureAwait(false);
+            return root["data"] as JObject;
+        }
+        catch (ApiException ex) when (ex.Code == 404 || ex.Code == 405)
+        {
+            return null;
+        }
+    }
+
+    private async Task<string> UploadPutDirectAsync(
+        JObject info,
+        long size,
+        string contentType,
+        Func<Stream> openStream,
+        IProgress<UploadProgress>? progress,
+        CancellationToken ct)
+    {
+        var objectName = info.Value<string>("objectName") ?? "";
+        var uploadUrl = info.Value<string>("uploadUrl");
+        if (string.IsNullOrWhiteSpace(uploadUrl)) throw new ApiException("直传地址为空");
+        using (var request = new HttpRequestMessage(HttpMethod.Put, uploadUrl))
+        {
+            request.Content = new ProgressStreamContent(openStream(), size, 0, size, progress, contentType, ct);
+            ApplyUploadHeaders(request, info["headers"] as JObject);
+            await SendDirectPutAsync(request, ct).ConfigureAwait(false);
+        }
+        var root = await PostJsonAsync("sys-file/direct-upload/complete", new JObject
+        {
+            ["objectName"] = objectName,
+        }, null, ct).ConfigureAwait(false);
+        var completed = (root["data"] as JObject)?.Value<string>("objectName");
+        return string.IsNullOrWhiteSpace(completed) ? objectName : completed!;
+    }
+
+    private async Task<string> UploadMultipartDirectAsync(
+        JObject info,
+        long size,
+        string contentType,
+        Func<Stream> openStream,
+        IProgress<UploadProgress>? progress,
+        CancellationToken ct)
+    {
+        var objectName = info.Value<string>("objectName") ?? "";
+        var uploadId = info.Value<string>("uploadId") ?? "";
+        var partSize = info.Value<long?>("partSize") ?? 5L * 1024 * 1024;
+        if (partSize <= 0) partSize = 5L * 1024 * 1024;
+        var totalParts = (int)Math.Max(1, Math.Ceiling(size / (double)partSize));
+        var parts = new JArray();
+        long uploaded = 0;
+        try
+        {
+            using var source = openStream();
+            for (var partNumber = 1; partNumber <= totalParts; partNumber++)
+            {
+                var start = (partNumber - 1) * partSize;
+                var length = (int)Math.Min(partSize, size - start);
+                var partBytes = new byte[length];
+                await ReadExactAsync(source, partBytes, ct).ConfigureAwait(false);
+                var partRoot = await PostJsonAsync("sys-file/direct-upload/multipart/part-url", new JObject
+                {
+                    ["objectName"] = objectName,
+                    ["uploadId"] = uploadId,
+                    ["partNumber"] = partNumber,
+                }, null, ct).ConfigureAwait(false);
+                var pdata = partRoot["data"] as JObject ?? throw new ApiException("获取分片上传地址失败");
+                var uploadUrl = pdata.Value<string>("uploadUrl");
+                if (string.IsNullOrWhiteSpace(uploadUrl)) throw new ApiException("分片上传地址为空");
+                string? etag;
+                using (var request = new HttpRequestMessage(HttpMethod.Put, uploadUrl))
+                {
+                    request.Content = new ProgressStreamContent(new MemoryStream(partBytes, false), length, uploaded, size, progress, null, ct);
+                    ApplyUploadHeaders(request, pdata["headers"] as JObject);
+                    etag = await SendDirectPutAsync(request, ct).ConfigureAwait(false);
+                }
+                if (string.IsNullOrWhiteSpace(etag)) throw new ApiException("分片上传未返回 ETag");
+                parts.Add(new JObject
+                {
+                    ["partNumber"] = partNumber,
+                    ["etag"] = etag,
+                });
+                uploaded += length;
+                progress?.Report(new UploadProgress(Math.Min(uploaded, size), size));
+            }
+            var root = await PostJsonAsync("sys-file/direct-upload/multipart/complete", new JObject
+            {
+                ["objectName"] = objectName,
+                ["uploadId"] = uploadId,
+                ["parts"] = parts,
+            }, null, ct).ConfigureAwait(false);
+            var completed = (root["data"] as JObject)?.Value<string>("objectName");
+            return string.IsNullOrWhiteSpace(completed) ? objectName : completed!;
+        }
+        catch
+        {
+            try
+            {
+                await PostJsonAsync("sys-file/direct-upload/multipart/abort", new JObject
+                {
+                    ["objectName"] = objectName,
+                    ["uploadId"] = uploadId,
+                }, null, ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                /* 忽略清理失败 */
+            }
+            throw;
+        }
+    }
+
+    private static async Task ReadExactAsync(Stream stream, byte[] buffer, CancellationToken ct)
+    {
+        var offset = 0;
+        while (offset < buffer.Length)
+        {
+            var read = await stream.ReadAsync(buffer, offset, buffer.Length - offset, ct).ConfigureAwait(false);
+            if (read <= 0) throw new ApiException("读取音频文件失败");
+            offset += read;
+        }
+    }
+
+    private static void ApplyUploadHeaders(HttpRequestMessage request, JObject? headers)
+    {
+        if (headers == null) return;
+        foreach (var prop in headers.Properties())
+        {
+            var name = prop.Name;
+            if (string.Equals(name, "host", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "content-length", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            var value = prop.Value?.ToString();
+            if (string.IsNullOrEmpty(value)) continue;
+            if (string.Equals(name, "content-type", StringComparison.OrdinalIgnoreCase))
+            {
+                if (request.Content != null)
+                {
+                    request.Content.Headers.Remove("Content-Type");
+                    request.Content.Headers.TryAddWithoutValidation("Content-Type", value);
+                }
+                continue;
+            }
+            request.Headers.TryAddWithoutValidation(name, value);
+        }
+    }
+
+    private async Task<string?> SendDirectPutAsync(HttpRequestMessage request, CancellationToken ct)
+    {
+        HttpResponseMessage response;
+        try
+        {
+            response = await _uploadHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        }
+        catch (TaskCanceledException)
+        {
+            if (ct.IsCancellationRequested) throw;
+            throw new DirectUploadException("直传失败：请求超时");
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new DirectUploadException("直传失败：" + ex.Message);
+        }
+        using (response)
+        {
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new DirectUploadException($"直传失败：HTTP {(int)response.StatusCode}");
+            }
+            if (response.Headers.ETag?.Tag != null)
+            {
+                return response.Headers.ETag.Tag.Trim('"');
+            }
+            if (response.Headers.TryGetValues("ETag", out var values))
+            {
+                var raw = values.FirstOrDefault();
+                if (!string.IsNullOrWhiteSpace(raw)) return raw!.Trim().Trim('"');
+            }
+            return null;
+        }
+    }
+
+    private async Task<string> UploadMusicByProxyAsync(
+        string fileName,
+        long size,
+        string contentType,
+        Func<Stream> openStream,
+        IProgress<UploadProgress>? progress,
+        CancellationToken ct)
+    {
+        using var form = new MultipartFormDataContent();
+        var content = new ProgressStreamContent(openStream(), size, 0, size, progress, contentType, ct);
+        form.Add(content, "file", SafeAsciiFileName(fileName, AudioExtension(fileName)));
+        form.Add(new StringContent("false"), "isPublic");
+        using var request = NewRequest(HttpMethod.Post, "sys-file/upload");
+        request.Content = form;
+        var root = await SendForJsonAsync(request, ct, _uploadHttp).ConfigureAwait(false);
+        var data = root["data"] as JObject ?? throw new ApiException("上传失败");
+        var objectName = data.Value<string>("objectName");
+        if (string.IsNullOrWhiteSpace(objectName)) throw new ApiException("上传失败");
+        progress?.Report(new UploadProgress(size, size));
+        return objectName!;
+    }
+
+    private sealed class DirectUploadException : Exception
+    {
+        public DirectUploadException(string message) : base(message) { }
+    }
+
+    private sealed class ProgressStreamContent : HttpContent
+    {
+        private readonly Stream _source;
+        private readonly long _startSent;
+        private readonly long _totalBytes;
+        private readonly IProgress<UploadProgress>? _progress;
+        private readonly CancellationToken _ct;
+
+        public ProgressStreamContent(
+            Stream source,
+            long length,
+            long startSent,
+            long totalBytes,
+            IProgress<UploadProgress>? progress,
+            string? contentType,
+            CancellationToken ct = default)
+        {
+            _source = source;
+            _startSent = startSent;
+            _totalBytes = totalBytes;
+            _progress = progress;
+            _ct = ct;
+            if (!string.IsNullOrWhiteSpace(contentType))
+            {
+                Headers.ContentType = MediaTypeHeaderValue.Parse(contentType);
+            }
+        }
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+        {
+            var buffer = new byte[64 * 1024];
+            long sent = 0;
+            while (true)
+            {
+                var read = await _source.ReadAsync(buffer, 0, buffer.Length, _ct).ConfigureAwait(false);
+                if (read <= 0) break;
+                await stream.WriteAsync(buffer, 0, read, _ct).ConfigureAwait(false);
+                sent += read;
+                _progress?.Report(new UploadProgress(_startSent + sent, _totalBytes));
+            }
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = _source is MemoryStream ms ? ms.Length : _source.Length;
+            return true;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _source.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
     // ---------------- App update ----------------
 
     public async Task<ReleaseInfo> GetLatestReleaseAsync(CancellationToken ct = default)
@@ -759,5 +1159,22 @@ public sealed class DownloadProgress
 
     public double? Percent => TotalBytes is { } total
         ? Math.Min(100.0, BytesReceived * 100.0 / total)
+        : null;
+}
+
+public sealed class UploadProgress
+{
+    public UploadProgress(long bytesSent, long? totalBytes)
+    {
+        BytesSent = Math.Max(0, bytesSent);
+        TotalBytes = totalBytes is > 0 ? totalBytes : null;
+    }
+
+    public long BytesSent { get; }
+
+    public long? TotalBytes { get; }
+
+    public double? Percent => TotalBytes is { } total
+        ? Math.Min(100.0, BytesSent * 100.0 / total)
         : null;
 }

@@ -52,6 +52,10 @@ public sealed class UserInfo
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     public string Account { get; set; } = "";
+    public List<string> Permissions { get; set; } = new();
+
+    public bool HasPermission(string code) =>
+        Permissions != null && (Permissions.Contains("*") || Permissions.Contains(code));
 }
 
 public sealed class NoteFolder
