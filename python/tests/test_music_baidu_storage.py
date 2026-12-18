@@ -158,6 +158,8 @@ class FakeBaidu:
                 info.append(item)
             else:
                 info.append({"errno": -9, "path": target})
+        if info and all(item.get("errno") != 0 for item in info):
+            return httpx.Response(200, json={"errno": 12, "info": info})
         return httpx.Response(200, json={"errno": 0, "info": info})
 
     def _filemanager(self, form: dict[str, str], opera: str | None) -> httpx.Response:
