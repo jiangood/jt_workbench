@@ -108,6 +108,10 @@ def reorganize_baidu_paths(settings, db, logger) -> str:
             for remote_dir in (f"{root}/{namespace}/baidu", f"{root}/{namespace}"):
                 if object_storage.remove_empty_remote_dir(settings, remote_dir):
                     cleaned.append(remote_dir)
+                    try:
+                        logger.info(f"已清理空目录 {remote_dir}")
+                    except Exception:
+                        pass
                 else:
                     break
         summary = f"存储路径整理完成：移动 {moved}，续跑跳过 {resumed}，失败 {failed}，清理空目录 {len(cleaned)}"

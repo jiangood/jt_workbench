@@ -892,12 +892,27 @@ class BaiduBackend:
         items = payload.get("list")
         return items if isinstance(items, list) else []
 
-    def remove_dir_if_empty(self, remote_dir: str) -> bool:
+    def remove_dir_if_empty(self, remote_dir: str, depth: int = 0) -> bool:
+        """递归清理只含空子目录的目录；包含任何文件时返回 False 并保留。"""
+        if depth > 8:
+            return False
         try:
             items = self.list_dir(remote_dir)
             if items is None:
                 return True
-            if items:
+            if not items:
+                self._delete_remote_paths([remote_dir], "清理空目录")
+                return True
+            if not all(isinstance(item, dict) and int(item.get("isdir") or 0) == 1 for item in items):
+                return False
+            for item in items:
+                child = str(item.get("path") or "").rstrip("/")
+                if not child or not self.remove_dir_if_empty(child, depth + 1):
+                    return False
+            remain = self.list_dir(remote_dir)
+            if remain is None:
+                return True
+            if remain:
                 return False
             self._delete_remote_paths([remote_dir], "清理空目录")
             return True

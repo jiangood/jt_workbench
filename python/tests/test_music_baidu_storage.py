@@ -834,7 +834,13 @@ def test_storage_paths_reorganize_old_baidu_keys(fake_baidu, tmp_path):
         assert fake_baidu.files.get("/apps/music-test-app/音乐/旧歌.mp3") == b"music-data"
         assert not any("book/baidu/" in key for key in fake_baidu.files)
         assert not any("music/baidu/" in key for key in fake_baidu.files)
-        log = client.get(f"/api/sys/log/raw/task/{log_id}").text
+        log = ""
+        log_deadline = time.time() + 10
+        while time.time() < log_deadline:
+            log = client.get(f"/api/sys/log/raw/task/{log_id}").text
+            if "存储路径整理完成" in log:
+                break
+            time.sleep(0.1)
         assert "存储路径整理完成" in log
     finally:
         client.__exit__(None, None, None)
