@@ -52,7 +52,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             JtTheme {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    Box(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
+                    Box(modifier = Modifier.fillMaxSize()) {
                         AppRoot(api, tokenStore)
                     }
                 }
@@ -86,7 +86,7 @@ private fun AppRoot(api: JtApi, tokenStore: TokenStore) {
 
     when (val current = state) {
         AuthState.Loading -> Column(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().safeDrawingPadding(),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -119,6 +119,7 @@ private fun LoginScreen(api: JtApi, onLoggedIn: (UserInfo) -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .safeDrawingPadding()
             .padding(horizontal = 28.dp),
         verticalArrangement = Arrangement.Center,
     ) {

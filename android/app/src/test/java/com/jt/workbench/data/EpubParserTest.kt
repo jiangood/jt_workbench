@@ -39,14 +39,26 @@ class EpubParserTest {
                 </package>
             """.trimIndent())
             add("OEBPS/nav.xhtml", """
-                <html><body><nav><ol><li><a href="text/chapter1.xhtml">第一章 开始</a></li></ol></nav></body></html>
+                <html><body>
+                  <nav epub:type="toc">
+                    <ol>
+                      <li>
+                        <a href="text/chapter1.xhtml">第一章 开始</a>
+                        <ol>
+                          <li><a href="text/chapter1.xhtml#sec1">第一节</a></li>
+                        </ol>
+                      </li>
+                    </ol>
+                  </nav>
+                </body></html>
             """.trimIndent())
             add("OEBPS/text/chapter1.xhtml", """
                 <html><body>
                   <h1>第一章</h1>
                   <p>中文正文 <strong>加粗</strong></p>
+                  <p>第一行<br/>第二行</p>
                   <blockquote>引用内容</blockquote>
-                  <img src="../images/pic.png"/>
+                  <img src="../images/pic.png" alt="插图"/>
                 </body></html>
             """.trimIndent())
             zip.putNextEntry(ZipEntry("OEBPS/images/pic.png"))
@@ -67,9 +79,27 @@ class EpubParserTest {
         val texts = chapter.blocks.filterIsInstance<EpubBlock.Text>()
         assertTrue(texts.any { it.style == BlockStyle.TITLE && it.text == "第一章" })
         assertTrue(texts.any { it.style == BlockStyle.BODY && it.text.contains("中文正文") })
+        assertTrue(texts.any { it.style == BlockStyle.BODY && it.text == "第一行\n第二行" })
         assertTrue(texts.any { it.style == BlockStyle.QUOTE && it.text == "引用内容" })
         val image = chapter.blocks.filterIsInstance<EpubBlock.Image>().first()
         assertEquals("OEBPS/images/pic.png", image.path)
+        assertEquals("插图", image.alt)
         assertTrue(parsed.images.containsKey(image.path))
+    }
+
+    @Test
+    fun parsesNestedTocWithFragments() {
+        val parsed = EpubParser.parse(buildEpub())
+        assertEquals(2, parsed.toc.size)
+        val first = parsed.toc[0]
+        assertEquals("第一章 开始", first.label)
+        assertEquals("OEBPS/text/chapter1.xhtml", first.path)
+        assertEquals(null, first.fragment)
+        assertEquals(0, first.depth)
+        val second = parsed.toc[1]
+        assertEquals("第一节", second.label)
+        assertEquals("OEBPS/text/chapter1.xhtml", second.path)
+        assertEquals("sec1", second.fragment)
+        assertEquals(1, second.depth)
     }
 }

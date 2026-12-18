@@ -2,6 +2,8 @@ package com.jt.workbench.data
 
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
+import org.jsoup.nodes.Node
+import org.jsoup.nodes.TextNode
 import org.jsoup.parser.Parser
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -10,7 +12,7 @@ import java.util.zip.ZipInputStream
 
 sealed interface EpubBlock {
     data class Text(val text: String, val style: BlockStyle) : EpubBlock
-    data class Image(val path: String) : EpubBlock
+    data class Image(val path: String, val alt: String? = null) : EpubBlock
 }
 
 enum class BlockStyle {
@@ -23,11 +25,19 @@ data class EpubChapter(
     val blocks: List<EpubBlock>,
 )
 
+data class EpubTocItem(
+    val label: String,
+    val path: String,
+    val fragment: String?,
+    val depth: Int,
+)
+
 data class ParsedEpub(
     val title: String,
     val author: String?,
     val chapters: List<EpubChapter>,
     val images: Map<String, ByteArray>,
+    val toc: List<EpubTocItem> = emptyList(),
 )
 
 /**
@@ -36,6 +46,12 @@ data class ParsedEpub(
  */
 object EpubParser {
     private data class ManifestItem(val id: String, val href: String, val mediaType: String, val properties: String)
+
+    private val BLOCK_TEXT_TAGS = setOf(
+        "p", "div", "section", "article", "main", "header", "footer", "aside",
+        "li", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "pre",
+        "tr", "td", "th", "dd", "dt", "figcaption", "figure",
+    )
 
     fun parse(bytes: ByteArray): ParsedEpub {
         val entries = readEntries(bytes)
@@ -64,32 +80,20 @@ object EpubParser {
             )
         }
 
-        val titles = LinkedHashMap<String, String>()
         val navItem = manifest.values.firstOrNull { it.properties.split(' ').contains("nav") }
-        if (navItem != null) {
-            val navBytes = entries[navItem.href]
-            if (navBytes != null) {
-                val navDoc = Jsoup.parse(String(navBytes, Charsets.UTF_8))
-                for (link in navDoc.select("nav a[href]")) {
-                    val href = resolvePath(navItem.href, link.attr("href"))
-                    val text = link.text().trim()
-                    if (text.isNotEmpty() && href.isNotEmpty()) titles.putIfAbsent(href, text)
-                }
-            }
-        }
+        val navToc = navItem?.let { entry ->
+            entries[entry.href]?.let { parseNavToc(it, entry.href) }
+        }.orEmpty()
         val ncxItem = manifest.values.firstOrNull { it.mediaType == "application/x-dtbncx+xml" }
-        if (ncxItem != null) {
-            val ncxBytes = entries[ncxItem.href]
-            if (ncxBytes != null) {
-                val ncxDoc = Jsoup.parse(String(ncxBytes, Charsets.UTF_8), "", Parser.xmlParser())
-                for (point in ncxDoc.select("navPoint")) {
-                    val label = point.selectFirst("navLabel text")?.text()?.trim().orEmpty()
-                    val src = point.selectFirst("content")?.attr("src")?.trim().orEmpty()
-                    if (label.isNotEmpty() && src.isNotEmpty()) {
-                        val href = resolvePath(ncxItem.href, src)
-                        titles.putIfAbsent(href, label)
-                    }
-                }
+        val ncxToc = ncxItem?.let { entry ->
+            entries[entry.href]?.let { parseNcxToc(it, entry.href) }
+        }.orEmpty()
+        val toc = if (navToc.isNotEmpty()) navToc else ncxToc
+
+        val titles = LinkedHashMap<String, String>()
+        for (entry in navToc + ncxToc) {
+            if (entry.path.isNotEmpty() && entry.label.isNotBlank()) {
+                titles.putIfAbsent(entry.path, entry.label)
             }
         }
 
@@ -123,7 +127,75 @@ object EpubParser {
             chapters.add(EpubChapter(chapterTitle, item.href, blocks))
         }
         if (chapters.isEmpty()) error("这本书没有可读章节")
-        return ParsedEpub(title, author, chapters, images)
+        return ParsedEpub(title, author, chapters, images, toc)
+    }
+
+    private fun parseNavToc(navBytes: ByteArray, navHref: String): List<EpubTocItem> {
+        val doc = Jsoup.parse(String(navBytes, Charsets.UTF_8))
+        val navs = doc.select("nav")
+        val tocNav = navs.firstOrNull { nav ->
+            nav.attributes().asList().any { attr ->
+                attr.key.endsWith("type", ignoreCase = true) && attr.value.contains("toc", ignoreCase = true)
+            }
+        } ?: navs.firstOrNull { it.selectFirst("ol, ul") != null } ?: return emptyList()
+        val rootList = tocNav.children().firstOrNull {
+            it.tagName().equals("ol", ignoreCase = true) || it.tagName().equals("ul", ignoreCase = true)
+        } ?: tocNav.selectFirst("ol, ul") ?: return emptyList()
+        val out = ArrayList<EpubTocItem>()
+        collectNavItems(rootList, navHref, 0, out)
+        return out
+    }
+
+    private fun collectNavItems(list: Element, baseHref: String, depth: Int, out: MutableList<EpubTocItem>) {
+        for (li in list.children()) {
+            if (!li.tagName().equals("li", ignoreCase = true)) continue
+            val link = li.children().firstOrNull { it.tagName().equals("a", ignoreCase = true) }
+            if (link != null) {
+                val rawHref = link.attr("href").trim()
+                val label = normalizeLabel(link.text())
+                if (rawHref.isNotEmpty() && label.isNotEmpty()) {
+                    val (path, fragment) = resolveLink(baseHref, rawHref)
+                    if (path.isNotEmpty()) out.add(EpubTocItem(label, path, fragment, depth))
+                }
+            }
+            val nested = li.children().firstOrNull {
+                it.tagName().equals("ol", ignoreCase = true) || it.tagName().equals("ul", ignoreCase = true)
+            }
+            if (nested != null) collectNavItems(nested, baseHref, depth + 1, out)
+        }
+    }
+
+    private fun parseNcxToc(ncxBytes: ByteArray, ncxHref: String): List<EpubTocItem> {
+        val doc = Jsoup.parse(String(ncxBytes, Charsets.UTF_8), "", Parser.xmlParser())
+        val navMap = doc.selectFirst("navMap") ?: return emptyList()
+        val out = ArrayList<EpubTocItem>()
+        collectNcxPoints(navMap, ncxHref, 0, out)
+        return out
+    }
+
+    private fun collectNcxPoints(parent: Element, baseHref: String, depth: Int, out: MutableList<EpubTocItem>) {
+        for (child in parent.children()) {
+            if (!child.tagName().equals("navPoint", ignoreCase = true)) continue
+            val label = child.children().firstOrNull { it.tagName().equals("navLabel", ignoreCase = true) }
+                ?.text()?.let { normalizeLabel(it) }.orEmpty()
+            val src = child.children().firstOrNull { it.tagName().equals("content", ignoreCase = true) }
+                ?.attr("src")?.trim().orEmpty()
+            if (label.isNotEmpty() && src.isNotEmpty()) {
+                val (path, fragment) = resolveLink(baseHref, src)
+                if (path.isNotEmpty()) out.add(EpubTocItem(label, path, fragment, depth))
+            }
+            collectNcxPoints(child, baseHref, depth + 1, out)
+        }
+    }
+
+    private fun normalizeLabel(text: String): String =
+        text.replace('\u00A0', ' ').replace(Regex("\\s+"), " ").trim()
+
+    private fun resolveLink(baseFile: String, href: String): Pair<String, String?> {
+        val beforeHash = href.substringBefore('#').substringBefore('?')
+        val fragment = href.substringAfter('#', "").substringBefore('?').trim().ifEmpty { null }
+        val path = if (beforeHash.isBlank()) baseFile else resolvePath(baseFile, beforeHash)
+        return path to fragment
     }
 
     private fun readEntries(bytes: ByteArray): Map<String, ByteArray> {
@@ -149,7 +221,7 @@ object EpubParser {
 
     private fun parseBlocks(html: String, chapterPath: String, entries: Map<String, ByteArray>): List<EpubBlock> {
         val doc = Jsoup.parse(html)
-        val body = doc.body() ?: return emptyList()
+        val body = doc.body()
         val result = ArrayList<EpubBlock>()
         collectBlocks(body, chapterPath, entries, result)
         return result
@@ -163,22 +235,22 @@ object EpubParser {
                 "h2", "h3" -> addTextBlock(child, BlockStyle.HEADING, out)
                 "h4", "h5", "h6" -> addTextBlock(child, BlockStyle.SUBHEADING, out)
                 "p" -> {
-                    val text = clean(child.text())
+                    val text = elementText(child)
                     if (text.isNotEmpty()) out.add(EpubBlock.Text(text, BlockStyle.BODY))
                     addImages(child, chapterPath, entries, out)
                 }
                 "li" -> {
-                    val text = clean(child.text())
+                    val text = elementText(child)
                     if (text.isNotEmpty()) out.add(EpubBlock.Text("• $text", BlockStyle.LIST))
                     addImages(child, chapterPath, entries, out)
                 }
                 "blockquote" -> {
-                    val text = clean(child.text())
+                    val text = elementText(child)
                     if (text.isNotEmpty()) out.add(EpubBlock.Text(text, BlockStyle.QUOTE))
                     addImages(child, chapterPath, entries, out)
                 }
                 "pre" -> {
-                    val text = child.wholeText().trim('\n', '\r')
+                    val text = child.wholeText().replace("\r\n", "\n").replace('\r', '\n').trim('\n')
                     if (text.isNotBlank()) out.add(EpubBlock.Text(text, BlockStyle.CODE))
                 }
                 "img", "image" -> addImages(child.parent() ?: child, chapterPath, entries, out, only = child)
@@ -191,7 +263,7 @@ object EpubParser {
                 "div", "section", "article", "main", "header", "footer", "aside", "figure", "figcaption",
                 "ul", "ol", "dl", "dd", "dt", "body", "nav" -> {
                     if (child.children().isEmpty()) {
-                        val text = clean(child.text())
+                        val text = elementText(child)
                         if (text.isNotEmpty()) out.add(EpubBlock.Text(text, BlockStyle.BODY))
                     } else {
                         collectBlocks(child, chapterPath, entries, out)
@@ -200,7 +272,7 @@ object EpubParser {
                 "br", "hr", "script", "style", "head" -> Unit
                 else -> {
                     if (child.children().isEmpty()) {
-                        val text = clean(child.text())
+                        val text = elementText(child)
                         if (text.isNotEmpty()) out.add(EpubBlock.Text(text, BlockStyle.BODY))
                     } else {
                         collectBlocks(child, chapterPath, entries, out)
@@ -211,7 +283,7 @@ object EpubParser {
     }
 
     private fun addTextBlock(el: Element, style: BlockStyle, out: MutableList<EpubBlock>) {
-        val text = clean(el.text())
+        val text = elementText(el)
         if (text.isNotEmpty()) out.add(EpubBlock.Text(text, style))
     }
 
@@ -232,10 +304,46 @@ object EpubParser {
             if (entries.containsKey(path)) {
                 val lower = path.lowercase()
                 if (lower.endsWith(".svg")) continue
-                out.add(EpubBlock.Image(path))
+                val alt = img.attr("alt").trim().ifBlank { null }
+                out.add(EpubBlock.Image(path, alt))
             }
         }
     }
+
+    /** 提取块内文本：保留 `<br>` 与嵌套块级元素产生的换行，避免整段文字被拼成一行。 */
+    private fun elementText(el: Element): String {
+        val sb = StringBuilder()
+        for (child in el.childNodes()) appendTextNode(child, sb)
+        return cleanLines(sb.toString())
+    }
+
+    private fun appendTextNode(node: Node, sb: StringBuilder) {
+        when (node) {
+            is TextNode -> sb.append(node.text())
+            is Element -> {
+                val tag = node.tagName().lowercase()
+                if (tag == "script" || tag == "style" || tag == "noscript" || tag == "svg") return
+                if (tag == "br") {
+                    sb.append('\n')
+                    return
+                }
+                val block = tag in BLOCK_TEXT_TAGS
+                if (block && sb.isNotEmpty() && !sb.endsWith("\n")) sb.append('\n')
+                for (child in node.childNodes()) appendTextNode(child, sb)
+                if (block && sb.isNotEmpty() && !sb.endsWith("\n")) sb.append('\n')
+            }
+            else -> Unit
+        }
+    }
+
+    private fun cleanLines(text: String): String =
+        text.replace('\u00A0', ' ')
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+            .split('\n')
+            .map { it.replace(Regex("[\\t ]+"), " ").trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n")
 
     private fun clean(text: String): String =
         text.replace('\u00A0', ' ').replace(Regex("\\s+"), " ").trim()
