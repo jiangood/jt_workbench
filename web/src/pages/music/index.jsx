@@ -1,8 +1,11 @@
+import ClearOutlined from '@ant-design/icons/ClearOutlined'
 import CloudUploadOutlined from '@ant-design/icons/CloudUploadOutlined'
+import CustomerServiceOutlined from '@ant-design/icons/CustomerServiceOutlined'
 import DeleteOutlined from '@ant-design/icons/DeleteOutlined'
 import DownloadOutlined from '@ant-design/icons/DownloadOutlined'
 import EditOutlined from '@ant-design/icons/EditOutlined'
 import EllipsisOutlined from '@ant-design/icons/EllipsisOutlined'
+import HddOutlined from '@ant-design/icons/HddOutlined'
 import InboxOutlined from '@ant-design/icons/InboxOutlined'
 import ReloadOutlined from '@ant-design/icons/ReloadOutlined'
 import SearchOutlined from '@ant-design/icons/SearchOutlined'
@@ -18,7 +21,6 @@ import {
     Select,
     Space,
     Table,
-    Tag,
     Tooltip,
     Typography,
     Upload,
@@ -35,6 +37,7 @@ export const pageMeta = {title: '音乐'}
 const PAGE_SIZE = 50
 const ACCEPT = '.mp3,.flac,.wav,.m4a,.aac,.ogg,.opus,.wma,.ape,.aif,.aiff,audio/*'
 const AUDIO_EXT_RE = /\.(mp3|flac|wav|m4a|aac|ogg|opus|wma|ape|aif|aiff)$/i
+const SUPPORTED_FORMATS = ['MP3', 'FLAC', 'WAV', 'M4A', 'AAC', 'OGG', 'OPUS', 'WMA', 'APE', 'AIFF']
 
 const ORDER_OPTIONS = [
     {value: 'recent', label: '最近更新'},
@@ -259,7 +262,7 @@ export default class MusicPage extends React.Component {
         }
     }
 
-    buildRowMenu(record) {
+    buildRowMenu() {
         const canEdit = hasEditPerm()
         if (!canEdit) return []
         return [
@@ -276,16 +279,65 @@ export default class MusicPage extends React.Component {
         else if (key === 'delete') this.confirmDelete(record)
     }
 
+    renderEmpty() {
+        const {keyword, loading} = this.state
+        const canEdit = hasEditPerm()
+        const kw = keyword.trim()
+        if (kw) {
+            return <Empty
+                className='jt-music-empty'
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description={<div>
+                    <div className='jt-music-empty-title'>没有找到匹配「{kw}」的音乐</div>
+                    <div className='jt-music-empty-hint'>试试更换关键词，或清除搜索查看全部曲目</div>
+                </div>}
+            >
+                <Button icon={<ClearOutlined/>} disabled={loading} onClick={() => this.onKeywordSearch('')}>
+                    清除搜索
+                </Button>
+            </Empty>
+        }
+        return <Empty
+            className='jt-music-empty'
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={<div>
+                <div className='jt-music-empty-title'>音乐库还是空的</div>
+                <div className='jt-music-empty-hint'>
+                    {canEdit ? '上传音频文件后，即可在 Windows / Android 客户端同步下载播放' : '暂无音乐，请等待管理员上传音频文件'}
+                </div>
+            </div>}
+        >
+            {canEdit ? <Button type='primary' icon={<CloudUploadOutlined/>} onClick={() => this.openUpload()}>
+                上传音乐
+            </Button> : null}
+        </Empty>
+    }
+
+    renderSkeleton() {
+        return <div className='jt-music-skeleton' role='status' aria-label='正在加载音乐列表'>
+            {[0, 1, 2, 3, 4, 5].map(i => <div className='jt-music-skeleton-row' key={i}>
+                <div className='jt-music-skeleton-badge'/>
+                <div className='jt-music-skeleton-main'>
+                    <div className='jt-music-skeleton-line is-title'/>
+                    <div className='jt-music-skeleton-line is-sub'/>
+                </div>
+                <div className='jt-music-skeleton-line is-meta'/>
+                <div className='jt-music-skeleton-line is-short'/>
+            </div>)}
+        </div>
+    }
+
     renderToolbar() {
-        const {keyword, order, stats, loading} = this.state
+        const {keyword, order, total, loading} = this.state
         return <div className='jt-music-toolbar'>
-            <Space wrap>
+            <div className='jt-music-toolbar-left'>
                 <Input
                     className='jt-music-search'
                     allowClear
                     value={keyword}
-                    prefix={<SearchOutlined/>}
+                    prefix={<SearchOutlined aria-hidden='true'/>}
                     placeholder='搜索歌名 / 歌手 / 专辑'
+                    aria-label='搜索音乐'
                     onChange={this.onKeywordChange}
                     onPressEnter={() => this.onKeywordSearch(this.state.keyword)}
                 />
@@ -293,21 +345,22 @@ export default class MusicPage extends React.Component {
                     className='jt-music-select'
                     value={order}
                     options={ORDER_OPTIONS}
+                    aria-label='排序方式'
                     onChange={v => this.resetAndLoad({order: v})}
                 />
                 <Tooltip title='刷新列表'>
                     <Button icon={<ReloadOutlined/>} loading={loading} onClick={this.reload} aria-label='刷新列表'/>
                 </Tooltip>
-            </Space>
+            </div>
             <Typography.Text type='secondary' className='jt-music-stats'>
-                共 {stats.total || 0} 首 · {formatSize(stats.size)}
+                {keyword.trim() ? `筛选出 ${total} 首` : `共 ${total} 首`}
             </Typography.Text>
         </div>
     }
 
     render() {
         const {
-            tracks, total, page, loading, firstLoad, editing,
+            tracks, total, page, loading, firstLoad, stats, editing, keyword,
             uploadOpen, uploadTarget, uploading, uploadPct, uploadTotal, uploadDone, uploadCurrent,
         } = this.state
         const canEdit = hasEditPerm()
@@ -317,38 +370,72 @@ export default class MusicPage extends React.Component {
                 dataIndex: 'title',
                 key: 'title',
                 render: (_, record) => <div className='jt-music-title-cell'>
-                    <div className='jt-music-title'>{record.title || '未命名音乐'}</div>
-                    {record.filename ? <div className='jt-music-filename' title={record.filename}>{record.filename}</div> : null}
+                    <div className={`jt-music-badge${record.r2Key ? '' : ' is-missing'}`} aria-hidden='true'>
+                        <CustomerServiceOutlined/>
+                    </div>
+                    <div className='jt-music-title-main'>
+                        <div className='jt-music-title' title={record.title || '未命名音乐'}>
+                            {record.title || '未命名音乐'}
+                        </div>
+                        {record.filename
+                            ? <div className='jt-music-filename' title={record.filename}>{record.filename}</div>
+                            : null}
+                    </div>
                 </div>,
             },
-            {title: '歌手', dataIndex: 'artist', key: 'artist', width: 160, render: v => v || <Typography.Text type='secondary'>—</Typography.Text>},
-            {title: '专辑', dataIndex: 'album', key: 'album', width: 160, render: v => v || <Typography.Text type='secondary'>—</Typography.Text>},
-            {title: '时长', dataIndex: 'duration', key: 'duration', width: 80, render: v => formatDuration(v)},
+            {
+                title: '歌手',
+                dataIndex: 'artist',
+                key: 'artist',
+                width: 150,
+                render: v => v || <span className='jt-music-muted'>—</span>,
+            },
+            {
+                title: '专辑',
+                dataIndex: 'album',
+                key: 'album',
+                width: 150,
+                render: v => v || <span className='jt-music-muted'>—</span>,
+            },
+            {
+                title: '时长',
+                dataIndex: 'duration',
+                key: 'duration',
+                width: 76,
+                render: v => <span className='jt-music-duration'>{formatDuration(v)}</span>,
+            },
             {
                 title: '格式',
                 dataIndex: 'format',
                 key: 'format',
-                width: 84,
-                render: v => v ? <Tag>{String(v).toUpperCase()}</Tag> : <Tag>—</Tag>,
+                width: 80,
+                render: v => <span className='jt-music-format'>{v ? String(v).toUpperCase() : '—'}</span>,
             },
-            {title: '大小', dataIndex: 'size', key: 'size', width: 96, render: v => formatSize(v)},
+            {
+                title: '大小',
+                dataIndex: 'size',
+                key: 'size',
+                width: 92,
+                render: v => <span className='jt-music-size'>{formatSize(v)}</span>,
+            },
             {
                 title: '状态',
                 key: 'status',
                 width: 92,
-                render: (_, record) => record.r2Key
-                    ? <Tag color='green'>可下载</Tag>
-                    : <Tag color='orange'>未上传音频</Tag>,
+                render: (_, record) => <span className={`jt-music-status ${record.r2Key ? 'is-ready' : 'is-missing'}`}>
+                    {record.r2Key ? '可下载' : '待上传'}
+                </span>,
             },
             {
                 title: '操作',
                 key: 'actions',
-                width: 132,
+                width: 140,
                 fixed: 'right',
-                render: (_, record) => <Space size={4}>
+                render: (_, record) => <div className='jt-music-actions'>
                     <Button
                         size='small'
                         type='link'
+                        className='jt-music-download'
                         icon={<DownloadOutlined/>}
                         disabled={!record.r2Key}
                         onClick={() => downloadMusic(record)}
@@ -359,9 +446,9 @@ export default class MusicPage extends React.Component {
                         trigger={['click']}
                         menu={{items: this.buildRowMenu(record), onClick: ({key}) => this.onRowMenu(record, key)}}
                     >
-                        <Button size='small' type='text' icon={<EllipsisOutlined/>} aria-label='更多操作'/>
+                        <Button size='small' type='text' icon={<EllipsisOutlined/>} aria-label={`更多操作：${record.title || record.filename || '未命名音乐'}`}/>
                     </Dropdown> : null}
-                </Space>,
+                </div>,
             },
         ]
         const overallPct = uploadTotal > 0
@@ -374,7 +461,7 @@ export default class MusicPage extends React.Component {
         return <Page>
             <div className='jt-music-page'>
                 <header className='jt-music-head'>
-                    <div>
+                    <div className='jt-music-heading'>
                         <h1>音乐</h1>
                         <div className='jt-music-desc'>Web 端仅用于管理、上传和下载；请在 Windows / Android 客户端「同步下载」后离线播放。</div>
                     </div>
@@ -383,11 +470,26 @@ export default class MusicPage extends React.Component {
                     </Button>}
                 </header>
 
+                <div className='jt-music-overview'>
+                    <div className='jt-music-stat'>
+                        <div className='jt-music-stat-icon' aria-hidden='true'><CustomerServiceOutlined/></div>
+                        <div className='jt-music-stat-body'>
+                            <div className='jt-music-stat-label'>曲库曲目</div>
+                            <div className='jt-music-stat-value'>{stats.total || 0}<span>首</span></div>
+                        </div>
+                    </div>
+                    <div className='jt-music-stat is-storage'>
+                        <div className='jt-music-stat-icon' aria-hidden='true'><HddOutlined/></div>
+                        <div className='jt-music-stat-body'>
+                            <div className='jt-music-stat-label'>存储占用</div>
+                            <div className='jt-music-stat-value'>{formatSize(stats.size)}</div>
+                        </div>
+                    </div>
+                </div>
+
                 {this.renderToolbar()}
 
-                {firstLoad && loading ? (
-                    <div className='jt-music-loading'>加载中…</div>
-                ) : (
+                {firstLoad && loading ? this.renderSkeleton() : (
                     <Table
                         rowKey='id'
                         size='middle'
@@ -395,13 +497,8 @@ export default class MusicPage extends React.Component {
                         loading={loading && !firstLoad}
                         columns={columns}
                         dataSource={tracks}
-                        scroll={{x: 960}}
-                        locale={{
-                            emptyText: <Empty
-                                image={Empty.PRESENTED_IMAGE_SIMPLE}
-                                description='还没有音乐，点击右上角上传音频文件'
-                            />,
-                        }}
+                        scroll={{x: 980}}
+                        locale={{emptyText: this.renderEmpty()}}
                         pagination={total > PAGE_SIZE ? {
                             current: page,
                             pageSize: PAGE_SIZE,
@@ -424,28 +521,35 @@ export default class MusicPage extends React.Component {
                 destroyOnHidden
             >
                 <Upload.Dragger
+                    className='jt-music-dragger'
                     accept={ACCEPT}
                     multiple={!uploadTarget}
                     showUploadList={false}
                     disabled={uploading}
                     customRequest={this.uploadAudio}
                 >
-                    <p className='ant-upload-drag-icon'><InboxOutlined/></p>
+                    <p className='ant-upload-drag-icon jt-music-drag-icon' aria-hidden='true'><InboxOutlined/></p>
                     <p className='ant-upload-text'>
                         {uploadTarget ? '点击或拖拽音频文件到此处' : '点击或拖拽音频文件到此处，可一次选择多个'}
                     </p>
                     <p className='ant-upload-hint'>
-                        支持 MP3 / FLAC / WAV / M4A / AAC / OGG / OPUS / WMA / APE / AIFF；
-                        大文件自动走对象存储分片直传，上传后由客户端同步下载播放
+                        {uploadTarget ? '新文件会替换当前音频，歌名与歌手等信息保持不变' : '大文件自动走对象存储分片直传，上传后由客户端同步下载播放'}
                     </p>
                 </Upload.Dragger>
-                {uploading && <>
-                    <Progress percent={overallPct} size='small' style={{marginTop: 16}}/>
-                    <div className='jt-music-upload-progress'>
-                        {uploadTotal > 1 ? `正在上传 ${Math.min(uploadDone + 1, uploadTotal)}/${uploadTotal}：` : '正在上传：'}
-                        {uploadCurrent}
+                <div className='jt-music-format-hints' aria-label='支持的音频格式'>
+                    {SUPPORTED_FORMATS.map(fmt => <span className='jt-music-format-chip' key={fmt}>{fmt}</span>)}
+                </div>
+                {uploading && <div className='jt-music-upload-panel' role='status' aria-live='polite'>
+                    <div className='jt-music-upload-line'>
+                        <span className='jt-music-upload-name' title={uploadCurrent}>{uploadCurrent}</span>
+                        <span className='jt-music-upload-count'>
+                            {uploadTotal > 1
+                                ? `${Math.min(uploadDone + 1, uploadTotal)}/${uploadTotal} · ${overallPct}%`
+                                : `${overallPct}%`}
+                        </span>
                     </div>
-                </>}
+                    <Progress percent={overallPct} size='small' showInfo={false}/>
+                </div>}
             </Modal>
 
             <FormModal
@@ -456,7 +560,7 @@ export default class MusicPage extends React.Component {
                 width={560}
             >
                 <Form.Item label='歌名' name='title' rules={[{required: true, message: '请输入歌名'}]}>
-                    <Input/>
+                    <Input placeholder='必填'/>
                 </Form.Item>
                 <Form.Item label='歌手' name='artist'>
                     <Input placeholder='可选'/>
