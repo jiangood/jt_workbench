@@ -67,7 +67,7 @@ internal sealed class NoteEditForm : Form
         var header = new Panel
         {
             Dock = DockStyle.Top,
-            Height = 130,
+            Height = 112,
             BackColor = Theme.Background,
             Padding = new Padding(22, 14, 22, 8),
         };

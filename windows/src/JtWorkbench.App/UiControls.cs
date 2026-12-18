@@ -24,7 +24,7 @@ internal static class Icons
     public const string Folder = "\uE8B7";
     public const string Note = "\uE7C3";
     public const string Library = "\uE8F1";
-    public const string Music = "\uE8D6";
+    public const string Music = "\uE768";
     public const string Reminder = "\uE787";
     public const string Restore = "\uE7A7";
     public const string Play = "\uE768";
@@ -624,6 +624,17 @@ internal sealed class LoadingBar : Control
         };
     }
 
+    public void StartAnimation()
+    {
+        _timer.Stop();
+        _timer.Start();
+    }
+
+    public void StopAnimation()
+    {
+        _timer.Stop();
+    }
+
     protected override void OnVisibleChanged(EventArgs e)
     {
         base.OnVisibleChanged(e);
@@ -721,6 +732,7 @@ internal sealed class StateOverlay : UserControl
         _action.Visible = false;
         Visible = true;
         BringToFront();
+        _loadingBar.StartAnimation();
         LayoutContent();
     }
 
@@ -735,6 +747,7 @@ internal sealed class StateOverlay : UserControl
         _title.ForeColor = Theme.Text;
         _subtitle.Text = subtitle;
         _subtitle.Visible = !string.IsNullOrWhiteSpace(subtitle);
+        _loadingBar.StopAnimation();
         _loadingBar.Visible = false;
         _action.Text = actionText ?? "";
         _action.Visible = !string.IsNullOrWhiteSpace(actionText);
@@ -756,6 +769,7 @@ internal sealed class StateOverlay : UserControl
         _title.ForeColor = Theme.Text;
         _subtitle.Text = string.IsNullOrWhiteSpace(message) ? "请稍后重试" : message;
         _subtitle.Visible = true;
+        _loadingBar.StopAnimation();
         _loadingBar.Visible = false;
         _action.Text = retryText;
         _action.Visible = true;
@@ -769,6 +783,7 @@ internal sealed class StateOverlay : UserControl
     public void HideState()
     {
         Visible = false;
+        _loadingBar.StopAnimation();
         _loadingBar.Visible = false;
     }
 

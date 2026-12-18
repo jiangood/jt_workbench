@@ -146,7 +146,7 @@ internal sealed class MainForm : Form
         logoutButton.Size = new Size(188, 36);
         logoutButton.TextAlign = ContentAlignment.MiddleLeft;
         logoutButton.Padding = new Padding(14, 0, 0, 0);
-        logoutButton.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
+        logoutButton.Anchor = AnchorStyles.Left | AnchorStyles.Bottom;
         logoutButton.Click += (_, _) => DoLogout();
         footer.Controls.AddRange(new Control[] { avatar, userName, userAccount, logoutButton });
 

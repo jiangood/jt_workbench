@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -15,16 +16,30 @@ internal sealed class BooksPage : UserControl
     private readonly JtApiClient _api;
     private readonly Action _onUnauthorized;
     private readonly BookCacheStore _cache;
-    private readonly TextBox _search;
-    private readonly ListView _list;
-    private readonly Label _status;
+    private readonly SearchBox _search;
+    private readonly Button _refreshButton;
+    private readonly Button _uploadButton;
     private readonly Button _readButton;
     private readonly Button _downloadCacheButton;
     private readonly Button _deleteCacheButton;
+    private readonly ThemedListView _list;
+    private readonly StateOverlay _overlay;
+    private readonly Label _status;
+    private readonly Label _hint;
+    private readonly ContextMenuStrip _menu;
+    private readonly ToolStripMenuItem _menuRead;
+    private readonly ToolStripMenuItem _menuDownload;
+    private readonly ToolStripMenuItem _menuDeleteCache;
     private readonly ImageList _coverImages = new() { ImageSize = new Size(44, 60), ColorDepth = ColorDepth.Depth32Bit };
+    private readonly Dictionary<string, int> _coverIndexByBookId = new();
     private CancellationTokenSource? _coverCts;
+    private readonly System.Windows.Forms.Timer _searchDebounce;
+    private readonly System.Windows.Forms.Timer _statusTimer;
     private List<BookItem> _books = new();
     private bool _downloadingCache;
+    private bool _loading;
+    private bool _reloadRequested;
+    private string _defaultStatus = "";
 
     public BooksPage(JtApiClient api, Action onUnauthorized, BookCacheStore? cache = null)
     {
@@ -33,93 +48,250 @@ internal sealed class BooksPage : UserControl
         _cache = cache ?? BookCacheStore.CreateDefault();
         BackColor = Theme.Background;
 
-        var toolbar = new FlowLayoutPanel
+        // ---- 顶部操作栏 ----
+        var topBar = new Panel { Dock = DockStyle.Top, Height = 44, BackColor = Theme.Background };
+        _search = new SearchBox("搜索书名或作者")
         {
-            Dock = DockStyle.Top,
-            Height = 48,
-            Padding = new Padding(0, 8, 0, 4),
-            WrapContents = false,
-            BackColor = Theme.Background,
+            Location = new Point(0, 2),
+            Size = new Size(290, 36),
+            Anchor = AnchorStyles.Top | AnchorStyles.Left,
         };
-        _search = Theme.CreateTextBox();
-        _search.Width = 240;
-        _search.KeyDown += async (_, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; await LoadAsync(); } };
-        var searchButton = Theme.CreateButton("搜索");
-        searchButton.Click += async (_, _) => await LoadAsync();
-        var upload = Theme.CreateButton("上传 EPUB", true);
-        upload.Click += async (_, _) => await UploadAsync();
-        _readButton = Theme.CreateButton("阅读");
+        _searchDebounce = new System.Windows.Forms.Timer { Interval = 300 };
+        _search.SearchRequested += async (_, _) =>
+        {
+            _searchDebounce.Stop();
+            await LoadAsync();
+        };
+        _searchDebounce.Tick += async (_, _) =>
+        {
+            _searchDebounce.Stop();
+            await LoadAsync();
+        };
+        _search.InputTextChanged += (_, _) =>
+        {
+            _searchDebounce.Stop();
+            _searchDebounce.Start();
+        };
+
+        _uploadButton = Theme.CreateButton("上传 EPUB", ButtonKind.Primary);
+        _uploadButton.AutoSize = false;
+        _uploadButton.Size = new Size(116, 36);
+        _uploadButton.Click += async (_, _) => await UploadAsync();
+        _refreshButton = Theme.CreateIconButton(Icons.Refresh, "刷新", "刷新（F5）");
+        _refreshButton.Size = new Size(36, 36);
+        _refreshButton.Click += async (_, _) => await LoadAsync();
+        topBar.Controls.AddRange(new Control[] { _search, _refreshButton, _uploadButton });
+        topBar.Resize += (_, _) => LayoutTopBar(topBar);
+        topBar.Layout += (_, _) => LayoutTopBar(topBar);
+
+        // ---- 选中项操作栏 ----
+        var actionBar = new Panel { Dock = DockStyle.Top, Height = 46, BackColor = Theme.Background };
+        _readButton = Theme.CreateButton("开始阅读", ButtonKind.Secondary);
+        _readButton.AutoSize = false;
+        _readButton.Size = new Size(108, 34);
+        _readButton.Location = new Point(0, 5);
         _readButton.Click += (_, _) => OpenSelected();
-        _downloadCacheButton = Theme.CreateButton("下载缓存");
+        _downloadCacheButton = Theme.CreateButton("下载缓存", ButtonKind.Secondary);
+        _downloadCacheButton.AutoSize = false;
+        _downloadCacheButton.Size = new Size(116, 34);
+        _downloadCacheButton.Location = new Point(114, 5);
         _downloadCacheButton.Click += async (_, _) => await DownloadCacheAsync();
-        _deleteCacheButton = Theme.CreateButton("删除缓存");
+        _deleteCacheButton = Theme.CreateButton("删除缓存", ButtonKind.DangerGhost);
+        _deleteCacheButton.AutoSize = false;
+        _deleteCacheButton.Size = new Size(98, 34);
+        _deleteCacheButton.Location = new Point(236, 5);
         _deleteCacheButton.Click += (_, _) => DeleteCache();
-        var refresh = Theme.CreateButton("刷新");
-        refresh.Click += async (_, _) => await LoadAsync();
-        toolbar.Controls.AddRange(new Control[]
-        {
-            _search, searchButton, upload, _readButton, _downloadCacheButton, _deleteCacheButton, refresh,
-        });
+        actionBar.Controls.AddRange(new Control[] { _readButton, _downloadCacheButton, _deleteCacheButton });
 
-        _status = new Label
+        // ---- 右键菜单 ----
+        _menu = Theme.CreateContextMenu();
+        _menuRead = Theme.CreateMenuItem("开始阅读", Icons.Play, (_, _) => OpenSelected());
+        _menuDownload = Theme.CreateMenuItem("下载缓存", Icons.Download, async (_, _) => await DownloadCacheAsync());
+        _menuDeleteCache = Theme.CreateMenuItem("删除本地缓存", Icons.Delete, (_, _) => DeleteCache());
+        _menuDeleteCache.ForeColor = Theme.Danger;
+        _menu.Items.AddRange(new ToolStripItem[] { _menuRead, _menuDownload, new ToolStripSeparator(), _menuDeleteCache });
+        _menu.Opening += (_, e) =>
         {
-            Dock = DockStyle.Top,
-            Height = 24,
-            ForeColor = Theme.Muted,
-            TextAlign = ContentAlignment.MiddleLeft,
+            UpdateActionButtons();
+            if (SelectedBook == null) e.Cancel = true;
         };
 
-        _list = Theme.CreateListView();
-        _list.Dock = DockStyle.Fill;
-        _list.SmallImageList = _coverImages;
-        _list.Columns.Add("书名", 280);
-        _list.Columns.Add("作者", 130);
-        _list.Columns.Add("状态", 64);
-        _list.Columns.Add("进度", 64);
-        _list.Columns.Add("本地缓存", 140);
-        _list.Columns.Add("分类", 100);
-        _list.Columns.Add("文件名", 180);
+        // ---- 列表卡片 ----
+        var card = new CardPanel { Dock = DockStyle.Fill, Padding = new Padding(8), CornerRadius = 12 };
+        _list = new ThemedListView
+        {
+            Dock = DockStyle.Fill,
+            RowHeight = 84,
+            ContextMenuStrip = _menu,
+            AccessibleName = "书籍列表",
+        };
+        _list.PaintRow += PaintBookRow;
         _list.DoubleClick += (_, _) => OpenSelected();
         _list.SelectedIndexChanged += (_, _) => UpdateActionButtons();
+        _list.MouseDown += (_, e) =>
+        {
+            if (e.Button != MouseButtons.Right) return;
+            var hit = _list.HitTest(e.X, e.Y);
+            if (hit.Item != null) hit.Item.Selected = true;
+        };
+        _overlay = new StateOverlay();
+        _overlay.ActionClicked += async (_, _) =>
+        {
+            if (!string.IsNullOrWhiteSpace(_search.Text))
+            {
+                _searchDebounce.Stop();
+                _search.Text = "";
+                _searchDebounce.Stop();
+                await LoadAsync();
+            }
+            else
+            {
+                await UploadAsync();
+            }
+        };
+        card.Controls.Add(_list);
+        card.Controls.Add(_overlay);
 
-        Controls.Add(_list);
-        Controls.Add(_status);
-        Controls.Add(toolbar);
+        // ---- 底部状态栏 ----
+        var statusBar = new Panel { Dock = DockStyle.Bottom, Height = 30, BackColor = Theme.Background };
+        _status = new Label
+        {
+            Dock = DockStyle.Fill,
+            ForeColor = Theme.Muted,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Padding = new Padding(4, 0, 0, 0),
+            AutoEllipsis = true,
+            BackColor = Color.Transparent,
+        };
+        _hint = new Label
+        {
+            Dock = DockStyle.Right,
+            Width = 236,
+            ForeColor = Theme.Subtle,
+            Font = Theme.SmallFont,
+            TextAlign = ContentAlignment.MiddleRight,
+            Text = "Enter 阅读 · 右键缓存管理",
+            BackColor = Color.Transparent,
+        };
+        statusBar.Controls.Add(_status);
+        statusBar.Controls.Add(_hint);
+        _statusTimer = new System.Windows.Forms.Timer { Interval = 3600 };
+        _statusTimer.Tick += (_, _) =>
+        {
+            _statusTimer.Stop();
+            if (IsDisposed) return;
+            _status.ForeColor = Theme.Muted;
+            _status.Text = _defaultStatus;
+        };
+
+        Controls.Add(card);
+        Controls.Add(statusBar);
+        Controls.Add(actionBar);
+        Controls.Add(topBar);
+
         Load += async (_, _) => await LoadAsync();
     }
 
     internal int ItemCountForSmoke => _books.Count;
     internal int CoverCountForSmoke => _coverImages.Images.Count;
     internal bool HasDownloadedCacheForSmoke(string bookId) => _cache.IsCached(bookId);
+
     private BookItem? SelectedBook =>
         _list.SelectedItems.Count > 0 ? _list.SelectedItems[0].Tag as BookItem : null;
 
+    private void LayoutTopBar(Panel topBar)
+    {
+        const int y = 4;
+        const int uploadW = 116;
+        const int icon = 36;
+        var uploadX = Math.Max(0, topBar.Width - uploadW);
+        var refreshX = uploadX - 8 - icon;
+        _uploadButton.SetBounds(uploadX, y, uploadW, icon);
+        _refreshButton.SetBounds(refreshX, y, icon, icon);
+        _search.SetBounds(0, y, Math.Min(300, Math.Max(140, refreshX - 16)), icon);
+    }
+
     private async Task LoadAsync()
     {
+        if (_loading)
+        {
+            _reloadRequested = true;
+            return;
+        }
+        _loading = true;
+        _defaultStatus = "加载中…";
+        _status.ForeColor = Theme.Muted;
         _status.Text = "加载中…";
+        if (_books.Count == 0) _overlay.ShowLoading("正在加载书籍…");
         try
         {
-            _books = await _api.GetBooksAsync(string.IsNullOrWhiteSpace(_search.Text) ? null : _search.Text);
+            var keyword = string.IsNullOrWhiteSpace(_search.Text) ? null : _search.Text.Trim();
+            _books = await _api.GetBooksAsync(keyword);
+            var selectedId = SelectedBook?.Id;
             _list.BeginUpdate();
             _list.Items.Clear();
             foreach (var book in _books)
             {
-                var row = new ListViewItem(book.Title) { Tag = book };
-                row.SubItems.Add(book.Author ?? "");
-                row.SubItems.Add(book.Status switch { "reading" => "在读", "read" => "已读", _ => "未读" });
-                row.SubItems.Add(book.Progress + "%");
-                row.SubItems.Add(CacheLabel(book));
-                row.SubItems.Add(book.Category ?? "");
-                row.SubItems.Add(book.Filename ?? "");
+                var row = new ListViewItem(string.IsNullOrWhiteSpace(book.Title) ? "无标题书籍" : book.Title)
+                {
+                    Tag = book,
+                    ImageIndex = 0,
+                };
                 _list.Items.Add(row);
             }
             _list.EndUpdate();
-            var cachedCount = _books.Count(b => _cache.IsCached(b.Id));
-            _status.Text = $"共 {_books.Count} 本书 · 已缓存 {cachedCount} 本";
+            if (selectedId != null)
+            {
+                foreach (ListViewItem item in _list.Items)
+                {
+                    if (item.Tag is BookItem b && b.Id == selectedId)
+                    {
+                        item.Selected = true;
+                        item.EnsureVisible();
+                        break;
+                    }
+                }
+            }
             UpdateActionButtons();
-            _ = LoadCoversAsync(_books);
+            var cachedCount = _books.Count(b => _cache.IsCached(b.Id));
+            _defaultStatus = _books.Count == 0
+                ? "共 0 本书"
+                : $"共 {_books.Count} 本书 · 已缓存 {cachedCount} 本";
+            _status.ForeColor = Theme.Muted;
+            _status.Text = _defaultStatus;
+            if (_books.Count == 0)
+            {
+                if (!string.IsNullOrWhiteSpace(_search.Text))
+                    _overlay.ShowEmpty(Icons.Search, "没有找到匹配的书籍", "换个关键词试试", "清空搜索");
+                else
+                    _overlay.ShowEmpty(Icons.Library, "书架还是空的", "上传 EPUB 电子书，开始离线阅读与整本缓存", "上传 EPUB");
+                _overlay.BringToFront();
+            }
+            else
+            {
+                _overlay.HideState();
+                _ = LoadCoversAsync(_books);
+            }
         }
-        catch (Exception ex) { HandleError(ex); }
+        catch (UnauthorizedException)
+        {
+            _onUnauthorized();
+        }
+        catch (Exception ex)
+        {
+            _defaultStatus = "";
+            if (_books.Count == 0) _overlay.ShowError(ex.Message);
+            SetStatus(ex.Message, true);
+        }
+        finally
+        {
+            _loading = false;
+            if (_reloadRequested && !IsDisposed)
+            {
+                _reloadRequested = false;
+                _ = LoadAsync();
+            }
+        }
     }
 
     private string CacheLabel(BookItem book)
@@ -132,26 +304,32 @@ internal sealed class BooksPage : UserControl
 
     private void RefreshCacheView()
     {
-        foreach (ListViewItem item in _list.Items)
-        {
-            if (item.Tag is BookItem book && item.SubItems.Count > 4)
-            {
-                item.SubItems[4].Text = CacheLabel(book);
-            }
-        }
+        _list.Invalidate();
         UpdateActionButtons();
+        var cachedCount = _books.Count(b => _cache.IsCached(b.Id));
+        if (_books.Count > 0)
+        {
+            _defaultStatus = $"共 {_books.Count} 本书 · 已缓存 {cachedCount} 本";
+            _status.ForeColor = Theme.Muted;
+            _status.Text = _defaultStatus;
+        }
     }
 
     private void UpdateActionButtons()
     {
         var selected = SelectedBook;
-        _readButton.Enabled = selected != null;
+        var hasSelection = selected != null;
+        _readButton.Enabled = hasSelection;
         var cached = selected != null && _cache.IsCached(selected.Id);
         var entry = cached ? _cache.GetCached(selected!.Id) : null;
         var stale = BookCacheStore.IsStale(entry, selected?.Version);
-        _downloadCacheButton.Enabled = selected != null && !_downloadingCache;
+        _downloadCacheButton.Enabled = hasSelection && !_downloadingCache;
         _downloadCacheButton.Text = _downloadingCache ? "缓存中…" : (cached && stale ? "更新缓存" : "下载缓存");
-        _deleteCacheButton.Enabled = selected != null && cached && !_downloadingCache;
+        _deleteCacheButton.Enabled = hasSelection && cached && !_downloadingCache;
+        _menuRead.Enabled = hasSelection;
+        _menuDownload.Enabled = hasSelection && !_downloadingCache;
+        _menuDownload.Text = cached && stale ? "更新缓存" : "下载缓存";
+        _menuDeleteCache.Enabled = hasSelection && cached && !_downloadingCache;
     }
 
     private async Task DownloadCacheAsync()
@@ -159,8 +337,10 @@ internal sealed class BooksPage : UserControl
         var book = SelectedBook;
         if (book == null || _downloadingCache) return;
         _downloadingCache = true;
+        _statusTimer.Stop();
         UpdateActionButtons();
         var temp = _cache.CreateTempPath(book.Id);
+        _status.ForeColor = Theme.Muted;
         _status.Text = $"正在下载《{book.Title}》…";
         var progress = new Progress<DownloadProgress>(p =>
         {
@@ -174,7 +354,11 @@ internal sealed class BooksPage : UserControl
             var downloaded = await _api.DownloadBookToFileAsync(book.Id, temp, progress);
             var entry = _cache.Commit(book.Id, temp, downloaded.Version);
             RefreshCacheView();
-            _status.Text = $"已缓存《{book.Title}》 {BookCacheStore.FormatSize(entry.Size)}";
+            SetStatus($"已缓存《{book.Title}》 {BookCacheStore.FormatSize(entry.Size)}", false, true);
+        }
+        catch (UnauthorizedException)
+        {
+            _onUnauthorized();
         }
         catch (Exception ex)
         {
@@ -199,7 +383,7 @@ internal sealed class BooksPage : UserControl
         }
         _cache.Remove(book.Id);
         RefreshCacheView();
-        _status.Text = $"已删除《{book.Title}》的本地缓存";
+        SetStatus($"已删除《{book.Title}》的本地缓存", false, true);
     }
 
     private async Task LoadCoversAsync(List<BookItem> books)
@@ -208,12 +392,8 @@ internal sealed class BooksPage : UserControl
         _coverCts = new CancellationTokenSource();
         var token = _coverCts.Token;
         _coverImages.Images.Clear();
+        _coverIndexByBookId.Clear();
         _list.Invalidate();
-        var items = new Dictionary<string, ListViewItem>();
-        foreach (ListViewItem item in _list.Items)
-        {
-            if (item.Tag is BookItem b) items[b.Id] = item;
-        }
         foreach (var book in books)
         {
             if (token.IsCancellationRequested || IsDisposed) return;
@@ -231,12 +411,17 @@ internal sealed class BooksPage : UserControl
                     var scale = Math.Max(44f / source.Width, 60f / source.Height);
                     var w = (int)Math.Round(source.Width * scale);
                     var h = (int)Math.Round(source.Height * scale);
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                     g.DrawImage(source, (44 - w) / 2, (60 - h) / 2, w, h);
                 }
-                if (token.IsCancellationRequested || IsDisposed) { thumb.Dispose(); return; }
+                if (token.IsCancellationRequested || IsDisposed)
+                {
+                    thumb.Dispose();
+                    return;
+                }
                 var index = _coverImages.Images.Count;
                 _coverImages.Images.Add(thumb);
-                if (items.TryGetValue(book.Id, out var item)) item.ImageIndex = index;
+                _coverIndexByBookId[book.Id] = index;
                 _list.Invalidate();
             }
             catch (UnauthorizedException)
@@ -251,6 +436,79 @@ internal sealed class BooksPage : UserControl
         }
     }
 
+    private void PaintBookRow(RowPaintEventArgs e)
+    {
+        if (e.Item.Tag is not BookItem book) return;
+        var g = e.Graphics;
+        var b = e.Bounds;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+
+        // 封面
+        var coverRect = new Rectangle(b.X + 14, b.Y + 8, 44, 60);
+        Theme.FillRounded(g, coverRect, 6f, Theme.SurfaceAlt);
+        if (_coverIndexByBookId.TryGetValue(book.Id, out var coverIndex) && coverIndex >= 0 && coverIndex < _coverImages.Images.Count)
+        {
+            var cover = _coverImages.Images[coverIndex];
+            if (cover != null)
+            {
+                g.DrawImage(cover, coverRect);
+            }
+        }
+        else
+        {
+            TextRenderer.DrawText(g, Icons.Library, Theme.GlyphFont, coverRect, Theme.Subtle,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        }
+
+        var left = coverRect.Right + 16;
+        var right = b.Right - 16;
+
+        // 右侧缓存状态标签
+        var cacheText = CacheLabel(book);
+        var cacheEntry = _cache.GetCached(book.Id);
+        var cacheColor = cacheEntry == null ? Theme.Muted : Theme.Primary;
+        var cacheBack = cacheEntry == null ? Theme.SurfaceAlt : Theme.InfoSoft;
+        var cacheWidth = Math.Min(190, TextRenderer.MeasureText(cacheText, Theme.SmallFont).Width + 18);
+        var cacheRect = new Rectangle(right - cacheWidth, b.Y + 12, cacheWidth, 22);
+        Theme.FillRounded(g, cacheRect, 7f, e.Selected ? Color.White : cacheBack);
+        TextRenderer.DrawText(g, cacheText, Theme.SmallFont, cacheRect, cacheColor,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+
+        // 标题
+        var title = string.IsNullOrWhiteSpace(book.Title) ? "无标题书籍" : book.Title;
+        var titleRect = new Rectangle(left, b.Y + 9, Math.Max(40, cacheRect.Left - left - 8), 24);
+        TextRenderer.DrawText(g, title, Theme.SectionFont, titleRect, Theme.Text,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+
+        // 作者 · 分类
+        var author = string.IsNullOrWhiteSpace(book.Author) ? "未知作者" : book.Author!;
+        var meta = string.IsNullOrWhiteSpace(book.Category) ? author : $"{author} · {book.Category}";
+        var metaRect = new Rectangle(left, b.Y + 35, Math.Max(40, right - left), 20);
+        TextRenderer.DrawText(g, meta, Theme.SmallFont, metaRect, Theme.Muted,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+
+        // 阅读状态 + 进度
+        var statusText = book.Status switch { "reading" => "在读", "read" => "已读", _ => "未读" };
+        var statusBack = book.Status switch { "reading" => Theme.PrimarySoft, "read" => Theme.InfoSoft, _ => Theme.SurfaceAlt };
+        var statusWidth = TextRenderer.MeasureText(statusText, Theme.SmallFont).Width + 16;
+        var statusRect = new Rectangle(left, b.Y + 57, statusWidth, 20);
+        Theme.FillRounded(g, statusRect, 6f, e.Selected ? Color.White : statusBack);
+        TextRenderer.DrawText(g, statusText, Theme.SmallFont, statusRect, book.Status == "reading" ? Theme.Primary : Theme.Muted,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+
+        var percent = Math.Max(0, Math.Min(100, book.Progress));
+        var barRect = new Rectangle(statusRect.Right + 10, b.Y + 64, 90, 6);
+        Theme.FillRounded(g, barRect, 3f, e.Selected ? Color.White : Theme.SurfaceAlt);
+        if (percent > 0)
+        {
+            var fillW = Math.Max(3f, barRect.Width * percent / 100f);
+            Theme.FillRounded(g, new RectangleF(barRect.X, barRect.Y, fillW, barRect.Height), 3f, Theme.Primary);
+        }
+        var percentRect = new Rectangle(barRect.Right + 8, b.Y + 57, 60, 20);
+        TextRenderer.DrawText(g, $"{percent}%", Theme.SmallFont, percentRect, Theme.Muted,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+    }
+
     private async Task UploadAsync()
     {
         using var dialog = new OpenFileDialog
@@ -261,17 +519,28 @@ internal sealed class BooksPage : UserControl
         };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         var path = dialog.FileName;
-        _status.Text = "上传中…";
-        Enabled = false;
+        _uploadButton.Enabled = false;
+        _status.ForeColor = Theme.Muted;
+        _status.Text = "正在上传 EPUB…";
         try
         {
             var bytes = await Task.Run(() => File.ReadAllBytes(path));
             await _api.UploadBookAsync(Path.GetFileName(path), bytes);
             await LoadAsync();
-            MessageBox.Show(this, "上传成功", "个人工作台", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            SetStatus($"已上传《{Path.GetFileNameWithoutExtension(path)}》", false, true);
         }
-        catch (Exception ex) { HandleError(ex); }
-        finally { Enabled = true; }
+        catch (UnauthorizedException)
+        {
+            _onUnauthorized();
+        }
+        catch (Exception ex)
+        {
+            HandleError(ex);
+        }
+        finally
+        {
+            if (!IsDisposed) _uploadButton.Enabled = true;
+        }
     }
 
     private void OpenSelected()
@@ -284,6 +553,15 @@ internal sealed class BooksPage : UserControl
         else _ = LoadAsync();
     }
 
+    private void SetStatus(string message, bool error = false, bool temporary = false)
+    {
+        if (IsDisposed) return;
+        _statusTimer.Stop();
+        _status.ForeColor = error ? Theme.Danger : Theme.Muted;
+        _status.Text = message;
+        if (temporary) _statusTimer.Start();
+    }
+
     private void HandleError(Exception ex)
     {
         if (ex is UnauthorizedException)
@@ -291,7 +569,40 @@ internal sealed class BooksPage : UserControl
             _onUnauthorized();
             return;
         }
-        _status.Text = ex.Message;
-        if (!IsDisposed) MessageBox.Show(this, ex.Message, "个人工作台", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        SetStatus(ex.Message, true);
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == (Keys.Control | Keys.F))
+        {
+            _search.FocusInput();
+            return true;
+        }
+        if (keyData == Keys.F5)
+        {
+            _ = LoadAsync();
+            return true;
+        }
+        if (keyData == Keys.Enter && _list.Focused)
+        {
+            OpenSelected();
+            return true;
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _coverCts?.Cancel();
+            _coverCts?.Dispose();
+            _coverImages.Dispose();
+            _searchDebounce.Dispose();
+            _statusTimer.Dispose();
+            _menu.Dispose();
+        }
+        base.Dispose(disposing);
     }
 }

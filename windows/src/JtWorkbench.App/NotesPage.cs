@@ -34,6 +34,7 @@ internal sealed class NotesPage : UserControl
     private List<NoteItem> _notes = new();
     private List<NoteFolder> _folders = new();
     private bool _loading;
+    private bool _reloadRequested;
     private bool _updatingFolders;
     private string _defaultStatus = "";
 
@@ -176,10 +177,23 @@ internal sealed class NotesPage : UserControl
             if (hit.Item != null) hit.Item.Selected = true;
         };
         _overlay = new StateOverlay();
-        _overlay.ActionClicked += (_, _) =>
+        _overlay.ActionClicked += async (_, _) =>
         {
-            if (TrashMode) _view.SelectedIndex = 0;
-            else OpenEditor(null, null, false);
+            if (!string.IsNullOrWhiteSpace(_search.Text))
+            {
+                _searchDebounce.Stop();
+                _search.Text = "";
+                _searchDebounce.Stop();
+                await LoadAsync();
+            }
+            else if (TrashMode)
+            {
+                _view.SelectedIndex = 0;
+            }
+            else
+            {
+                OpenEditor(null, null, false);
+            }
         };
         card.Controls.Add(_list);
         card.Controls.Add(_overlay);
@@ -262,7 +276,11 @@ internal sealed class NotesPage : UserControl
 
     private async Task LoadAsync()
     {
-        if (_loading) return;
+        if (_loading)
+        {
+            _reloadRequested = true;
+            return;
+        }
         _loading = true;
         var selectedId = SelectedNote?.Id;
         var hadItems = _notes.Count > 0;
@@ -356,6 +374,11 @@ internal sealed class NotesPage : UserControl
         finally
         {
             _loading = false;
+            if (_reloadRequested && !IsDisposed)
+            {
+                _reloadRequested = false;
+                _ = LoadAsync();
+            }
         }
     }
 
@@ -973,6 +996,7 @@ internal sealed class FolderManagerForm : Form
             _addButton.Enabled = false;
             await _api.CreateFolderAsync(name);
             Changed = true;
+            _selectedId = null;
             _name.Text = "";
             UpdateStatus("已创建文件夹");
             await LoadAsync();
