@@ -12,8 +12,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,16 +30,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.CheckBox
@@ -51,6 +56,8 @@ import androidx.compose.material.icons.filled.FormatItalic
 import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
@@ -68,26 +75,27 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -96,18 +104,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
 import com.jt.workbench.data.ApiException
@@ -130,12 +143,74 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private enum class NoteView(val label: String) {
-    ALL("全部"),
+    ALL("全部笔记"),
     STARRED("加星"),
     TRASH("回收站"),
 }
+
+private data class NotePalette(
+    val background: Color,
+    val card: Color,
+    val toolbar: Color,
+    val pill: Color,
+    val pillSelected: Color,
+    val text: Color,
+    val secondary: Color,
+    val muted: Color,
+    val divider: Color,
+    val accent: Color,
+    val onAccent: Color,
+    val error: Color,
+    val errorContainer: Color,
+)
+
+@Composable
+private fun notePalette(): NotePalette {
+    return if (isSystemInDarkTheme()) {
+        NotePalette(
+            background = Color(0xFF101010),
+            card = Color(0xFF242424),
+            toolbar = Color(0xFF1A1A1A),
+            pill = Color(0xFF282828),
+            pillSelected = Color(0xFF4A4A4A),
+            text = Color(0xFFF2F2F2),
+            secondary = Color(0xFFA3A3A3),
+            muted = Color(0xFF6F6F6F),
+            divider = Color(0xFF343434),
+            accent = Color(0xFFFFB300),
+            onAccent = Color.White,
+            error = Color(0xFFFF8A80),
+            errorContainer = Color(0xFF3A2020),
+        )
+    } else {
+        NotePalette(
+            background = Color(0xFFF5F5F3),
+            card = Color(0xFFFFFFFF),
+            toolbar = Color(0xFFFFFFFF),
+            pill = Color(0xFFE6E6E4),
+            pillSelected = Color(0xFFD2D2CF),
+            text = Color(0xFF1B1B1B),
+            secondary = Color(0xFF6F6F6F),
+            muted = Color(0xFF9A9A9A),
+            divider = Color(0xFFECECEA),
+            accent = Color(0xFFFFB300),
+            onAccent = Color.White,
+            error = Color(0xFFB3261E),
+            errorContainer = Color(0xFFF7E4E2),
+        )
+    }
+}
+
+private data class NoteSection(
+    val key: String,
+    val title: String,
+    val notes: List<NoteItem>,
+)
 
 @Composable
 fun NotesScreen(
@@ -143,8 +218,10 @@ fun NotesScreen(
     onUnauthorized: () -> Unit,
     onEditorOpenChange: (Boolean) -> Unit = {},
 ) {
+    val palette = notePalette()
     var view by remember { mutableStateOf(NoteView.ALL) }
     var keyword by remember { mutableStateOf("") }
+    var searchOpen by remember { mutableStateOf(false) }
     var notes by remember { mutableStateOf<List<NoteItem>>(emptyList()) }
     var folders by remember { mutableStateOf<List<NoteFolder>>(emptyList()) }
     var selectedFolder by remember { mutableStateOf<String?>(null) }
@@ -156,6 +233,9 @@ fun NotesScreen(
     var unlockTarget by remember { mutableStateOf<NoteItem?>(null) }
     var pendingTrash by remember { mutableStateOf<NoteItem?>(null) }
     var pendingPurge by remember { mutableStateOf<NoteItem?>(null) }
+    var listMenuOpen by remember { mutableStateOf(false) }
+    val collapsedSections = remember { mutableStateMapOf<String, Boolean>() }
+    val searchFocus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(editing != null) {
@@ -211,6 +291,13 @@ fun NotesScreen(
         load()
     }
 
+    LaunchedEffect(searchOpen) {
+        if (searchOpen) {
+            delay(100)
+            runCatching { searchFocus.requestFocus() }
+        }
+    }
+
     val editorSeed = editing
     if (editorSeed != null) {
         NoteEditor(
@@ -226,166 +313,331 @@ fun NotesScreen(
         return
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        ScreenHeader(title = "笔记") {
-            IconButton(onClick = { refreshKey++ }, enabled = !loading) {
-                Icon(Icons.Filled.Refresh, contentDescription = "刷新笔记")
+    val sections = remember(notes, view) {
+        when (view) {
+            NoteView.TRASH -> listOf(NoteSection("trash", "回收站内容", notes))
+            NoteView.STARRED -> listOf(NoteSection("starred", "置顶", notes))
+            NoteView.ALL -> {
+                val pinned = notes.filter { it.starred }
+                val others = notes.filterNot { it.starred }
+                buildList {
+                    if (pinned.isNotEmpty()) add(NoteSection("pinned", "置顶", pinned))
+                    if (others.isNotEmpty()) add(NoteSection("others", "其他笔记", others))
+                }
             }
         }
-        OutlinedTextField(
-            value = keyword,
-            onValueChange = { keyword = it },
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background),
+    ) {
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            placeholder = { Text("搜索笔记标题或内容") },
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-            trailingIcon = {
-                if (keyword.isNotBlank()) {
-                    IconButton(onClick = { keyword = "" }) {
-                        Icon(Icons.Filled.Close, contentDescription = "清空搜索")
-                    }
-                }
-            },
-        )
-
-        LazyRow(
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(start = 16.dp, end = 4.dp, top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            items(NoteView.entries) { item ->
-                FilterChip(
-                    selected = view == item,
-                    onClick = {
-                        view = item
-                        if (item != NoteView.ALL) selectedFolder = null
-                    },
-                    label = { Text(item.label) },
+            Spacer(Modifier.weight(1f))
+            IconButton(
+                onClick = {
+                    if (searchOpen) {
+                        searchOpen = false
+                        keyword = ""
+                    } else {
+                        searchOpen = true
+                    }
+                },
+            ) {
+                Icon(
+                    if (searchOpen) Icons.Filled.Close else Icons.Filled.Search,
+                    contentDescription = if (searchOpen) "关闭搜索" else "搜索笔记",
+                    tint = palette.text,
                 )
             }
-            if (view == NoteView.ALL) {
-                item {
-                    FilterChip(
-                        selected = selectedFolder == null,
-                        onClick = { selectedFolder = null },
-                        label = { Text("全部文件夹") },
-                    )
+            Box {
+                IconButton(onClick = { listMenuOpen = true }) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "更多操作", tint = palette.text)
                 }
-                item {
-                    FilterChip(
-                        selected = selectedFolder == "none",
-                        onClick = { selectedFolder = "none" },
-                        label = { Text("未分类") },
-                    )
-                }
-                items(folders, key = { it.id }) { folder ->
-                    FilterChip(
-                        selected = selectedFolder == folder.id,
-                        onClick = { selectedFolder = folder.id },
-                        label = { Text(folder.name) },
-                    )
-                }
-                item {
-                    AssistChip(
-                        onClick = { manageFolders = true },
-                        label = { Text("管理文件夹") },
-                        leadingIcon = {
-                            Icon(Icons.Outlined.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                DropdownMenu(expanded = listMenuOpen, onDismissRequest = { listMenuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("刷新") },
+                        leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null) },
+                        onClick = {
+                            listMenuOpen = false
+                            refreshKey++
                         },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("管理文件夹") },
+                        leadingIcon = { Icon(Icons.Outlined.Folder, contentDescription = null) },
+                        onClick = {
+                            listMenuOpen = false
+                            manageFolders = true
+                        },
+                    )
+                    if (view != NoteView.TRASH) {
+                        DropdownMenuItem(
+                            text = { Text("新建笔记") },
+                            leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                            onClick = {
+                                listMenuOpen = false
+                                openNewNote()
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        Column(modifier = Modifier.padding(horizontal = 20.dp)) {
+            Text(
+                "笔记",
+                color = palette.text,
+                fontSize = 34.sp,
+                lineHeight = 40.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                if (loading && notes.isEmpty()) "正在加载笔记…" else "${notes.size} 篇笔记",
+                color = palette.secondary,
+                fontSize = 14.sp,
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 14.dp)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Surface(
+                onClick = { manageFolders = true },
+                shape = RoundedCornerShape(14.dp),
+                color = palette.pill,
+                modifier = Modifier.size(width = 48.dp, height = 44.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Outlined.Folder,
+                        contentDescription = "管理文件夹",
+                        tint = palette.text,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            NoteFilterPill(
+                label = "全部笔记",
+                selected = view == NoteView.ALL && selectedFolder == null,
+                palette = palette,
+                onClick = {
+                    view = NoteView.ALL
+                    selectedFolder = null
+                },
+            )
+            NoteFilterPill(
+                label = "加星",
+                selected = view == NoteView.STARRED,
+                palette = palette,
+                onClick = {
+                    view = NoteView.STARRED
+                    selectedFolder = null
+                },
+            )
+            NoteFilterPill(
+                label = "回收站",
+                selected = view == NoteView.TRASH,
+                palette = palette,
+                onClick = {
+                    view = NoteView.TRASH
+                    selectedFolder = null
+                },
+            )
+            if (view == NoteView.ALL) {
+                NoteFilterPill(
+                    label = "未分类",
+                    selected = selectedFolder == "none",
+                    palette = palette,
+                    onClick = { selectedFolder = "none" },
+                )
+                folders.forEach { folder ->
+                    NoteFilterPill(
+                        label = folder.name,
+                        selected = selectedFolder == folder.id,
+                        palette = palette,
+                        onClick = { selectedFolder = folder.id },
                     )
                 }
             }
         }
 
-        Box(modifier = Modifier.fillMaxSize()) {
+        if (searchOpen) {
+            NoteSearchField(
+                value = keyword,
+                onValueChange = { keyword = it },
+                palette = palette,
+                focusRequester = searchFocus,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp),
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+        ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 if (error != null) {
-                    StatusBanner(
+                    NoteBanner(
                         message = error ?: "",
-                        isError = true,
+                        palette = palette,
                         actionLabel = "重试",
                         onAction = { refreshKey++ },
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     )
                 }
                 when {
-                    loading && notes.isEmpty() -> LoadingState("正在加载笔记…")
+                    loading && notes.isEmpty() -> {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.TopCenter,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(top = 40.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = palette.accent,
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text("正在加载笔记…", color = palette.secondary, fontSize = 14.sp)
+                            }
+                        }
+                    }
                     notes.isEmpty() && !loading -> {
                         if (view == NoteView.TRASH) {
-                            EmptyState(
+                            NoteEmptyState(
                                 icon = Icons.Outlined.DeleteOutline,
                                 title = "回收站为空",
                                 description = "删除的笔记会先移到这里，可随时恢复",
+                                palette = palette,
                             )
                         } else if (keyword.isNotBlank()) {
-                            EmptyState(
+                            NoteEmptyState(
                                 icon = Icons.Outlined.SearchOff,
                                 title = "没有找到匹配的笔记",
                                 description = "换个关键词试试，或清空搜索条件",
                                 actionLabel = "清空搜索",
                                 onAction = { keyword = "" },
+                                palette = palette,
                             )
                         } else {
-                            EmptyState(
+                            NoteEmptyState(
                                 icon = Icons.Filled.EditNote,
                                 title = if (view == NoteView.STARRED) "还没有加星笔记" else "还没有笔记",
                                 description = if (view == NoteView.STARRED) "在笔记的更多菜单中选择「加星」即可收藏到这里" else "记录下此刻的想法，随时可以回来修改",
                                 actionLabel = if (view == NoteView.ALL) "新建笔记" else null,
                                 onAction = { openNewNote() },
+                                palette = palette,
                             )
                         }
                     }
                     else -> LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(
-                            start = 16.dp,
-                            end = 16.dp,
-                            top = 2.dp,
-                            bottom = if (view == NoteView.TRASH) 16.dp else 96.dp,
+                            top = 4.dp,
+                            bottom = if (view == NoteView.TRASH) 24.dp else 100.dp,
                         ),
                     ) {
-                        items(notes, key = { it.id }) { note ->
-                            NoteCard(
-                                note = note,
-                                trash = view == NoteView.TRASH,
-                                onClick = {
-                                    if (view == NoteView.TRASH) return@NoteCard
-                                    if (note.encrypted) unlockTarget = note
-                                    else editing = NoteEditorSeed(note = note)
-                                },
-                                onToggleStar = { toggleStar(note) },
-                                onRequestTrash = { pendingTrash = note },
-                                onRestore = {
-                                    scope.launch {
-                                        try {
-                                            api.restoreNote(note.id)
-                                            refreshKey++
-                                        } catch (e: UnauthorizedException) {
-                                            onUnauthorized()
-                                        } catch (e: Throwable) {
-                                            error = e.message ?: "恢复失败"
-                                        }
-                                    }
-                                },
-                                onRequestPurge = { pendingPurge = note },
-                            )
+                        sections.forEach { section ->
+                            val collapsed = collapsedSections[section.key] == true
+                            item(key = "header-${section.key}") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { collapsedSections[section.key] = !collapsed }
+                                        .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        section.title,
+                                        color = palette.text,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Icon(
+                                        if (collapsed) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp,
+                                        contentDescription = if (collapsed) "展开" else "收起",
+                                        tint = palette.secondary,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                            }
+                            if (!collapsed) {
+                                item(key = "card-${section.key}") {
+                                    NoteListCard(
+                                        notes = section.notes,
+                                        trash = view == NoteView.TRASH,
+                                        palette = palette,
+                                        onClick = { note ->
+                                            if (view == NoteView.TRASH) return@NoteListCard
+                                            if (note.encrypted) unlockTarget = note
+                                            else editing = NoteEditorSeed(note = note)
+                                        },
+                                        onToggleStar = { note -> toggleStar(note) },
+                                        onRequestTrash = { note -> pendingTrash = note },
+                                        onRestore = { note ->
+                                            scope.launch {
+                                                try {
+                                                    api.restoreNote(note.id)
+                                                    refreshKey++
+                                                } catch (e: UnauthorizedException) {
+                                                    onUnauthorized()
+                                                } catch (e: Throwable) {
+                                                    error = e.message ?: "恢复失败"
+                                                }
+                                            }
+                                        },
+                                        onRequestPurge = { note -> pendingPurge = note },
+                                    )
+                                }
+                                item(key = "space-${section.key}") {
+                                    Spacer(Modifier.height(6.dp))
+                                }
+                            }
                         }
                     }
                 }
             }
             if (view != NoteView.TRASH) {
-                ExtendedFloatingActionButton(
+                FloatingActionButton(
                     onClick = { openNewNote() },
-                    icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                    text = { Text("新建") },
+                    shape = CircleShape,
+                    containerColor = palette.accent,
+                    contentColor = palette.onAccent,
+                    elevation = FloatingActionButtonDefaults.elevation(
+                        defaultElevation = 4.dp,
+                        pressedElevation = 8.dp,
+                    ),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(16.dp),
-                )
+                        .padding(20.dp)
+                        .size(60.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.Add,
+                        contentDescription = "新建笔记",
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
             }
         }
     }
@@ -518,9 +770,233 @@ fun NotesScreen(
 }
 
 @Composable
-private fun NoteCard(
+private fun NoteFilterPill(
+    label: String,
+    selected: Boolean,
+    palette: NotePalette,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) palette.pillSelected else palette.pill,
+        contentColor = if (selected) palette.text else palette.secondary,
+        modifier = Modifier.height(44.dp),
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 18.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                label,
+                fontSize = 14.sp,
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun NoteSearchField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    palette: NotePalette,
+    focusRequester: FocusRequester,
+    modifier: Modifier = Modifier,
+) {
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        singleLine = true,
+        textStyle = TextStyle(color = palette.text, fontSize = 15.sp),
+        cursorBrush = SolidColor(palette.accent),
+        modifier = modifier
+            .fillMaxWidth()
+            .focusRequester(focusRequester),
+        decorationBox = { innerTextField ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.card, RoundedCornerShape(14.dp))
+                    .padding(start = 12.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Filled.Search,
+                    contentDescription = null,
+                    tint = palette.secondary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(vertical = 12.dp),
+                ) {
+                    if (value.isEmpty()) {
+                        Text("搜索笔记标题或内容", color = palette.muted, fontSize = 15.sp)
+                    }
+                    innerTextField()
+                }
+                if (value.isNotEmpty()) {
+                    IconButton(
+                        onClick = { onValueChange("") },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = "清空搜索",
+                            tint = palette.secondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun NoteBanner(
+    message: String,
+    palette: NotePalette,
+    modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = palette.errorContainer,
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                message,
+                color = palette.error,
+                fontSize = 13.sp,
+                modifier = Modifier.weight(1f),
+            )
+            if (!actionLabel.isNullOrBlank() && onAction != null) {
+                TextButton(onClick = onAction) {
+                    Text(actionLabel, color = palette.error, fontWeight = FontWeight.Medium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NoteEmptyState(
+    icon: ImageVector,
+    title: String,
+    description: String,
+    palette: NotePalette,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 32.dp, vertical = 56.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .background(palette.card, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = palette.secondary,
+                modifier = Modifier.size(28.dp),
+            )
+        }
+        Spacer(Modifier.height(16.dp))
+        Text(
+            title,
+            color = palette.text,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            description,
+            color = palette.secondary,
+            fontSize = 14.sp,
+        )
+        if (!actionLabel.isNullOrBlank() && onAction != null) {
+            Spacer(Modifier.height(18.dp))
+            Surface(
+                onClick = onAction,
+                shape = RoundedCornerShape(14.dp),
+                color = palette.accent,
+                contentColor = palette.onAccent,
+            ) {
+                Text(
+                    actionLabel,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NoteListCard(
+    notes: List<NoteItem>,
+    trash: Boolean,
+    palette: NotePalette,
+    onClick: (NoteItem) -> Unit,
+    onToggleStar: (NoteItem) -> Unit,
+    onRequestTrash: (NoteItem) -> Unit,
+    onRestore: (NoteItem) -> Unit,
+    onRequestPurge: (NoteItem) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = palette.card,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+    ) {
+        Column {
+            notes.forEachIndexed { index, note ->
+                NoteListRow(
+                    note = note,
+                    trash = trash,
+                    palette = palette,
+                    onClick = { onClick(note) },
+                    onToggleStar = { onToggleStar(note) },
+                    onRequestTrash = { onRequestTrash(note) },
+                    onRestore = { onRestore(note) },
+                    onRequestPurge = { onRequestPurge(note) },
+                )
+                if (index < notes.lastIndex) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        thickness = 0.5.dp,
+                        color = palette.divider,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NoteListRow(
     note: NoteItem,
     trash: Boolean,
+    palette: NotePalette,
     onClick: () -> Unit,
     onToggleStar: () -> Unit,
     onRequestTrash: () -> Unit,
@@ -528,123 +1004,141 @@ private fun NoteCard(
     onRequestPurge: () -> Unit,
 ) {
     var menuOpen by remember(note.id) { mutableStateOf(false) }
-    Card(
+    val dateText = formatNoteDate(note.updateTime ?: note.createTime)
+    val previewText = noteListPreview(note.content).ifBlank {
+        if (note.encrypted) "已加密" else ""
+    }
+    val secondLine = listOf(dateText, previewText).filter { it.isNotBlank() }.joinToString(" ")
+    val hasAttachment = note.attachments.isNotEmpty()
+    val hasLink = note.content?.let { noteHasLink(it) } ?: false
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = !trash, onClick = onClick),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            .then(if (trash) Modifier else Modifier.clickable(onClick = onClick))
+            .padding(start = 16.dp, end = 4.dp, top = 14.dp, bottom = 14.dp),
     ) {
-        Column(modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp)) {
-            Row(verticalAlignment = Alignment.Top) {
-                Column(modifier = Modifier.weight(1f).padding(top = 4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = note.title.ifBlank { "无标题笔记" },
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (note.encrypted) {
-                            Spacer(Modifier.width(6.dp))
-                            Icon(
-                                Icons.Filled.Lock,
-                                contentDescription = "已加密",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                        if (note.starred && !trash) {
-                            Spacer(Modifier.width(4.dp))
-                            Icon(
-                                Icons.Filled.Star,
-                                contentDescription = "已加星",
-                                tint = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                    }
-                    val preview = note.content?.replace('\n', ' ')?.take(120)
-                    if (!preview.isNullOrBlank()) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            preview,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        note.title.ifBlank { "无标题笔记" },
+                        color = palette.text,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (note.encrypted) {
+                        Spacer(Modifier.width(5.dp))
+                        Icon(
+                            Icons.Filled.Lock,
+                            contentDescription = "已加密",
+                            tint = palette.secondary,
+                            modifier = Modifier.size(14.dp),
                         )
                     }
-                    Spacer(Modifier.height(6.dp))
-                    val meta = buildString {
-                        append(note.folderName?.takeIf { it.isNotBlank() } ?: "未分类")
-                        note.updateTime?.takeIf { it.isNotBlank() }?.let { append(" · ${it.take(16).replace('T', ' ')}") }
+                }
+                Spacer(Modifier.height(5.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (hasAttachment) {
+                        Icon(
+                            Icons.Filled.AttachFile,
+                            contentDescription = null,
+                            tint = palette.secondary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(3.dp))
+                    } else if (hasLink) {
+                        Icon(
+                            Icons.Filled.Link,
+                            contentDescription = null,
+                            tint = palette.secondary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(3.dp))
                     }
                     Text(
-                        meta,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        secondLine,
+                        color = palette.secondary,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (!trash) {
-                    Box {
-                        IconButton(onClick = { menuOpen = true }) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = "笔记操作")
-                        }
-                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                            DropdownMenuItem(
-                                text = { Text(if (note.starred) "取消加星" else "加星") },
-                                leadingIcon = {
-                                    Icon(
-                                        if (note.starred) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                                        contentDescription = null,
-                                    )
-                                },
-                                onClick = {
-                                    menuOpen = false
-                                    onToggleStar()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("移入回收站", color = MaterialTheme.colorScheme.error) },
-                                leadingIcon = {
-                                    Icon(
-                                        Icons.Outlined.DeleteOutline,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.error,
-                                    )
-                                },
-                                onClick = {
-                                    menuOpen = false
-                                    onRequestTrash()
-                                },
-                            )
-                        }
+            }
+            if (!trash) {
+                Box {
+                    IconButton(
+                        onClick = { menuOpen = true },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.MoreVert,
+                            contentDescription = "笔记操作",
+                            tint = palette.secondary.copy(alpha = 0.55f),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text(if (note.starred) "取消置顶" else "置顶") },
+                            leadingIcon = {
+                                Icon(
+                                    if (note.starred) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                                    contentDescription = null,
+                                )
+                            },
+                            onClick = {
+                                menuOpen = false
+                                onToggleStar()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("移入回收站", color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Outlined.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                )
+                            },
+                            onClick = {
+                                menuOpen = false
+                                onRequestTrash()
+                            },
+                        )
                     }
                 }
             }
-            if (trash) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp, end = 8.dp),
-                    horizontalArrangement = Arrangement.End,
+        }
+        if (trash) {
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(end = 12.dp),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(
+                    onClick = onRestore,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 ) {
-                    TextButton(onClick = onRestore) {
-                        Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("恢复")
-                    }
-                    TextButton(onClick = onRequestPurge) {
-                        Icon(
-                            Icons.Filled.Delete,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text("彻底删除", color = MaterialTheme.colorScheme.error)
-                    }
+                    Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("恢复")
+                }
+                TextButton(
+                    onClick = onRequestPurge,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.Delete,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("彻底删除", color = MaterialTheme.colorScheme.error)
                 }
             }
         }
@@ -656,6 +1150,11 @@ data class NoteEditorSeed(
     val encrypted: Boolean = false,
     val password: String? = null,
     val folderId: String? = null,
+)
+
+private data class NoteEditSnapshot(
+    val title: String,
+    val content: TextFieldValue,
 )
 
 private fun markdownEditValue(edit: MarkdownEdit): TextFieldValue = TextFieldValue(
@@ -676,6 +1175,7 @@ private fun NoteEditor(
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val palette = notePalette()
     val draftStore = remember(context) { NoteDraftStore(context) }
     val existingId = seed.note?.id
     val initialTitle = seed.note?.title ?: ""
@@ -701,9 +1201,14 @@ private fun NoteEditor(
     var uploadProgress by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var showDiscardDialog by remember { mutableStateOf(false) }
+    var editorMenuOpen by remember { mutableStateOf(false) }
+    var formatMenuOpen by remember { mutableStateOf(false) }
+    var bottomMenuOpen by remember { mutableStateOf(false) }
     var pendingDraft by remember(existingId) {
         mutableStateOf<NoteDraft?>(if (existingId == null) draftStore.load() else null)
     }
+    val undoStack = remember(existingId) { mutableStateListOf<NoteEditSnapshot>() }
+    val redoStack = remember(existingId) { mutableStateListOf<NoteEditSnapshot>() }
     val scope = rememberCoroutineScope()
     val titleFocus = remember { FocusRequester() }
     val contentFocus = remember { FocusRequester() }
@@ -714,13 +1219,6 @@ private fun NoteEditor(
         folderId != initialFolderId ||
         encryptNote != wasEncrypted
     val canSave = !saving && !uploading && (existingId != null || title.isNotBlank() || currentContent.isNotBlank())
-    val statusText = when {
-        saving -> "保存中…"
-        uploading -> uploadProgress ?: "正在上传图片…"
-        existingId == null && !dirty -> "新笔记"
-        dirty -> "未保存"
-        else -> "已保存"
-    }
 
     val markwon = remember(context) {
         Markwon.builder(context)
@@ -728,6 +1226,15 @@ private fun NoteEditor(
             .usePlugin(StrikethroughPlugin.create())
             .build()
     }
+
+    val metaTime = remember(existingId, seed.note?.updateTime, seed.note?.createTime) {
+        noteDateTimeText(seed.note?.updateTime ?: seed.note?.createTime).ifBlank {
+            SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault()).format(Date())
+        }
+    }
+    val folderLabel = folders.firstOrNull { it.id == folderId }?.name
+        ?: seed.note?.folderName?.takeIf { folderId != null && seed.note.folderId == folderId }
+        ?: "未分类"
 
     LaunchedEffect(existingId, pendingDraft) {
         if (existingId == null && pendingDraft == null) {
@@ -762,6 +1269,8 @@ private fun NoteEditor(
                     if (!info.encrypted && contentValue.text.isBlank()) {
                         val loaded = info.content ?: ""
                         contentValue = TextFieldValue(loaded, selection = TextRange(loaded.length))
+                        undoStack.clear()
+                        redoStack.clear()
                     }
                 }
             } catch (e: UnauthorizedException) {
@@ -785,9 +1294,36 @@ private fun NoteEditor(
         draftStore.save(NoteDraft(title = title, content = currentContent, folderId = folderId))
     }
 
+    fun pushUndo() {
+        undoStack.add(NoteEditSnapshot(title, contentValue))
+        if (undoStack.size > 100) undoStack.removeAt(0)
+        redoStack.clear()
+    }
+
+    fun undo() {
+        if (undoStack.isEmpty()) return
+        val previous = undoStack.removeAt(undoStack.lastIndex)
+        redoStack.add(NoteEditSnapshot(title, contentValue))
+        title = previous.title
+        contentValue = previous.content
+        error = null
+        if (!preview) contentFocus.requestFocus()
+    }
+
+    fun redo() {
+        if (redoStack.isEmpty()) return
+        val next = redoStack.removeAt(redoStack.lastIndex)
+        undoStack.add(NoteEditSnapshot(title, contentValue))
+        title = next.title
+        contentValue = next.content
+        error = null
+        if (!preview) contentFocus.requestFocus()
+    }
+
     fun applyEdit(edit: MarkdownEdit) {
+        pushUndo()
         contentValue = markdownEditValue(edit)
-        contentFocus.requestFocus()
+        if (!preview) contentFocus.requestFocus()
     }
 
     fun wrapSelection(before: String, after: String, placeholder: String) {
@@ -956,142 +1492,140 @@ private fun NoteEditor(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(palette.background)
             .imePadding(),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 4.dp, end = 4.dp, top = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = { requestBack() }, enabled = !saving) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回笔记列表")
-            }
-            Column(modifier = Modifier.weight(1f).padding(start = 2.dp)) {
-                Text(
-                    if (existingId == null) "新建笔记" else "编辑笔记",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "返回笔记列表",
+                    tint = palette.text,
                 )
-                Text(
-                    statusText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (dirty && !saving) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            }
+            Spacer(Modifier.weight(1f))
+            IconButton(
+                onClick = { undo() },
+                enabled = undoStack.isNotEmpty() && !saving,
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.Undo,
+                    contentDescription = "撤销",
+                    tint = if (undoStack.isNotEmpty() && !saving) palette.secondary else palette.muted.copy(alpha = 0.4f),
                 )
             }
             IconButton(
-                onClick = {
-                    focusManager.clearFocus()
-                    preview = !preview
-                },
-                enabled = !saving,
+                onClick = { redo() },
+                enabled = redoStack.isNotEmpty() && !saving,
             ) {
                 Icon(
-                    if (preview) Icons.Filled.Edit else Icons.Filled.Visibility,
-                    contentDescription = if (preview) "编辑" else "预览",
+                    Icons.AutoMirrored.Filled.Redo,
+                    contentDescription = "重做",
+                    tint = if (redoStack.isNotEmpty() && !saving) palette.secondary else palette.muted.copy(alpha = 0.4f),
                 )
             }
-            IconButton(onClick = { settingsOpen = true }, enabled = !saving) {
-                Icon(Icons.Filled.Settings, contentDescription = "笔记设置")
+            Box {
+                IconButton(onClick = { editorMenuOpen = true }, enabled = !saving) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "更多", tint = palette.text)
+                }
+                DropdownMenu(expanded = editorMenuOpen, onDismissRequest = { editorMenuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text(if (preview) "继续编辑" else "预览") },
+                        leadingIcon = {
+                            Icon(
+                                if (preview) Icons.Filled.Edit else Icons.Filled.Visibility,
+                                contentDescription = null,
+                            )
+                        },
+                        onClick = {
+                            editorMenuOpen = false
+                            preview = !preview
+                            focusManager.clearFocus()
+                        },
+                    )
+                    if (attachments.isNotEmpty()) {
+                        DropdownMenuItem(
+                            text = { Text("附件（${attachments.size}）") },
+                            leadingIcon = { Icon(Icons.Filled.AttachFile, contentDescription = null) },
+                            onClick = {
+                                editorMenuOpen = false
+                                attachmentsOpen = true
+                            },
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("笔记设置") },
+                        leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                        onClick = {
+                            editorMenuOpen = false
+                            settingsOpen = true
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("导出 Markdown") },
+                        leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
+                        onClick = {
+                            editorMenuOpen = false
+                            shareMarkdown()
+                        },
+                    )
+                }
             }
-            Button(
-                enabled = canSave,
+            TextButton(
                 onClick = { saveNote() },
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                modifier = Modifier.height(40.dp),
+                enabled = canSave,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
             ) {
-                Text(if (saving) "保存中…" else "保存")
+                if (saving) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = palette.accent,
+                    )
+                } else {
+                    Text(
+                        "完成",
+                        color = if (canSave) palette.text else palette.muted,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
         }
 
         if (error != null) {
-            StatusBanner(
+            NoteBanner(
                 message = error ?: "",
-                isError = true,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                palette = palette,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
         }
 
-        OutlinedTextField(
-            value = title,
-            onValueChange = { title = it; error = null },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp)
-                .focusRequester(titleFocus),
-            singleLine = true,
-            textStyle = MaterialTheme.typography.titleMedium,
-            shape = RoundedCornerShape(12.dp),
-            placeholder = { Text("标题（可选）") },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-            keyboardActions = KeyboardActions(onNext = { contentFocus.requestFocus() }),
-            enabled = !saving,
-        )
-
-        val folderLabel = folders.firstOrNull { it.id == folderId }?.name ?: "未分类"
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(enabled = !saving) { settingsOpen = true }
-                .padding(horizontal = 14.dp, vertical = 5.dp),
+                .padding(horizontal = 20.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                Icons.Outlined.Folder,
-                contentDescription = null,
-                modifier = Modifier.size(15.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.width(4.dp))
             Text(
-                folderLabel,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                "$metaTime | $folderLabel",
+                color = palette.secondary,
+                fontSize = 13.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (encryptNote) {
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(8.dp))
                 Icon(
                     Icons.Filled.Lock,
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
-                    tint = MaterialTheme.colorScheme.tertiary,
-                )
-                Spacer(Modifier.width(2.dp))
-                Text(
-                    "已加密",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.tertiary,
-                )
-            }
-            if (attachments.isNotEmpty()) {
-                Spacer(Modifier.width(10.dp))
-                Icon(
-                    Icons.Filled.AttachFile,
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.width(2.dp))
-                Text(
-                    "附件 ${attachments.size}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .clickable { attachmentsOpen = true }
-                        .padding(horizontal = 2.dp, vertical = 2.dp),
-                )
-            }
-            Spacer(Modifier.weight(1f))
-            if (foldersLoaded) {
-                Icon(
-                    Icons.Filled.Settings,
-                    contentDescription = "笔记设置",
-                    modifier = Modifier.size(15.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    contentDescription = "已加密",
+                    tint = palette.secondary,
+                    modifier = Modifier.size(13.dp),
                 )
             }
         }
@@ -1099,88 +1633,333 @@ private fun NoteEditor(
         if (preview) {
             val previewText = currentContent
             val imagePaths = remember(previewText) { extractNoteImagePaths(previewText) }
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
-                    .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 12.dp),
+                    .padding(horizontal = 20.dp),
             ) {
+                if (title.isNotBlank()) {
+                    Text(
+                        title,
+                        color = palette.text,
+                        fontSize = 28.sp,
+                        lineHeight = 36.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(top = 14.dp, bottom = 10.dp),
+                    )
+                }
                 if (previewText.isBlank()) {
                     Text(
                         "暂无内容",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = palette.secondary,
+                        fontSize = 15.sp,
+                        modifier = Modifier.padding(top = 12.dp),
                     )
                 } else {
-                    Column {
-                        AndroidView(
-                            factory = { ctx ->
-                                TextView(ctx).apply {
-                                    textSize = 16f
-                                    setTextIsSelectable(true)
-                                }
-                            },
-                            update = { textView ->
-                                markwon.setMarkdown(textView, previewText)
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        imagePaths.forEach { path ->
-                            NotePreviewImage(api = api, path = path, onUnauthorized = onUnauthorized)
-                        }
+                    AndroidView(
+                        factory = { ctx ->
+                            TextView(ctx).apply {
+                                textSize = 16f
+                                setTextColor(palette.text.toArgb())
+                                setTextIsSelectable(true)
+                                setLineSpacing(0f, 1.25f)
+                            }
+                        },
+                        update = { textView ->
+                            textView.setTextColor(palette.text.toArgb())
+                            markwon.setMarkdown(textView, previewText)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    imagePaths.forEach { path ->
+                        NotePreviewImage(api = api, path = path, onUnauthorized = onUnauthorized)
                     }
                 }
+                Spacer(Modifier.height(16.dp))
             }
         } else {
-            Row(
+            BasicTextField(
+                value = title,
+                onValueChange = { next ->
+                    if (next != title) {
+                        pushUndo()
+                        title = next
+                        error = null
+                    }
+                },
+                singleLine = true,
+                textStyle = TextStyle(
+                    color = palette.text,
+                    fontSize = 30.sp,
+                    lineHeight = 38.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                cursorBrush = SolidColor(palette.accent),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                MarkdownTool(Icons.Filled.Title, "标题", enabled = !saving) { prefixLines("# ", "标题") }
-                MarkdownTool(Icons.Filled.FormatBold, "粗体", enabled = !saving) { wrapSelection("**", "**", "粗体文字") }
-                MarkdownTool(Icons.Filled.FormatItalic, "斜体", enabled = !saving) { wrapSelection("*", "*", "斜体文字") }
-                MarkdownTool(Icons.Filled.StrikethroughS, "删除线", enabled = !saving) { wrapSelection("~~", "~~", "删除线文字") }
-                MarkdownTool(Icons.AutoMirrored.Filled.FormatListBulleted, "无序列表", enabled = !saving) { prefixLines("- ", "列表项") }
-                MarkdownTool(Icons.Filled.FormatListNumbered, "有序列表", enabled = !saving) { prefixLines("1. ", "列表项") }
-                MarkdownTool(Icons.Filled.CheckBox, "待办", enabled = !saving) { prefixLines("- [ ] ", "待办事项") }
-                MarkdownTool(Icons.Filled.FormatQuote, "引用", enabled = !saving) { prefixLines("> ", "引用内容") }
-                MarkdownTool(Icons.Filled.Code, "行内代码", enabled = !saving) { wrapSelection("`", "`", "code") }
-                MarkdownTool(Icons.Filled.Link, "链接", enabled = !saving) { wrapSelection("[", "](https://)", "链接文字") }
-                MarkdownTool(Icons.Filled.Image, "插入图片", enabled = !uploading && !saving) {
-                    imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                }
-                if (uploading) {
-                    Row(
-                        modifier = Modifier.padding(start = 4.dp, end = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            uploadProgress ?: "上传中…",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 16.dp, bottom = 6.dp)
+                    .focusRequester(titleFocus),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                keyboardActions = KeyboardActions(onNext = { contentFocus.requestFocus() }),
+                enabled = !saving,
+                decorationBox = { innerTextField ->
+                    Box {
+                        if (title.isEmpty()) {
+                            Text(
+                                "标题",
+                                color = palette.muted,
+                                fontSize = 30.sp,
+                                lineHeight = 38.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        innerTextField()
                     }
-                }
-            }
-            OutlinedTextField(
+                },
+            )
+            BasicTextField(
                 value = contentValue,
-                onValueChange = { contentValue = it; error = null },
+                onValueChange = { next ->
+                    if (next.text != contentValue.text) {
+                        pushUndo()
+                        error = null
+                    }
+                    contentValue = next
+                },
+                textStyle = TextStyle(
+                    color = palette.text,
+                    fontSize = 16.sp,
+                    lineHeight = 26.sp,
+                ),
+                cursorBrush = SolidColor(palette.accent),
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .padding(start = 12.dp, end = 12.dp, bottom = 6.dp)
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 4.dp, bottom = 8.dp)
                     .focusRequester(contentFocus),
-                shape = RoundedCornerShape(12.dp),
-                placeholder = { Text("开始记录…（支持 Markdown）") },
                 enabled = !saving,
-                textStyle = MaterialTheme.typography.bodyMedium,
+                decorationBox = { innerTextField ->
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        if (contentValue.text.isEmpty()) {
+                            Text(
+                                "开始记录…（支持 Markdown）",
+                                color = palette.muted,
+                                fontSize = 16.sp,
+                                lineHeight = 26.sp,
+                            )
+                        }
+                        innerTextField()
+                    }
+                },
             )
+        }
+
+        if (uploading) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.toolbar)
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp,
+                    color = palette.accent,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    uploadProgress ?: "正在上传图片…",
+                    color = palette.secondary,
+                    fontSize = 12.sp,
+                )
+            }
+        }
+
+        Surface(
+            color = palette.toolbar,
+            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                NoteToolbarButton(
+                    icon = Icons.Filled.CheckBox,
+                    description = "待办",
+                    palette = palette,
+                    enabled = !saving && !preview,
+                ) { prefixLines("- [ ] ", "待办事项") }
+                NoteToolbarButton(
+                    icon = Icons.Filled.FormatBold,
+                    description = "粗体",
+                    palette = palette,
+                    enabled = !saving && !preview,
+                ) { wrapSelection("**", "**", "粗体文字") }
+                NoteToolbarButton(
+                    icon = if (preview) Icons.Filled.Edit else Icons.Filled.Visibility,
+                    description = if (preview) "编辑" else "预览",
+                    palette = palette,
+                    enabled = !saving,
+                ) {
+                    focusManager.clearFocus()
+                    preview = !preview
+                }
+                Box {
+                    TextButton(
+                        onClick = { formatMenuOpen = true },
+                        enabled = !saving && !preview,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            "格式",
+                            color = if (!saving && !preview) palette.text else palette.muted,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = formatMenuOpen,
+                        onDismissRequest = { formatMenuOpen = false },
+                    ) {
+                        NoteFormatItem(Icons.Filled.Title, "标题") {
+                            formatMenuOpen = false
+                            prefixLines("# ", "标题")
+                        }
+                        NoteFormatItem(Icons.Filled.FormatBold, "粗体") {
+                            formatMenuOpen = false
+                            wrapSelection("**", "**", "粗体文字")
+                        }
+                        NoteFormatItem(Icons.Filled.FormatItalic, "斜体") {
+                            formatMenuOpen = false
+                            wrapSelection("*", "*", "斜体文字")
+                        }
+                        NoteFormatItem(Icons.Filled.StrikethroughS, "删除线") {
+                            formatMenuOpen = false
+                            wrapSelection("~~", "~~", "删除线文字")
+                        }
+                        NoteFormatItem(Icons.AutoMirrored.Filled.FormatListBulleted, "无序列表") {
+                            formatMenuOpen = false
+                            prefixLines("- ", "列表项")
+                        }
+                        NoteFormatItem(Icons.Filled.FormatListNumbered, "有序列表") {
+                            formatMenuOpen = false
+                            prefixLines("1. ", "列表项")
+                        }
+                        NoteFormatItem(Icons.Filled.CheckBox, "待办") {
+                            formatMenuOpen = false
+                            prefixLines("- [ ] ", "待办事项")
+                        }
+                        NoteFormatItem(Icons.Filled.FormatQuote, "引用") {
+                            formatMenuOpen = false
+                            prefixLines("> ", "引用内容")
+                        }
+                        NoteFormatItem(Icons.Filled.Code, "行内代码") {
+                            formatMenuOpen = false
+                            wrapSelection("`", "`", "code")
+                        }
+                        NoteFormatItem(Icons.Filled.Link, "链接") {
+                            formatMenuOpen = false
+                            wrapSelection("[", "](https://)", "链接文字")
+                        }
+                        NoteFormatItem(Icons.Filled.Image, "插入图片") {
+                            formatMenuOpen = false
+                            imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
+                    }
+                }
+                NoteToolbarButton(
+                    icon = Icons.Filled.Image,
+                    description = "插入图片",
+                    palette = palette,
+                    enabled = !uploading && !saving && !preview,
+                ) {
+                    imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }
+                Box {
+                    NoteToolbarButton(
+                        icon = Icons.Filled.Add,
+                        description = "更多",
+                        palette = palette,
+                        enabled = !saving,
+                    ) { bottomMenuOpen = true }
+                    DropdownMenu(
+                        expanded = bottomMenuOpen,
+                        onDismissRequest = { bottomMenuOpen = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("待办") },
+                            enabled = !preview,
+                            leadingIcon = { Icon(Icons.Filled.CheckBox, contentDescription = null) },
+                            onClick = {
+                                bottomMenuOpen = false
+                                prefixLines("- [ ] ", "待办事项")
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("引用") },
+                            enabled = !preview,
+                            leadingIcon = { Icon(Icons.Filled.FormatQuote, contentDescription = null) },
+                            onClick = {
+                                bottomMenuOpen = false
+                                prefixLines("> ", "引用内容")
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("行内代码") },
+                            enabled = !preview,
+                            leadingIcon = { Icon(Icons.Filled.Code, contentDescription = null) },
+                            onClick = {
+                                bottomMenuOpen = false
+                                wrapSelection("`", "`", "code")
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("链接") },
+                            enabled = !preview,
+                            leadingIcon = { Icon(Icons.Filled.Link, contentDescription = null) },
+                            onClick = {
+                                bottomMenuOpen = false
+                                wrapSelection("[", "](https://)", "链接文字")
+                            },
+                        )
+                        if (attachments.isNotEmpty()) {
+                            DropdownMenuItem(
+                                text = { Text("附件（${attachments.size}）") },
+                                leadingIcon = { Icon(Icons.Filled.AttachFile, contentDescription = null) },
+                                onClick = {
+                                    bottomMenuOpen = false
+                                    attachmentsOpen = true
+                                },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("笔记设置") },
+                            leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                            onClick = {
+                                bottomMenuOpen = false
+                                settingsOpen = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("导出 Markdown") },
+                            leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
+                            onClick = {
+                                bottomMenuOpen = false
+                                shareMarkdown()
+                            },
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -1274,6 +2053,8 @@ private fun NoteEditor(
                     title = draft.title
                     contentValue = TextFieldValue(draft.content, selection = TextRange(draft.content.length))
                     folderId = draft.folderId
+                    undoStack.clear()
+                    redoStack.clear()
                     pendingDraft = null
                 }) { Text("恢复草稿") }
             },
@@ -1311,19 +2092,38 @@ private fun NoteEditor(
 }
 
 @Composable
-private fun MarkdownTool(
+private fun NoteToolbarButton(
     icon: ImageVector,
     description: String,
+    palette: NotePalette,
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     IconButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier.size(40.dp),
+        modifier = Modifier.size(44.dp),
     ) {
-        Icon(icon, contentDescription = description, modifier = Modifier.size(20.dp))
+        Icon(
+            icon,
+            contentDescription = description,
+            tint = if (enabled) palette.secondary else palette.muted.copy(alpha = 0.4f),
+            modifier = Modifier.size(22.dp),
+        )
     }
+}
+
+@Composable
+private fun NoteFormatItem(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+) {
+    DropdownMenuItem(
+        text = { Text(label) },
+        leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp)) },
+        onClick = onClick,
+    )
 }
 
 @Composable
@@ -1604,6 +2404,52 @@ private fun formatFileSize(size: Long): String = when {
     size >= 1024 * 1024 -> "%.1f MB".format(size / 1024.0 / 1024.0)
     size >= 1024 -> "%.1f KB".format(size / 1024.0)
     else -> "$size B"
+}
+
+private val NOTE_DATE_REGEX = Regex("""(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T](\d{1,2}):(\d{2}))?""")
+
+private fun formatNoteDate(value: String?): String {
+    val raw = value?.trim().orEmpty()
+    if (raw.isEmpty()) return ""
+    val match = NOTE_DATE_REGEX.find(raw) ?: return raw.take(10)
+    val year = match.groupValues[1]
+    val month = match.groupValues[2].toIntOrNull()?.toString() ?: match.groupValues[2]
+    val day = match.groupValues[3].toIntOrNull()?.toString() ?: match.groupValues[3]
+    return "$year/$month/$day"
+}
+
+private fun noteDateTimeText(value: String?): String {
+    val raw = value?.trim().orEmpty()
+    if (raw.isEmpty()) return ""
+    val match = NOTE_DATE_REGEX.find(raw) ?: return raw.take(16)
+    val year = match.groupValues[1]
+    val month = match.groupValues[2].toIntOrNull()?.toString() ?: match.groupValues[2]
+    val day = match.groupValues[3].toIntOrNull()?.toString() ?: match.groupValues[3]
+    val hour = match.groupValues[4]
+    val minute = match.groupValues[5]
+    return if (hour.isNotEmpty()) {
+        "$year/$month/$day ${hour.padStart(2, '0')}:${minute.padStart(2, '0')}"
+    } else {
+        "$year/$month/$day"
+    }
+}
+
+private fun noteListPreview(content: String?): String {
+    if (content.isNullOrBlank()) return ""
+    return content
+        .replace(Regex("!\\[([^\\]]*)]\\([^)]*\\)"), "$1")
+        .replace(Regex("\\[([^\\]]*)]\\([^)]*\\)"), "$1")
+        .replace(Regex("```[\\s\\S]*?```"), " ")
+        .replace(Regex("[#>*`~]"), " ")
+        .replace(Regex("(?m)^\\s*(?:[-+]|\\d+[.)])\\s+"), "")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+}
+
+private fun noteHasLink(content: String): Boolean {
+    return content.contains("http://") ||
+        content.contains("https://") ||
+        Regex("\\[[^\\]]*]\\([^)]+\\)").containsMatchIn(content)
 }
 
 private fun extractNoteImagePaths(content: String): List<String> {
