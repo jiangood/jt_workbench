@@ -2,10 +2,12 @@
 sys:
   title: 个人工作台
   data-dir: /data
-  maximum-sessions: 10
+  # 长期会话：原生端（Windows/Android）持久化 remember-me 令牌并按需续期；
+  # 只要 180 天内有使用就一直保持登录，连续 180 天不活跃才失效。
+  maximum-sessions: 50
   max-sessions-prevents-login: true
   session-idle-time: 180
-  remember-me-days: 7
+  remember-me-days: 180
   login-lock-minutes: 5
   login-lock-max-attempts: 10
   job-enable: true
