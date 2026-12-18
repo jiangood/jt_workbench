@@ -1,6 +1,6 @@
 name: clients
 
-# 统一 Tauri 2 客户端：Windows 安装包 + Android APK。
+# 原生客户端：Windows（C# WinForms .NET Framework 4.8）+ Android（Kotlin + Jetpack Compose）。
 # push v* tag 时构建并附加到 release.yml 创建的 GitHub Release；也可 workflow_dispatch 手动出包。
 on:
   push:
@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "版本号（留空则读取 tag 或 web/package.json，例如 2.1.49）"
+        description: "版本号（留空则读取 tag 或 web/package.json，例如 2.2.7）"
         required: false
         type: string
       app_url:
@@ -40,20 +40,10 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust
-        uses: Swatinem/rust-cache@v2
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
         with:
-          workspaces: client/src-tauri -> target
-
-      - name: Install frontend and Tauri CLI deps
-        shell: bash
-        run: |
-          set -euo pipefail
-          (cd web && npm ci --registry="$NPM_REGISTRY")
-          (cd client && npm ci --registry="$NPM_REGISTRY")
+          dotnet-version: '8.0.x'
 
       - name: Resolve version
         id: version
@@ -72,49 +62,19 @@ jobs:
           node client/scripts/set-version.mjs "$VERSION"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Build Windows bundle
-        shell: bash
-        env:
-          JT_API_BASE: ${{ env.APP_URL }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          cd client
-          npx tauri build --ci --bundles nsis
-
-      - name: Collect artifacts
-        id: artifacts
+      - name: Build Windows portable zip
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p artifacts
-          VERSION="${{ steps.version.outputs.version }}"
-          find client/src-tauri/target/release/bundle/nsis -maxdepth 1 \( -name '*.exe' -o -name '*.sig' \) -print
-          EXE=$(find client/src-tauri/target/release/bundle/nsis -maxdepth 1 -name '*.exe' | head -1)
-          SIG=$(find client/src-tauri/target/release/bundle/nsis -maxdepth 1 -name '*.exe.sig' | head -1)
-          test -n "$EXE"
-          test -n "$SIG"
-          OUT="jt-workbench-$VERSION-windows-x64-setup.exe"
-          cp "$EXE" "artifacts/$OUT"
-          cp "$SIG" "artifacts/$OUT.sig"
-          (cd artifacts && sha256sum "$OUT" > "$OUT.sha256")
-          URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/${OUT}"
-          node -e "const fs=require('fs');const [version,url,sigPath,out]=process.argv.slice(1);fs.writeFileSync(out,JSON.stringify({version,notes:'Windows 客户端 '+version,pub_date:new Date().toISOString().replace(/\\.\\d{3}Z$/,'Z'),platforms:{'windows-x86_64':{signature:fs.readFileSync(sigPath,'utf8').trim(),url}}},null,2)+'\\n')" "$VERSION" "$URL" "artifacts/$OUT.sig" "artifacts/latest.json"
-          echo "exe=artifacts/$OUT" >> "$GITHUB_OUTPUT"
-          echo "sha=artifacts/$OUT.sha256" >> "$GITHUB_OUTPUT"
-          echo "sig=artifacts/$OUT.sig" >> "$GITHUB_OUTPUT"
-          echo "latest=artifacts/latest.json" >> "$GITHUB_OUTPUT"
+          SKIP_ANDROID=1 VERSION="${{ steps.version.outputs.version }}" ./scripts/build.sh
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
           name: jt-workbench-windows-${{ steps.version.outputs.version }}
           path: |
-            artifacts/jt-workbench-*-setup.exe
-            artifacts/jt-workbench-*-setup.exe.sha256
-            artifacts/jt-workbench-*-setup.exe.sig
-            artifacts/latest.json
+            dist/JtWorkbench-*-windows-amd64.zip
+            dist/SHA256SUMS.txt
           if-no-files-found: error
 
       - name: Attach to GitHub Release
@@ -132,7 +92,7 @@ jobs:
           if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes "桌面与 Android 客户端"
           fi
-          gh release upload "$TAG" "${{ steps.artifacts.outputs.exe }}" "${{ steps.artifacts.outputs.sha }}" "${{ steps.artifacts.outputs.sig }}" "${{ steps.artifacts.outputs.latest }}" -R "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" "dist/JtWorkbench-${{ steps.version.outputs.version }}-windows-amd64.zip" -R "$GITHUB_REPOSITORY" --clobber
 
   android:
     runs-on: ubuntu-latest
@@ -150,18 +110,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android
-
-      - name: Cache Rust
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: client/src-tauri -> target
-
-      - name: Install Android SDK / NDK
+      - name: Setup Android SDK
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
@@ -171,17 +122,18 @@ jobs:
           fi
           test -x "$SDKMANAGER"
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-36" "build-tools;36.0.0" "platform-tools" "ndk;30.0.16248370"
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-36" "build-tools;36.0.0" "platform-tools" >/dev/null
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/30.0.16248370" >> "$GITHUB_ENV"
-          echo "NDK_HOME=$SDK_ROOT/ndk/30.0.16248370" >> "$GITHUB_ENV"
 
-      - name: Install frontend and Tauri CLI deps
-        run: |
-          set -euo pipefail
-          (cd web && npm ci --registry="$NPM_REGISTRY")
-          (cd client && npm ci --registry="$NPM_REGISTRY")
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-${{ runner.os }}-
 
       - name: Restore signing keystore
         env:
@@ -194,13 +146,14 @@ jobs:
           test -n "$ANDROID_KEYSTORE_BASE64"
           KEYSTORE="$RUNNER_TEMP/jtworkbench.jks"
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
-          cat > client/src-tauri/gen/android/keystore.properties <<EOF2
+          mkdir -p android/keystore
+          cat > android/keystore/keystore.properties <<EOF2
           storeFile=$KEYSTORE
           storePassword=$ANDROID_KEYSTORE_PASSWORD
           keyAlias=$ANDROID_KEY_ALIAS
           keyPassword=$ANDROID_KEY_PASSWORD
           EOF2
-          chmod 600 client/src-tauri/gen/android/keystore.properties "$KEYSTORE"
+          chmod 600 android/keystore/keystore.properties "$KEYSTORE"
 
       - name: Resolve version
         id: version
@@ -218,39 +171,28 @@ jobs:
           node client/scripts/set-version.mjs "$VERSION"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
+      - name: Android unit tests
+        run: |
+          set -euo pipefail
+          cd android
+          ./gradlew :app:testDebugUnitTest --console=plain
+
       - name: Build Android APK
         env:
-          JT_API_BASE: ${{ env.APP_URL }}
+          ANDROID_ONLINE: '1'
         run: |
           set -euo pipefail
-          cd client
-          npx tauri android build --ci --apk --target aarch64
-
-      - name: Verify and name APK
-        id: apk
-        run: |
-          set -euo pipefail
-          VERSION="${{ steps.version.outputs.version }}"
-          SRC=$(find client/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -1)
-          test -n "$SRC"
-          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
-          APKSIGNER="$SDK_ROOT/build-tools/36.0.0/apksigner"
-          test -x "$APKSIGNER"
-          "$APKSIGNER" verify --print-certs "$SRC"
-          mkdir -p artifacts
-          OUT="artifacts/jt-workbench-$VERSION.apk"
-          cp "$SRC" "$OUT"
-          (cd artifacts && sha256sum "jt-workbench-$VERSION.apk" > "jt-workbench-$VERSION.apk.sha256")
-          echo "apk=$OUT" >> "$GITHUB_OUTPUT"
-          echo "sha=artifacts/jt-workbench-$VERSION.apk.sha256" >> "$GITHUB_OUTPUT"
+          VERSION="${{ steps.version.outputs.version }}" ./scripts/build-android.sh
+          cd dist
+          sha256sum "jt-workbench-${{ steps.version.outputs.version }}.apk" > "jt-workbench-${{ steps.version.outputs.version }}.apk.sha256"
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
           name: jt-workbench-android-${{ steps.version.outputs.version }}
           path: |
-            artifacts/jt-workbench-*.apk
-            artifacts/jt-workbench-*.apk.sha256
+            dist/jt-workbench-*.apk
+            dist/jt-workbench-*.apk.sha256
           if-no-files-found: error
 
       - name: Attach to GitHub Release
@@ -267,4 +209,4 @@ jobs:
           if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes "桌面与 Android 客户端"
           fi
-          gh release upload "$TAG" "${{ steps.apk.outputs.apk }}" "${{ steps.apk.outputs.sha }}" -R "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" "dist/jt-workbench-${{ steps.version.outputs.version }}.apk" "dist/jt-workbench-${{ steps.version.outputs.version }}.apk.sha256" -R "$GITHUB_REPOSITORY" --clobber

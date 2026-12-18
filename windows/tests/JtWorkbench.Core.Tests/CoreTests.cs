@@ -1,0 +1,92 @@
+using System.Net;
+using System.Text;
+using JtWorkbench.Core;
+using Xunit;
+
+namespace JtWorkbench.Core.Tests;
+
+public class PasswordCodecTests
+{
+    [Fact]
+    public void EncodesAsciiPasswordLikeBackend()
+    {
+        // Python: base64.b64encode(bytes((ord(ch)+i+2)&0xff for i,ch in enumerate("abc")))
+        Assert.Equal("Y2Vn", PasswordCodec.Encode("abc"));
+    }
+
+    [Fact]
+    public void EncodesEmptyPassword()
+    {
+        Assert.Equal("", PasswordCodec.Encode(""));
+    }
+}
+
+internal sealed class FakeHandler : HttpMessageHandler
+{
+    private readonly Func<HttpRequestMessage, HttpResponseMessage> _handler;
+
+    public FakeHandler(Func<HttpRequestMessage, HttpResponseMessage> handler) => _handler = handler;
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        => Task.FromResult(_handler(request));
+}
+
+public class JtApiClientTests
+{
+    [Fact]
+    public async Task LoginStoresRememberMeCookieAndLoadsUser()
+    {
+        string? loginQuery = null;
+        string? cookieHeader = null;
+        var handler = new FakeHandler(request =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/api/auth/login"))
+            {
+                loginQuery = request.RequestUri.Query;
+                var response = new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"success\":true,\"code\":200,\"data\":null,\"message\":\"登录成功\"}", Encoding.UTF8, "application/json"),
+                };
+                response.Headers.TryAddWithoutValidation("Set-Cookie", "JSESSIONID=test-token; Path=/; HttpOnly; Max-Age=15552000");
+                return response;
+            }
+            cookieHeader = request.Headers.TryGetValues("Cookie", out var values) ? string.Join(";", values) : null;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    "{\"success\":true,\"code\":200,\"data\":{\"loginInfo\":{\"id\":\"u1\",\"name\":\"测试\",\"account\":\"admin\"}}}",
+                    Encoding.UTF8, "application/json"),
+            };
+        });
+        var api = new JtApiClient("https://example.test", handler);
+        var user = await api.LoginAsync("admin", "abc");
+        Assert.Equal("test-token", api.SessionToken);
+        Assert.Equal("u1", user.Id);
+        Assert.Equal("测试", user.Name);
+        Assert.Contains("rememberMe=true", loginQuery);
+        Assert.Equal("JSESSIONID=test-token", cookieHeader);
+    }
+
+    [Fact]
+    public async Task UnauthorizedResponseThrows()
+    {
+        var handler = new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.Unauthorized)
+        {
+            Content = new StringContent("{\"success\":false,\"code\":401,\"message\":\"登录已过期，请重新登录\"}", Encoding.UTF8, "application/json"),
+        });
+        var api = new JtApiClient("https://example.test", handler) { SessionToken = "expired" };
+        await Assert.ThrowsAsync<UnauthorizedException>(() => api.GetLoginInfoAsync());
+    }
+
+    [Fact]
+    public async Task BusinessErrorSurfaceMessage()
+    {
+        var handler = new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("{\"success\":false,\"code\":10005,\"message\":\"会话数已满\"}", Encoding.UTF8, "application/json"),
+        });
+        var api = new JtApiClient("https://example.test", handler);
+        var ex = await Assert.ThrowsAsync<ApiException>(() => api.GetNotesAsync());
+        Assert.Equal("会话数已满", ex.Message);
+    }
+}

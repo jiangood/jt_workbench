@@ -1,0 +1,387 @@
+using System.Net.Http;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+
+namespace JtWorkbench.Core;
+
+public sealed class JtApiClient
+{
+    private readonly HttpClient _http;
+    private readonly string _baseUrl;
+
+    public string? SessionToken { get; set; }
+
+    public string BaseUrl => _baseUrl;
+
+    public JtApiClient(string baseUrl, HttpMessageHandler? handler = null)
+    {
+        _baseUrl = (baseUrl ?? "").Trim().TrimEnd('/');
+        handler ??= new HttpClientHandler
+        {
+            UseCookies = false,
+            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+        };
+        _http = new HttpClient(handler)
+        {
+            Timeout = TimeSpan.FromMinutes(5),
+        };
+        _http.DefaultRequestHeaders.UserAgent.ParseAdd("JtWorkbench-Windows");
+    }
+
+    private string BuildUrl(string path, string? query = null)
+    {
+        var url = _baseUrl + "/api/" + path.TrimStart('/');
+        if (!string.IsNullOrWhiteSpace(query)) url += "?" + query;
+        return url;
+    }
+
+    private HttpRequestMessage NewRequest(HttpMethod method, string path, string? query = null)
+    {
+        var request = new HttpRequestMessage(method, BuildUrl(path, query));
+        if (!string.IsNullOrWhiteSpace(SessionToken))
+        {
+            request.Headers.TryAddWithoutValidation("Cookie", "JSESSIONID=" + SessionToken);
+        }
+        return request;
+    }
+
+    private static StringContent JsonBody(JToken payload)
+    {
+        return new StringContent(payload.ToString(Formatting.None), Encoding.UTF8, "application/json");
+    }
+
+    private async Task<JObject> SendForJsonAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            var raw = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+            if (response.StatusCode == HttpStatusCode.Unauthorized)
+            {
+                throw new UnauthorizedException();
+            }
+            JObject root;
+            try
+            {
+                root = JObject.Parse(raw);
+            }
+            catch (Exception)
+            {
+                throw new ApiException($"服务器返回异常（HTTP {(int)response.StatusCode}）", (int)response.StatusCode);
+            }
+            if (root.Value<bool?>("success") != true)
+            {
+                var code = root.Value<int?>("code") ?? 500;
+                var message = root.Value<string>("message");
+                if (code == 401) throw new UnauthorizedException();
+                throw new ApiException(string.IsNullOrWhiteSpace(message) ? $"请求失败（{code}）" : message!, code);
+            }
+            return root;
+        }
+        catch (ApiException)
+        {
+            throw;
+        }
+        catch (UnauthorizedException)
+        {
+            throw;
+        }
+        catch (TaskCanceledException)
+        {
+            throw new ApiException("请求超时，请检查网络");
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new ApiException("网络请求失败：" + ex.Message);
+        }
+    }
+
+    private async Task<JObject> GetJsonAsync(string path, string? query = null, CancellationToken ct = default)
+    {
+        using var request = NewRequest(HttpMethod.Get, path, query);
+        return await SendForJsonAsync(request, ct).ConfigureAwait(false);
+    }
+
+    private async Task<JObject> PostJsonAsync(string path, JToken? body = null, string? query = null, CancellationToken ct = default)
+    {
+        using var request = NewRequest(HttpMethod.Post, path, query);
+        request.Content = JsonBody(body ?? new JObject());
+        return await SendForJsonAsync(request, ct).ConfigureAwait(false);
+    }
+
+    // ---------------- Auth ----------------
+
+    public async Task<UserInfo> LoginAsync(string username, string password, CancellationToken ct = default)
+    {
+        var body = new JObject
+        {
+            ["username"] = (username ?? "").Trim(),
+            ["password"] = PasswordCodec.Encode(password ?? ""),
+        };
+        using var request = NewRequest(HttpMethod.Post, "auth/login", "rememberMe=true");
+        request.Content = JsonBody(body);
+        using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
+        var raw = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+        JObject root;
+        try
+        {
+            root = JObject.Parse(raw);
+        }
+        catch (Exception)
+        {
+            throw new ApiException($"服务器返回异常（HTTP {(int)response.StatusCode}）");
+        }
+        if (root.Value<bool?>("success") != true)
+        {
+            throw new ApiException(root.Value<string>("message") ?? "登录失败", root.Value<int?>("code") ?? 500);
+        }
+        if (response.Headers.TryGetValues("Set-Cookie", out var cookies))
+        {
+            foreach (var cookie in cookies)
+            {
+                var idx = cookie.IndexOf("JSESSIONID=", StringComparison.OrdinalIgnoreCase);
+                if (idx < 0) continue;
+                var rest = cookie.Substring(idx + "JSESSIONID=".Length);
+                var semi = rest.IndexOf(';');
+                SessionToken = (semi >= 0 ? rest.Substring(0, semi) : rest).Trim();
+                break;
+            }
+        }
+        if (string.IsNullOrWhiteSpace(SessionToken))
+        {
+            throw new ApiException("登录响应缺少会话 Cookie");
+        }
+        return await GetLoginInfoAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task<UserInfo> GetLoginInfoAsync(CancellationToken ct = default)
+    {
+        var root = await GetJsonAsync("auth/login-info", null, ct).ConfigureAwait(false);
+        var data = root["data"] as JObject ?? throw new UnauthorizedException();
+        var info = data["loginInfo"] as JObject ?? data;
+        return new UserInfo
+        {
+            Id = info.Value<string>("id") ?? "",
+            Name = BlankTo(info.Value<string>("name"), info.Value<string>("account") ?? ""),
+            Account = info.Value<string>("account") ?? "",
+        };
+    }
+
+    public async Task LogoutAsync(CancellationToken ct = default)
+    {
+        try { await PostJsonAsync("auth/logout", new JObject(), null, ct).ConfigureAwait(false); }
+        catch { /* 忽略退出异常 */ }
+        SessionToken = null;
+    }
+
+    // ---------------- Notes ----------------
+
+    public async Task<List<NoteFolder>> GetNoteFoldersAsync(CancellationToken ct = default)
+    {
+        var root = await GetJsonAsync("note/folders", null, ct).ConfigureAwait(false);
+        var result = new List<NoteFolder>();
+        foreach (var item in root["data"] as JArray ?? new JArray())
+        {
+            if (item is not JObject o) continue;
+            result.Add(new NoteFolder
+            {
+                Id = o.Value<string>("id") ?? "",
+                Name = BlankTo(o.Value<string>("name"), "未命名文件夹"),
+            });
+        }
+        return result;
+    }
+
+    public async Task<List<NoteItem>> GetNotesAsync(bool trash = false, bool starred = false, string? keyword = null, CancellationToken ct = default)
+    {
+        var query = "page=1&size=100&sort=updateTime,desc";
+        if (trash) query += "&trash=true";
+        if (starred) query += "&starred=true";
+        var body = new JObject();
+        if (!string.IsNullOrWhiteSpace(keyword)) body["keyword"] = keyword!.Trim();
+        var root = await PostJsonAsync("note/page", body, query, ct).ConfigureAwait(false);
+        var arr = (root["data"] as JObject)?["content"] as JArray ?? new JArray();
+        return ParseNotes(arr);
+    }
+
+    public async Task<NoteItem?> GetNoteInfoAsync(string id, CancellationToken ct = default)
+    {
+        var root = await GetJsonAsync("note/info/" + Uri.EscapeDataString(id), null, ct).ConfigureAwait(false);
+        var data = root["data"] as JObject;
+        return data == null ? null : ParseNote(data);
+    }
+
+    public async Task<NoteItem?> UnlockNoteAsync(string id, string password, CancellationToken ct = default)
+    {
+        var root = await PostJsonAsync("note/unlock", new JObject { ["id"] = id, ["password"] = password }, null, ct).ConfigureAwait(false);
+        var data = root["data"] as JObject;
+        return data == null ? null : ParseNote(data);
+    }
+
+    public async Task<NoteItem> SaveNoteAsync(string? id, string title, string content, string? folderId = null, bool encrypted = false, string? password = null, CancellationToken ct = default)
+    {
+        var body = new JObject
+        {
+            ["title"] = string.IsNullOrWhiteSpace(title) ? "无标题笔记" : title.Trim(),
+            ["content"] = content ?? "",
+            ["folderId"] = string.IsNullOrWhiteSpace(folderId) ? null : folderId,
+            ["encrypted"] = encrypted,
+        };
+        if (!string.IsNullOrEmpty(id)) body["id"] = id;
+        if (!string.IsNullOrEmpty(password)) body["password"] = password;
+        var path = string.IsNullOrEmpty(id) ? "note/create" : "note/update";
+        var root = await PostJsonAsync(path, body, null, ct).ConfigureAwait(false);
+        var data = root["data"] as JObject ?? throw new ApiException("保存笔记失败");
+        return ParseNote(data);
+    }
+
+    public Task DeleteNoteAsync(string id, CancellationToken ct = default) =>
+        PostJsonAsync("note/delete", new JObject { ["id"] = id }, null, ct);
+
+    public Task RestoreNoteAsync(string id, CancellationToken ct = default) =>
+        PostJsonAsync("note/restore", new JObject { ["id"] = id }, null, ct);
+
+    public Task PurgeNoteAsync(string id, CancellationToken ct = default) =>
+        PostJsonAsync("note/purge", new JObject { ["id"] = id }, null, ct);
+
+    public Task StarNoteAsync(string id, bool starred, CancellationToken ct = default) =>
+        PostJsonAsync("note/star", new JObject { ["id"] = id, ["starred"] = starred }, null, ct);
+
+    private static List<NoteItem> ParseNotes(JArray arr)
+    {
+        var list = new List<NoteItem>();
+        foreach (var token in arr)
+        {
+            if (token is JObject o) list.Add(ParseNote(o));
+        }
+        return list;
+    }
+
+    private static NoteItem ParseNote(JObject o) => new NoteItem
+    {
+        Id = o.Value<string>("id") ?? "",
+        Title = BlankTo(o.Value<string>("title"), "无标题笔记"),
+        Content = o.Value<string>("content"),
+        FolderId = o.Value<string>("folderId"),
+        FolderName = o.Value<string>("folderName"),
+        Encrypted = o.Value<bool?>("encrypted") ?? false,
+        Starred = o.Value<bool?>("starred") ?? false,
+        DeletedAt = o.Value<string>("deletedAt"),
+        UpdateTime = o.Value<string>("updateTime"),
+    };
+
+    // ---------------- Reminders ----------------
+
+    public async Task<List<ReminderItem>> GetRemindersAsync(CancellationToken ct = default)
+    {
+        var root = await PostJsonAsync("reminder/page", new JObject(), "page=1&size=200", ct).ConfigureAwait(false);
+        var arr = (root["data"] as JObject)?["content"] as JArray ?? new JArray();
+        var list = new List<ReminderItem>();
+        foreach (var token in arr)
+        {
+            if (token is not JObject o) continue;
+            list.Add(new ReminderItem
+            {
+                Id = o.Value<string>("id") ?? "",
+                Title = BlankTo(o.Value<string>("title"), "未命名提醒"),
+                Description = o.Value<string>("description"),
+                Type = o.Value<string>("type"),
+                Lunar = o.Value<bool?>("lunar") ?? false,
+                EventDate = o.Value<string>("eventDate"),
+                RemindOffsets = o.Value<int?>("remindOffsets"),
+                RemindOffsetsJson = o.Value<string>("remindOffsetsJson"),
+                RemindAt = o.Value<string>("remindAt"),
+                Enabled = o.Value<bool?>("enabled") ?? true,
+                Status = o.Value<string>("status"),
+                CountdownDays = o.Value<int?>("countdownDays"),
+                NextOccurrenceDate = o.Value<string>("nextOccurrenceDate"),
+                LastError = o.Value<string>("lastError"),
+            });
+        }
+        return list;
+    }
+
+    public Task SaveReminderAsync(JObject payload, CancellationToken ct = default) =>
+        PostJsonAsync("reminder/save", payload, null, ct);
+
+    public Task ToggleReminderAsync(string id, bool enabled, CancellationToken ct = default) =>
+        PostJsonAsync("reminder/toggle", new JObject { ["id"] = id, ["enabled"] = enabled }, null, ct);
+
+    public Task DeleteReminderAsync(string id, CancellationToken ct = default) =>
+        PostJsonAsync("reminder/delete", new JObject { ["id"] = id }, null, ct);
+
+    // ---------------- Books ----------------
+
+    public async Task<List<BookItem>> GetBooksAsync(string? keyword = null, CancellationToken ct = default)
+    {
+        var query = "page=1&size=100&order=recent";
+        if (!string.IsNullOrWhiteSpace(keyword)) query += "&keyword=" + Uri.EscapeDataString(keyword!.Trim());
+        var root = await PostJsonAsync("book/page", new JObject(), query, ct).ConfigureAwait(false);
+        var arr = (root["data"] as JObject)?["content"] as JArray ?? new JArray();
+        var list = new List<BookItem>();
+        foreach (var token in arr)
+        {
+            if (token is JObject o) list.Add(ParseBook(o));
+        }
+        return list;
+    }
+
+    public async Task<BookItem> UploadBookAsync(string fileName, byte[] bytes, CancellationToken ct = default)
+    {
+        using var form = new MultipartFormDataContent();
+        var content = new ByteArrayContent(bytes);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/epub+zip");
+        form.Add(content, "file", fileName);
+        using var request = NewRequest(HttpMethod.Post, "book/upload");
+        request.Content = form;
+        var root = await SendForJsonAsync(request, ct).ConfigureAwait(false);
+        var data = root["data"] as JObject ?? throw new ApiException("上传失败");
+        return ParseBook(data);
+    }
+
+    public async Task<byte[]> DownloadBookAsync(string bookId, CancellationToken ct = default)
+    {
+        using var request = NewRequest(HttpMethod.Get, "book/file/" + Uri.EscapeDataString(bookId));
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.Unauthorized) throw new UnauthorizedException();
+        if (!response.IsSuccessStatusCode) throw new ApiException($"下载书籍失败（HTTP {(int)response.StatusCode}）");
+        return await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+    }
+
+    public async Task SaveBookProgressAsync(string bookId, int progress, CancellationToken ct = default)
+    {
+        try
+        {
+            await PostJsonAsync("book/progress/" + Uri.EscapeDataString(bookId),
+                new JObject { ["progress"] = Math.Max(0, Math.Min(100, progress)) }, null, ct).ConfigureAwait(false);
+        }
+        catch { /* 进度保存失败不打断阅读 */ }
+    }
+
+    public async Task MarkBookReadingAsync(string bookId, CancellationToken ct = default)
+    {
+        try { await PostJsonAsync("book/reading/" + Uri.EscapeDataString(bookId), new JObject(), null, ct).ConfigureAwait(false); }
+        catch { /* 忽略 */ }
+    }
+
+    private static BookItem ParseBook(JObject o) => new BookItem
+    {
+        Id = o.Value<string>("id") ?? "",
+        Title = BlankTo(o.Value<string>("title"), "未命名书籍"),
+        Author = o.Value<string>("author"),
+        Status = o.Value<string>("status"),
+        Progress = o.Value<int?>("progress") ?? 0,
+        Category = o.Value<string>("category"),
+        CoverUrl = o.Value<string>("coverUrl"),
+        Filename = o.Value<string>("filename"),
+        Size = o.Value<long?>("size"),
+        LastReadAt = o.Value<long?>("lastReadAt"),
+        UpdateTime = o.Value<string>("updateTime"),
+    };
+
+    private static string BlankTo(string? value, string fallback) =>
+        string.IsNullOrWhiteSpace(value) ? fallback : value!;
+}

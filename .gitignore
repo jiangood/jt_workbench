@@ -49,3 +49,9 @@ python/data/
 python/dist/
 python/build/
 *.pyc
+
+# native clients
+windows/**/bin/
+windows/**/obj/
+android/.kotlin/
+android/keystore/

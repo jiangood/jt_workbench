@@ -1,0 +1,56 @@
+package com.jt.workbench.data
+
+data class UserInfo(
+    val id: String,
+    val name: String,
+    val account: String,
+)
+
+data class NoteItem(
+    val id: String,
+    val title: String,
+    val content: String?,
+    val folderId: String?,
+    val folderName: String?,
+    val encrypted: Boolean,
+    val starred: Boolean,
+    val deletedAt: String?,
+    val updateTime: String?,
+    val createTime: String?,
+)
+
+data class NoteFolder(
+    val id: String,
+    val name: String,
+)
+
+data class ReminderItem(
+    val id: String,
+    val title: String,
+    val description: String?,
+    val type: String?,
+    val lunar: Boolean,
+    val eventDate: String?,
+    val remindOffsets: Int?,
+    val remindOffsetsJson: String?,
+    val remindAt: String?,
+    val enabled: Boolean,
+    val status: String?,
+    val countdownDays: Int?,
+    val nextOccurrenceDate: String?,
+    val lastError: String?,
+)
+
+data class BookItem(
+    val id: String,
+    val title: String,
+    val author: String?,
+    val status: String?,
+    val progress: Int,
+    val category: String?,
+    val coverUrl: String?,
+    val filename: String?,
+    val size: Long?,
+    val lastReadAt: Long?,
+    val updateTime: String?,
+)
