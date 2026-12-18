@@ -11,7 +11,7 @@ services:
     stop_grace_period: 60s
     environment:
       TZ: Asia/Shanghai
-      # 对象存储环境变量（application.yml / application-prod.yml 只提供覆盖项，其余沿用框架默认）
+      # 对象存储环境变量（resources/application.yml / application-prod.yml 只提供覆盖项，其余沿用框架默认）
       SYS_FILE_STORE_TYPE: S3
       SYS_FILE_S3_ENDPOINT: ${SYS_FILE_S3_ENDPOINT}
       SYS_FILE_S3_REGION: ${SYS_FILE_S3_REGION:-auto}

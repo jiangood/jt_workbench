@@ -9,7 +9,7 @@
 | Entity | 大驼峰单数，继承 `BaseEntity`，`@Table(name = "t_xxx")` |
 | Repository | 继承 `BaseRepository<T, String>`，简单条件用派生查询，复杂用 `Spec` |
 | Service | 继承 `BaseService<T>`，业务依赖用 `@RequiredArgsConstructor` 构造器注入，VO 不暴露 Entity |
-| Controller | `admin/` 前缀 + kebab-case（资源名单数），`@HasPermission` 控制权限，统一返回 `AjaxResult` |
+| Controller | `api/` 前缀 + kebab-case（资源名单数），`@HasPermission` 控制权限，统一返回 `AjaxResult` |
 | DTO | `XxxCreateReq` / `XxxUpdateReq` / `XxxPageQuery` / `XxxVO` |
 
 ## 代码注释
@@ -24,11 +24,11 @@
 
 | 操作 | HTTP | URL | 方法 |
 |------|------|-----|------|
-| 分页查询 | GET | `admin/xxx/page` | `page(Pageable)` |
-| 详情 | GET | `admin/xxx/info/{id}` | `info(@PathVariable id)` |
-| 创建 | POST | `admin/xxx/create` | `create(@RequestBody dto)` |
-| 更新 | POST | `admin/xxx/update` | `update(@RequestBody dto)` |
-| 删除 | POST | `admin/xxx/delete` | `delete(@Valid @RequestBody IdReq req)` |
+| 分页查询 | GET | `api/xxx/page` | `page(Pageable)` |
+| 详情 | GET | `api/xxx/info/{id}` | `info(@PathVariable id)` |
+| 创建 | POST | `api/xxx/create` | `create(@RequestBody dto)` |
+| 更新 | POST | `api/xxx/update` | `update(@RequestBody dto)` |
+| 删除 | POST | `api/xxx/delete` | `delete(@Valid @RequestBody IdReq req)` |
 
 > **完整更新语义**：`update` 表示提交全部可编辑字段。请求体使用专用的 `XxxUpdateReq`，只包含允许更新的字段；Service 中显式加载数据库记录并逐字段赋值，不要用 `BeanUtil.copyProperties` 直接覆盖实体，也不要按字符串字段名反射写入。密码、权限集合、关联对象、审计字段等敏感或只读字段不得放进 UpdateDTO。启用/停用、重置密码、授权等单字段动作使用独立接口和独立权限码。
 

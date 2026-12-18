@@ -10,6 +10,7 @@
 | 目录 | 说明 |
 |------|------|
 | `python/` | Python 后端（`open-admin-py`，业务模块、APScheduler 作业、数据迁移脚本） |
+| `resources/` | 非代码资源：业务菜单 `menu-jt.yml`、部署配置 `application.yml` / `application-prod.yml` |
 | `web/` | 前端（Vite + React 19 + antd 6） |
 | `android/` | Android 原生客户端（Kotlin + Jetpack Compose，无 WebView；Markdown 用 Markwon，EPUB 解析用 jsoup） |
 | `windows/` | Windows 原生客户端（C# / .NET Framework 4.8 WinForms，无 WebView；EPUB 用 VersOne.Epub + HtmlRenderer.WinForms，Markdown 用 Markdig） |
@@ -22,7 +23,7 @@
 
 ```bash
 # 后端（首次自动建表 + 种子数据；初始管理员密码输出在启动日志）
-# 读取仓库根目录的 application.yml / application-prod.yml（只写覆盖项，其余沿用框架默认）
+# 读取 resources/application.yml / resources/application-prod.yml（只写覆盖项，其余沿用框架默认）
 cd python && python3 -m venv .venv && . .venv/bin/activate
 pip install --no-cache-dir -e '.[dev]'
 cd .. && SYS_DATA_DIR=./data uvicorn jt_workbench.main:build_app --factory --host 127.0.0.1 --port 8080
@@ -43,7 +44,7 @@ cd web && npm ci --registry=https://registry.npmmirror.com && npm run build
 - 音乐：Web 端 `/music` 只负责曲目管理、上传（S3 大文件走框架 SysFile 5MB 分片直传）和下载，不内嵌播放器；Windows / Android 客户端先在「音乐」页同步下载到本地，再离线播放（Windows 使用开源 NAudio，Android 使用开源 Media3 ExoPlayer）。
 - 发布时 `.github/workflows/clients.yml` 在 `v*` tag 上构建 Windows 安装包（`jt-workbench-<version>-windows-x64-setup.exe`，Inno Setup，下载后按向导安装，支持开始菜单/桌面快捷方式与应用内更新）与 Android APK，并附加到同一 GitHub Release。
 
-- 配置：`application.yml` / `application-prod.yml` 只写需要覆盖框架默认值的项（未配置项沿用 open-admin-py 默认值），支持环境变量覆盖。默认 SQLite 文件为 `${sys.data-dir}/open-admin.db`（容器内 `/data/open-admin.db`）；MySQL 可通过 `DATABASE_URL` 或 `database.url` 配置（见 `deploy/README.md`）。
+- 配置：`resources/application.yml` / `resources/application-prod.yml` 只写需要覆盖框架默认值的项（未配置项沿用 open-admin-py 默认值），支持环境变量覆盖。默认 SQLite 文件为 `${sys.data-dir}/open-admin.db`（容器内 `/data/open-admin.db`）；MySQL 可通过 `DATABASE_URL` 或 `database.url` 配置（见 `deploy/README.md`）。
 - S3（对象存储）不在 compose/代码硬编码，部署后在 Web 管理界面配置；R2 bucket 为 `jt-workbench`（`zll-*` 属于另一个项目，勿混用）。
 
 ## 发布与运维

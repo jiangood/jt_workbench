@@ -15,7 +15,12 @@ from jt_workbench.routers import book, dashboard, exchange, music, note, reminde
 from open_admin import Settings, create_app, get_settings
 from open_admin.models import SysJob
 
-MENU_DIR = Path(__file__).resolve().parent / "menus"
+def _default_resources_dir() -> Path | None:
+    source_resources = Path(__file__).resolve().parents[3] / "resources"
+    if source_resources.is_dir():
+        return source_resources
+    cwd_resources = Path.cwd() / "resources"
+    return cwd_resources if cwd_resources.is_dir() else None
 
 
 JOB_CLASS_REMAP = {
@@ -86,8 +91,10 @@ def _mount_spa(app) -> None:
 def build_app(settings: Settings | None = None):
     register_business_config()
     settings = settings or get_settings()
-    if settings.menu_dir is None:
-        settings = settings.model_copy(update={"menu_dir": MENU_DIR})
+    if settings.resources_dir is None:
+        resources_dir = _default_resources_dir()
+        if resources_dir is not None:
+            settings = settings.model_copy(update={"resources_dir": resources_dir})
     app = create_app(settings)
     for router in (
         book.router,

@@ -1,6 +1,6 @@
 # 配置参考
 
-> open-admin 配置项说明。部署期配置写在 `application.yml`；少量展示类配置可在「系统管理 → 系统参数」中运行时修改。
+> open-admin 配置项说明。部署期配置写在 `application.yml`（Java 后端位于 `src/main/resources/`，Python 后端统一放在项目根目录 `resources/` 下，读取同名 YAML 键并支持 `resources/application-{profile}.yml` 与环境变量覆盖）；少量展示类配置可在「系统管理 → 系统参数」中运行时修改。
 
 ## 启动配置（`application.yml`，需重启）
 
@@ -47,7 +47,7 @@
 >         secure: true
 > ```
 >
-> 跨源请求启用 CORS（`allowCredentials=true`，仅白名单来源），预检请求不经过登录校验；接口响应会暴露 `Content-Disposition` / `Content-Range` / `Accept-Ranges` / `Content-Length`。客户端可注入运行时接口地址 `window.__OPEN_ADMIN_API_BASE__ = 'https://example.com'`（在框架脚本执行前），`HttpClient`、`UrlUtils.contextPath()`、下载与 WebSocket 地址会自动使用该地址；未注入时仍走构建期 `VITE_SERVER_SERVLET_CONTEXT_PATH`。
+> 跨源请求启用 CORS（`allowCredentials=true`，仅白名单来源），预检请求不经过登录校验；接口响应会暴露 `Content-Disposition` / `Content-Range` / `Accept-Ranges` / `Content-Length`。前端默认使用 `/api` 前缀；内嵌客户端可在页面脚本前注入 `window.__OPEN_ADMIN_API_BASE__`（origin 或完整 API 地址）覆盖运行时接口地址。Python 后端读取同名 `application.yml` 键，也可用对应环境变量 `SYS_ALLOWED_ORIGINS`、`SERVER_SERVLET_SESSION_COOKIE_SAME_SITE`、`SERVER_SERVLET_SESSION_COOKIE_SECURE` 覆盖（`SameSite=None` 时自动启用 `Secure`）。
 
 > **「记住我」密钥自动生成**：签名密钥保存在 `${sys.data-dir}/config/generated.properties`（首次启动自动创建，权限 600），无需配置环境变量。删除文件中的 `sys.remember-me-key` 并重启即可轮换密钥，所有旧令牌立即失效。登录页的「记住我」提示文案由 `sys.remember-me-days` 经 `public/site-info` 下发，改配置后刷新页面即生效。
 
@@ -59,7 +59,7 @@
 
 > 「在线用户」列表复用同一套会话注册表，记录保存在内存，**仅单实例部署准确**；应用重启后会话与在线记录都会清空，用户需重新登录。多实例部署请引入 Spring Session 等共享会话方案，否则各节点只能看到本节点登录的用户。
 
-> **同域多套应用必须区分 session cookie 名**：浏览器识别 cookie 只看 `name + domain + path`，**不看端口**。同一台主机（或同一域名）上部署多套 open-admin 应用、且都使用根路径（`server.servlet.context-path: /`）时，它们会共用同一个 `JSESSIONID`，互相覆盖对方 cookie 里的会话 id，表现为「用着用着就要求重新登录」；被覆盖的会话在服务端仍然存活，还会继续占用 `sys.maximum-sessions` 名额（见下方「并发登录策略」）。
+> **同域多套应用必须区分 session cookie 名**：浏览器识别 cookie 只看 `name + domain + path`，**不看端口**。同一台主机（或同一域名）上部署多套 open-admin 应用、且接口都使用固定的 `/api` 根路径时，它们会共用同一个 `JSESSIONID`，互相覆盖对方 cookie 里的会话 id，表现为「用着用着就要求重新登录」；被覆盖的会话在服务端仍然存活，还会继续占用 `sys.maximum-sessions` 名额（见下方「并发登录策略」）。
 >
 > 给每套应用配置不同的 cookie 名即可隔离：
 >
@@ -71,7 +71,7 @@
 >         name: DOCKER_ADMIN_SESSION   # 每套应用取不同值，建议「大写应用名 + _SESSION」
 > ```
 >
-> 更彻底的做法是给每套应用独立域名（cookie 天然按域名隔离）。各应用使用**互不嵌套**的非根 `context-path`（如 `/a`、`/b`）时，cookie 的 path 不同，也不会互相覆盖；但嵌套路径（如 `/a` 与 `/a/b`）仍会互相干扰。
+> 更彻底的做法是给每套应用独立域名（cookie 天然按域名隔离）。当前框架接口统一固定为 `/api` 前缀，不再通过 `context-path` 区分应用，请使用不同的 cookie 名或独立域名隔离。
 >
 > 启动日志会打印实际生效的 `name / path / timeout`，出现「莫名掉线」时先对比两个应用的值。
 
@@ -267,7 +267,7 @@ List<String> channels = sysConfigService.getList("cvs.capture.channels");
 - key 与分组 code 均需全局唯一，key 全小写、点分隔、段落内允许连字符，例如 `cvs.capture.start-time`
 - 可选类型：`bool` / `integer` / `decimal` / `string` / `text` / `time` / `list` / `select` / `proxy`，默认值类型需与声明类型一致
 - `proxy` 类型用于带凭据的代理地址：一个字段同时包含类型、主机、端口与账号密码，回显时密码为 `***`，保存时自动还原已存密码
-- `.asPublic()`：随 `/admin/public/site-info` 的 `config` 字段下发给未登录页面
+- `.asPublic()`：随 `/api/public/site-info` 的 `config` 字段下发给未登录页面
 - `.asSecret()`：接口只返回 `hasValue`，不回显值；不能同时 `.asPublic()`
 - `.asRequired()`：保存时不允许为空
 - `.allowEmpty()`：仅用于 `select`，允许保存空值表示「不设置」；不能与 `.asRequired()` 同时使用
@@ -305,7 +305,7 @@ public class DockerConfigProvider implements ConfigProvider {
 求值时机与语义：
 
 - **启动阶段不求值**，所以不会因为业务表未初始化而启动失败；
-- 每次 `GET admin/sys-config/items` / `value` 请求对同一个 supplier 只求值一次，一个分组多个动态项不会重复查库；
+- 每次 `GET api/sys-config/items` / `value` 请求对同一个 supplier 只求值一次，一个分组多个动态项不会重复查库；
 - 保存时用最新选项校验，选项已删除的旧值会被拒绝；
 - 动态项加载失败时，该项按空选项渲染并记录 `warn`，不影响参数页其他配置；保存时返回「选项加载失败」；
 - 业务侧 `getString` / `getInt` 等读取配置值**不会**触发 supplier，`application.yml` 中的值也不做成员校验；
@@ -393,7 +393,7 @@ docker run -d --name rustfs -p 9000:9000 -p 9001:9001 \
 
 启动后把上面的 `access-key` / `secret-key` 改为 `openadmin` 即可；`bucket-name` 指定的桶需先在控制台创建。
 
-文件 `objectName` 带可见性前缀（如 `public/202607/xxx.jpg` / `private/202607/xxx.pdf`），本地磁盘路径 = `sys.file.upload-path` + `objectName`，与 URL `/file/{objectName}` 完全一致。
+文件 `objectName` 带可见性前缀（如 `public/202607/xxx.jpg` / `private/202607/xxx.pdf`），本地磁盘路径 = `sys.file.upload-path` + `objectName`，与 URL `/api/file/{objectName}` 完全一致。
 
 ## 临时文件自动清理
 
@@ -406,14 +406,16 @@ docker run -d --name rustfs -p 9000:9000 -p 9001:9001 \
 
 完整配置项见 `SystemProperties.java`。
 
-## Servlet Context-Path
+## API 前缀
 
-| 位置 | 配置 |
-|------|------|
-| 后端 `application.yml` | `server.servlet.context-path` |
-| 前端 `web/.env` | `VITE_SERVER_SERVLET_CONTEXT_PATH` |
+前后端统一使用**写死的 `/api` 前缀**，没有 servlet context-path，也不需要 `.env` 配置：
 
-前端 `HttpClient` 自动带上 context-path 前缀；硬编码 URL 用 `UrlUtils.contextPath(path)` 拼接。内嵌客户端可在页面脚本前注入 `window.__OPEN_ADMIN_API_BASE__`（如 `https://jt.example.com`）覆盖构建期配置，使接口、附件与下载地址指向线上源站；`UrlUtils.toWebsocketUrl(path)` 可把相对路径转换为对应 WebSocket 地址，`getApiOrigin()` 返回接口地址的 origin。
+- `web/src/framework/utils/ApiConfig.ts` 固定导出 `/api`（`API_BASE` / `getApiBaseUrl()`）；
+- `HttpClient` 自动在该前缀下发起 `/api/**`、`/api/file/**` 等请求；
+- 图片/文件/静态资源等直连地址直接写 `/api/...`（不再提供 `UrlUtils.contextPath`）；
+- 开发时 `web/vite.config.js` 只需一条 `/api` 代理到后端；生产反向代理也只需转发 `/api`；
+- 后端静态资源按目录结构直接映射：Java 放 `src/main/resources/static/api/...`；Python 放 `python/src/open_admin/static/api/...`，URL 即 `/api/...`，由静态资源默认处理提供，无需额外资源映射；
+- `UrlUtils.toWebsocketUrl(path)` 可把相对路径转换为对应 WebSocket 地址，`getApiOrigin()` 返回接口地址的 origin。
 
 ## 主题定制
 
@@ -564,7 +566,7 @@ setMenuMode('top_side');
 | `sys.ui.menu-mode` | select | `top_side` | `top` 全顶部菜单 / `top_side` 顶部+侧边菜单 / `side` 全侧边菜单 |
 
 - **优先级**：用户在本地自定义的 `oa-theme-preset` / `oa-layout-tabs` / `oa-menu-mode` 高于系统参数；已自定义用户不受默认值变更影响。
-- 三项均声明为 `publicVisible`，随 `/admin/public/site-info` 的 `config` 字段下发，前端在后台布局渲染前应用，避免闪一下默认样式。
+- 三项均声明为 `publicVisible`，随 `/api/public/site-info` 的 `config` 字段下发，前端在后台布局渲染前应用，避免闪一下默认样式。
 - 业务侧可通过 `applyServerUiDefaults(siteInfo.config)` 手动应用，或用 `getDefaultPresetKey()` / `getDefaultLayoutMode()` / `getDefaultMenuMode()` 读取当前全局默认。
 
 ### 恢复默认

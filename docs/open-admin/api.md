@@ -122,12 +122,12 @@ public class DataSyncJob extends BaseJob {
 
 | 端点 | HTTP | 权限 | 说明 |
 |------|------|------|------|
-| `admin/job/stat` | GET | `job:read` | `jobCount` / `enabledCount` / `todayExecuteCount` / `todayFailCount` / `scheduler` |
-| `admin/job/log-size` | GET | `job:read` | 全部任务日志占用：`bytes` / `files` / `warnMb` / `warn` |
-| `admin/job/{jobId}/log-size` | GET | `job:read` | 指定任务的日志占用：`bytes` / `files` |
-| `admin/job/execute-record` | GET | `job:read` | 任务执行记录分页；`jobId` 必填，`status`（`JobStatus`）可选 |
+| `api/job/stat` | GET | `job:read` | `jobCount` / `enabledCount` / `todayExecuteCount` / `todayFailCount` / `scheduler` |
+| `api/job/log-size` | GET | `job:read` | 全部任务日志占用：`bytes` / `files` / `warnMb` / `warn` |
+| `api/job/{jobId}/log-size` | GET | `job:read` | 指定任务的日志占用：`bytes` / `files` |
+| `api/job/execute-record` | GET | `job:read` | 任务执行记录分页；`jobId` 必填，`status`（`JobStatus`）可选 |
 
-`admin/job/stat` 的 `scheduler` 字段：`version` / `schedulerName` / `instanceId` / `started` / `standby` / `runningSince` / `jobsExecuted` / `threadPoolSize` / `jobStoreClass` / `persistent` / `clustered`，读取失败时带 `error`。
+`api/job/stat` 的 `scheduler` 字段：`version` / `schedulerName` / `instanceId` / `started` / `standby` / `runningSince` / `jobsExecuted` / `threadPoolSize` / `jobStoreClass` / `persistent` / `clustered`，读取失败时带 `error`。
 
 日志占用只读统计 `${logging.file.path}/job/*.log`，不会创建目录；结果在服务端缓存 30 秒，删除任务或执行记录清理后会主动失效。超过 `sys.job-log-size-warn-mb`（默认 1024 MB，`<=0` 关闭）时 `warn` 为 `true`，管理页以红色提示，不自动清理；清理仍由 `sys.job-log-retain-days` 控制（任务执行后惰性触发，见下文）。
 
@@ -136,8 +136,8 @@ public class DataSyncJob extends BaseJob {
 每次执行一行 `sys_job_log`：开始时写入 `RUNNING`，结束时更新为终态（`SUCCESS` / `PARTIAL` / `SKIPPED` / `FAILED` / `EXCEPTION` / `CANCELLED`），状态由 `status` 字段表达。`result` 保存一句话说明，`jobRunTime` 为本次耗时。
 
 - 失败口径：`PARTIAL` + `FAILED` + `EXCEPTION` + `CANCELLED`；`SKIPPED` 既不算成功也不算失败；`RUNNING` 不计入统计。
-- `admin/job/stat` 的 `todayExecuteCount` 为今日执行记录数，`todayFailCount` 为上述失败口径之和。
-- 单任务统计（`admin/job/{jobId}/stat`）按状态分组返回 `successCount` / `partialCount` / `skipCount` / `failCount` / `exceptionCount` / `cancelledCount` / `runningCount`，以及 `lastStatus` / `lastResult` / `lastRunTime`。
+- `api/job/stat` 的 `todayExecuteCount` 为今日执行记录数，`todayFailCount` 为上述失败口径之和。
+- 单任务统计（`api/job/{jobId}/stat`）按状态分组返回 `successCount` / `partialCount` / `skipCount` / `failCount` / `exceptionCount` / `cancelledCount` / `runningCount`，以及 `lastStatus` / `lastResult` / `lastRunTime`。
 - 执行记录与日志文件按 `sys.job-log-retain-days`（默认 30 天）惰性清理：任意定时任务执行结束后触发一次检查（同一自然日最多清理一次，清理在独立线程异步执行），没有任务执行就不会触发；删除任务时也会一并删除其执行记录与日志文件。
 - **僵死处理**：执行记录为 `RUNNING`、但 Quartz 调度器中已不存在这次执行（按触发实例 ID 比对；进程崩溃残留、结束写库失败等）时，应用启动完成与每次任务结束后都会把这类记录标记为 `EXCEPTION`。任务线程卡住但仍在调度器中的情况不会自动处理，可在管理页手动取消。升级到本版本后首次启动还会自动回填历史 `status`，确认无遗漏后删除历史冗余列（`success` / `fail_count` / `execute_count` / `total_run_time` / `log_bucket` / `execute_date` / `log_aggregation`）。
 
@@ -149,12 +149,12 @@ public class DataSyncJob extends BaseJob {
 
 | 端点 | HTTP | 权限 | 说明 |
 |------|------|------|------|
-| `admin/sys/log/{key}` | GET | 按 key 前缀注册（见下） | 增量读取日志，返回 `{content, nextOffset, eof}` |
-| `admin/sys/log/raw/{key}` | GET | 同上 | 纯文本返回完整日志，供新窗口打开 |
+| `api/sys/log/{key}` | GET | 按 key 前缀注册（见下） | 增量读取日志，返回 `{content, nextOffset, eof}` |
+| `api/sys/log/raw/{key}` | GET | 同上 | 纯文本返回完整日志，供新窗口打开 |
 
-> **升级注意（3.1.9）**：`admin/sys/log/{key}` 在 3.1.8 及之前返回 `text/plain` 全量内容，3.1.9 起改为增量 JSON（纯文本改用 `admin/sys/log/raw/{key}`）；查看权限由硬编码 `job:read` 改为按 key 前缀注册，未注册的前缀一律拒绝。原 `FileLogTool` 已更名为 `FileLog`。
+> **升级注意（3.1.9）**：`api/sys/log/{key}` 在 3.1.8 及之前返回 `text/plain` 全量内容，3.1.9 起改为增量 JSON（纯文本改用 `api/sys/log/raw/{key}`）；查看权限由硬编码 `job:read` 改为按 key 前缀注册，未注册的前缀一律拒绝。原 `FileLogTool` 已更名为 `FileLog`。
 
-`admin/sys/log/{key}` 查询参数：`offset`（起始字节偏移，默认 0）、`length`（单次最多读取字节数，默认 256KB，上限 4MB）。日志会随任务持续增长，前端按返回的 `nextOffset` 反复请求即可只取新增部分；读取按 UTF-8 字符边界切分，不会截断多字节字符。
+`api/sys/log/{key}` 查询参数：`offset`（起始字节偏移，默认 0）、`length`（单次最多读取字节数，默认 256KB，上限 4MB）。日志会随任务持续增长，前端按返回的 `nextOffset` 反复请求即可只取新增部分；读取按 UTF-8 字符边界切分，不会截断多字节字符。
 
 查看权限由各模块通过实现 `LogKeyPermissionProvider` 声明（key 前缀 → 权限），通用模块不写死业务权限，未注册的前缀一律拒绝：
 
@@ -168,7 +168,7 @@ public class OrderLogPermissionProvider implements LogKeyPermissionProvider {
 }
 ```
 
-前端可直接使用框架的 `LogViewer` 组件增量跟随运行中的日志（参见[组件](#组件)）：任务运行中按 1.5s 只拉取文件新增字节，任务结束后停止轮询并补拉最后一段；「在新窗口打开」走 `admin/sys/log/raw/{key}`。
+前端可直接使用框架的 `LogViewer` 组件增量跟随运行中的日志（参见[组件](#组件)）：任务运行中按 1.5s 只拉取文件新增字节，任务结束后停止轮询并补拉最后一段；「在新窗口打开」走 `api/sys/log/raw/{key}`。
 
 日志如果属于业务数据、需要行级/数据权限校验，不要复用上面的通用接口（它只能校验权限码）：由业务模块自己提供读取接口，并让 `LogViewer` 通过 `url` 指向它，返回同样的 `{content, nextOffset, eof}` 即可复用增量跟随。
 
@@ -178,11 +178,11 @@ public class OrderLogPermissionProvider implements LogKeyPermissionProvider {
 
 | 端点 | HTTP | 权限 | 说明 |
 |------|------|------|------|
-| `admin/sys-config/items` | GET | `sys-config:read` | 分组 + 元数据 + 当前生效值；隐藏项与只含隐藏项的分组不会返回 |
-| `admin/sys-config/system` | GET | `sys-config:read` | 只读系统参数（来自 `application.yml` / 代码默认值），返回 `{items:[{key,label,value,group}]}`；`group` 为 `runtime`（运行时状态，页面定时刷新）、`version`（版本信息）或 `startup`（启动期配置） |
-| `admin/sys-config/update` | POST | `sys-config:update` | 只提交改动项：`{values:[{key,value}]}`；隐藏项会被拒绝 |
-| `admin/sys-config/reset` | POST | `sys-config:update` | `{keys:[...]}`；`keys` 为空表示全部恢复默认（保留隐藏项）；显式传隐藏项会被拒绝 |
-| `admin/sys-config/value` | GET | `sys-config:read` | 单键读取，查询参数 `key` |
+| `api/sys-config/items` | GET | `sys-config:read` | 分组 + 元数据 + 当前生效值；隐藏项与只含隐藏项的分组不会返回 |
+| `api/sys-config/system` | GET | `sys-config:read` | 只读系统参数（来自 `application.yml` / 代码默认值），返回 `{items:[{key,label,value,group}]}`；`group` 为 `runtime`（运行时状态，页面定时刷新）、`version`（版本信息）或 `startup`（启动期配置） |
+| `api/sys-config/update` | POST | `sys-config:update` | 只提交改动项：`{values:[{key,value}]}`；隐藏项会被拒绝 |
+| `api/sys-config/reset` | POST | `sys-config:update` | `{keys:[...]}`；`keys` 为空表示全部恢复默认（保留隐藏项）；显式传隐藏项会被拒绝 |
+| `api/sys-config/value` | GET | `sys-config:read` | 单键读取，查询参数 `key` |
 
 > `system` 只返回非敏感的启动期参数，值已按业务含义格式化；修改仍需改 `application.yml` 并重启。
 
@@ -233,8 +233,8 @@ mailService.sendAsync(MailMessage.builder()
 
 | 端点 | HTTP | 权限 | 说明 |
 |------|------|------|------|
-| `admin/sys-online-user/page` | GET | `sys-online:read` | 分页查询，查询参数 `keyword`（账号/姓名/IP/机构模糊匹配）、`page`、`size` |
-| `admin/sys-online-user/kick` | POST | `sys-online:kick` | 请求体 `{id}`；`id` 为列表返回的随机标识，非 sessionId |
+| `api/sys-online-user/page` | GET | `sys-online:read` | 分页查询，查询参数 `keyword`（账号/姓名/IP/机构模糊匹配）、`page`、`size` |
+| `api/sys-online-user/kick` | POST | `sys-online:kick` | 请求体 `{id}`；`id` 为列表返回的随机标识，非 sessionId |
 
 字段：`id` / `username`（账号）/ `name`（姓名）/ `unitId` / `unitName` / `orgId` / `orgName` / `ip` / `userAgent` / `loginTime` / `lastActiveTime` / `lastOperation`（最近操作名称）/ `lastOperationTime`（最近操作时间）/ `lastOperationTimeText`（友好时间，如「5分钟前」）/ `current`（是否当前请求所在会话）。真实 `sessionId` 不会下发给前端。
 
@@ -254,11 +254,11 @@ mailService.sendAsync(MailMessage.builder()
 
 | 端点 | HTTP | 权限 | 说明 |
 |------|------|------|------|
-| `admin/user-center/sessions` | GET | 登录即可 | 当前账号的活动会话列表，按登录时间倒序 |
-| `admin/user-center/sessions/kick` | POST | 登录即可 | 请求体 `{id}`；下线自己的其他设备，不能下线当前会话 |
-| `admin/user-center/shortcuts` | GET | 登录即可 | 当前用户有效快捷菜单，按个人中心配置顺序返回 |
-| `admin/user-center/shortcut-options` | GET | 登录即可 | 快捷菜单配置项：当前用户有权限的页面菜单树，目录节点仅用于分组 |
-| `admin/user-center/shortcuts` | POST | 登录即可 | 请求体 `{menuIds: string[]}`，保存顺序；空数组表示清空，最多 10 个 |
+| `api/user-center/sessions` | GET | 登录即可 | 当前账号的活动会话列表，按登录时间倒序 |
+| `api/user-center/sessions/kick` | POST | 登录即可 | 请求体 `{id}`；下线自己的其他设备，不能下线当前会话 |
+| `api/user-center/shortcuts` | GET | 登录即可 | 当前用户有效快捷菜单，按个人中心配置顺序返回 |
+| `api/user-center/shortcut-options` | GET | 登录即可 | 快捷菜单配置项：当前用户有权限的页面菜单树，目录节点仅用于分组 |
+| `api/user-center/shortcuts` | POST | 登录即可 | 请求体 `{menuIds: string[]}`，保存顺序；空数组表示清空，最多 10 个 |
 
 字段：`id`（随机标识，非 sessionId）/ `ip` / `userAgent` / `loginTime` / `lastActiveTime` / `current`。
 
@@ -363,7 +363,7 @@ class CustomerPage extends React.Component {
   handleEdit = record => this.modalRef.current.open({...record});
   handleSubmit = async values => {
     // await 提交：失败时 HttpClient 自动弹错并 reject，弹框保持打开
-    await HttpClient.post(values.id ? 'admin/customer/update' : 'admin/customer/create', values);
+    await HttpClient.post(values.id ? 'customer/update' : 'customer/create', values);
     this.tableRef.current.reload();
   };
 
@@ -428,7 +428,7 @@ import { PermActions } from '@jiangood/open-admin';
 <ProTable
   actionRef={this.tableRef}
   formRef={this.searchFormRef}
-  request={(params) => HttpClient.get('admin/customer/page', params)}
+  request={(params) => HttpClient.get('customer/page', params)}
   columns={columns}
   rowSelection={true}                    // true 为 checkbox，对象可覆盖 {type, onChange}
   treeMode                              // 树形数据模式（关闭分页，不传 page/size）
@@ -483,7 +483,7 @@ import { PermActions } from '@jiangood/open-admin';
     </Form.Item>
   )}
   toolBarRightRender={() => <Button type="primary" perm="host:save">新增</Button>}
-  request={(params) => HttpClient.get('admin/host/page', params)}
+  request={(params) => HttpClient.get('host/page', params)}
   columns={columns}
 />
 ```
@@ -527,7 +527,7 @@ class ReportPage extends React.Component {
 
   handleExport = () => {
     this.dlRef.current.download({
-      url: '/admin/report/export',
+      url: '/report/export',
       params: { type: 'monthly', year: 2026, month: 7 },
     });
   };
@@ -535,7 +535,7 @@ class ReportPage extends React.Component {
   // POST 请求，指定文件名
   handleBatchExport = () => {
     this.dlRef.current.download({
-      url: '/admin/report/export',
+      url: '/report/export',
       method: 'POST',
       data: { ids: ['1', '2', '3'] },
       fileName: '批量导出.xlsx',
@@ -568,8 +568,8 @@ class ReportPage extends React.Component {
 | `FieldDate` / `FieldDateRange` | 日期/日期范围（`type`：如 `YYYY-MM-DD`、`YYYY-MM`、`YYYY-QQ`、`YYYY-MM-DD HH:mm:ss`、`HH:mm:ss`） |
 | `FieldNumberRange` | 数字范围（值形如 `"1/100"`） |
 | `FieldSysOrgTree` / `FieldSysOrgTreeSelect` | 系统组织树 / 树选择（`type`：dept/unit） |
-| `FieldUploadFile` | 通用文件上传（`/admin/sys-file/upload`） |
-| `FieldUploadImage` | 图片上传（裁剪/压缩，`/admin/sys-file/upload-image`） |
+| `FieldUploadFile` | 通用文件上传（`/api/sys-file/upload`） |
+| `FieldUploadImage` | 图片上传（裁剪/压缩，`/api/sys-file/upload-image`） |
 | `FieldEditor` | 富文本编辑器 |
 | `FieldPercent` | 百分比输入（0~100，内部按 0~1 存储） |
 | `FieldTable` / `FieldTableSelect` | 可编辑表格 / 下拉表格选择 |
@@ -580,11 +580,11 @@ class ReportPage extends React.Component {
 
 | 组件 | 用途 |
 |------|------|
-| `FieldUserSelect` | 系统用户下拉（`/admin/sys-user/options`） |
+| `FieldUserSelect` | 系统用户下拉（`/api/sys-user/options`） |
 | `FieldUserSelectMultiple` | 系统用户多选 |
-| `FieldUserPicker` | 用户选择弹窗（机构树 + 服务端分页多选，`value` 为用户 id 数组，适合同名多、用户量大的场景；默认数据源 `/admin/sys-user/page`、回显 `/admin/sys-user/by-ids`，可用 `requestUrl`/`usersUrl` 覆盖） |
-| `FieldUnitTreeSelect` | 系统单位树选择（`/admin/sys-org/unit-tree`） |
-| `FieldDeptTreeSelect` | 系统部门树选择（`/admin/sys-org/dept-tree`） |
+| `FieldUserPicker` | 用户选择弹窗（机构树 + 服务端分页多选，`value` 为用户 id 数组，适合同名多、用户量大的场景；默认数据源 `/api/sys-user/page`、回显 `/api/sys-user/by-ids`，可用 `requestUrl`/`usersUrl` 覆盖） |
+| `FieldUnitTreeSelect` | 系统单位树选择（`/api/sys-org/unit-tree`） |
+| `FieldDeptTreeSelect` | 系统部门树选择（`/api/sys-org/dept-tree`） |
 | `FieldOrgTreeSelect` | `FieldDeptTreeSelect` 的别名 |
 | `FieldOrgTreeMultipleSelect` | 系统部门树多选 |
 
@@ -592,18 +592,18 @@ class ReportPage extends React.Component {
 
 文件按可见性分为公共/私有，objectName 前缀即目录（`public/` / `private/`），URL 与磁盘路径保持一致：
 
-- `/file/{*objectName}` 预览，如 `/file/public/202607/xxx.jpg`（公共，免登录）、`/file/private/202607/xxx.pdf`（私有，需登录）
-- `/file/{*objectName}?thumb=1` 优先返回缩略图（`xxx.thumb.jpg`），缩略图不存在时回退原图
+- `/api/file/{*objectName}` 预览，如 `/api/file/public/202607/xxx.jpg`（公共，免登录）、`/api/file/private/202607/xxx.pdf`（私有，需登录）
+- `/api/file/{*objectName}?thumb=1` 优先返回缩略图（`xxx.thumb.jpg`），缩略图不存在时回退原图
 
 上传/下载接口（需登录）：
-- `POST /admin/sys-file/upload` — 通用文件上传，表单参数 `file`、`isPublic`（`true` 公开免登录 / `false` 私有需登录，默认 `true`）
-- `POST /admin/sys-file/upload-image` — 图片上传，表单参数 `file`、`thumb`（缩略图）、`isPublic`
-- `GET /admin/sys-file/download/{*objectName}` — 下载
-- `GET /admin/sys-file/folder-tree` — 文件管理左侧文件夹树，按 objectName 的存储目录聚合，节点为 `key`/`title`/`count`/`children`；`GET /admin/sys-file/page` 可传 `folder`（目录前缀，含子目录）过滤
+- `POST /api/sys-file/upload` — 通用文件上传，表单参数 `file`、`isPublic`（`true` 公开免登录 / `false` 私有需登录，默认 `true`）
+- `POST /api/sys-file/upload-image` — 图片上传，表单参数 `file`、`thumb`（缩略图）、`isPublic`
+- `GET /api/sys-file/download/{*objectName}` — 下载
+- `GET /api/sys-file/folder-tree` — 文件管理左侧文件夹树，按 objectName 的存储目录聚合，节点为 `key`/`title`/`count`/`children`；`GET /api/sys-file/page` 可传 `folder`（目录前缀，含子目录）过滤
 
 上传文件默认标记为临时，保存业务数据后后端自动确认（详见[临时文件自动清理](config.md#临时文件自动清理)）。本地存储会对 `objectName` 做目录穿越校验（绝对路径与 `../` 越界直接拒绝），业务不要把未经校验的外部路径拼到 `sys.file.upload-path` 下。
 
-前端字段直接存储文件 `objectName`（如 `public/202607/xxx.jpg`），`ViewImage` / `ViewFile` / `FieldUploadFile` 自动拼接 `/file/{objectName}` 展示；上传组件通过 `isPublic` prop 指定是否公开，默认 `true`（私有文件显式传 `isPublic={false}`）：
+前端字段直接存储文件 `objectName`（如 `public/202607/xxx.jpg`），`ViewImage` / `ViewFile` / `FieldUploadFile` 自动拼接 `/api/file/{objectName}` 展示；上传组件通过 `isPublic` prop 指定是否公开，默认 `true`（私有文件显式传 `isPublic={false}`）：
 
 ##### FieldUploadImage
 
@@ -634,12 +634,12 @@ class ReportPage extends React.Component {
 
 ```nginx
 # 公共文件直连（磁盘路径 = {upload-path}/public/...）
-location /file/public/ {
-    alias /home/files/;
+location /api/file/public/ {
+    alias /home/files/public/;
     expires 7d;
     add_header Cache-Control "public";
 }
-# /file/private/ 不配置 location，继续走 Spring 鉴权
+# /api/file/private/ 不配置 location，继续走 Spring 鉴权
 ```
 
 ### 展示组件
@@ -660,8 +660,8 @@ location /file/public/ {
 
 | 类 | 主要方法 |
 |----|---------|
-| `HttpClient` | `get` / `post` / `postForm` / `download` / `ajax`（axios 封装，自动 context-path；所有请求方法返回 `Promise<AjaxBody>`：成功 resolve 整个 AjaxResult 响应体（`{success, code, data, message, traceId, ...}`，业务取数据用 `rs.data`、提示文案用 `rs.message`），失败 `reject({code, message})` 且默认自动弹错；失败弹错传 `{autoShowErrorMessage: false}` 可静默仅 reject；成功提示由业务按需自行处理（如 `getMessageApi().success(rs.message)`）。**例外**：`401`（HTTP 401 或业务 code=401）不单独弹错，而是广播 `loginExpired` 由全局登录失效弹窗提示；非 `AjaxResult` 结构的响应体一律按失败处理） |
-| `UrlUtils` | `contextPath(path)` 拼接 context-path / `getParams` / `setParam` / `getPathname` |
+| `HttpClient` | `get` / `post` / `postForm` / `download` / `ajax`（axios 封装，默认固定附加 `/api` 前缀；所有请求方法返回 `Promise<AjaxBody>`：成功 resolve 整个 AjaxResult 响应体（`{success, code, data, message, traceId, ...}`，业务取数据用 `rs.data`、提示文案用 `rs.message`），失败 `reject({code, message})` 且默认自动弹错；失败弹错传 `{autoShowErrorMessage: false}` 可静默仅 reject；成功提示由业务按需自行处理（如 `getMessageApi().success(rs.message)`）。**例外**：`401`（HTTP 401 或业务 code=401）不单独弹错，而是广播 `loginExpired` 由全局登录失效弹窗提示；非 `AjaxResult` 结构的响应体一律按失败处理） |
+| `UrlUtils` | `getParams` / `setParam` / `getPathname` / `toWebsocketUrl` |
 | `DictUtils` | `dictList` / `dictLabel` / `dictOptions` / `dictTag` |
 | `TreeUtils` | `walk` / `findByKey` / `flattenTree` / `getKeyList` / `getChildRecursive` |
 | `DateUtils` | `toDate` / `formatDate` / `formatTime` / `formatDateTime` / `formatDateCn` / `friendlyTime` |

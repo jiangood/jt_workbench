@@ -4,7 +4,8 @@
 
 ## 布局
 
-- `python/`：后端（FastAPI + SQLAlchemy + `open-admin-py`；`src/jt_workbench/` 业务模块/服务/路由/作业，`menus/menu-jt.yml` 菜单权限，`scripts/migrate_h2.py` 旧 H2 数据迁移）
+- `python/`：后端（FastAPI + SQLAlchemy + `open-admin-py`；`src/jt_workbench/` 业务模块/服务/路由/作业，`scripts/migrate_h2.py` 旧 H2 数据迁移）
+- `resources/`：非代码资源（`menu-jt.yml` 菜单权限，`application.yml` / `application-prod.yml` 部署配置）
 - `web/`：前端（Vite + React 19 + antd 6，`@jiangood/open-admin`/vite-plugin；页面 `web/src/pages/`）
 - `android/`：Android 原生客户端（Kotlin + Jetpack Compose，无 WebView；Markwon + jsoup；Keystore 加密持久化长期登录令牌）
 - `windows/`：Windows 原生客户端（C# WinForms .NET Framework 4.8；Core `net48;net8.0` + xUnit；VersOne.Epub + HtmlRenderer.WinForms + Markdig；DPAPI 持久化长期登录令牌）
@@ -24,8 +25,8 @@
 
 ## 开发约定
 
-- 遵循 open-admin Python 后端规范：`APIRouter` 挂载 `/api` 前缀、`ok/err` 响应壳、`Depends(require_perm("xxx:read"))`；模型继承 `Base` + `AuditMixin`；API 权限码定义在 `python/src/jt_workbench/menus/menu-jt.yml`（业务项目迁移指南见 `docs/open-admin/migrate-business-to-python.md`）。
-- 配置：仓库根目录 `application.yml` / `application-prod.yml` 只写覆盖项，其余沿用 open-admin-py 默认值（`OPEN_ADMIN_PROFILE=prod` 激活 prod profile，环境变量优先级最高）。数据库默认 SQLite（`${sys.data-dir}/open-admin.db`），可用 `database.url` / `DATABASE_URL` 切换 MySQL。
+- 遵循 open-admin Python 后端规范：`APIRouter` 挂载 `/api` 前缀、`ok/err` 响应壳、`Depends(require_perm("xxx:read"))`；模型继承 `Base` + `AuditMixin`；API 权限码定义在 `resources/menu-jt.yml`（业务项目迁移指南见 `docs/open-admin/migrate-business-to-python.md`）。
+- 配置：`resources/application.yml` / `resources/application-prod.yml` 只写覆盖项，其余沿用 open-admin-py 默认值（`OPEN_ADMIN_PROFILE=prod` 激活 prod profile，环境变量优先级最高）。数据库默认 SQLite（`${sys.data-dir}/open-admin.db`），可用 `database.url` / `DATABASE_URL` 切换 MySQL。
 - 对象存储：通过框架 `open_admin.core.files` 访问 R2（S3 兼容，`sys.file.store-type: S3` 或 `SYS_FILE_STORE_TYPE=S3`，`sys.file.s3.*` / `SYS_FILE_S3_*`）；存量对象 key 保持不变。
 - 调度：APScheduler + `@register_job`（框架定时任务页管理），作业实现位于 `python/src/jt_workbench/jobs.py`；单 worker 运行避免重复触发。
 - 分工红线：**服务端只做简单计算与展示**；浏览器承担展示类计算（DOMPurify / JSZip / lunar 等）。

@@ -6,10 +6,10 @@
 
 - 应用容器监听 `8080`，同时托管前端 SPA 与 `/api/**` 接口（前端 dist 位于镜像 `/app/static`）
 - 数据库默认 SQLite：文件位于数据卷 `/data/open-admin.db`（宿主机 `deploy/data/`）
-- 需要 MySQL 时设置 `DATABASE_URL=mysql+pymysql://用户:密码@host:3306/jt_workbench?charset=utf8mb4`（或在 `application.yml` 配置 `database.url`）
-- 对象存储（R2/S3）：`application.yml` 中 `sys.file.store-type` / `sys.file.s3.*`，或环境变量 `SYS_FILE_STORE_TYPE`、`SYS_FILE_S3_ENDPOINT`、`SYS_FILE_S3_REGION`、`SYS_FILE_S3_ACCESS_KEY`、`SYS_FILE_S3_SECRET_KEY`、`SYS_FILE_S3_BUCKET_NAME`、`SYS_FILE_S3_PATH_STYLE_ACCESS`
+- 需要 MySQL 时设置 `DATABASE_URL=mysql+pymysql://用户:密码@host:3306/jt_workbench?charset=utf8mb4`（或在 `resources/application.yml` 配置 `database.url`）
+- 对象存储（R2/S3）：`resources/application.yml` 中 `sys.file.store-type` / `sys.file.s3.*`，或环境变量 `SYS_FILE_STORE_TYPE`、`SYS_FILE_S3_ENDPOINT`、`SYS_FILE_S3_REGION`、`SYS_FILE_S3_ACCESS_KEY`、`SYS_FILE_S3_SECRET_KEY`、`SYS_FILE_S3_BUCKET_NAME`、`SYS_FILE_S3_PATH_STYLE_ACCESS`
 - 调度器（APScheduler）为进程内调度，保持单 worker（uvicorn 默认单进程）；不要用多 worker 运行，否则定时任务会重复执行
-- 内嵌客户端跨源：`application-prod.yml` 已配置 `sys.allowed-origins: [https://jt.soulsoup.cn, https://tauri.localhost]` 与 `server.session.cookie.same-site: none`（自动 `Secure`）
+- 内嵌客户端跨源：`resources/application-prod.yml` 已配置 `sys.allowed-origins: [https://jt.soulsoup.cn, https://tauri.localhost]` 与 `server.session.cookie.same-site: none`（自动 `Secure`）
 
 ## 从 Java/H2 迁移到 Python（首次切换）
 

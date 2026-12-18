@@ -6,6 +6,7 @@
 - API 参考见 [api.md](api.md)
 - 配置参考见 [config.md](config.md)
 - 开发规范见 [development.md](development.md)
+- 业务项目迁移到 Python 后端见 [migrate-business-to-python.md](migrate-business-to-python.md)
 
 ## 架构设计
 
@@ -100,7 +101,7 @@ web/
 
 #### 菜单组织与导航布局
 
-菜单由 `menu.yml` / `menu-*.yml` 定义，`/admin/menu-info` 返回完整菜单树。菜单模式（`sys.ui.menu-mode`）默认 `top_side`（顶部+侧边菜单），也可切换为 `top`（全顶部菜单）或 `side`（全侧边菜单），用户可在顶栏「界面设置」中覆盖，管理员可在「系统参数 → 默认界面」设置全局默认：
+菜单由 `menu.yml` / `menu-*.yml` 定义，`/api/menu-info` 返回完整菜单树。菜单模式（`sys.ui.menu-mode`）默认 `top_side`（顶部+侧边菜单），也可切换为 `top`（全顶部菜单）或 `side`（全侧边菜单），用户可在顶栏「界面设置」中覆盖，管理员可在「系统参数 → 默认界面」设置全局默认：
 
 - **全顶部菜单（`top`）**：完整菜单树放在顶栏，子菜单通过悬浮下拉逐级展开，不显示左侧栏；顶栏会额外展示 logo 与系统名称。菜单过多时 antd 自动收进「更多」。该模式不显示快捷菜单入口。
 - **顶部+侧边菜单（`top_side`，默认）**：根级目录作为顶栏一级菜单；左侧只显示当前一级菜单下的子菜单，`children` 节点可继续展开，`type: divider` 节点渲染为分隔线分组。切换一级菜单时保持当前页面，若页面不属于新菜单则左侧不显示高亮。

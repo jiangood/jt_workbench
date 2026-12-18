@@ -21,8 +21,8 @@ COPY python/pyproject.toml ./python/
 COPY python/src ./python/src
 RUN pip install --no-cache-dir ./python
 
-# 业务配置只保留覆盖项，其余沿用 open-admin-py 默认（application.yml + application-prod.yml）
-COPY application.yml application-prod.yml ./
+# 非代码资源（配置与菜单）统一放在 resources/ 下
+COPY resources ./resources
 COPY --from=build-frontend /build/dist ./static
 
 RUN mkdir -p /data && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
