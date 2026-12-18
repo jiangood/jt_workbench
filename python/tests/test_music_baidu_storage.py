@@ -1,0 +1,398 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from urllib.parse import parse_qs, urlencode
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from open_admin import Settings
+from open_admin.core.utils import encode_web_password
+from open_admin.models import SysFile
+from jt_workbench.main import build_app
+from jt_workbench.services import baidu_pan
+
+
+class FakeBaidu:
+    def __init__(self):
+        self.files: dict[str, bytes] = {}
+        self.dirs: set[str] = set()
+        self.uploads: dict[str, dict] = {}
+        self.download_requests: list[httpx.Request] = []
+        self.refresh_calls = 0
+        self.refresh_tokens = {"refresh-1"}
+        self.token_seq = 1
+        self._upload_seq = 0
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        url = request.url
+        path = url.path
+        if path == "/xpan/oauth/refreshtoken":
+            body = json.loads(request.content.decode("utf-8"))
+            return self._refresh(body.get("refresh_token"))
+        if path == "/oauth/2.0/token" and url.params.get("grant_type") == "refresh_token":
+            return self._refresh(url.params.get("refresh_token"))
+        if path == "/rest/2.0/xpan/file":
+            method = url.params.get("method")
+            if method == "create":
+                return self._create(self._form(request))
+            if method == "precreate":
+                return self._precreate(self._form(request))
+            if method == "filemetas":
+                return self._filemetas(self._form(request))
+            if method == "filemanager":
+                return self._filemanager(self._form(request), url.params.get("opera"))
+        if path == "/rest/2.0/pcs/file" and url.params.get("method") == "locateupload":
+            return httpx.Response(200, json={"error_code": 0, "servers": [{"server": "https://upload.test"}]})
+        if path == "/rest/2.0/pcs/superfile2":
+            return self._superfile2(request, url.params)
+        if path == "/download":
+            return self._download(request)
+        return httpx.Response(404, json={"errno": -1})
+
+    def _refresh(self, refresh_token: str | None) -> httpx.Response:
+        self.refresh_calls += 1
+        if refresh_token not in self.refresh_tokens:
+            return httpx.Response(400, json={"error": "invalid_grant"})
+        self.refresh_tokens.remove(refresh_token)
+        self.token_seq += 1
+        new_refresh = f"refresh-{self.token_seq}"
+        self.refresh_tokens.add(new_refresh)
+        return httpx.Response(
+            200,
+            json={
+                "access_token": f"access-{self.token_seq}",
+                "refresh_token": new_refresh,
+                "expires_in": 2592000,
+                "scope": "basic netdisk",
+            },
+        )
+
+    @staticmethod
+    def _form(request: httpx.Request) -> dict[str, str]:
+        if "application/x-www-form-urlencoded" not in request.headers.get("content-type", ""):
+            return {}
+        parsed = parse_qs(request.content.decode("utf-8"), keep_blank_values=True)
+        return {key: values[-1] for key, values in parsed.items()}
+
+    def _create(self, form: dict[str, str]) -> httpx.Response:
+        path = form.get("path", "")
+        if form.get("isdir") == "1":
+            if path in self.dirs:
+                return httpx.Response(200, json={"errno": -8})
+            self.dirs.add(path)
+            return httpx.Response(200, json={"errno": 0})
+        upload = self.uploads.get(form.get("uploadid", ""))
+        if upload is None or upload["path"] != path:
+            return httpx.Response(200, json={"errno": 31355})
+        if int(form.get("size", "0")) != upload["size"]:
+            return httpx.Response(200, json={"errno": 31365})
+        if json.loads(form.get("block_list", "[]")) != upload["md5s"]:
+            return httpx.Response(200, json={"errno": 31363})
+        parts = upload["parts"]
+        if sorted(parts.keys()) != list(range(len(upload["md5s"]))):
+            return httpx.Response(200, json={"errno": 31363})
+        data = b"".join(parts[i] for i in range(len(upload["md5s"])))
+        self.files[path] = data
+        return httpx.Response(200, json={"errno": 0, "path": path, "size": len(data), "fs_id": 1})
+
+    def _precreate(self, form: dict[str, str]) -> httpx.Response:
+        path = form.get("path", "")
+        md5s = json.loads(form.get("block_list", "[]"))
+        self._upload_seq += 1
+        upload_id = f"upload-{self._upload_seq}"
+        self.uploads[upload_id] = {
+            "path": path,
+            "size": int(form.get("size", "0")),
+            "md5s": md5s,
+            "parts": {},
+        }
+        return httpx.Response(
+            200,
+            json={
+                "errno": 0,
+                "path": path,
+                "uploadid": upload_id,
+                "block_list": list(range(len(md5s))),
+            },
+        )
+
+    def _superfile2(self, request: httpx.Request, params: httpx.QueryParams) -> httpx.Response:
+        upload = self.uploads.get(params.get("uploadid", ""))
+        if upload is None or upload["path"] != params.get("path"):
+            return httpx.Response(200, json={"errno": 31355})
+        data = _multipart_file_bytes(request)
+        index = int(params.get("partseq", "0"))
+        digest = hashlib.md5(data).hexdigest()
+        if digest != upload["md5s"][index]:
+            return httpx.Response(200, json={"errno": 31363})
+        upload["parts"][index] = data
+        return httpx.Response(200, json={"md5": digest})
+
+    def _filemetas(self, form: dict[str, str]) -> httpx.Response:
+        targets = json.loads(form.get("target", "[]"))
+        want_dlink = form.get("dlink") == "1"
+        info = []
+        for target in targets:
+            if target in self.files:
+                item: dict = {"errno": 0, "path": target, "size": len(self.files[target])}
+                if want_dlink:
+                    query = urlencode({"file": target, "sign": "abc"})
+                    item["dlink"] = f"https://download.test/download?{query}"
+                info.append(item)
+            else:
+                info.append({"errno": -9, "path": target})
+        return httpx.Response(200, json={"errno": 0, "info": info})
+
+    def _filemanager(self, form: dict[str, str], opera: str | None) -> httpx.Response:
+        if opera != "delete":
+            return httpx.Response(200, json={"errno": 0, "info": []})
+        info = []
+        for target in json.loads(form.get("filelist", "[]")):
+            existed = self.files.pop(target, None) is not None
+            info.append({"errno": 0 if existed else -9, "path": target})
+        return httpx.Response(200, json={"errno": 0, "info": info})
+
+    def _download(self, request: httpx.Request) -> httpx.Response:
+        self.download_requests.append(request)
+        if request.headers.get("user-agent") != "pan.baidu.com":
+            return httpx.Response(403, json={"errno": 31326})
+        if not request.url.params.get("access_token"):
+            return httpx.Response(401, json={"errno": 31045})
+        path = request.url.params.get("file", "")
+        if path not in self.files:
+            return httpx.Response(404)
+        return httpx.Response(200, content=self.files[path])
+
+
+def _multipart_file_bytes(request: httpx.Request) -> bytes:
+    content_type = request.headers.get("content-type", "")
+    match = re.search(r'boundary=([^;]+)', content_type)
+    if not match:
+        return b""
+    boundary = match.group(1).strip('"').encode()
+    raw = request.read()
+    for part in raw.split(b"--" + boundary):
+        if b'name="file"' in part:
+            index = part.find(b"\r\n\r\n")
+            if index < 0:
+                continue
+            content = part[index + 4:]
+            return content[:-2] if content.endswith(b"\r\n") else content
+    return b""
+
+
+def _write_token(tmp_path, app_key: str = "test-app-key", expires_at: float = 9999999999.0) -> None:
+    token_file = tmp_path / "config" / "baidu-oauth.json"
+    token_file.parent.mkdir(parents=True, exist_ok=True)
+    token_file.write_text(
+        json.dumps(
+            {
+                "app_key": app_key,
+                "access_token": "access-1",
+                "refresh_token": "refresh-1",
+                "expires_at": expires_at,
+                "scope": "basic netdisk",
+                "revoked": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+@pytest.fixture
+def fake_baidu(monkeypatch, tmp_path):
+    fake = FakeBaidu()
+    monkeypatch.setenv("SYS_MUSIC_STORE_TYPE", "BAIDU")
+    monkeypatch.setenv("SYS_FILE_BAIDU_APP_KEY", "test-app-key")
+    monkeypatch.setenv("SYS_FILE_BAIDU_SECRET_KEY", "test-secret-key")
+    monkeypatch.setenv("SYS_FILE_BAIDU_APP_NAME", "music-test-app")
+    monkeypatch.setenv("SYS_FILE_BAIDU_CACHE_MAX_MB", "32")
+    monkeypatch.delenv("SYS_FILE_BAIDU_TOKEN_FILE", raising=False)
+    monkeypatch.setattr(baidu_pan, "_HTTP_TRANSPORT", httpx.MockTransport(fake.handler))
+    baidu_pan._ensured_dirs.clear()
+    _write_token(tmp_path)
+    yield fake
+    monkeypatch.setattr(baidu_pan, "_HTTP_TRANSPORT", None)
+    baidu_pan._ensured_dirs.clear()
+
+
+def _build_client(tmp_path):
+    settings = Settings(data_dir=tmp_path, job_enable=False, debug=True)
+    app = build_app(settings)
+    client = TestClient(app)
+    client.__enter__()
+    password = app.state.initial_admin_password
+    if password:
+        assert client.post(
+            "/api/auth/login",
+            json={"username": "admin", "password": encode_web_password(password)},
+        ).json()["success"] is True
+        assert client.post(
+            "/api/user-center/update-pwd", json={"newPassword": "Admin@1234"}
+        ).json()["success"] is True
+    assert client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": encode_web_password("Admin@1234")},
+    ).json()["success"] is True
+    return app, client
+
+
+def _upload_by_session(client, filename: str, data: bytes, music_id: str | None = None) -> dict:
+    payload = {"filename": filename, "size": len(data)}
+    if music_id:
+        payload["id"] = music_id
+    prepared = client.post("/api/music/upload/prepare", json=payload).json()
+    assert prepared["success"] is True, prepared
+    info = prepared["data"]
+    assert info["supported"] is True
+    chunk_size = info["chunkSize"]
+    for index in range(info["totalChunks"]):
+        chunk = data[index * chunk_size:(index + 1) * chunk_size]
+        resp = client.post(
+            "/api/music/upload/chunk",
+            params={"uploadId": info["uploadId"], "index": index},
+            content=chunk,
+            headers={"Content-Type": "application/octet-stream"},
+        ).json()
+        assert resp["success"] is True, resp
+    completed = client.post("/api/music/upload/complete", json={"uploadId": info["uploadId"]}).json()
+    assert completed["success"] is True, completed
+    return completed["data"]
+
+
+def test_music_baidu_chunked_upload_download_replace_delete(fake_baidu, tmp_path):
+    app, client = _build_client(tmp_path)
+    try:
+        data = b"ID3\x04" + b"x" * (4 * 1024 * 1024) + b"tail-bytes"
+        music = _upload_by_session(client, "周杰伦 - 稻香.mp3", data)
+        assert music["title"] == "稻香"
+        assert music["artist"] == "周杰伦"
+        assert music["format"] == "mp3"
+        assert music["size"] == len(data)
+        key = music["r2Key"]
+        assert key.startswith("music/baidu/")
+        remote = [path for path in fake_baidu.files if path.startswith("/apps/music-test-app/music/baidu/")]
+        assert len(remote) == 1
+        assert fake_baidu.files[remote[0]] == data
+        cache_file = tmp_path / "baidu-cache" / key
+        assert cache_file.read_bytes() == data
+
+        # 不经过 SysFile：上传后不应产生 SysFile 记录
+        with app.state.session_factory() as db:
+            assert db.execute(select(SysFile)).scalars().all() == []
+
+        music_id = music["id"]
+        assert client.get(f"/api/music/file/{music_id}").content == data
+
+        # 清掉本地缓存后再次播放：从百度网盘 dlink 回源下载并校验回写缓存
+        cache_file.unlink()
+        redownloaded = client.get(f"/api/music/file/{music_id}")
+        assert redownloaded.status_code == 200
+        assert redownloaded.content == data, redownloaded.text
+        assert len(fake_baidu.download_requests) == 1
+        assert fake_baidu.download_requests[0].headers.get("user-agent") == "pan.baidu.com"
+        assert cache_file.read_bytes() == data
+
+        # 更换音频：沿用同一 Music 记录，旧百度文件与旧缓存清理
+        new_data = b"fLaC-new-content"
+        replaced = _upload_by_session(client, "live.flac", new_data, music_id=music_id)
+        assert replaced["id"] == music_id
+        assert replaced["format"] == "flac"
+        assert replaced["r2Key"] != key
+        assert replaced["r2Key"].startswith("music/baidu/")
+        assert len(fake_baidu.files) == 1
+        assert not (tmp_path / "baidu-cache" / key).exists()
+        assert client.get(f"/api/music/file/{music_id}").content == new_data
+
+        # 删除音乐同时删除百度远端对象和本地缓存
+        deleted = client.post("/api/music/delete", json={"id": music_id}).json()
+        assert deleted["success"] is True
+        assert fake_baidu.files == {}
+        assert not (tmp_path / "baidu-cache" / replaced["r2Key"]).exists()
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_music_baidu_session_validation(fake_baidu, tmp_path):
+    app, client = _build_client(tmp_path)
+    try:
+        prepared = client.post(
+            "/api/music/upload/prepare",
+            json={"filename": "demo.mp3", "size": 100},
+        ).json()
+        assert prepared["success"] is True
+        info = prepared["data"]
+        wrong = client.post(
+            "/api/music/upload/chunk",
+            params={"uploadId": info["uploadId"], "index": 0},
+            content=b"short",
+            headers={"Content-Type": "application/octet-stream"},
+        ).json()
+        assert wrong["success"] is False
+        missing = client.post(
+            "/api/music/upload/complete",
+            json={"uploadId": info["uploadId"]},
+        ).json()
+        assert missing["success"] is False
+        assert "缺少分片" in missing["message"]
+
+        uploaded = _upload_by_session(client, "one.mp3", b"small-audio")
+        assert uploaded["size"] == len(b"small-audio")
+        assert fake_baidu.files
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_music_baidu_token_refresh_before_read(fake_baidu, tmp_path):
+    _write_token(tmp_path, expires_at=1.0)
+    app, client = _build_client(tmp_path)
+    try:
+        data = b"audio-after-refresh"
+        # 预置远端对象，直接走下载缓存路径
+        key = "music/baidu/preloaded/song.mp3"
+        fake_baidu.files["/apps/music-test-app/" + key] = data
+        with app.state.session_factory() as db:
+            from jt_workbench.models import Music
+            from open_admin.models import uuid7
+
+            music = Music(id=uuid7(), title="Refresh", format="mp3", filename="song.mp3", r2_key=key, size=len(data))
+            db.add(music)
+            db.commit()
+            music_id = music.id
+        resp = client.get(f"/api/music/file/{music_id}")
+        assert resp.status_code == 200
+        assert resp.content == data, resp.text
+        assert fake_baidu.refresh_calls == 1
+        token = json.loads((tmp_path / "config" / "baidu-oauth.json").read_text(encoding="utf-8"))
+        assert token["access_token"] == "access-2"
+        assert token["refresh_token"] == "refresh-2"
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_music_legacy_prepare_not_supported(monkeypatch, tmp_path):
+    monkeypatch.delenv("SYS_MUSIC_STORE_TYPE", raising=False)
+    app, client = _build_client(tmp_path)
+    try:
+        resp = client.post(
+            "/api/music/upload/prepare",
+            json={"filename": "legacy.mp3", "size": 10},
+        ).json()
+        assert resp["success"] is True
+        assert resp["data"] == {"supported": False}
+        uploaded = client.post(
+            "/api/music/upload",
+            files={"file": ("旧歌.mp3", b"legacy-bytes", "audio/mpeg")},
+        ).json()
+        assert uploaded["success"] is True, uploaded
+        assert uploaded["data"]["r2Key"].startswith("music/")
+        assert "/baidu/" not in uploaded["data"]["r2Key"]
+        music_id = uploaded["data"]["id"]
+        assert client.get(f"/api/music/file/{music_id}").content == b"legacy-bytes"
+    finally:
+        client.__exit__(None, None, None)

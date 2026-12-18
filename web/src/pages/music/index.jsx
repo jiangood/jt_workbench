@@ -233,10 +233,20 @@ export default class MusicPage extends React.Component {
             const item = this.uploadQueue.shift()
             this.setState({uploadPct: 0, uploadCurrent: item.file.name})
             try {
-                const objectName = await uploadAudioFile(item.file, pct => this.setState({uploadPct: pct}))
-                const payload = {objectName, filename: item.file.name}
-                if (item.targetId) payload.id = item.targetId
-                await HttpClient.post('music/import', payload, null)
+                const uploadResult = await uploadAudioFile(
+                    item.file,
+                    pct => this.setState({uploadPct: pct}),
+                    item.targetId,
+                )
+                const imported = uploadResult && typeof uploadResult === 'object' && uploadResult.imported
+                if (!imported) {
+                    const objectName = typeof uploadResult === 'string'
+                        ? uploadResult
+                        : uploadResult?.objectName
+                    const payload = {objectName, filename: item.file.name}
+                    if (item.targetId) payload.id = item.targetId
+                    await HttpClient.post('music/import', payload, null)
+                }
                 ok++
                 item.onSuccess?.({})
             } catch (e) {

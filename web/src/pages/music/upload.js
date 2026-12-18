@@ -146,11 +146,77 @@ async function uploadPut(file, info, onProgress) {
     return completeRs?.data?.objectName || info.objectName
 }
 
+function xhrPostChunk(uploadId, index, blob, onProgress) {
+    return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest()
+        const url = apiUrl(`/music/upload/chunk?uploadId=${encodeURIComponent(uploadId)}&index=${index}`)
+        xhr.open('POST', url, true)
+        xhr.withCredentials = true
+        xhr.setRequestHeader('Content-Type', 'application/octet-stream')
+        xhr.upload.onprogress = event => {
+            if (!onProgress || !event.lengthComputable) return
+            onProgress(Math.floor((event.loaded / event.total) * 100))
+        }
+        xhr.onerror = () => reject(new Error('分片上传失败：网络错误'))
+        xhr.onload = () => {
+            let body = null
+            try {
+                body = JSON.parse(xhr.responseText || '{}')
+            } catch {
+                reject(new Error('分片上传失败：响应解析错误'))
+                return
+            }
+            if (xhr.status >= 200 && xhr.status < 300 && body?.success) {
+                resolve(body.data || {})
+                return
+            }
+            reject(new Error(body?.message || `分片上传失败（HTTP ${xhr.status}）`))
+        }
+        xhr.send(blob)
+    })
+}
+
+/** 音乐独立存储分片上传（百度网盘模式）；接口未启用时返回 null，由旧直传/代理流程接手 */
+async function uploadMusicSession(file, targetId, onProgress) {
+    let prepared
+    try {
+        const payload = {filename: file.name, size: file.size}
+        if (targetId) payload.id = targetId
+        const rs = await HttpClient.post('music/upload/prepare', payload, null, {autoShowErrorMessage: false})
+        prepared = rs?.data || {}
+    } catch (error) {
+        if (error?.code === 404 || error?.code === 405) return null
+        throw error
+    }
+    if (!prepared.supported) return null
+    const uploadId = prepared.uploadId
+    const chunkSize = Number(prepared.chunkSize) || 4 * 1024 * 1024
+    const totalChunks = Math.max(1, Math.ceil(file.size / chunkSize))
+    for (let index = 0; index < totalChunks; index++) {
+        const start = index * chunkSize
+        const end = Math.min(start + chunkSize, file.size)
+        const blob = file.slice(start, end)
+        await xhrPostChunk(uploadId, index, blob, partPct => {
+            if (!onProgress) return
+            const sent = start + (blob.size * partPct) / 100
+            onProgress(Math.min(99, Math.floor((sent / file.size) * 100)))
+        })
+        if (onProgress) {
+            onProgress(Math.min(99, Math.floor(((index + 1) * chunkSize / file.size) * 100)))
+        }
+    }
+    const complete = await HttpClient.post('music/upload/complete', {uploadId}, null, {autoShowErrorMessage: false})
+    onProgress?.(100)
+    return {imported: true, music: complete?.data || null}
+}
+
 /**
- * 上传音频文件并返回对象存储 objectName。
- * 优先走框架 SysFile 直传（S3 大文件自动 5MB 分片），本地存储或直传失败时回退代理上传。
+ * 上传音频文件：百度网盘模式走音乐独立分片接口并直接建曲；
+ * 其他模式沿用框架 SysFile 直传（S3 大文件自动 5MB 分片）或代理上传，返回 objectName。
  */
-export async function uploadAudioFile(file, onProgress) {
+export async function uploadAudioFile(file, onProgress, targetId) {
+    const sessionResult = await uploadMusicSession(file, targetId, onProgress)
+    if (sessionResult) return sessionResult
     let preparedInfo = null
     try {
         const prepareRs = await HttpClient.post('sys-file/direct-upload/prepare', {
