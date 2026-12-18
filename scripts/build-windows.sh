@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 构建 Windows 便携包：C# / .NET Framework 4.8 WinForms（单个发布目录 + zip）。
+# 构建 Windows 安装包：C# / .NET Framework 4.8 WinForms（发布目录 + Inno Setup setup.exe）。
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
@@ -14,10 +14,10 @@ fi
 
 DIST="$ROOT/dist"
 NAME="JtWorkbench-$VERSION-windows-amd64"
-EXE_NAME="JtWorkbench-$VERSION.exe"
+SETUP_NAME="jt-workbench-$VERSION-windows-x64-setup.exe"
 OUT="$DIST/$NAME"
 mkdir -p "$DIST"
-rm -rf "$OUT" "$DIST/$NAME.zip"
+rm -rf "$OUT" "$DIST/$NAME.zip" "$DIST/$SETUP_NAME" "$DIST/$SETUP_NAME.sha256"
 
 echo "==> 发布 C# WinForms Windows 程序（.NET Framework 4.8，version=$VERSION）"
 "$DOTNET" publish "$ROOT/windows/src/JtWorkbench.App/JtWorkbench.App.csproj" \
@@ -27,30 +27,57 @@ echo "==> 发布 C# WinForms Windows 程序（.NET Framework 4.8，version=$VERS
   -p:InformationalVersion="$VERSION" \
   -p:IncludeSourceRevisionInInformationalVersion=false \
   --nologo -o "$OUT"
-
-if [[ -f "$OUT/JtWorkbench.exe" ]]; then
-  mv "$OUT/JtWorkbench.exe" "$OUT/$EXE_NAME"
-  if [[ -f "$OUT/JtWorkbench.exe.config" ]]; then mv "$OUT/JtWorkbench.exe.config" "$OUT/$EXE_NAME.config"; fi
-fi
-if [[ ! -f "$OUT/$EXE_NAME" ]]; then echo "未找到发布产物: $OUT/$EXE_NAME" >&2; exit 1; fi
+if [[ ! -f "$OUT/JtWorkbench.exe" ]]; then echo "未找到发布产物: $OUT/JtWorkbench.exe" >&2; exit 1; fi
 printf '%s\n' "$VERSION" > "$OUT/VERSION"
 
-echo "==> 打包 Windows 归档"
-if command -v zip >/dev/null 2>&1; then
-  (cd "$OUT" && zip -qr "$DIST/$NAME.zip" *)
-elif command -v python3 >/dev/null 2>&1; then
-  python3 - "$DIST" "$NAME" <<'PY'
-import os, sys, zipfile
-dist, name = sys.argv[1], sys.argv[2]
-root = os.path.join(dist, name)
-out = os.path.join(dist, name + ".zip")
-with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-    for base, _, files in os.walk(root):
-        for f in files:
-            p = os.path.join(base, f)
-            zf.write(p, os.path.relpath(p, root))
-PY
-else
-  echo "缺少归档工具: 需要 zip 或 python3" >&2; exit 1
+ISCC="${ISCC:-}"
+if [[ -z "$ISCC" ]] || [[ ! -x "$ISCC" ]]; then
+  ISCC=""
+  for cand in \
+    "$(command -v iscc 2>/dev/null || true)" \
+    "$(command -v ISCC.exe 2>/dev/null || true)" \
+    "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" \
+    "/c/Program Files/Inno Setup 6/ISCC.exe" \
+    "/c/Program Files (x86)/Inno Setup 5/ISCC.exe"; do
+    if [[ -n "$cand" && -x "$cand" ]]; then ISCC="$cand"; break; fi
+  done
 fi
-ls -lh "$OUT/$EXE_NAME" "$DIST/$NAME.zip"
+
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) IS_WINDOWS=1 ;;
+  *) IS_WINDOWS=0 ;;
+esac
+
+if [[ -z "$ISCC" ]]; then
+  if [[ "$IS_WINDOWS" == "1" || "${REQUIRE_INSTALLER:-0}" == "1" ]]; then
+    echo "缺少 Inno Setup（ISCC.exe）：请安装 Inno Setup 6 或用 ISCC=/path/to/ISCC.exe 指定。" >&2
+    exit 1
+  fi
+  echo "==> 未找到 Inno Setup，跳过安装包构建（仅生成发布目录 $OUT；Windows/CI 上会生成 $SETUP_NAME）"
+  ls -lh "$OUT/JtWorkbench.exe"
+  exit 0
+fi
+
+if command -v cygpath >/dev/null 2>&1; then
+  STAGE_PATH="$(cygpath -w "$OUT")"
+  DIST_PATH="$(cygpath -w "$DIST")"
+  ISS_PATH="$(cygpath -w "$ROOT/windows/installer/JtWorkbench.iss")"
+else
+  STAGE_PATH="$OUT"
+  DIST_PATH="$DIST"
+  ISS_PATH="$ROOT/windows/installer/JtWorkbench.iss"
+fi
+
+echo "==> 生成 Windows 安装包（Inno Setup：$SETUP_NAME）"
+MSYS2_ARG_CONV_EXCL='*' MSYS_NO_PATHCONV=1 "$ISCC" \
+  "/DAppVersion=$VERSION" \
+  "/DStageDir=$STAGE_PATH" \
+  "/DOutputDir=$DIST_PATH" \
+  "$ISS_PATH"
+
+if [[ ! -f "$DIST/$SETUP_NAME" ]]; then
+  echo "未找到安装包产物: $DIST/$SETUP_NAME" >&2
+  exit 1
+fi
+(cd "$DIST" && sha256sum "$SETUP_NAME" > "$SETUP_NAME.sha256")
+ls -lh "$DIST/$SETUP_NAME" "$DIST/$SETUP_NAME.sha256"

@@ -7,6 +7,7 @@
     <RootNamespace>JtWorkbench.App</RootNamespace>
     <StartupObject>JtWorkbench.App.Program</StartupObject>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
     <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>

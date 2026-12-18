@@ -482,7 +482,7 @@ public sealed class JtApiClient
                 var name = asset.Value<string>("name") ?? "";
                 var url = asset.Value<string>("browser_download_url");
                 if (string.IsNullOrWhiteSpace(url)) continue;
-                if (name.EndsWith("-windows-amd64.zip", StringComparison.OrdinalIgnoreCase)) info.WindowsZipUrl = url;
+                if (name.EndsWith("-setup.exe", StringComparison.OrdinalIgnoreCase)) info.WindowsInstallerUrl = url;
                 else if (name.EndsWith(".apk", StringComparison.OrdinalIgnoreCase)) info.ApkUrl = url;
             }
             return info;

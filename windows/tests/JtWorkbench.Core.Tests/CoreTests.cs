@@ -109,6 +109,27 @@ public class JtApiClientTests
     }
 
     [Fact]
+    public async Task LatestReleaseUsesWindowsSetupInstaller()
+    {
+        var handler = new FakeHandler(request =>
+        {
+            Assert.Contains("/releases/latest", request.RequestUri!.AbsoluteUri);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    "{\"tag_name\":\"v2.3.1\",\"html_url\":\"https://github.com/jiangood/jt_workbench/releases/tag/v2.3.1\",\"assets\":[" +
+                    "{\"name\":\"jt-workbench-2.3.1-windows-x64-setup.exe\",\"browser_download_url\":\"https://github.com/jiangood/jt_workbench/releases/download/v2.3.1/jt-workbench-2.3.1-windows-x64-setup.exe\"}," +
+                    "{\"name\":\"jt-workbench-2.3.1.apk\",\"browser_download_url\":\"https://github.com/jiangood/jt_workbench/releases/download/v2.3.1/jt-workbench-2.3.1.apk\"}]}",
+                    Encoding.UTF8, "application/json"),
+            };
+        });
+        var release = await new JtApiClient("https://example.test", handler).GetLatestReleaseAsync();
+        Assert.Equal("2.3.1", release.Version);
+        Assert.Equal("https://github.com/jiangood/jt_workbench/releases/download/v2.3.1/jt-workbench-2.3.1-windows-x64-setup.exe", release.WindowsInstallerUrl);
+        Assert.Equal("https://github.com/jiangood/jt_workbench/releases/download/v2.3.1/jt-workbench-2.3.1.apk", release.ApkUrl);
+    }
+
+    [Fact]
     public async Task ExternalCoverDoesNotLeakCookie()
     {
         string? cookieHeader = "unset";

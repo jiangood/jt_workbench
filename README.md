@@ -36,11 +36,11 @@ cd web && npm ci --registry=https://registry.npmmirror.com && npm run build
 
 # 原生客户端（Windows C# WinForms + Android Kotlin Compose）
 ./scripts/test.sh                 # Core 单元测试 + WinForms 编译 + Android 单元测试
-./scripts/build.sh                # Windows 便携 zip + Android APK + SHA256SUMS.txt
+./scripts/build.sh                # Windows 安装包 + Android APK + SHA256SUMS.txt
 ```
 
 - 原生客户端直连 `https://jt.soulsoup.cn`，登录后使用 remember-me 会话令牌（180 天滑动续期）：Windows 用 DPAPI 加密保存 `%LOCALAPPDATA%\JtWorkbench\session.dat`，Android 用 Android Keystore 加密保存；默认接口地址可用 `JT_API_BASE` / `-PjtApiBase` 覆盖。
-- 发布时 `.github/workflows/clients.yml` 在 `v*` tag 上构建 Windows 便携 zip 与 Android APK，并附加到同一 GitHub Release。
+- 发布时 `.github/workflows/clients.yml` 在 `v*` tag 上构建 Windows 安装包（`jt-workbench-<version>-windows-x64-setup.exe`，Inno Setup，下载后按向导安装，支持开始菜单/桌面快捷方式与应用内更新）与 Android APK，并附加到同一 GitHub Release。
 
 - 配置与 Java 版一致：`application.yml` / `application-prod.yml` 使用同名同键（`sys.*` / `server.*` / `spring.*`），支持环境变量覆盖。默认 SQLite 文件为 `${sys.data-dir}/open-admin.db`（容器内 `/data/open-admin.db`）；MySQL 可通过 `SPRING_DATASOURCE_URL` 或 `spring.datasource.url` 配置（见 `deploy/README.md`）。
 - S3（对象存储）不在 compose/代码硬编码，部署后在 Web 管理界面配置；R2 bucket 为 `jt-workbench`（`zll-*` 属于另一个项目，勿混用）。

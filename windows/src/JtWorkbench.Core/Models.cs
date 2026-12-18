@@ -113,6 +113,6 @@ public sealed class ReleaseInfo
 {
     public string Version { get; set; } = "";
     public string HtmlUrl { get; set; } = "";
-    public string? WindowsZipUrl { get; set; }
+    public string? WindowsInstallerUrl { get; set; }
     public string? ApkUrl { get; set; }
 }

@@ -63,7 +63,7 @@ internal sealed class SettingsPage : UserControl
         _checkUpdateButton.Location = new Point(20, 198);
         _checkUpdateButton.Click += async (_, _) => await CheckUpdateAsync();
 
-        _downloadButton = Theme.CreateButton("下载更新包", true);
+        _downloadButton = Theme.CreateButton("下载并安装更新", true);
         _downloadButton.Location = new Point(120, 198);
         _downloadButton.Visible = false;
         _downloadButton.Click += async (_, _) => await DownloadUpdateAsync();
@@ -129,14 +129,15 @@ internal sealed class SettingsPage : UserControl
                 _updateStatus.Text = $"已是最新版本（{release.Version}）";
                 return;
             }
-            if (string.IsNullOrWhiteSpace(release.WindowsZipUrl))
+            if (string.IsNullOrWhiteSpace(release.WindowsInstallerUrl))
             {
-                _updateStatus.Text = $"发现新版本 {release.Version}，但 Release 中没有 Windows 包";
+                _updateStatus.Text = $"发现新版本 {release.Version}，但 Release 中没有 Windows 安装包";
                 return;
             }
-            _updateStatus.Text = $"发现新版本 {release.Version}，可下载便携包到本机更新缓存目录。";
-            _downloadUrl = release.WindowsZipUrl;
-            _downloadFileName = $"JtWorkbench-{release.Version}-windows-amd64.zip";
+            _updateStatus.Text = $"发现新版本 {release.Version}，可下载安装包并升级当前程序。";
+            _downloadUrl = release.WindowsInstallerUrl;
+            _downloadFileName = Path.GetFileName(new Uri(_downloadUrl!).LocalPath);
+            if (string.IsNullOrWhiteSpace(_downloadFileName)) _downloadFileName = $"jt-workbench-{release.Version}-windows-x64-setup.exe";
             _downloadButton.Visible = true;
         }
         catch (Exception ex)
@@ -172,8 +173,19 @@ internal sealed class SettingsPage : UserControl
                 using var output = File.Create(target);
                 await input.CopyToAsync(output);
             });
-            _updateStatus.Text = $"已下载到：{target}。解压后运行新版本 exe 即可。";
-            try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{target}\"") { UseShellExecute = true }); } catch { }
+            _updateStatus.Text = "下载完成，正在启动安装程序…";
+            try
+            {
+                Process.Start(new ProcessStartInfo(target, "/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS")
+                {
+                    UseShellExecute = true,
+                });
+                FindForm()?.Close();
+            }
+            catch (Exception ex)
+            {
+                _updateStatus.Text = "启动安装程序失败：" + ex.Message;
+            }
         }
         catch (Exception ex)
         {

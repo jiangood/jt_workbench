@@ -45,6 +45,15 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
+      - name: Ensure Inno Setup
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -x "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" ] || [ -x "/c/Program Files/Inno Setup 6/ISCC.exe" ]; then
+            exit 0
+          fi
+          choco install innosetup -y --no-progress
+
       - name: Resolve version
         id: version
         shell: bash
@@ -62,18 +71,20 @@ jobs:
           node client/scripts/set-version.mjs "$VERSION"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Build Windows portable zip
+      - name: Build Windows installer
         shell: bash
         run: |
           set -euo pipefail
           SKIP_ANDROID=1 VERSION="${{ steps.version.outputs.version }}" ./scripts/build.sh
+          test -f "dist/jt-workbench-${{ steps.version.outputs.version }}-windows-x64-setup.exe"
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
           name: jt-workbench-windows-${{ steps.version.outputs.version }}
           path: |
-            dist/JtWorkbench-*-windows-amd64.zip
+            dist/jt-workbench-*-windows-x64-setup.exe
+            dist/jt-workbench-*-windows-x64-setup.exe.sha256
             dist/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -92,7 +103,7 @@ jobs:
           if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes "桌面与 Android 客户端"
           fi
-          gh release upload "$TAG" "dist/JtWorkbench-${{ steps.version.outputs.version }}-windows-amd64.zip" -R "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" "dist/jt-workbench-${{ steps.version.outputs.version }}-windows-x64-setup.exe" "dist/jt-workbench-${{ steps.version.outputs.version }}-windows-x64-setup.exe.sha256" -R "$GITHUB_REPOSITORY" --clobber
 
   android:
     runs-on: ubuntu-latest
