@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -25,10 +26,21 @@ internal sealed class NoteEditForm : Form
     private readonly TextBox _passwordBox;
     private readonly TextBox _body;
     private readonly HtmlPanel _preview;
-    private readonly TabControl _tabs;
+    private readonly Panel _editorHost;
+    private readonly Panel _previewHost;
+    private readonly SegmentedControl _modeSwitch;
     private readonly Button _saveButton;
+    private readonly Button _insertImageButton;
     private readonly Label _status;
+    private readonly Label _countLabel;
+    private readonly string _initialTitle;
+    private readonly string _initialBody;
+    private readonly bool _initialEncrypted;
+    private readonly string? _initialFolderId;
     private List<NoteFolder> _folders = new();
+    private bool _saved;
+    private bool _forceClose;
+    private bool _saving;
 
     public bool Unauthorized { get; private set; }
 
@@ -38,78 +50,128 @@ internal sealed class NoteEditForm : Form
         _note = note;
         _originalPassword = password;
         _wasEncrypted = encrypted || (note?.Encrypted ?? false);
+        _initialTitle = note?.Title ?? "";
+        _initialBody = note?.Content ?? "";
+        _initialEncrypted = _wasEncrypted;
+        _initialFolderId = note?.FolderId;
+
         Theme.ApplyForm(this);
         Text = note == null ? "新建笔记" : "编辑笔记";
         StartPosition = FormStartPosition.CenterParent;
-        Width = 940;
-        Height = 720;
-        MinimumSize = new Size(740, 540);
+        Width = 980;
+        Height = 760;
+        MinimumSize = new Size(860, 600);
+        DoubleBuffered = true;
 
-        var titleLabel = new Label { Text = "标题", AutoSize = true };
-        _title = Theme.CreateTextBox();
-        _title.Width = 470;
-        _title.Font = new Font("Microsoft YaHei UI", 11f);
-        _title.Text = note?.Title ?? "";
-
-        var folderLabel = new Label { Text = "文件夹", AutoSize = true, };
-        _folder = new ComboBox
+        // ---- 顶部：标题 + 元信息 ----
+        var header = new Panel
         {
-            DropDownStyle = ComboBoxStyle.DropDownList,
-            Width = 170,
-            Font = Theme.BaseFont,
+            Dock = DockStyle.Top,
+            Height = 130,
+            BackColor = Theme.Background,
+            Padding = new Padding(22, 14, 22, 8),
+        };
+        header.Paint += (_, e) =>
+        {
+            using var pen = new Pen(Theme.Border, 1f);
+            e.Graphics.DrawLine(pen, 0, header.Height - 1, header.Width, header.Height - 1);
         };
 
-        var insertImage = Theme.CreateButton("插入图片");
-        insertImage.Click += async (_, _) => await InsertImageAsync();
-        var top = new FlowLayoutPanel
+        _title = Theme.CreateTextBox("笔记标题");
+        _title.Font = new Font(Theme.UiFontFamily, 13.5f, FontStyle.Bold);
+        _title.BackColor = Theme.Surface;
+        _title.Dock = DockStyle.Top;
+        _title.Text = _initialTitle;
+        _title.AccessibleName = "笔记标题";
+
+        var metaBar = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
             Height = 46,
-            Padding = new Padding(12, 8, 12, 4),
-            BackColor = Theme.Background,
+            FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false,
+            BackColor = Theme.Background,
+            Padding = new Padding(0, 6, 0, 0),
         };
-        top.Controls.AddRange(new Control[] { titleLabel, _title, folderLabel, _folder, insertImage });
-
-        _encryptBox = new CheckBox
+        var folderLabel = new Label
         {
-            Text = "加密笔记",
+            Text = "文件夹",
             AutoSize = true,
-            Checked = _wasEncrypted,
+            ForeColor = Theme.Muted,
+            Font = Theme.BaseFont,
+            Margin = new Padding(0, 9, 6, 0),
         };
+        _folder = Theme.CreateComboBox();
+        _folder.Width = 170;
+        _folder.Margin = new Padding(0, 4, 16, 0);
+        _folder.AccessibleName = "所属文件夹";
+
+        _encryptBox = Theme.CreateCheckBox("加密笔记");
+        _encryptBox.BackColor = Theme.Background;
+        _encryptBox.Margin = new Padding(0, 9, 8, 0);
+        _encryptBox.Checked = _wasEncrypted;
         _encryptBox.CheckedChanged += (_, _) => UpdateSecurityControls();
-        _passwordBox = Theme.CreateTextBox();
-        _passwordBox.Width = 180;
+        _passwordBox = Theme.CreateTextBox("加密密码（至少 4 位）");
+        _passwordBox.Width = 172;
         _passwordBox.UseSystemPasswordChar = true;
+        _passwordBox.Margin = new Padding(0, 5, 16, 0);
         _passwordBox.Text = password ?? "";
+        _passwordBox.AccessibleName = "笔记加密密码";
         if (_wasEncrypted)
         {
             _passwordBox.ReadOnly = true;
             _passwordBox.TabStop = false;
         }
-        var passwordLabel = new Label { Text = "密码", AutoSize = true, Margin = new Padding(8, 8, 0, 0) };
-        var exportButton = Theme.CreateButton("导出 Markdown");
+
+        _insertImageButton = Theme.CreateButton("插入图片", ButtonKind.Secondary);
+        _insertImageButton.AutoSize = false;
+        _insertImageButton.Size = new Size(96, 34);
+        _insertImageButton.Margin = new Padding(0, 3, 8, 0);
+        _insertImageButton.Click += async (_, _) => await InsertImageAsync();
+        var exportButton = Theme.CreateButton("导出 Markdown", ButtonKind.Ghost);
+        exportButton.AutoSize = false;
+        exportButton.Size = new Size(122, 34);
+        exportButton.Margin = new Padding(0, 3, 0, 0);
         exportButton.Click += (_, _) => ExportMarkdown();
-        var securityBar = new FlowLayoutPanel
+
+        metaBar.Controls.AddRange(new Control[]
         {
-            Dock = DockStyle.Top,
-            Height = 42,
-            Padding = new Padding(12, 4, 12, 2),
-            BackColor = Theme.Background,
-            WrapContents = false,
-        };
-        securityBar.Controls.AddRange(new Control[] { _encryptBox, passwordLabel, _passwordBox, exportButton });
+            folderLabel, _folder, _encryptBox, _passwordBox, _insertImageButton, exportButton,
+        });
         UpdateSecurityControls();
+        header.Controls.Add(metaBar);
+        header.Controls.Add(_title);
 
-        var header = new Panel
+        // ---- 编辑 / 预览 卡片 ----
+        var card = new CardPanel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(10),
+            CornerRadius = 12,
+        };
+
+        _modeSwitch = new SegmentedControl
+        {
+            Items = new[] { "编辑", "预览" },
+            Location = new Point(2, 6),
+            Size = new Size(156, 32),
+            BackColor = Theme.Surface,
+            AccessibleName = "编辑或预览",
+        };
+        var editorTop = new Panel
         {
             Dock = DockStyle.Top,
-            Height = 88,
-            BackColor = Theme.Background,
+            Height = 44,
+            BackColor = Theme.Surface,
         };
-        header.Controls.Add(securityBar);
-        header.Controls.Add(top);
+        editorTop.Controls.Add(_modeSwitch);
 
+        _editorHost = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Theme.Surface,
+            Padding = new Padding(8, 6, 6, 8),
+        };
         _body = new TextBox
         {
             Multiline = true,
@@ -120,59 +182,120 @@ internal sealed class NoteEditForm : Form
             Font = Theme.EditorFont,
             BackColor = Theme.Surface,
             ForeColor = Theme.Text,
-            BorderStyle = BorderStyle.FixedSingle,
-            Text = note?.Content ?? "",
+            BorderStyle = BorderStyle.None,
+            Text = _initialBody,
+            AccessibleName = "笔记正文",
         };
+        _body.TextChanged += (_, _) => UpdateCount();
+        _editorHost.Controls.Add(_body);
 
+        _previewHost = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Theme.Surface,
+            Padding = new Padding(2),
+            Visible = false,
+        };
         _preview = new HtmlPanel
         {
             Dock = DockStyle.Fill,
             BackColor = Theme.Surface,
-            BaseStylesheet = "body{font-family:'Microsoft YaHei',sans-serif;font-size:15px;line-height:1.7;padding:16px;color:#1e2420}" +
-                             "h1,h2,h3{color:#1f3d2e} code{background:#eef1ec;padding:1px 4px}" +
-                             "pre{background:#f1f3ef;padding:12px;border-radius:6px;overflow:auto}" +
-                             "table{border-collapse:collapse} td,th{border:1px solid #d8d5cb;padding:4px 8px}" +
-                             "blockquote{border-left:4px solid #2f6b4f;margin-left:0;padding-left:12px;color:#4a514b}",
+            BaseStylesheet =
+                "body{font-family:'Microsoft YaHei UI','Microsoft YaHei',sans-serif;font-size:15px;line-height:1.75;" +
+                "padding:18px 26px;color:#1E2420;background:#FFFDF8}" +
+                "h1,h2,h3{color:#1F3D2E;line-height:1.45} a{color:#2F6B4F}" +
+                "code{background:#EEF1EC;padding:1px 5px;border-radius:4px;font-family:Consolas,monospace}" +
+                "pre{background:#F3F1EA;padding:12px 14px;border-radius:8px;overflow:auto}" +
+                "table{border-collapse:collapse} td,th{border:1px solid #D8D5CB;padding:5px 10px}" +
+                "blockquote{border-left:4px solid #2F6B4F;margin:12px 0;padding:2px 0 2px 14px;color:#4A514B}" +
+                "img{max-width:100%}",
         };
+        _previewHost.Controls.Add(_preview);
 
-        var editTab = new TabPage("编辑");
-        editTab.Controls.Add(_body);
-        var previewTab = new TabPage("预览");
-        previewTab.Controls.Add(_preview);
-        _tabs = new TabControl { Dock = DockStyle.Fill };
-        _tabs.TabPages.Add(editTab);
-        _tabs.TabPages.Add(previewTab);
-        _tabs.SelectedIndexChanged += (_, _) => { if (_tabs.SelectedIndex == 1) UpdatePreview(); };
+        _modeSwitch.SelectedIndexChanged += (_, _) => ApplyMode();
+        card.Controls.Add(_editorHost);
+        card.Controls.Add(_previewHost);
+        card.Controls.Add(editorTop);
 
-        _status = new Label
+        // ---- 底部：状态 + 操作 ----
+        var footer = new Panel
         {
             Dock = DockStyle.Bottom,
-            Height = 26,
-            ForeColor = Theme.Muted,
-            TextAlign = ContentAlignment.MiddleLeft,
-            Padding = new Padding(12, 0, 0, 0),
-        };
-
-        var footer = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Bottom,
-            Height = 46,
-            FlowDirection = FlowDirection.RightToLeft,
-            Padding = new Padding(12, 8, 12, 6),
+            Height = 64,
             BackColor = Theme.Background,
         };
-        var cancel = Theme.CreateButton("取消");
-        cancel.DialogResult = DialogResult.Cancel;
-        _saveButton = Theme.CreateButton("保存", true);
+        _status = new Label
+        {
+            AutoSize = false,
+            Location = new Point(22, 12),
+            Size = new Size(Math.Max(120, ClientSize.Width - 420), 38),
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+            ForeColor = Theme.Muted,
+            TextAlign = ContentAlignment.MiddleLeft,
+            AutoEllipsis = true,
+            BackColor = Color.Transparent,
+            Text = "Ctrl+S 保存",
+        };
+        _countLabel = new Label
+        {
+            AutoSize = false,
+            Size = new Size(110, 36),
+            ForeColor = Theme.Subtle,
+            Font = Theme.SmallFont,
+            TextAlign = ContentAlignment.MiddleRight,
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            BackColor = Color.Transparent,
+        };
+        _saveButton = Theme.CreateButton("保存", ButtonKind.Primary);
+        _saveButton.AutoSize = false;
+        _saveButton.Size = new Size(98, 36);
+        _saveButton.Location = new Point(ClientSize.Width - 22 - 98, 12);
+        _saveButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         _saveButton.Click += async (_, _) => await SaveAsync();
-        footer.Controls.AddRange(new Control[] { _saveButton, cancel });
+        var cancel = Theme.CreateButton("取消", ButtonKind.Secondary);
+        cancel.AutoSize = false;
+        cancel.Size = new Size(88, 36);
+        cancel.Location = new Point(_saveButton.Left - 10 - 88, 12);
+        cancel.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        cancel.DialogResult = DialogResult.Cancel;
+        _countLabel.Location = new Point(cancel.Left - 12 - 110, 12);
+        footer.Controls.AddRange(new Control[] { _status, _countLabel, _saveButton, cancel });
 
-        Controls.Add(_tabs);
+        AcceptButton = _saveButton;
+        CancelButton = cancel;
+
+        Controls.Add(card);
         Controls.Add(footer);
-        Controls.Add(_status);
         Controls.Add(header);
 
         Load += async (_, _) => await LoadFoldersAsync();
+        FormClosing += OnFormClosing;
+        UpdateCount();
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == (Keys.Control | Keys.S))
+        {
+            _ = SaveAsync();
+            return true;
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    private void ApplyMode()
+    {
+        var preview = _modeSwitch.SelectedIndex == 1;
+        if (preview) UpdatePreview();
+        _previewHost.Visible = preview;
+        _editorHost.Visible = !preview;
+        if (!preview) _body.Focus();
+    }
+
+    private void UpdateCount()
+    {
+        if (_countLabel == null) return;
+        _countLabel.Text = $"{_body.Text?.Length ?? 0} 字";
     }
 
     private void UpdateSecurityControls()
@@ -182,7 +305,7 @@ internal sealed class NoteEditForm : Form
         if (!_wasEncrypted)
         {
             _passwordBox.ReadOnly = false;
-            _passwordBox.TabStop = true;
+            _passwordBox.TabStop = on;
         }
     }
 
@@ -197,19 +320,21 @@ internal sealed class NoteEditForm : Form
             HandleError(ex);
             return;
         }
+        if (IsDisposed) return;
         _folder.Items.Clear();
         _folder.Items.Add(new FolderChoice(null, "未分类"));
         foreach (var folder in _folders) _folder.Items.Add(new FolderChoice(folder.Id, folder.Name));
         var targetId = _note?.FolderId;
+        var selected = 0;
         for (var i = 0; i < _folder.Items.Count; i++)
         {
             if (((FolderChoice)_folder.Items[i]).Id == targetId)
             {
-                _folder.SelectedIndex = i;
+                selected = i;
                 break;
             }
         }
-        if (_folder.SelectedIndex < 0 && _folder.Items.Count > 0) _folder.SelectedIndex = 0;
+        _folder.SelectedIndex = selected;
     }
 
     private void UpdatePreview()
@@ -220,21 +345,24 @@ internal sealed class NoteEditForm : Form
 
     private void ExportMarkdown()
     {
+        var rawName = string.IsNullOrWhiteSpace(_title.Text) ? "无标题笔记" : _title.Text.Trim();
+        var invalid = Path.GetInvalidFileNameChars();
+        var safeName = new string(rawName.Select(ch => invalid.Contains(ch) ? '_' : ch).ToArray());
         using var dialog = new SaveFileDialog
         {
             Title = "导出 Markdown",
             Filter = "Markdown 文件 (*.md)|*.md",
-            FileName = (string.IsNullOrWhiteSpace(_title.Text) ? "无标题笔记" : _title.Text.Trim()) + ".md",
+            FileName = safeName + ".md",
         };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         try
         {
             File.WriteAllText(dialog.FileName, _body.Text ?? "", new UTF8Encoding(false));
-            _status.Text = "已导出 Markdown";
+            SetStatus("已导出 Markdown");
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, "导出失败：" + ex.Message, "个人工作台", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            SetStatus("导出失败：" + ex.Message, true);
         }
     }
 
@@ -247,6 +375,8 @@ internal sealed class NoteEditForm : Form
             CheckFileExists = true,
         };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        _insertImageButton.Enabled = false;
+        SetStatus("正在上传图片…");
         try
         {
             var path = dialog.FileName;
@@ -265,32 +395,39 @@ internal sealed class NoteEditForm : Form
             var prefix = start > 0 && _body.Text.Length > 0 && _body.Text[start - 1] != '\n' ? "\n\n" : "";
             _body.Text = _body.Text.Insert(start, prefix + snippet + "\n");
             _body.SelectionStart = start + prefix.Length + snippet.Length + 1;
-            _body.Focus();
-            _status.Text = "图片已插入";
+            if (_modeSwitch.SelectedIndex == 0) _body.Focus();
+            SetStatus("图片已插入");
         }
         catch (Exception ex)
         {
             HandleError(ex);
         }
+        finally
+        {
+            if (!IsDisposed) _insertImageButton.Enabled = true;
+        }
     }
 
     private async Task SaveAsync()
     {
+        if (_saving) return;
         var targetEncrypted = _encryptBox.Checked;
         var newPassword = _passwordBox.Text;
         if (targetEncrypted && !_wasEncrypted && newPassword.Trim().Length < 4)
         {
-            _status.Text = "加密密码至少 4 位";
+            SetStatus("加密密码至少 4 位", true);
+            _passwordBox.Focus();
             return;
         }
         if (targetEncrypted && _wasEncrypted && string.IsNullOrEmpty(_originalPassword))
         {
-            _status.Text = "缺少原笔记密码";
+            SetStatus("缺少原笔记密码", true);
             return;
         }
         var passwordToSend = _wasEncrypted ? _originalPassword : (targetEncrypted ? newPassword : null);
+        _saving = true;
         _saveButton.Enabled = false;
-        _status.Text = "保存中…";
+        SetStatus("保存中…");
         try
         {
             var folderId = (_folder.SelectedItem as FolderChoice)?.Id;
@@ -301,6 +438,7 @@ internal sealed class NoteEditForm : Form
                 folderId,
                 targetEncrypted,
                 passwordToSend);
+            _saved = true;
             DialogResult = DialogResult.OK;
             Close();
         }
@@ -310,8 +448,37 @@ internal sealed class NoteEditForm : Form
         }
         finally
         {
-            _saveButton.Enabled = true;
+            _saving = false;
+            if (!IsDisposed) _saveButton.Enabled = true;
         }
+    }
+
+    private bool IsDirty()
+    {
+        var folderId = (_folder.SelectedItem as FolderChoice)?.Id;
+        return (_title.Text ?? "") != _initialTitle
+               || (_body.Text ?? "") != _initialBody
+               || folderId != _initialFolderId
+               || _encryptBox.Checked != _initialEncrypted;
+    }
+
+    private void OnFormClosing(object? sender, FormClosingEventArgs e)
+    {
+        if (_saved || _forceClose || Unauthorized) return;
+        if (e.CloseReason == CloseReason.ApplicationExitCall) return;
+        if (!IsDirty()) return;
+        var result = MessageBox.Show(this, "有未保存的修改，确定放弃吗？", "个人工作台",
+            MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+        if (result == DialogResult.Yes) return;
+        e.Cancel = true;
+        DialogResult = DialogResult.None;
+    }
+
+    private void SetStatus(string message, bool error = false)
+    {
+        if (IsDisposed) return;
+        _status.ForeColor = error ? Theme.Danger : Theme.Muted;
+        _status.Text = message;
     }
 
     private void HandleError(Exception ex)
@@ -319,12 +486,12 @@ internal sealed class NoteEditForm : Form
         if (ex is UnauthorizedException)
         {
             Unauthorized = true;
+            _forceClose = true;
             DialogResult = DialogResult.Abort;
             Close();
             return;
         }
-        _status.Text = ex.Message;
-        MessageBox.Show(this, ex.Message, "个人工作台", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        SetStatus(ex.Message, true);
     }
 
     private sealed class FolderChoice
