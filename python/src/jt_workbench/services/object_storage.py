@@ -76,26 +76,20 @@ def reserve_object_key(
     namespace: str,
     filename: str | None,
     *,
-    avoid_key: str | None = None,
+    overwrite_key: str | None = None,
 ) -> str:
-    """生成不覆盖已有百度文件的对象 key；同名冲突追加 (2)、(3)…，不使用 UUID 目录。"""
+    """生成百度对象 key；同名文件已存在时拒绝（同一记录换文件可传 overwrite_key 覆盖自身）。"""
     if backend_type(settings) != "BAIDU":
         return new_object_key(settings, namespace, filename)
     folder = namespace_folder(namespace)
     safe_name = sanitize_object_filename(filename)
+    candidate_key = f"{KEY_PREFIX}{folder}/{safe_name}"
     backend = _baidu(settings)
-    base, dot, ext = safe_name.rpartition(".")
-    if not dot:
-        base, ext = safe_name, ""
-    for seq in range(1, 1000):
-        candidate_name = safe_name if seq == 1 else f"{base} ({seq}){'.' + ext if ext else ''}"
-        candidate_key = f"{KEY_PREFIX}{folder}/{candidate_name}"
-        if avoid_key and candidate_key == avoid_key:
-            continue
-        if backend.stat(candidate_key) is None:
-            return candidate_key
-    raise BusinessException("同名文件过多，请修改文件名后重试")
-
+    if backend.stat(candidate_key) is None:
+        return candidate_key
+    if overwrite_key and candidate_key == overwrite_key:
+        return candidate_key
+    raise BusinessException(f"已存在同名文件「{safe_name}」，不允许重复上传，请修改文件名")
 
 def _baidu(settings) -> BaiduBackend:
     return BaiduBackend(settings)

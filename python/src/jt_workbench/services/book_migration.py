@@ -64,27 +64,19 @@ def migrate_legacy_books(
             try:
                 filename = _display_name(old_key, book.filename)
                 expected_size = int(book.size) if book.size else None
-                base_key = object_storage.new_object_key(settings, "book", filename)
+                target_key = object_storage.new_object_key(settings, "book", filename)
                 owner = db.execute(
-                    select(Book).where(Book.r2_key == base_key, Book.id != book.id)
+                    select(Book).where(Book.r2_key == target_key, Book.id != book.id)
                 ).scalars().first()
-                meta = object_storage.remote_meta(settings, base_key)
                 if owner is not None:
-                    target_key = object_storage.reserve_object_key(
-                        settings, "book", filename, avoid_key=base_key
-                    )
-                elif meta is not None and not (
-                    expected_size and int(meta.get("size") or 0) == expected_size
-                ):
-                    target_key = object_storage.reserve_object_key(settings, "book", filename)
-                else:
-                    target_key = base_key
-
+                    raise BusinessException(f"已存在同名书籍「{filename}」，请先重命名后再迁移")
                 meta = object_storage.remote_meta(settings, target_key)
                 uploaded = False
                 if meta is not None and expected_size and int(meta.get("size") or 0) == expected_size:
                     # 上一次已完成上传但未提交记录：直接切 key
                     already += 1
+                elif meta is not None:
+                    raise BusinessException(f"网盘已存在同名文件「{filename}」，不允许覆盖，请先改名")
                 else:
                     data = object_storage.read_object(settings, old_key)
                     expected_size = len(data)

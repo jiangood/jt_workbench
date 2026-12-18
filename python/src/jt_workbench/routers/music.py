@@ -172,7 +172,7 @@ async def upload(request: Request, db: DbSession, _perm=Depends(require_perm("mu
         raise BusinessException("音乐不存在")
 
     old_key = row.r2_key if row is not None else None
-    key = object_storage.reserve_object_key(settings, "music", filename, avoid_key=old_key)
+    key = object_storage.reserve_object_key(settings, "music", filename, overwrite_key=old_key)
     try:
         object_storage.save_object(settings, key, data)
     except Exception as exc:
@@ -222,10 +222,19 @@ async def upload_prepare(request: Request, db: DbSession, _perm=Depends(require_
     if size > upload_session.max_upload_bytes():
         raise BusinessException("文件超过 4GB 上限")
     target_id = payload.get("id")
-    if target_id and db.get(Music, str(target_id)) is None:
+    target_row = db.get(Music, str(target_id)) if target_id else None
+    if target_id and target_row is None:
         raise BusinessException("音乐不存在")
     user = getattr(request.state, "user", None)
-    meta = upload_session.create_session(settings, getattr(user, "id", None), "music", filename, size, target_id)
+    meta = upload_session.create_session(
+        settings,
+        getattr(user, "id", None),
+        "music",
+        filename,
+        size,
+        target_id,
+        overwrite_key=target_row.r2_key if target_row is not None else None,
+    )
     return ok(
         {
             "supported": True,
@@ -336,10 +345,19 @@ async def upload_direct_prepare(request: Request, db: DbSession, _perm=Depends(r
     if size > upload_session.max_upload_bytes():
         raise BusinessException("文件超过 4GB 上限")
     target_id = payload.get("id")
-    if target_id and db.get(Music, str(target_id)) is None:
+    target_row = db.get(Music, str(target_id)) if target_id else None
+    if target_id and target_row is None:
         raise BusinessException("音乐不存在")
     user = getattr(request.state, "user", None)
-    meta = upload_session.create_session(settings, getattr(user, "id", None), "music", filename, size, target_id)
+    meta = upload_session.create_session(
+        settings,
+        getattr(user, "id", None),
+        "music",
+        filename,
+        size,
+        target_id,
+        overwrite_key=target_row.r2_key if target_row is not None else None,
+    )
     info = object_storage.direct_upload_info(settings, meta["key"])
     return ok(
         {

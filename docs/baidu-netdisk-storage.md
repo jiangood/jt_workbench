@@ -2,7 +2,7 @@
 
 存储层做成**通用对象存储抽象**（`services/object_storage.py` + `services/upload_session.py` + `services/storage_config.py`），不经过框架 `SysFile` / `open_admin.core.files` 存储层；当前先由音乐业务接入作为第一个使用方，后续模块可按命名空间复用：
 
-- 对象 key 采用 `baidu:<中文目录>/<中文文件名>` 表示百度网盘存储（音乐 `baidu:音乐/歌名.mp3` → `/apps/个人工作台/音乐/歌名.mp3`，书籍 `baidu:书籍/书名.epub` → `/apps/个人工作台/书籍/书名.epub`），不再使用 `/baidu/` 层级和 UUID 目录；同名文件自动追加 ` (2)`、` (3)` 等后缀避免覆盖。
+- 对象 key 采用 `baidu:<中文目录>/<中文文件名>` 表示百度网盘存储（音乐 `baidu:音乐/歌名.mp3` → `/apps/个人工作台/音乐/歌名.mp3`，书籍 `baidu:书籍/书名.epub` → `/apps/个人工作台/书籍/书名.epub`），不再使用 `/baidu/` 层级和 UUID 目录；不允许同名文件：上传/迁移遇到同名直接报错提示改名，不自动加后缀、不覆盖（更换同一记录自身文件除外）。
 - 无 `baidu:` 前缀的旧 key 继续走原 S3/本地 `read_physical` / `delete_physical`，新旧共存可回滚；旧百度路径 `music/baidu/...` / `book/baidu/...` 仍可读，并可用整理接口迁移到新的中文路径。
 - 新上传音乐仍写 `Music.r2_key`，但通过通用存储接口保存到百度网盘 `/apps/<产品名称>/<对象 key>`；不产生 `SysFile` 临时文件。
 - 通用存储后端由后台「系统参数 → 存储设置 → 默认存储后端」控制（`storage.store-type`，`LEGACY`/`BAIDU`），默认关闭，不影响现有 S3 / 本地存储。
@@ -128,6 +128,7 @@ POST /api/storage/reorganize
 
 - 需要先登录且具备系统参数修改权限；后台线程执行，返回 `logId`，日志在后台任务/日志接口查看
 - 逐条把旧百度对象移动到 `baidu:音乐/<解码后的中文文件名>`、`baidu:书籍/<解码后的中文文件名>`，校验远端大小后更新 `r2_key`
+- 遇到网盘已存在同名文件时该条失败并提示改名，不会自动加后缀或覆盖
 - 全部整理完成后会清理空的旧 `book`/`music`/`baidu` 目录，重复执行幂等
 - 旧 S3/本地 key 不受影响
 

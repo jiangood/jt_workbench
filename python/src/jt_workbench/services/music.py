@@ -106,7 +106,7 @@ def serialize_music(row) -> dict:
 def version_of(music) -> str:
     key = (music.r2_key or "").strip()
     if key.startswith("baidu:"):
-        digest = hashlib.sha1(f"{key}:{music.size or 0}".encode("utf-8")).hexdigest()[:16]
+        digest = hashlib.sha1(f"{key}:{music.size or 0}:{music.update_time or ''}".encode("utf-8")).hexdigest()[:16]
         return f"baidu-{digest}"
     if key:
         return key

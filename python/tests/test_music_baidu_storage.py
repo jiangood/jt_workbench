@@ -756,6 +756,47 @@ def test_book_uses_generic_baidu_storage_and_migration(fake_baidu, tmp_path):
 
 
 
+
+def test_duplicate_baidu_filename_rejected(fake_baidu, tmp_path):
+    app, client = _build_client(tmp_path)
+    try:
+        _set_token(client)
+        epub = _minimal_epub_bytes()
+        first = client.post(
+            "/api/book/upload",
+            files={"file": ("同名书.epub", epub, "application/epub+zip")},
+        ).json()
+        assert first["success"] is True, first
+        second = client.post(
+            "/api/book/upload",
+            files={"file": ("同名书.epub", epub + b"x", "application/epub+zip")},
+        ).json()
+        assert second["success"] is False
+        assert "同名" in second["message"]
+
+        prep = client.post(
+            "/api/music/upload/prepare",
+            json={"filename": "同名歌.mp3", "size": 10},
+        ).json()
+        assert prep["success"] is True
+        info = prep["data"]
+        client.post(
+            "/api/music/upload/chunk",
+            params={"uploadId": info["uploadId"], "index": 0},
+            content=b"0123456789",
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        done = client.post("/api/music/upload/complete", json={"uploadId": info["uploadId"]}).json()
+        assert done["success"] is True, done
+        dup_prep = client.post(
+            "/api/music/upload/prepare",
+            json={"filename": "同名歌.mp3", "size": 10},
+        ).json()
+        assert dup_prep["success"] is False
+        assert "同名" in dup_prep["message"]
+    finally:
+        client.__exit__(None, None, None)
+
 def test_storage_paths_reorganize_old_baidu_keys(fake_baidu, tmp_path):
     import urllib.parse
 
