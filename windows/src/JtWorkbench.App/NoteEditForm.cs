@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.IO;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using JtWorkbench.Core;
@@ -57,14 +58,17 @@ internal sealed class NoteEditForm : Form
             Font = Theme.BaseFont,
         };
 
+        var insertImage = Theme.CreateButton("插入图片");
+        insertImage.Click += async (_, _) => await InsertImageAsync();
         var top = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
             Height = 48,
             Padding = new Padding(12, 8, 12, 4),
             BackColor = Theme.Background,
+            WrapContents = false,
         };
-        top.Controls.AddRange(new Control[] { titleLabel, _title, folderLabel, _folder });
+        top.Controls.AddRange(new Control[] { titleLabel, _title, folderLabel, _folder, insertImage });
 
         _body = new TextBox
         {
@@ -161,6 +165,42 @@ internal sealed class NoteEditForm : Form
     {
         var html = Markdown.ToHtml(_body.Text ?? "", Pipeline);
         _preview.Text = "<html><body>" + html + "</body></html>";
+    }
+
+    private async Task InsertImageAsync()
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Title = "选择图片",
+            Filter = "图片文件 (*.png;*.jpg;*.jpeg;*.webp;*.gif)|*.png;*.jpg;*.jpeg;*.webp;*.gif",
+            CheckFileExists = true,
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            var path = dialog.FileName;
+            var ext = Path.GetExtension(path).ToLowerInvariant();
+            var mime = ext switch
+            {
+                ".png" => "image/png",
+                ".webp" => "image/webp",
+                ".gif" => "image/gif",
+                _ => "image/jpeg",
+            };
+            var bytes = await Task.Run(() => File.ReadAllBytes(path));
+            var objectName = await _api.UploadImageAsync(Path.GetFileName(path), bytes, mime);
+            var snippet = $"![{Path.GetFileNameWithoutExtension(path)}](/file/{objectName})";
+            var start = _body.SelectionStart;
+            var prefix = start > 0 && _body.Text.Length > 0 && _body.Text[start - 1] != '\n' ? "\n\n" : "";
+            _body.Text = _body.Text.Insert(start, prefix + snippet + "\n");
+            _body.SelectionStart = start + prefix.Length + snippet.Length + 1;
+            _body.Focus();
+            _status.Text = "图片已插入";
+        }
+        catch (Exception ex)
+        {
+            HandleError(ex);
+        }
     }
 
     private async Task SaveAsync()

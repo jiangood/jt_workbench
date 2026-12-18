@@ -131,7 +131,7 @@ class JtApi(
     }
 
     suspend fun loginInfo(): UserInfo {
-        val data = getJson("auth/login-info").optJSONObject("data") ?: throw UnauthorizedException()
+        val data = getJson("public/login-info").optJSONObject("data") ?: throw UnauthorizedException()
         val info = data.optJSONObject("loginInfo") ?: data
         return UserInfo(
             id = info.optString("id"),
@@ -300,9 +300,12 @@ class JtApi(
     }
 
     suspend fun uploadBook(fileName: String, bytes: ByteArray): BookItem = withContext(Dispatchers.IO) {
+        // OkHttp 的 multipart 头只允许 ASCII 文件名；书籍标题由后端解析 OPF 元数据得到
+        val safeName = fileName.map { if (it.code < 128 && it != '"' && it != '\\') it else '_' }
+            .joinToString("").let { if (it.endsWith(".epub", ignoreCase = true)) it else "$it.epub" }
         val part = MultipartBody.Part.createFormData(
             "file",
-            fileName,
+            safeName,
             bytes.toRequestBody("application/epub+zip".toMediaType()),
         )
         val request = Request.Builder()

@@ -159,7 +159,7 @@ public sealed class JtApiClient
 
     public async Task<UserInfo> GetLoginInfoAsync(CancellationToken ct = default)
     {
-        var root = await GetJsonAsync("auth/login-info", null, ct).ConfigureAwait(false);
+        var root = await GetJsonAsync("public/login-info", null, ct).ConfigureAwait(false);
         var data = root["data"] as JObject ?? throw new UnauthorizedException();
         var info = data["loginInfo"] as JObject ?? data;
         return new UserInfo
@@ -334,12 +334,36 @@ public sealed class JtApiClient
         using var form = new MultipartFormDataContent();
         var content = new ByteArrayContent(bytes);
         content.Headers.ContentType = new MediaTypeHeaderValue("application/epub+zip");
-        form.Add(content, "file", fileName);
+        // .NET 的多部分表单对非 ASCII 文件名兼容性差，使用安全的 ASCII 文件名（书籍标题由后端解析 OPF 元数据得到）
+        var safeNameText = string.IsNullOrWhiteSpace(fileName)
+            ? "upload.epub"
+            : new string(fileName.Select(ch => ch < 128 ? ch : '_').ToArray());
+        if (!safeNameText.EndsWith(".epub", StringComparison.OrdinalIgnoreCase)) safeNameText += ".epub";
+        form.Add(content, "file", safeNameText);
         using var request = NewRequest(HttpMethod.Post, "book/upload");
         request.Content = form;
         var root = await SendForJsonAsync(request, ct).ConfigureAwait(false);
         var data = root["data"] as JObject ?? throw new ApiException("上传失败");
         return ParseBook(data);
+    }
+
+    public async Task<string> UploadImageAsync(string fileName, byte[] bytes, string mimeType = "application/octet-stream", CancellationToken ct = default)
+    {
+        using var form = new MultipartFormDataContent();
+        var content = new ByteArrayContent(bytes);
+        content.Headers.ContentType = MediaTypeHeaderValue.Parse(mimeType);
+        var safeName = string.IsNullOrWhiteSpace(fileName)
+            ? "image.png"
+            : new string(fileName.Select(ch => ch < 128 && ch != '"' && ch != '\\' ? ch : '_').ToArray());
+        form.Add(content, "file", safeName);
+        form.Add(new StringContent("true"), "isPublic");
+        using var request = NewRequest(HttpMethod.Post, "sys-file/upload-image");
+        request.Content = form;
+        var root = await SendForJsonAsync(request, ct).ConfigureAwait(false);
+        var data = root["data"] as JObject ?? throw new ApiException("图片上传失败");
+        var objectName = data.Value<string>("objectName");
+        if (string.IsNullOrWhiteSpace(objectName)) throw new ApiException("图片上传失败");
+        return objectName!;
     }
 
     public async Task<byte[]> DownloadBookAsync(string bookId, CancellationToken ct = default)
