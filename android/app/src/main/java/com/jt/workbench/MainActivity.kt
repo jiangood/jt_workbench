@@ -136,7 +136,7 @@ private fun LoginScreen(api: JtApi, onLoggedIn: (UserInfo) -> Unit) {
             onValueChange = { username = it; error = null },
             label = { Text("账号") },
             singleLine = true,
-            modifier = Modifier.fillMaxWidth().height(56.dp),
+            modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(12.dp))
         OutlinedTextField(
@@ -146,7 +146,7 @@ private fun LoginScreen(api: JtApi, onLoggedIn: (UserInfo) -> Unit) {
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            modifier = Modifier.fillMaxWidth().height(56.dp),
+            modifier = Modifier.fillMaxWidth(),
         )
         if (error != null) {
             Spacer(Modifier.height(10.dp))
