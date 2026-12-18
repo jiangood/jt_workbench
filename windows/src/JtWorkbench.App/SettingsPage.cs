@@ -1,6 +1,9 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
+using System.IO;
+using System.Net.Http;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using JtWorkbench.Core;
 
@@ -8,8 +11,16 @@ namespace JtWorkbench.App;
 
 internal sealed class SettingsPage : UserControl
 {
+    private readonly JtApiClient _api;
+    private readonly Label _updateStatus;
+    private readonly Button _checkUpdateButton;
+    private readonly Button _downloadButton;
+    private string? _downloadUrl;
+    private string? _downloadFileName;
+
     public SettingsPage(JtApiClient api, UserInfo user, Action onLogout)
     {
+        _api = api;
         BackColor = Theme.Background;
         var title = new Label
         {
@@ -47,18 +58,131 @@ internal sealed class SettingsPage : UserControl
             Location = new Point(20, 156),
             ForeColor = Theme.Muted,
         };
+
+        _checkUpdateButton = Theme.CreateButton("检查更新");
+        _checkUpdateButton.Location = new Point(20, 198);
+        _checkUpdateButton.Click += async (_, _) => await CheckUpdateAsync();
+
+        _downloadButton = Theme.CreateButton("下载更新包", true);
+        _downloadButton.Location = new Point(120, 198);
+        _downloadButton.Visible = false;
+        _downloadButton.Click += async (_, _) => await DownloadUpdateAsync();
+
+        _updateStatus = new Label
+        {
+            AutoSize = false,
+            Location = new Point(20, 238),
+            Size = new Size(680, 44),
+            ForeColor = Theme.Muted,
+        };
+
         var releaseButton = Theme.CreateButton("打开 GitHub Releases");
-        releaseButton.Location = new Point(20, 200);
+        releaseButton.Location = new Point(20, 288);
         releaseButton.Click += (_, _) =>
         {
             try { Process.Start(new ProcessStartInfo("https://github.com/jiangood/jt_workbench/releases") { UseShellExecute = true }); }
             catch { }
         };
-        var logout = Theme.CreateButton("退出登录", true);
-        logout.Location = new Point(20, 250);
-        logout.Size = new Size(140, 38);
+        var logout = Theme.CreateButton("退出登录");
+        logout.Location = new Point(180, 288);
+        logout.Size = new Size(130, 34);
         logout.Click += (_, _) => onLogout();
 
-        Controls.AddRange(new Control[] { title, account, server, version, sessionTip, releaseButton, logout });
+        Controls.AddRange(new Control[]
+        {
+            title, account, server, version, sessionTip, _checkUpdateButton, _downloadButton, _updateStatus,
+            releaseButton, logout,
+        });
+    }
+
+    private static bool IsNewer(string latest, string current)
+    {
+        static int[] Parts(string v) => v.TrimStart('v', 'V').Split('-')[0].Split('.')
+            .Select(x => int.TryParse(x, out var n) ? n : 0).ToArray();
+        var a = Parts(latest);
+        var b = Parts(current);
+        var len = Math.Max(a.Length, b.Length);
+        for (var i = 0; i < len; i++)
+        {
+            var x = i < a.Length ? a[i] : 0;
+            var y = i < b.Length ? b[i] : 0;
+            if (x != y) return x > y;
+        }
+        return false;
+    }
+
+    private async Task CheckUpdateAsync()
+    {
+        _checkUpdateButton.Enabled = false;
+        _downloadButton.Visible = false;
+        _updateStatus.Text = "正在检查更新…";
+        try
+        {
+            var release = await Task.Run(() => _api.GetLatestReleaseAsync());
+            if (string.IsNullOrWhiteSpace(release.Version))
+            {
+                _updateStatus.Text = "未找到发布版本";
+                return;
+            }
+            if (!IsNewer(release.Version, AppInfo.Version))
+            {
+                _updateStatus.Text = $"已是最新版本（{release.Version}）";
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(release.WindowsZipUrl))
+            {
+                _updateStatus.Text = $"发现新版本 {release.Version}，但 Release 中没有 Windows 包";
+                return;
+            }
+            _updateStatus.Text = $"发现新版本 {release.Version}，可下载便携包到本机更新缓存目录。";
+            _downloadUrl = release.WindowsZipUrl;
+            _downloadFileName = $"JtWorkbench-{release.Version}-windows-amd64.zip";
+            _downloadButton.Visible = true;
+        }
+        catch (Exception ex)
+        {
+            _updateStatus.Text = ex.Message;
+        }
+        finally
+        {
+            _checkUpdateButton.Enabled = true;
+        }
+    }
+
+    private async Task DownloadUpdateAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_downloadUrl) || string.IsNullOrWhiteSpace(_downloadFileName)) return;
+        _downloadButton.Enabled = false;
+        _checkUpdateButton.Enabled = false;
+        _updateStatus.Text = "正在下载更新包…";
+        try
+        {
+            var url = _downloadUrl!;
+            var fileName = _downloadFileName!;
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "JtWorkbench", "updates");
+            Directory.CreateDirectory(dir);
+            var target = Path.Combine(dir, fileName);
+            await Task.Run(async () =>
+            {
+                using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+                http.DefaultRequestHeaders.UserAgent.ParseAdd("JtWorkbench-Windows");
+                using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
+                response.EnsureSuccessStatusCode();
+                using var input = await response.Content.ReadAsStreamAsync();
+                using var output = File.Create(target);
+                await input.CopyToAsync(output);
+            });
+            _updateStatus.Text = $"已下载到：{target}。解压后运行新版本 exe 即可。";
+            try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{target}\"") { UseShellExecute = true }); } catch { }
+        }
+        catch (Exception ex)
+        {
+            _updateStatus.Text = "下载失败：" + ex.Message;
+        }
+        finally
+        {
+            _downloadButton.Enabled = true;
+            _checkUpdateButton.Enabled = true;
+        }
     }
 }

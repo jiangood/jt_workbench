@@ -105,3 +105,11 @@ public sealed class BookItem
     public long? LastReadAt { get; set; }
     public string? UpdateTime { get; set; }
 }
+
+public sealed class ReleaseInfo
+{
+    public string Version { get; set; } = "";
+    public string HtmlUrl { get; set; } = "";
+    public string? WindowsZipUrl { get; set; }
+    public string? ApkUrl { get; set; }
+}

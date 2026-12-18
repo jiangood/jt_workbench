@@ -406,6 +406,39 @@ public sealed class JtApiClient
         UpdateTime = o.Value<string>("updateTime"),
     };
 
+    // ---------------- App update ----------------
+
+    public async Task<ReleaseInfo> GetLatestReleaseAsync(CancellationToken ct = default)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.github.com/repos/jiangood/jt_workbench/releases/latest");
+        request.Headers.TryAddWithoutValidation("Accept", "application/vnd.github+json");
+        request.Headers.TryAddWithoutValidation("User-Agent", "JtWorkbench-Windows");
+        try
+        {
+            using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
+            var raw = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode) throw new ApiException($"检查更新失败（HTTP {(int)response.StatusCode}）");
+            var root = JObject.Parse(raw);
+            var info = new ReleaseInfo
+            {
+                Version = (root.Value<string>("tag_name") ?? "").Trim().TrimStart('v', 'V'),
+                HtmlUrl = root.Value<string>("html_url") ?? "",
+            };
+            foreach (var asset in root["assets"] as JArray ?? new JArray())
+            {
+                var name = asset.Value<string>("name") ?? "";
+                var url = asset.Value<string>("browser_download_url");
+                if (string.IsNullOrWhiteSpace(url)) continue;
+                if (name.EndsWith("-windows-amd64.zip", StringComparison.OrdinalIgnoreCase)) info.WindowsZipUrl = url;
+                else if (name.EndsWith(".apk", StringComparison.OrdinalIgnoreCase)) info.ApkUrl = url;
+            }
+            return info;
+        }
+        catch (ApiException) { throw; }
+        catch (TaskCanceledException) { throw new ApiException("检查更新超时"); }
+        catch (HttpRequestException ex) { throw new ApiException("检查更新失败：" + ex.Message); }
+    }
+
     private static string BlankTo(string? value, string fallback) =>
         string.IsNullOrWhiteSpace(value) ? fallback : value!;
 }
