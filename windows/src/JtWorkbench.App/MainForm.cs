@@ -143,6 +143,16 @@ internal sealed class MainForm : Form
         HighlightNav(page);
     }
 
+    internal UserControl? CurrentPageForSmoke => _currentPage;
+
+    internal void NavigateForSmoke(string page)
+    {
+        if (page == "notes") _navNotes.PerformClick();
+        else if (page == "books") _navBooks.PerformClick();
+        else if (page == "reminders") _navReminders.PerformClick();
+        else if (page == "settings") _navSettings.PerformClick();
+    }
+
     private void HighlightNav(UserControl page)
     {
         foreach (var (button, active) in new[]

@@ -36,6 +36,8 @@ internal sealed class BookReaderForm : Form
     private System.Speech.Synthesis.SpeechSynthesizer? _speech;
 
     public bool Unauthorized { get; private set; }
+    internal bool IsReadyForSmoke => _book != null && _chapters.Count > 0 && !string.IsNullOrEmpty(_panel.Text);
+    internal bool HasImageTagForSmoke => _panel.Text != null && _panel.Text.IndexOf("file:///", StringComparison.OrdinalIgnoreCase) >= 0;
 
     public BookReaderForm(JtApiClient api, BookItem book)
     {

@@ -1,0 +1,87 @@
+name: native-smoke
+
+# 原生客户端冒烟：Windows 真实 WinForms 运行（含书架封面/阅读器图片）+ Android 单元测试。
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'windows/**'
+      - 'android/**'
+      - 'scripts/**'
+      - '.github/workflows/native-smoke.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-ui-smoke:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Core tests
+        shell: bash
+        run: dotnet test windows/tests/JtWorkbench.Core.Tests/JtWorkbench.Core.Tests.csproj -c Release -f net8.0 --nologo
+
+      - name: Build WinForms app
+        shell: bash
+        run: dotnet build windows/src/JtWorkbench.App/JtWorkbench.App.csproj -c Release --nologo
+
+      - name: WinForms UI smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p smoke
+          exe="windows/src/JtWorkbench.App/bin/Release/net48/JtWorkbench.exe"
+          set +e
+          "$exe" --ui-smoke --ui-smoke-report "$PWD/smoke/report.txt" --ui-smoke-shot "$PWD/smoke/main.png"
+          code=$?
+          set -e
+          echo "exit=$code"
+          cat smoke/report.txt
+          test "$code" -eq 0
+          grep -q "RESULT: PASS" smoke/report.txt
+          test -s smoke/main.png
+          test -s smoke/main.png.reader.png
+
+      - name: Upload smoke artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-windows-smoke-${{ github.run_number }}
+          retention-days: 7
+          path: smoke/
+
+  android-unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Setup Android SDK
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "sdk.dir=$SDK_ROOT" > android/local.properties
+      - name: Android unit tests
+        run: |
+          set -euo pipefail
+          cd android
+          ./gradlew :app:testDebugUnitTest --console=plain

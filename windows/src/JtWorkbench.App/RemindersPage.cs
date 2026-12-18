@@ -70,6 +70,7 @@ internal sealed class RemindersPage : UserControl
         Load += async (_, _) => await LoadAsync();
     }
 
+    internal int ItemCountForSmoke => _items.Count;
     private ReminderItem? SelectedItem =>
         _list.SelectedItems.Count > 0 ? _list.SelectedItems[0].Tag as ReminderItem : null;
 

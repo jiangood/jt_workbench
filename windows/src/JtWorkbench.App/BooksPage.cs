@@ -74,6 +74,8 @@ internal sealed class BooksPage : UserControl
         Load += async (_, _) => await LoadAsync();
     }
 
+    internal int ItemCountForSmoke => _books.Count;
+    internal int CoverCountForSmoke => _coverImages.Images.Count;
     private BookItem? SelectedBook =>
         _list.SelectedItems.Count > 0 ? _list.SelectedItems[0].Tag as BookItem : null;
 

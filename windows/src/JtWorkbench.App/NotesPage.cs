@@ -132,6 +132,7 @@ internal sealed class NotesPage : UserControl
         Load += async (_, _) => await LoadAsync();
     }
 
+    internal int ItemCountForSmoke => _notes.Count;
     private bool TrashMode => _view.SelectedIndex == 2;
 
     private async Task LoadAsync()

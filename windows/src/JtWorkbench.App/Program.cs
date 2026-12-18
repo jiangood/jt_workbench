@@ -21,12 +21,28 @@ internal static class Program
             try { Console.WriteLine("JtWorkbench " + AppInfo.Version); } catch { }
             return;
         }
+        if (Array.IndexOf(args, "--ui-smoke") >= 0)
+        {
+            var reportPath = ArgValue(args, "--ui-smoke-report");
+            var shotPath = ArgValue(args, "--ui-smoke-shot");
+            Environment.Exit(SmokeRunner.Run(reportPath, shotPath));
+            return;
+        }
 
         var apiBase = Environment.GetEnvironmentVariable("JT_API_BASE");
         if (string.IsNullOrWhiteSpace(apiBase)) apiBase = DefaultApiBase;
         for (var i = 0; i < args.Length - 1; i++)
         {
             if (args[i] == "--api-base") apiBase = args[i + 1];
+        }
+
+        static string? ArgValue(string[] argv, string name)
+        {
+            for (var i = 0; i < argv.Length - 1; i++)
+            {
+                if (argv[i] == name) return argv[i + 1];
+            }
+            return null;
         }
 
         var store = new SessionStore();
@@ -63,6 +79,18 @@ internal static class Program
             Application.Run(main);
             if (!main.LogoutRequested) return;
         }
+    }
+}
+
+internal static class ArgHelper
+{
+    public static string? Value(string[] args, string name)
+    {
+        for (var i = 0; i < args.Length - 1; i++)
+        {
+            if (args[i] == name) return args[i + 1];
+        }
+        return null;
     }
 }
 
