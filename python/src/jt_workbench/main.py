@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 
@@ -98,6 +99,14 @@ def build_app(settings: Settings | None = None):
             settings = settings.model_copy(update={"resources_dir": resources_dir})
     app = create_app(settings)
     _storage_config.set_session_factory(app.state.session_factory)
+    try:
+        from jt_workbench.services.book_progress import migrate_legacy_progress
+
+        with app.state.session_factory() as _migration_db:
+            migrate_legacy_progress(_migration_db, settings)
+            _migration_db.commit()
+    except Exception:
+        logging.getLogger(__name__).exception("旧书籍阅读进度迁移/旧表清理失败")
     for router in (
         storage.public_router,
         book.router,

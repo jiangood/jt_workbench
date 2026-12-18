@@ -17,59 +17,19 @@ from sqlalchemy import (
 from open_admin import AuditMixin, Base
 
 
-class Book(AuditMixin, Base):
-    __tablename__ = "book"
+class BookProgress(Base):
+    __tablename__ = "book_progress"
 
-    isbn = Column(String(255), nullable=True)
-    title = Column(String(255), nullable=True)
-    author = Column(String(255), nullable=True)
-    summary = Column(Text, nullable=True)
-    publisher = Column(String(255), nullable=True)
-    pub_year = Column(String(255), nullable=True)
-    cover_url = Column(String(1024), nullable=True)
-    format = Column(String(255), nullable=True)
-    status = Column(String(255), nullable=True)
+    book_key = Column(String(512), primary_key=True)
+    book_id = Column(String(64), nullable=True)
+    status = Column(String(32), nullable=True)
     progress = Column(Integer, nullable=True)
-    read_minutes = Column(Integer, nullable=True)
-    category = Column(String(255), nullable=True)
-    rating = Column(String(255), nullable=True)
-    r2_key = Column(String(1024), nullable=True)
-    filename = Column(String(1024), nullable=True)
-    fmt = Column(String(255), nullable=True)
-    size = Column(BigInteger, nullable=True)
-    source_created_at = Column(BigInteger, nullable=True)
-    douban_id = Column(String(255), nullable=True)
-    douban_url = Column(String(1024), nullable=True)
-    finished_at = Column(BigInteger, nullable=True)
-    last_read_at = Column(BigInteger, nullable=True)
     read_cfi = Column(Text, nullable=True)
     read_cfi_version = Column(Text, nullable=True)
     read_chapter = Column(String(1024), nullable=True)
-
-
-class Music(AuditMixin, Base):
-    __tablename__ = "music"
-
-    title = Column(String(512), nullable=True)
-    artist = Column(String(512), nullable=True)
-    album = Column(String(512), nullable=True)
-    duration = Column(Integer, nullable=True)
-    format = Column(String(32), nullable=True)
-    r2_key = Column(String(1024), nullable=True)
-    filename = Column(String(1024), nullable=True)
-    size = Column(BigInteger, nullable=True)
-
-
-class MusicLyric(AuditMixin, Base):
-    __tablename__ = "music_lyric"
-    __table_args__ = (
-        UniqueConstraint("music_id", name="uk_music_lyric_music"),
-    )
-
-    music_id = Column(String(36), nullable=False)
-    lrc_key = Column(String(1024), nullable=True)
-    filename = Column(String(255), nullable=True)
-    size = Column(BigInteger, nullable=True)
+    last_read_at = Column(BigInteger, nullable=True)
+    finished_at = Column(BigInteger, nullable=True)
+    update_time = Column(DateTime, nullable=True)
 
 
 class Note(AuditMixin, Base):

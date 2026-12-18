@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-import hashlib
 import re
 import urllib.parse
 
 from open_admin import BusinessException
 from jt_workbench.services import object_storage
-from jt_workbench.util import audit_fields
 
 AUDIO_EXTS = {
     "mp3",
@@ -107,47 +105,6 @@ def decode_lrc(data: bytes) -> str:
     if len(text) > 500000:
         raise BusinessException("歌词内容过长")
     return text
-
-
-def lyric_version_of(lyric) -> str | None:
-    if lyric is None or not getattr(lyric, "lrc_key", None):
-        return None
-    digest = hashlib.sha1(
-        f"{lyric.lrc_key}:{lyric.size or 0}:{lyric.update_time or ''}".encode("utf-8")
-    ).hexdigest()[:16]
-    return f"lrc-{digest}"
-
-
-def serialize_music(row, lyric=None) -> dict:
-    data = audit_fields(row)
-    data.update(
-        {
-            "title": row.title,
-            "artist": row.artist,
-            "album": row.album,
-            "duration": row.duration,
-            "format": row.format,
-            "r2Key": row.r2_key,
-            "version": version_of(row),
-            "filename": row.filename,
-            "size": row.size,
-            "hasLrc": bool(lyric is not None and getattr(lyric, "lrc_key", None)),
-            "lrcFilename": getattr(lyric, "filename", None) if lyric is not None else None,
-            "lrcSize": getattr(lyric, "size", None) if lyric is not None else None,
-            "lrcVersion": lyric_version_of(lyric),
-        }
-    )
-    return data
-
-
-def version_of(music) -> str:
-    key = (music.r2_key or "").strip()
-    if key.startswith("baidu:"):
-        digest = hashlib.sha1(f"{key}:{music.size or 0}:{music.update_time or ''}".encode("utf-8")).hexdigest()[:16]
-        return f"baidu-{digest}"
-    if key:
-        return key
-    return f"music-{music.id or ''}-{music.size or 0}"
 
 
 def media_type(music) -> str:

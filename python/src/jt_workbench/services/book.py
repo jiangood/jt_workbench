@@ -102,7 +102,8 @@ def version_of(book) -> str:
     if match:
         return match.group(1)
     if key.startswith("baidu:"):
-        digest = hashlib.sha1(f"{key}:{book.size or 0}:{book.update_time or ''}".encode("utf-8")).hexdigest()[:16]
+        update_time = getattr(book, "update_time", None)
+        digest = hashlib.sha1(f"{key}:{book.size or 0}:{update_time or ''}".encode("utf-8")).hexdigest()[:16]
         return f"baidu-{digest}"
     if key.strip():
         return key

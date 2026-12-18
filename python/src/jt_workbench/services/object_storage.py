@@ -95,6 +95,10 @@ def _baidu(settings) -> BaiduBackend:
     return BaiduBackend(settings)
 
 
+def baidu_client(settings):
+    return _baidu(settings)
+
+
 def save_object(settings, object_key: str, data: bytes) -> None:
     if is_baidu_key(object_key):
         _baidu(settings).save(object_key, data)

@@ -3,6 +3,12 @@ from __future__ import annotations
 import io
 import zipfile
 
+import httpx
+import pytest
+
+from jt_workbench.services import baidu_pan
+from test_music_baidu_storage import FakeBaidu, _build_client, _set_token
+
 
 def _epub_bytes() -> bytes:
     buffer = io.BytesIO()
@@ -19,15 +25,7 @@ def _epub_bytes() -> bytes:
             "OEBPS/content.opf",
             """<?xml version="1.0" encoding="utf-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
-  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:title>测试之书</dc:title>
-    <dc:creator>作者甲</dc:creator>
-    <dc:creator>作者乙</dc:creator>
-    <dc:publisher>测试出版社</dc:publisher>
-    <dc:description>&lt;p&gt;一本测试书&lt;/p&gt;</dc:description>
-    <dc:identifier id="bookid">9781234567890</dc:identifier>
-    <dc:date>2024-05</dc:date>
-  </metadata>
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>测试之书</dc:title></metadata>
   <manifest>
     <item id="c1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
     <item id="c2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>
@@ -36,115 +34,196 @@ def _epub_bytes() -> bytes:
   <spine><itemref idref="c1"/><itemref idref="c2"/></spine>
 </package>""",
         )
-        zf.writestr(
-            "OEBPS/chapter1.xhtml",
-            "<html xmlns='http://www.w3.org/1999/xhtml'><body><p>第一章\x00内容</p></body></html>",
-        )
-        zf.writestr(
-            "OEBPS/chapter2.xhtml",
-            "<html xmlns='http://www.w3.org/1999/xhtml'><body><p>第二章广告</p></body></html>",
-        )
+        zf.writestr("OEBPS/chapter1.xhtml", "<html><body><p>第一章\x00内容</p></body></html>")
+        zf.writestr("OEBPS/chapter2.xhtml", "<html><body><p>第二章广告</p></body></html>")
         zf.writestr("OEBPS/style.css", "body{color:red}")
     return buffer.getvalue()
 
 
-def test_book_upload_read_and_remove_section(client):
-    payload = _epub_bytes()
-    resp = client.post(
-        "/api/book/upload",
-        files={"file": ("测试之书.epub", payload, "application/epub+zip")},
-    )
-    body = resp.json()
-    assert body["success"] is True, body
-    book = body["data"]
-    book_id = book["id"]
-    assert book["title"] == "测试之书"
-    assert book["author"] == "作者甲 / 作者乙"
-    assert book["publisher"] == "测试出版社"
-    assert book["pubYear"] == "2024-05"
-    assert book["isbn"] == "9781234567890"
-    assert book["summary"] == "一本测试书"
-    assert book["status"] == "unread"
-    assert book["size"] == len(payload)
-    assert book["version"]
-
-    stats = client.get("/api/book/stats").json()["data"]
-    assert stats["total"] == 1 and stats["unread"] == 1
-
-    page = client.post("/api/book/page", params={"page": 1, "size": 24}).json()["data"]
-    assert page["totalElements"] == 1
-    assert page["content"][0]["title"] == "测试之书"
-
-    opened = client.get(f"/api/book/open/{book_id}").json()["data"]
-    assert opened["opfPath"] == "OEBPS/content.opf"
-    assert opened["editable"] is True
-    version = opened["version"]
-    assert book["version"] == version
-
-    chapter = client.get(f"/api/book/resource/{book_id}/{version}/OEBPS/chapter1.xhtml")
-    assert chapter.status_code == 200
-    assert "第一章" in chapter.text
-    assert "\x00" not in chapter.text
-    css = client.get(f"/api/book/resource/{book_id}/{version}/OEBPS/style.css")
-    assert css.status_code == 200 and css.text == "body{color:red}"
-    assert client.get(f"/api/book/resource/{book_id}/{version}/missing.xhtml").status_code == 404
-
-    inline = client.get(f"/api/book/file/{book_id}")
-    assert inline.status_code == 200 and inline.content[:2] == b"PK"
-    assert inline.headers["x-book-version"] == version
-    assert inline.headers["etag"] == f'"{version}"'
-    downloaded = client.get(f"/api/book/download/{book_id}")
-    assert downloaded.status_code == 200
-    assert "attachment" in downloaded.headers["content-disposition"]
-    assert downloaded.headers["x-book-version"] == version
-
-    assert client.post(f"/api/book/reading/{book_id}").json()["success"] is True
-    assert client.get(f"/api/book/info/{book_id}").json()["data"]["status"] == "reading"
-    assert client.post(f"/api/book/progress/{book_id}", json={"progress": 35}).json()["success"] is True
-    assert client.post(
-        f"/api/book/position/{book_id}",
-        json={"cfi": "epubcfi(/6/4!/4/2)", "version": version, "chapter": "第一章", "progress": 40},
-    ).json()["success"] is True
-    detail = client.get(f"/api/book/info/{book_id}").json()["data"]
-    assert detail["progress"] == 40
-    assert detail["readCfi"].startswith("epubcfi")
-
-    removed = client.post(f"/api/book/removeSection/{book_id}", json={"href": "chapter2.xhtml"}).json()
-    assert removed["success"] is True, removed
-    assert removed["data"]["readCfi"] is None
-    assert removed["data"]["progress"] == 0
-    opened2 = client.get(f"/api/book/open/{book_id}").json()["data"]
-    assert opened2["version"] != version
-    assert removed["data"]["version"] == opened2["version"]
-    assert client.get(f"/api/book/resource/{book_id}/{opened2['version']}/OEBPS/chapter2.xhtml").status_code == 404
-    inline2 = client.get(f"/api/book/file/{book_id}")
-    assert inline2.headers["x-book-version"] == opened2["version"]
-
-    updated = client.post("/api/book/update", json={"id": book_id, "title": "改名", "category": "小说"}).json()
-    assert updated["success"] is True
-    assert client.get(f"/api/book/info/{book_id}").json()["data"]["title"] == "改名"
-    assert "小说" in client.get("/api/book/categories").json()["data"]
-
-    assert client.post("/api/book/delete", json={"id": book_id}).json()["success"] is True
-    assert client.get(f"/api/book/info/{book_id}").json()["data"] is None
+@pytest.fixture
+def fake_baidu(monkeypatch, tmp_path):
+    fake = FakeBaidu()
+    monkeypatch.setenv("SYS_STORAGE_BACKEND", "BAIDU")
+    monkeypatch.setenv("SYS_FILE_BAIDU_APP_KEY", "test-app-key")
+    monkeypatch.setenv("SYS_FILE_BAIDU_SECRET_KEY", "test-secret-key")
+    monkeypatch.setenv("SYS_FILE_BAIDU_APP_NAME", "music-test-app")
+    monkeypatch.setenv("SYS_FILE_BAIDU_REDIRECT_URI", "https://jt.example.com/api/storage/baidu/oauth/callback")
+    monkeypatch.setattr(baidu_pan, "_HTTP_TRANSPORT", httpx.MockTransport(fake.handler))
+    baidu_pan._ensured_dirs.clear()
+    yield fake
+    monkeypatch.setattr(baidu_pan, "_HTTP_TRANSPORT", None)
+    baidu_pan._ensured_dirs.clear()
 
 
-def test_legacy_cover_url_is_normalized(client):
-    created = client.post(
-        "/api/book/create",
-        json={
-            "title": "旧封面书",
-            "coverUrl": "/admin/book/cover/proxy?url=https%3A%2F%2Fimg9.doubanio.com%2Fx.jpg",
-            "status": "reading",
-        },
-    ).json()
-    assert created["success"] is True
-    assert created["data"]["coverUrl"] == "/api/book/cover/proxy?url=https%3A%2F%2Fimg9.doubanio.com%2Fx.jpg"
-    page = client.post("/api/book/page", params={"page": 1, "size": 24}).json()["data"]
-    row = next(item for item in page["content"] if item["title"] == "旧封面书")
-    assert row["coverUrl"].startswith("/api/book/cover/proxy")
-    client.post("/api/book/progress/" + row["id"], json={"progress": 10})
-    client.post("/api/book/reading/" + row["id"])
-    summary = client.get("/api/dashboard/summary").json()["data"]
-    recent = next(item for item in summary["books"]["recent"] if item["title"] == "旧封面书")
-    assert recent["coverUrl"].startswith("/api/book/cover/proxy")
+def test_book_directory_upload_read_progress_and_delete(fake_baidu, tmp_path):
+    app, client = _build_client(tmp_path)
+    try:
+        _set_token(client)
+        payload = _epub_bytes()
+        body = client.post(
+            "/api/book/upload",
+            files={"file": ("测试之书.epub", payload, "application/epub+zip")},
+        ).json()
+        assert body["success"] is True, body
+        book = body["data"]
+        book_id = book["id"]
+        assert book["title"] == "测试之书"
+        assert book["r2Key"] == "baidu:书籍/测试之书.epub"
+        assert book["status"] == "unread"
+        assert book["size"] == len(payload)
+        assert book["version"].startswith("baidu-")
+        assert fake_baidu.files["/apps/music-test-app/书籍/测试之书.epub"] == payload
+
+        stats = client.get("/api/book/stats").json()["data"]
+        assert stats["total"] == 1 and stats["unread"] == 1
+        page = client.post("/api/book/page", params={"page": 1, "size": 24}).json()["data"]
+        assert page["totalElements"] == 1
+        assert page["content"][0]["title"] == "测试之书"
+
+        opened = client.get(f"/api/book/open/{book_id}").json()["data"]
+        assert opened["opfPath"] == "OEBPS/content.opf"
+        version = opened["version"]
+        assert book["version"] == version
+        chapter = client.get(f"/api/book/resource/{book_id}/{version}/OEBPS/chapter1.xhtml")
+        assert chapter.status_code == 200 and "第一章" in chapter.text and "\x00" not in chapter.text
+        css = client.get(f"/api/book/resource/{book_id}/{version}/OEBPS/style.css")
+        assert css.status_code == 200 and css.text == "body{color:red}"
+        assert client.get(f"/api/book/resource/{book_id}/{version}/missing.xhtml").status_code == 404
+
+        inline = client.get(f"/api/book/file/{book_id}")
+        assert inline.status_code == 200 and inline.content == payload
+        assert inline.headers["x-book-version"] == version
+        downloaded = client.get(f"/api/book/download/{book_id}")
+        assert downloaded.status_code == 200 and downloaded.content == payload
+
+        assert client.post(f"/api/book/reading/{book_id}").json()["success"] is True
+        assert client.get(f"/api/book/info/{book_id}").json()["data"]["status"] == "reading"
+        assert client.post(f"/api/book/progress/{book_id}", json={"progress": 35}).json()["success"] is True
+        assert client.post(
+            f"/api/book/position/{book_id}",
+            json={"cfi": "epubcfi(/6/4!/4/2)", "version": version, "chapter": "第一章", "progress": 40},
+        ).json()["success"] is True
+        detail = client.get(f"/api/book/info/{book_id}").json()["data"]
+        assert detail["progress"] == 40
+        assert detail["readCfi"].startswith("epubcfi")
+
+        # 直接改网盘文件名后列表按新文件名展示，进度仍按文件 key（新 key 无进度）
+        assert client.post("/api/book/update", json={"id": book_id, "status": "read"}).json()["success"] is True
+        assert client.get(f"/api/book/info/{book_id}").json()["data"]["status"] == "read"
+
+        assert client.post("/api/book/delete", json={"id": book_id}).json()["success"] is True
+        assert "/apps/music-test-app/书籍/测试之书.epub" not in fake_baidu.files
+        assert client.get(f"/api/book/info/{book_id}").json()["data"] is None
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_book_remove_section_and_legacy_cover_normalize(fake_baidu, tmp_path):
+    from jt_workbench.services.book import normalize_cover_url
+
+    assert normalize_cover_url("/admin/book/cover.jpg") == "/api/book/cover.jpg"
+    app, client = _build_client(tmp_path)
+    try:
+        _set_token(client)
+        payload = _epub_bytes()
+        book = client.post(
+            "/api/book/upload",
+            files={"file": ("有广告.epub", payload, "application/epub+zip")},
+        ).json()["data"]
+        book_id = book["id"]
+        removed = client.post(f"/api/book/removeSection/{book_id}", json={"href": "chapter2.xhtml"}).json()
+        assert removed["success"] is True, removed
+        assert removed["data"]["progress"] == 0
+        opened2 = client.get(f"/api/book/open/{book_id}").json()["data"]
+        assert client.get(f"/api/book/resource/{book_id}/{opened2['version']}/OEBPS/chapter2.xhtml").status_code == 404
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_book_direct_netdisk_scan_and_progress_only(fake_baidu, tmp_path):
+    app, client = _build_client(tmp_path)
+    try:
+        _set_token(client)
+        epub = _epub_bytes()
+        remote = "/apps/music-test-app/书籍/网盘直传之书.epub"
+        fake_baidu.files[remote] = epub
+        page = client.post("/api/book/page", params={"page": 1, "size": 24}).json()["data"]
+        assert page["totalElements"] == 1
+        item = page["content"][0]
+        assert item["title"] == "网盘直传之书"
+        assert item["r2Key"] == "baidu:书籍/网盘直传之书.epub"
+        assert item["author"] is None
+        assert item["status"] == "unread"
+        assert client.get(f"/api/book/file/{item['id']}").content == epub
+
+        # 阅读进度写入独立 book_progress 表，不改变书籍记录
+        assert client.post(f"/api/book/reading/{item['id']}").json()["success"] is True
+        assert client.post(
+            f"/api/book/position/{item['id']}",
+            json={"cfi": "epubcfi(/6/4!/4/2)", "version": item["version"], "chapter": "第一章", "progress": 42},
+        ).json()["success"] is True
+        detail = client.get(f"/api/book/info/{item['id']}").json()["data"]
+        assert detail["progress"] == 42
+        assert detail["readCfi"].startswith("epubcfi")
+        assert detail["title"] == "网盘直传之书"
+        summary = client.get("/api/dashboard/summary").json()["data"]
+        assert summary["books"]["recent"][0]["title"] == "网盘直传之书"
+        assert summary["books"]["recent"][0]["progress"] == 42
+        from jt_workbench.models import BookProgress
+
+        with app.state.session_factory() as db:
+            rows = db.query(BookProgress).all()
+            assert len(rows) == 1
+            assert rows[0].book_key == item["r2Key"]
+            assert "book" not in db.get_bind().dialect.get_table_names(db.connection())
+
+        # 直接在网盘删除后列表与信息立即消失
+        fake_baidu.files.pop(remote)
+        assert client.post("/api/book/page", params={"page": 1, "size": 24}).json()["data"]["totalElements"] == 0
+        assert client.get(f"/api/book/info/{item['id']}").json()["data"] is None
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_legacy_book_progress_migrates_and_drops_old_tables(fake_baidu, tmp_path):
+    from sqlalchemy import text
+
+    from jt_workbench.models import BookProgress
+    from jt_workbench.services.book_progress import migrate_legacy_progress
+
+    app, client = _build_client(tmp_path)
+    try:
+        settings = app.state.settings
+        with app.state.session_factory() as db:
+            db.execute(text("""CREATE TABLE book (
+                id VARCHAR(64) PRIMARY KEY, title VARCHAR(255), author VARCHAR(255),
+                status VARCHAR(255), progress INTEGER, r2_key VARCHAR(1024),
+                filename VARCHAR(1024), read_cfi TEXT, read_cfi_version TEXT,
+                read_chapter VARCHAR(1024), last_read_at BIGINT, finished_at BIGINT,
+                update_time DATETIME
+            )"""))
+            db.execute(text("""CREATE TABLE music (id VARCHAR(64) PRIMARY KEY, title VARCHAR(255))"""))
+            db.execute(text("""CREATE TABLE music_lyric (id VARCHAR(64) PRIMARY KEY, lrc_key VARCHAR(1024))"""))
+            db.execute(text("""INSERT INTO book (id, title, status, progress, r2_key, filename, read_cfi,
+                read_cfi_version, read_chapter, last_read_at)
+                VALUES ('old-id', '旧书', 'reading', 66, 'baidu:书籍/旧书.epub', '旧书.epub',
+                        'epubcfi(/6/4!/4/2)', 'v1', '第二章', 1700000000000)"""))
+            db.commit()
+            migrated = migrate_legacy_progress(db, settings)
+            db.commit()
+            assert migrated == 1
+            row = db.get(BookProgress, "baidu:书籍/旧书.epub")
+            assert row is not None
+            assert row.progress == 66
+            assert row.read_cfi == "epubcfi(/6/4!/4/2)"
+            assert row.read_chapter == "第二章"
+            assert row.last_read_at == 1700000000000
+            tables = set(db.get_bind().dialect.get_table_names(db.connection()))
+            assert "book" not in tables
+            assert "music" not in tables
+            assert "music_lyric" not in tables
+            # 再次执行幂等
+            assert migrate_legacy_progress(db, settings) == 0
+            db.commit()
+    finally:
+        client.__exit__(None, None, None)

@@ -1,39 +1,28 @@
 import BookOutlined from '@ant-design/icons/BookOutlined';
 import CloudUploadOutlined from '@ant-design/icons/CloudUploadOutlined';
 import DownloadOutlined from '@ant-design/icons/DownloadOutlined';
-import EditOutlined from '@ant-design/icons/EditOutlined';
 import EllipsisOutlined from '@ant-design/icons/EllipsisOutlined';
 import InboxOutlined from '@ant-design/icons/InboxOutlined';
-import LinkOutlined from '@ant-design/icons/LinkOutlined';
-import PlusOutlined from '@ant-design/icons/PlusOutlined';
 import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
 import SearchOutlined from '@ant-design/icons/SearchOutlined';
 import StarFilled from '@ant-design/icons/StarFilled';
-import SyncOutlined from '@ant-design/icons/SyncOutlined';
 import {
-    Alert,
-    AutoComplete,
     Button,
-    Descriptions,
     Dropdown,
     Empty,
-    Form,
     Input,
-    InputNumber,
     Modal,
     Pagination,
     Progress,
     Segmented,
     Select,
     Space,
-    Spin,
     Tooltip,
-    Typography,
     Upload,
     message,
 } from 'antd'
 import React from 'react'
-import {FormModal, HttpClient, Page, PermUtils, UrlUtils, getModalApi, history} from '@jiangood/open-admin'
+import {HttpClient, Page, PermUtils, UrlUtils, getModalApi, history} from '@jiangood/open-admin'
 import {coverSrc} from './cover'
 import {downloadBook} from './download'
 import './book.css'
@@ -48,17 +37,10 @@ const STATUS = {
     read: {label: '已读', tone: 'read'},
 }
 
-const STATUS_OPTIONS = [
-    {value: 'unread', label: '待读'},
-    {value: 'reading', label: '阅读中'},
-    {value: 'read', label: '已读'},
-]
-
 const ORDER_OPTIONS = [
     {value: 'recent', label: '最近更新'},
     {value: 'lastRead', label: '最近阅读'},
     {value: 'title', label: '书名 A → Z'},
-    {value: 'rating', label: '评分从高到低'},
 ]
 
 function clampProgress(v) {
@@ -104,11 +86,8 @@ export default class BookPage extends React.Component {
         firstLoad: true,
         keyword: '',
         status: null,
-        category: undefined,
         order: 'recent',
-        categories: [],
         stats: {total: 0, unread: 0, reading: 0, read: 0},
-        editing: null,
         uploadTarget: null,
         uploadOpen: false,
         uploading: false,
@@ -116,32 +95,20 @@ export default class BookPage extends React.Component {
         uploadTotal: 0,
         uploadDone: 0,
         uploadCurrent: '',
-        doubanTarget: null,
-        doubanLoading: false,
-        doubanData: null,
-        doubanApplying: false,
     }
 
     loadSeq = 0
     searchTimer = null
     uploadQueue = []
     queueRunning = false
-    modalRef = React.createRef()
 
     componentDidMount() {
-        this.loadCategories()
         this.loadStats()
         this.loadBooks()
     }
 
     componentWillUnmount() {
         clearTimeout(this.searchTimer)
-    }
-
-    loadCategories = () => {
-        HttpClient.get('book/categories')
-            .then(rs => this.setState({categories: rs.data || []}))
-            .catch(() => {})
     }
 
     loadStats = () => {
@@ -152,12 +119,11 @@ export default class BookPage extends React.Component {
 
     loadBooks = async () => {
         const seq = ++this.loadSeq
-        const {page, keyword, status, category, order} = this.state
+        const {page, keyword, status, order} = this.state
         const params = {page, size: PAGE_SIZE, order}
         const kw = keyword.trim()
         if (kw) params.keyword = kw
         if (status) params.status = status
-        if (category) params.category = category
 
         this.setState({loading: true})
         try {
@@ -212,42 +178,13 @@ export default class BookPage extends React.Component {
     }
 
     hasFilters() {
-        const {keyword, status, category} = this.state
-        return !!(keyword.trim() || status || category)
+        const {keyword, status} = this.state
+        return !!(keyword.trim() || status)
     }
 
     clearFilters = () => {
         clearTimeout(this.searchTimer)
-        this.setState({keyword: '', status: null, category: undefined, page: 1}, () => this.loadBooks())
-    }
-
-    openAdd = () => {
-        this.setState({editing: null})
-        this.modalRef.current.open({
-            id: undefined,
-            title: '',
-            isbn: '',
-            publisher: '',
-            coverUrl: '',
-            category: undefined,
-            status: 'unread',
-            progress: 0,
-            rating: '',
-            readMinutes: undefined,
-        })
-    }
-
-    openEdit = (record) => {
-        this.setState({editing: record})
-        this.modalRef.current.open({...record})
-    }
-
-    handleSubmit = async (values) => {
-        const url = values.id ? 'book/update' : 'book/create'
-        await HttpClient.post(url, values)
-        message.success('已保存')
-        this.reload()
-        this.loadCategories()
+        this.setState({keyword: '', status: null, page: 1}, () => this.loadBooks())
     }
 
     markStatus = async (record, status) => {
@@ -304,50 +241,6 @@ export default class BookPage extends React.Component {
             uploadDone: 0,
             uploadCurrent: '',
         })
-    }
-
-    openDoubanSync = (record) => {
-        this.setState({doubanTarget: record, doubanLoading: true, doubanData: null})
-        HttpClient.get(`book/douban/preview/${record.id}`).then(rs => {
-            this.setState({doubanData: rs?.data || null, doubanLoading: false})
-        }).catch(() => {
-            this.setState({doubanLoading: false})
-        })
-    }
-
-    closeDoubanSync = () => {
-        if (this.state.doubanApplying) return
-        this.setState({doubanTarget: null, doubanData: null, doubanLoading: false})
-    }
-
-    applyDoubanSync = async () => {
-        const {doubanTarget, doubanData} = this.state
-        if (!doubanTarget || !doubanData) return
-
-        const fields = ['title', 'author', 'isbn', 'publisher', 'pubYear', 'coverUrl', 'summary', 'rating', 'doubanId', 'doubanUrl']
-        const payload = {id: doubanTarget.id}
-        fields.forEach(key => {
-            const val = doubanData[key]
-            if (val !== undefined && val !== null && String(val).trim() !== '') {
-                payload[key] = val
-            }
-        })
-
-        if (Object.keys(payload).length <= 1) {
-            message.warning('没有可同步的豆瓣字段')
-            return
-        }
-
-        this.setState({doubanApplying: true})
-        try {
-            await HttpClient.post('book/update', payload)
-            message.success('已同步豆瓣信息')
-            this.setState({doubanTarget: null, doubanData: null, doubanLoading: false, doubanApplying: false})
-            this.reload()
-            this.loadCategories()
-        } catch (_) {
-            this.setState({doubanApplying: false})
-        }
     }
 
     /** EPUB 走独立上传接口（直接写对象存储，避免临时文件被清理），XHR 上报进度；多文件按队列顺序上传 */
@@ -453,8 +346,6 @@ export default class BookPage extends React.Component {
         }
         if (canEdit) {
             items.push(
-                {key: 'edit', icon: <EditOutlined/>, label: '编辑图书信息'},
-                {key: 'douban', icon: <SyncOutlined/>, label: '同步豆瓣信息'},
                 {type: 'divider'},
                 {
                     key: 'status',
@@ -478,12 +369,6 @@ export default class BookPage extends React.Component {
             case 'download':
                 downloadBook(record)
                 break
-            case 'edit':
-                this.openEdit(record)
-                break
-            case 'douban':
-                this.openDoubanSync(record)
-                break
             case 'status':
                 this.markStatus(record, record.status === 'read' ? 'unread' : 'read')
                 break
@@ -501,7 +386,7 @@ export default class BookPage extends React.Component {
         const readable = !!record.r2Key
         const pct = status === 'read' ? 100 : clampProgress(record.progress)
         const canEdit = hasEditPerm()
-        const subtitle = record.author || record.publisher || ''
+        const subtitle = record.author || record.publisher || (record.format ? String(record.format).toUpperCase() : '')
 
         return <article
             key={record.id}
@@ -561,7 +446,7 @@ export default class BookPage extends React.Component {
     }
 
     renderToolbar() {
-        const {status, keyword, category, categories, order, stats, loading} = this.state
+        const {status, keyword, order, stats, loading} = this.state
         const statusOptions = [
             {value: 'all', label: `全部 ${stats.total || 0}`},
             {value: 'unread', label: `待读 ${stats.unread || 0}`},
@@ -582,19 +467,9 @@ export default class BookPage extends React.Component {
                     allowClear
                     value={keyword}
                     prefix={<SearchOutlined/>}
-                    placeholder='搜索书名 / 出版社'
+                    placeholder='搜索书名'
                     onChange={this.onKeywordChange}
                     onPressEnter={() => this.onKeywordSearch(this.state.keyword)}
-                />
-                <Select
-                    className='jt-book-select'
-                    allowClear
-                    showSearch
-                    value={category}
-                    placeholder='全部分组'
-                    optionFilterProp='label'
-                    options={categories.map(c => ({label: c, value: c}))}
-                    onChange={v => this.resetAndLoad({category: v})}
                 />
                 <Select
                     className='jt-book-select'
@@ -631,11 +506,8 @@ export default class BookPage extends React.Component {
                 >
                     {filtered
                         ? <Button onClick={this.clearFilters}>清除筛选</Button>
-                        : canEdit ? <Space>
-                            <Button type='primary' icon={<CloudUploadOutlined/>}
-                                    onClick={() => this.openUpload()}>上传 EPUB</Button>
-                            <Button icon={<PlusOutlined/>} onClick={this.openAdd}>添加图书</Button>
-                        </Space> : null}
+                        : canEdit ? <Button type='primary' icon={<CloudUploadOutlined/>}
+                                            onClick={() => this.openUpload()}>上传 EPUB</Button> : null}
                 </Empty>
             </div>
         }
@@ -645,91 +517,8 @@ export default class BookPage extends React.Component {
         </div>
     }
 
-    renderDoubanPreview() {
-        const {doubanTarget, doubanLoading, doubanData, doubanApplying} = this.state
-        const open = !!doubanTarget
-        const fields = [
-            {key: 'title', label: '书名'},
-            {key: 'author', label: '作者'},
-            {key: 'isbn', label: 'ISBN'},
-            {key: 'publisher', label: '出版社'},
-            {key: 'pubYear', label: '出版时间'},
-            {key: 'rating', label: '豆瓣评分'},
-        ]
-
-        const syncItems = doubanData
-            ? fields.filter(f => doubanData[f.key]).map(f => ({label: f.label, value: doubanData[f.key]}))
-            : []
-        if (doubanData?.doubanUrl) {
-            syncItems.push({label: '豆瓣链接', value: doubanData.doubanUrl, isLink: true})
-        }
-
-        return <Modal
-            open={open}
-            title={doubanTarget ? `同步豆瓣信息 · ${doubanTarget.title || '未命名'}` : '同步豆瓣信息'}
-            onCancel={this.closeDoubanSync}
-            width={720}
-            destroyOnHidden
-            footer={[
-                <Button key='cancel' onClick={this.closeDoubanSync} disabled={doubanApplying}>取消</Button>,
-                <Button key='apply' type='primary' icon={<SyncOutlined/>}
-                        onClick={this.applyDoubanSync}
-                        loading={doubanApplying}
-                        disabled={doubanLoading || !doubanData}>
-                    应用同步
-                </Button>,
-            ]}
-        >
-            {doubanLoading ? (
-                <div style={{padding: '32px 0', textAlign: 'center'}}><Spin tip='正在从豆瓣获取图书信息…'/></div>
-            ) : doubanData ? (
-                <Space direction='vertical' size={16} style={{width: '100%'}}>
-                    <Alert type='info' showIcon
-                           message='确认后将用豆瓣信息更新当前书籍（仅覆盖本次获取到的字段）'
-                           description='匹配优先级：ISBN > 书名。若结果不准确，请先完善书籍的 ISBN 或书名后重试。'/>
-
-                    <div style={{display: 'flex', gap: 16, alignItems: 'flex-start'}}>
-                        <div style={{width: 120, flex: 'none'}}>
-                            {doubanData.coverUrl
-                                ? <img src={coverSrc(doubanData.coverUrl)} alt={doubanData.title || '豆瓣封面'}
-                                       style={{width: 120, height: 168, objectFit: 'cover', borderRadius: 6, border: '1px solid var(--oa-color-border, #f0f0f0)', background: 'var(--oa-color-fill-quaternary, #fafafa)'}}/>
-                                : <div style={{width: 120, height: 168, borderRadius: 6, border: '1px solid var(--oa-color-border, #f0f0f0)', background: 'var(--oa-color-fill-quaternary, #fafafa)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--oa-color-text-tertiary, #bfbfbf)'}}>
-                                    <BookOutlined style={{fontSize: 28}}/>
-                                </div>}
-                        </div>
-                        <div style={{flex: 1, minWidth: 0}}>
-                            <Descriptions column={1} size='small' colon={false} styles={{label: {width: 72, color: 'var(--oa-color-text-secondary, #888)'}}}>
-                                {syncItems.map(item => (
-                                    <Descriptions.Item key={item.label} label={item.label}>
-                                        {item.isLink
-                                            ? <Typography.Link href={item.value} target='_blank' rel='noreferrer'>
-                                                <LinkOutlined/> {item.value}
-                                            </Typography.Link>
-                                            : <span style={{wordBreak: 'break-word'}}>{String(item.value)}</span>}
-                                    </Descriptions.Item>
-                                ))}
-                                {!syncItems.length && <Descriptions.Item label='结果'>未解析到可用字段</Descriptions.Item>}
-                            </Descriptions>
-                        </div>
-                    </div>
-
-                    {doubanData.summary && (
-                        <div>
-                            <Typography.Text strong style={{display: 'block', marginBottom: 6}}>简介</Typography.Text>
-                            <div style={{maxHeight: 180, overflow: 'auto', padding: '10px 12px', background: 'var(--oa-color-fill-quaternary, #fafafa)', border: '1px solid var(--oa-color-border, #f0f0f0)', borderRadius: 6, lineHeight: 1.7, whiteSpace: 'pre-wrap', fontSize: 13, color: 'var(--oa-color-text, #444)'}}>
-                                {doubanData.summary}
-                            </div>
-                        </div>
-                    )}
-                </Space>
-            ) : (
-                <Alert type='warning' showIcon message='未获取到豆瓣信息' description='可尝试补充准确的 ISBN 或书名后再同步。'/>
-            )}
-        </Modal>
-    }
-
     render() {
-        const {total, page, loading, editing, uploadOpen, uploadTarget, uploading, uploadPct,
+        const {total, page, loading, uploadOpen, uploadTarget, uploading, uploadPct,
             uploadTotal, uploadDone, uploadCurrent} = this.state
         const start = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1
         const end = Math.min(page * PAGE_SIZE, total)
@@ -749,7 +538,6 @@ export default class BookPage extends React.Component {
                     {hasEditPerm() && <Space>
                         <Button type='primary' icon={<CloudUploadOutlined/>}
                                 onClick={() => this.openUpload()}>上传 EPUB</Button>
-                        <Button icon={<PlusOutlined/>} onClick={this.openAdd}>添加图书</Button>
                     </Space>}
                 </header>
 
@@ -779,8 +567,8 @@ export default class BookPage extends React.Component {
                     </p>
                     <p className='ant-upload-hint'>
                         {uploadTarget
-                            ? '仅支持 .epub；上传后覆盖原有文件，会重新开始记录阅读位置'
-                            : '仅支持 .epub；上传后自动创建书目，并自动读取书名 / 作者 / 出版社等信息'}
+                            ? '仅支持 .epub；同名文件将覆盖当前书籍并重置阅读位置，改名上传会移除旧文件'
+                            : '仅支持 .epub；书名取自文件名，文件直接写入百度网盘「书籍」目录；同名文件会被拒绝'}
                     </p>
                 </Upload.Dragger>
                 {uploading && <>
@@ -799,52 +587,6 @@ export default class BookPage extends React.Component {
                 </>}
             </Modal>
 
-            <FormModal ref={this.modalRef} title={editing ? '编辑图书' : '添加图书'}
-                       onFinish={this.handleSubmit} labelCol={{flex: '80px'}} width={680}>
-                <Form.Item label='书名' name='title' rules={[{required: true, message: '请输入书名'}]}>
-                    <Input/>
-                </Form.Item>
-                <Form.Item label='作者' name='author'>
-                    <Input placeholder='可选'/>
-                </Form.Item>
-                <Form.Item label='ISBN' name='isbn'>
-                    <Input/>
-                </Form.Item>
-                <Form.Item label='出版社' name='publisher'>
-                    <Input/>
-                </Form.Item>
-                <Form.Item label='出版时间' name='pubYear'>
-                    <Input placeholder='如 2020-01（可选）'/>
-                </Form.Item>
-                <Form.Item label='分组' name='category'>
-                    <AutoComplete allowClear filterOption
-                                  placeholder='如 小说 / 技术 / 历史'
-                                  options={this.state.categories.map(c => ({label: c, value: c}))}/>
-                </Form.Item>
-                <Form.Item label='阅读状态' name='status'>
-                    <Select options={STATUS_OPTIONS}/>
-                </Form.Item>
-                <Form.Item label='阅读进度' name='progress'
-                           extra='0–100，已读状态自动按 100% 展示'>
-                    <InputNumber min={0} max={100} style={{width: 160}} addonAfter='%'/>
-                </Form.Item>
-                <Form.Item label='评分' name='rating'>
-                    <Input placeholder='如 8.9（可选）' style={{width: 160}}/>
-                </Form.Item>
-                <Form.Item label='预计阅读' name='readMinutes'>
-                    <InputNumber min={0} style={{width: 160}} addonAfter='分钟'/>
-                </Form.Item>
-                <Form.Item label='封面链接' name='coverUrl'>
-                    <Input placeholder='https://…（可选）'/>
-                </Form.Item>
-                <Form.Item label='豆瓣链接' name='doubanUrl'>
-                    <Input placeholder='https://book.douban.com/subject/...（可选）'/>
-                </Form.Item>
-                <Form.Item label='简介' name='summary'>
-                    <Input.TextArea autoSize={{minRows: 3, maxRows: 8}} placeholder='可选'/>
-                </Form.Item>
-            </FormModal>
-            {this.renderDoubanPreview()}
         </Page>
     }
 }

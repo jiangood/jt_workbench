@@ -72,6 +72,7 @@ def create_session(
     size: int,
     target_id: str | None = None,
     overwrite_key: str | None = None,
+    replace_key: str | None = None,
 ) -> dict:
     root = sessions_root(settings)
     root.mkdir(parents=True, exist_ok=True)
@@ -87,6 +88,7 @@ def create_session(
         "namespace": namespace,
         "key": object_storage.reserve_object_key(settings, namespace, filename, overwrite_key=overwrite_key),
         "targetId": str(target_id) if target_id else None,
+        "replaceKey": str(replace_key) if replace_key else None,
         "chunkSize": CHUNK_SIZE,
         "createdAt": time.time(),
     }

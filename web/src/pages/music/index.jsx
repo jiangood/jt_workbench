@@ -3,7 +3,6 @@ import CloudUploadOutlined from '@ant-design/icons/CloudUploadOutlined'
 import CustomerServiceOutlined from '@ant-design/icons/CustomerServiceOutlined'
 import DeleteOutlined from '@ant-design/icons/DeleteOutlined'
 import DownloadOutlined from '@ant-design/icons/DownloadOutlined'
-import EditOutlined from '@ant-design/icons/EditOutlined'
 import EllipsisOutlined from '@ant-design/icons/EllipsisOutlined'
 import HddOutlined from '@ant-design/icons/HddOutlined'
 import InboxOutlined from '@ant-design/icons/InboxOutlined'
@@ -13,9 +12,7 @@ import {
     Button,
     Dropdown,
     Empty,
-    Form,
     Input,
-    InputNumber,
     Modal,
     Progress,
     Select,
@@ -28,7 +25,7 @@ import {
     message,
 } from 'antd'
 import React from 'react'
-import {FormModal, HttpClient, Page, PermUtils, getModalApi} from '@jiangood/open-admin'
+import {HttpClient, Page, PermUtils, getModalApi} from '@jiangood/open-admin'
 import {downloadMusic} from './download'
 import {uploadAudioFile} from './upload'
 import './music.css'
@@ -78,7 +75,6 @@ export default class MusicPage extends React.Component {
         keyword: '',
         order: 'recent',
         stats: {total: 0, size: 0},
-        editing: null,
         uploadOpen: false,
         uploadTarget: null,
         uploading: false,
@@ -92,7 +88,6 @@ export default class MusicPage extends React.Component {
     searchTimer = null
     uploadQueue = []
     queueRunning = false
-    modalRef = React.createRef()
     lrcInputRef = React.createRef()
     batchLrcInputRef = React.createRef()
     lrcTarget = null
@@ -160,17 +155,6 @@ export default class MusicPage extends React.Component {
     onKeywordSearch = (keyword) => {
         clearTimeout(this.searchTimer)
         this.resetAndLoad({keyword})
-    }
-
-    openEdit = (record) => {
-        this.setState({editing: record})
-        this.modalRef.current.open({...record})
-    }
-
-    handleSubmit = async (values) => {
-        await HttpClient.post('music/update', values)
-        message.success('已保存')
-        this.reload()
     }
 
     confirmDelete = (record) => {
@@ -280,7 +264,6 @@ export default class MusicPage extends React.Component {
         const canEdit = hasEditPerm()
         if (!canEdit) return []
         return [
-            {key: 'edit', icon: <EditOutlined/>, label: '编辑信息'},
             {key: 'replace', icon: <CloudUploadOutlined/>, label: '更换音频文件'},
             {key: 'lrc', icon: <FileTextOutlined/>, label: record.hasLrc ? '更换歌词' : '上传歌词'},
             ...(record.hasLrc ? [{key: 'lrc-delete', icon: <DeleteOutlined/>, label: '删除歌词'}] : []),
@@ -290,8 +273,7 @@ export default class MusicPage extends React.Component {
     }
 
     onRowMenu = (record, key) => {
-        if (key === 'edit') this.openEdit(record)
-        else if (key === 'replace') this.openUpload(record)
+        if (key === 'replace') this.openUpload(record)
         else if (key === 'lrc') {
             this.lrcTarget = record
             this.lrcInputRef.current?.click()
@@ -446,7 +428,7 @@ export default class MusicPage extends React.Component {
 
     render() {
         const {
-            tracks, total, page, loading, firstLoad, stats, editing, keyword,
+            tracks, total, page, loading, firstLoad, stats, keyword,
             uploadOpen, uploadTarget, uploading, uploadPct, uploadTotal, uploadDone, uploadCurrent,
         } = this.state
         const canEdit = hasEditPerm()
@@ -550,7 +532,7 @@ export default class MusicPage extends React.Component {
                 <header className='jt-music-head'>
                     <div className='jt-music-heading'>
                         <h1>音乐</h1>
-                        <div className='jt-music-desc'>Web 端支持管理、上传和下载；Windows / Android 客户端也支持上传，并在「同步下载」后离线播放。</div>
+                        <div className='jt-music-desc'>曲库直接读取百度网盘「音乐」目录：可直接在网盘 App 增删文件；文件名建议「歌手 - 歌名.mp3」，同名 .lrc 自动配对歌词。</div>
                     </div>
                     {canEdit && <Space>
                         <Button icon={<FileTextOutlined/>} onClick={() => this.batchLrcInputRef.current?.click()}>
@@ -644,26 +626,6 @@ export default class MusicPage extends React.Component {
                 </div>}
             </Modal>
 
-            <FormModal
-                ref={this.modalRef}
-                title={editing ? '编辑音乐信息' : '编辑音乐信息'}
-                onFinish={this.handleSubmit}
-                labelCol={{flex: '72px'}}
-                width={560}
-            >
-                <Form.Item label='歌名' name='title' rules={[{required: true, message: '请输入歌名'}]}>
-                    <Input placeholder='必填'/>
-                </Form.Item>
-                <Form.Item label='歌手' name='artist'>
-                    <Input placeholder='可选'/>
-                </Form.Item>
-                <Form.Item label='专辑' name='album'>
-                    <Input placeholder='可选'/>
-                </Form.Item>
-                <Form.Item label='时长' name='duration' extra='秒；可选，客户端播放时会读取实际时长'>
-                    <InputNumber min={0} precision={0} style={{width: 160}} addonAfter='秒'/>
-                </Form.Item>
-            </FormModal>
             <input
                 ref={this.lrcInputRef}
                 type='file'

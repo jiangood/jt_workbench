@@ -5,13 +5,13 @@ import re
 from datetime import date, timedelta, datetime
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from lunar_python import Solar
 from sqlalchemy import func, select
 
 from open_admin import DbSession, get_current_user, ok
-from jt_workbench.models import Book, Reminder, ZsxqTopic
-from jt_workbench.services.book import normalize_cover_url
+from jt_workbench.models import BookProgress, Reminder, ZsxqTopic
+from jt_workbench.services import book_library
 from jt_workbench.services.reminder import offsets_of
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -123,27 +123,37 @@ def _build_reminders(db) -> dict:
     return {"upcoming": upcoming[:4], "enabled": len(enabled)}
 
 
-def _build_books(db) -> dict:
+def _build_books(db, settings) -> dict:
     rows = db.execute(
-        select(Book)
-        .where(Book.last_read_at.is_not(None))
-        .order_by(Book.last_read_at.desc())
+        select(BookProgress)
+        .where(BookProgress.last_read_at.is_not(None))
+        .order_by(BookProgress.last_read_at.desc())
         .limit(3)
     ).scalars().all()
-    return {
-        "recent": [
+    if not rows:
+        return {"recent": []}
+    try:
+        items = {item["r2Key"]: item for item in book_library.list_items(settings)}
+    except Exception:
+        items = {}
+    recent = []
+    for row in rows:
+        item = items.get(row.book_key)
+        if item is None:
+            continue
+        data = book_library.serialize(item, row)
+        recent.append(
             {
-                "id": row.id,
-                "title": row.title,
-                "author": row.author,
-                "coverUrl": normalize_cover_url(row.cover_url),
-                "progress": row.progress,
-                "status": row.status,
-                "lastReadAt": row.last_read_at,
+                "id": data["id"],
+                "title": data["title"],
+                "author": data["author"],
+                "coverUrl": data["coverUrl"],
+                "progress": data["progress"],
+                "status": data["status"],
+                "lastReadAt": data["lastReadAt"],
             }
-            for row in rows
-        ]
-    }
+        )
+    return {"recent": recent}
 
 
 def _preview(text: str | None, limit: int = 120) -> str:
@@ -178,11 +188,11 @@ def _build_zsxq(db) -> dict:
 
 
 @router.get("/summary")
-def summary(db: DbSession):
+def summary(request: Request, db: DbSession):
     return ok(
         {
             "reminders": _build_reminders(db),
-            "books": _build_books(db),
+            "books": _build_books(db, request.app.state.settings),
             "zsxq": _build_zsxq(db),
         }
     )

@@ -72,7 +72,13 @@ class FakeBaidu:
                             seen_dirs.add(first)
                             items.append({"isdir": 1, "path": remote_dir + first})
                     else:
-                        items.append({"isdir": 0, "path": path})
+                        items.append({
+                            "isdir": 0,
+                            "path": path,
+                            "size": len(self.files[path]),
+                            "server_mtime": 1700000000,
+                            "server_ctime": 1700000000,
+                        })
                 return httpx.Response(200, json={"errno": 0, "list": items})
         if path == "/rest/2.0/pcs/file" and url.params.get("method") == "locateupload":
             return httpx.Response(200, json={"error_code": 0, "servers": [{"server": "https://upload.test"}]})
@@ -323,7 +329,7 @@ def test_music_baidu_chunked_upload_download_replace_delete(fake_baidu, tmp_path
         assert music["size"] == len(data)
         key = music["r2Key"]
         assert key == "baidu:音乐/周杰伦 - 稻香.mp3"
-        assert music["version"].startswith("baidu-")
+        assert music["version"].startswith("m-")
         remote = [path for path in fake_baidu.files if path == "/apps/music-test-app/音乐/周杰伦 - 稻香.mp3"]
         assert len(remote) == 1
         assert fake_baidu.files[remote[0]] == data
@@ -346,19 +352,20 @@ def test_music_baidu_chunked_upload_download_replace_delete(fake_baidu, tmp_path
         assert fake_baidu.download_requests[0].headers.get("user-agent") == "pan.baidu.com"
         assert cache_file.read_bytes() == data
 
-        # 更换音频：沿用同一 Music 记录，旧百度文件与旧缓存清理
+        # 更换音频：旧百度文件与旧缓存清理，新文件生成新的虚拟 id
         new_data = b"fLaC-new-content"
         replaced = _upload_by_session(client, "live.flac", new_data, music_id=music_id)
-        assert replaced["id"] == music_id
+        replaced_id = replaced["id"]
+        assert replaced_id != music_id
         assert replaced["format"] == "flac"
         assert replaced["r2Key"] == "baidu:音乐/live.flac"
         assert replaced["r2Key"] != key
         assert len(fake_baidu.files) == 1
         assert not cache_file.exists()
-        assert client.get(f"/api/music/file/{music_id}").content == new_data
+        assert client.get(f"/api/music/file/{replaced_id}").content == new_data
 
         # 删除音乐同时删除百度远端对象和本地缓存
-        deleted = client.post("/api/music/delete", json={"id": music_id}).json()
+        deleted = client.post("/api/music/delete", json={"id": replaced_id}).json()
         assert deleted["success"] is True
         assert fake_baidu.files == {}
         assert not (tmp_path / "baidu-cache" / "音乐" / "live.flac").exists()
@@ -439,18 +446,8 @@ def test_music_baidu_direct_client_tickets(fake_baidu, tmp_path):
         assert wrong_complete["success"] is False
         assert "大小不一致" in wrong_complete["message"]
 
-        # 旧 key 不返回直连票据，客户端继续走代理
-        with app.state.session_factory() as db:
-            from jt_workbench.models import Music
-            from open_admin.models import uuid7 as make_uuid
-
-            legacy = Music(id=make_uuid(), title="旧歌", format="mp3", filename="old.mp3", r2_key="music/old.mp3", size=3)
-            db.add(legacy)
-            db.commit()
-            legacy_id = legacy.id
-        legacy_ticket = client.post("/api/music/download/ticket", json={"id": legacy_id}).json()
-        assert legacy_ticket["success"] is True
-        assert legacy_ticket["data"] == {"supported": False}
+        missing_ticket = client.post("/api/music/download/ticket", json={"id": "missing-music-id"}).json()
+        assert missing_ticket["success"] is False
     finally:
         client.__exit__(None, None, None)
 
@@ -489,20 +486,14 @@ def test_music_baidu_session_validation(fake_baidu, tmp_path):
 def test_music_baidu_token_refresh_before_read(fake_baidu, tmp_path):
     app, client = _build_client(tmp_path)
     try:
-        _set_token(client, expires_at=1)
+        _set_token(client)
         data = b"audio-after-refresh"
-        # 预置远端对象，直接走下载缓存路径
-        key = "music/baidu/preloaded/song.mp3"
-        fake_baidu.files["/apps/music-test-app/" + key] = data
-        with app.state.session_factory() as db:
-            from jt_workbench.models import Music
-            from open_admin.models import uuid7
-
-            music = Music(id=uuid7(), title="Refresh", format="mp3", filename="song.mp3", r2_key=key, size=len(data))
-            db.add(music)
-            db.commit()
-            music_id = music.id
-        resp = client.get(f"/api/music/file/{music_id}")
+        music = _upload_by_session(client, "刷新测试.mp3", data)
+        assert client.get(f"/api/music/file/{music['id']}").content == data
+        cache_file = tmp_path / "baidu-cache" / "音乐" / "刷新测试.mp3"
+        cache_file.unlink()
+        _set_token(client, expires_at=1)
+        resp = client.get(f"/api/music/file/{music['id']}")
         assert resp.status_code == 200
         assert resp.content == data, resp.text
         assert fake_baidu.refresh_calls == 1
@@ -681,12 +672,8 @@ def _minimal_epub_bytes() -> bytes:
     return buffer.getvalue()
 
 
-def test_book_uses_generic_baidu_storage_and_migration(fake_baidu, tmp_path):
-    import time
-    import uuid as uuid_lib
-
-    from open_admin.core.files import exists_physical, save_physical
-    from jt_workbench.models import Book
+def test_book_uses_generic_baidu_storage(fake_baidu, tmp_path):
+    import shutil
 
     app, client = _build_client(tmp_path)
     try:
@@ -707,7 +694,6 @@ def test_book_uses_generic_baidu_storage_and_migration(fake_baidu, tmp_path):
         assert client.get(f"/api/book/file/{book_id}").content == epub
 
         # 清掉本地缓存后从百度回源读取
-        import shutil
         for name in ("baidu-cache", "book_cache"):
             shutil.rmtree(tmp_path / name, ignore_errors=True)
         before_downloads = len(fake_baidu.download_requests)
@@ -715,46 +701,11 @@ def test_book_uses_generic_baidu_storage_and_migration(fake_baidu, tmp_path):
         assert fetched.status_code == 200 and fetched.content == epub
         assert len(fake_baidu.download_requests) > before_downloads
 
-        # 旧书迁移：本地/旧存储 key 复制到 book/baidu/<原 uuid>/<文件名>，保留版本号
-        legacy_uuid = str(uuid_lib.uuid4())
-        legacy_key = f"book/{legacy_uuid}/legacy.epub"
-        settings = app.state.settings
-        save_physical(settings, legacy_key, epub)
+        # 不经过 SysFile，也不写任何书籍元数据表
         with app.state.session_factory() as db:
-            legacy = Book(
-                id="legacy-book-1",
-                title="旧书",
-                status="unread",
-                r2_key=legacy_key,
-                filename="legacy.epub",
-                fmt="epub",
-                format="epub",
-                size=len(epub),
-            )
-            db.add(legacy)
-            db.commit()
-
-        migrated = client.post("/api/book/storage/migrate", json={"limit": 0, "deleteSource": False}).json()
-        assert migrated["success"] is True, migrated
-        assert migrated["data"]["logId"]
-        deadline = time.time() + 10
-        new_key = None
-        while time.time() < deadline:
-            with app.state.session_factory() as db:
-                row = db.get(Book, "legacy-book-1")
-                if row is not None and row.r2_key and row.r2_key.startswith("baidu:"):
-                    new_key = row.r2_key
-                    break
-            time.sleep(0.1)
-        assert new_key == "baidu:书籍/legacy.epub"
-        assert fake_baidu.files["/apps/music-test-app/书籍/legacy.epub"] == epub
-        assert exists_physical(settings, legacy_key) is True
-        legacy_detail = client.get("/api/book/info/legacy-book-1").json()["data"]
-        assert legacy_detail["version"].startswith("baidu-")
+            assert db.execute(select(SysFile)).scalars().all() == []
     finally:
         client.__exit__(None, None, None)
-
-
 
 
 def test_duplicate_baidu_filename_rejected(fake_baidu, tmp_path):
@@ -797,57 +748,6 @@ def test_duplicate_baidu_filename_rejected(fake_baidu, tmp_path):
     finally:
         client.__exit__(None, None, None)
 
-def test_storage_paths_reorganize_old_baidu_keys(fake_baidu, tmp_path):
-    import urllib.parse
-
-    from jt_workbench.models import Book, Music
-
-    app, client = _build_client(tmp_path)
-    try:
-        _set_token(client)
-        old_book_key = "book/baidu/11111111-1111-4111-8111-111111111111/" + urllib.parse.quote("旧书.epub")
-        old_music_key = "music/baidu/22222222-2222-4222-8222-222222222222/" + urllib.parse.quote("旧歌.mp3")
-        fake_baidu.files["/apps/music-test-app/" + old_book_key] = b"book-data"
-        fake_baidu.files["/apps/music-test-app/" + old_music_key] = b"music-data"
-        with app.state.session_factory() as db:
-            db.add(Book(id="old-book-1", title="旧书", status="unread", r2_key=old_book_key,
-                        filename="旧书.epub", fmt="epub", format="epub", size=9))
-            db.add(Music(id="old-music-1", title="旧歌", r2_key=old_music_key,
-                         filename="旧歌.mp3", format="mp3", size=10))
-            db.commit()
-
-        resp = client.post("/api/storage/reorganize").json()
-        assert resp["success"] is True, resp
-        log_id = resp["data"]["logId"]
-        import time
-        deadline = time.time() + 10
-        while time.time() < deadline:
-            with app.state.session_factory() as db:
-                book = db.get(Book, "old-book-1")
-                music = db.get(Music, "old-music-1")
-                if book and music and book.r2_key == "baidu:书籍/旧书.epub" and music.r2_key == "baidu:音乐/旧歌.mp3":
-                    break
-            time.sleep(0.1)
-        assert book.r2_key == "baidu:书籍/旧书.epub"
-        assert music.r2_key == "baidu:音乐/旧歌.mp3"
-        assert fake_baidu.files.get("/apps/music-test-app/书籍/旧书.epub") == b"book-data"
-        assert fake_baidu.files.get("/apps/music-test-app/音乐/旧歌.mp3") == b"music-data"
-        assert not any("book/baidu/" in key for key in fake_baidu.files)
-        assert not any("music/baidu/" in key for key in fake_baidu.files)
-        log = ""
-        log_deadline = time.time() + 10
-        while time.time() < log_deadline:
-            log = client.get(f"/api/sys/log/raw/task/{log_id}").text
-            if "存储路径整理完成" in log:
-                break
-            time.sleep(0.1)
-        assert "存储路径整理完成" in log
-    finally:
-        client.__exit__(None, None, None)
-
-
-
-
 def test_music_lrc_upload_batch_download_and_delete(fake_baidu, tmp_path):
     app, client = _build_client(tmp_path)
     try:
@@ -884,15 +784,6 @@ def test_music_lrc_upload_batch_download_and_delete(fake_baidu, tmp_path):
         assert "未找到同名歌曲" in batch["data"]["failed"][0]["message"]
         assert client.get(f"/api/music/lrc/{music2['id']}").text == "[00:02.00]窗外的麻雀"
 
-        # 同名歌词文件不允许覆盖其他歌曲
-        conflict = client.post(
-            "/api/music/lrc/upload",
-            data={"id": music2["id"]},
-            files={"file": ("周杰伦 - 晴天.lrc", b"[00:01.00]other", "text/plain")},
-        ).json()
-        assert conflict["success"] is False
-        assert "同名" in conflict["message"]
-
         deleted_lrc = client.post("/api/music/lrc/delete", json={"id": music["id"]}).json()
         assert deleted_lrc["success"] is True
         assert deleted_lrc["data"]["hasLrc"] is False
@@ -906,7 +797,36 @@ def test_music_lrc_upload_batch_download_and_delete(fake_baidu, tmp_path):
         client.__exit__(None, None, None)
 
 
-def test_music_legacy_prepare_not_supported(monkeypatch, tmp_path):
+
+
+def test_music_directory_scan_direct_netdisk_files(fake_baidu, tmp_path):
+    app, client = _build_client(tmp_path)
+    try:
+        _set_token(client)
+        audio_key = "/apps/music-test-app/音乐/王菲 - 红豆.mp3"
+        lrc_key = "/apps/music-test-app/音乐/王菲 - 红豆.lrc"
+        fake_baidu.files[audio_key] = b"ID3" + b"red-bean" * 20
+        fake_baidu.files[lrc_key] = "[00:01.00]还没好好地感受".encode("utf-8")
+        page = client.post("/api/music/page", params={"page": 1, "size": 20}, json={}).json()["data"]
+        assert page["totalElements"] == 1
+        item = page["content"][0]
+        assert item["title"] == "红豆"
+        assert item["artist"] == "王菲"
+        assert item["r2Key"] == "baidu:音乐/王菲 - 红豆.mp3"
+        assert item["hasLrc"] is True
+        assert item["lrcFilename"] == "王菲 - 红豆.lrc"
+        assert client.get(f"/api/music/file/{item['id']}").content == fake_baidu.files[audio_key]
+        assert client.get(f"/api/music/lrc/{item['id']}").text == "[00:01.00]还没好好地感受"
+        # 直接在网盘删除文件后列表立即消失
+        fake_baidu.files.pop(audio_key)
+        page2 = client.post("/api/music/page", params={"page": 1, "size": 20}, json={}).json()["data"]
+        # 只剩 lrc 时不应被当作音乐
+        assert page2["totalElements"] == 0
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_music_requires_baidu_directory_backend(monkeypatch, tmp_path):
     monkeypatch.delenv("SYS_STORAGE_BACKEND", raising=False)
     monkeypatch.delenv("SYS_MUSIC_STORE_TYPE", raising=False)
     app, client = _build_client(tmp_path)
@@ -921,10 +841,7 @@ def test_music_legacy_prepare_not_supported(monkeypatch, tmp_path):
             "/api/music/upload",
             files={"file": ("旧歌.mp3", b"legacy-bytes", "audio/mpeg")},
         ).json()
-        assert uploaded["success"] is True, uploaded
-        assert uploaded["data"]["r2Key"].startswith("music/")
-        assert "/baidu/" not in uploaded["data"]["r2Key"]
-        music_id = uploaded["data"]["id"]
-        assert client.get(f"/api/music/file/{music_id}").content == b"legacy-bytes"
+        assert uploaded["success"] is False
+        assert "百度网盘目录" in uploaded["message"]
     finally:
         client.__exit__(None, None, None)

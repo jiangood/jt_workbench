@@ -875,22 +875,32 @@ class BaiduBackend:
 
     def list_dir(self, remote_dir: str) -> list[dict[str, Any]] | None:
         self.cfg.require()
-        payload = self._api_call(
-            "列目录",
-            lambda token: self._send(
-                "GET",
-                f"{API_BASE}/rest/2.0/xpan/file",
-                token,
-                params={"method": "list", "dir": remote_dir, "start": "0", "limit": "100"},
-            ),
-        )
-        errno = _errno_of(payload)
-        if errno in NOT_FOUND_ERROR_CODES:
-            return None
-        if errno not in (0, None):
-            self._raise_api_error("列目录", payload)
-        items = payload.get("list")
-        return items if isinstance(items, list) else []
+        limit = 1000
+        start = 0
+        result: list[dict[str, Any]] = []
+        while True:
+            payload = self._api_call(
+                "列目录",
+                lambda token, offset=start: self._send(
+                    "GET",
+                    f"{API_BASE}/rest/2.0/xpan/file",
+                    token,
+                    params={"method": "list", "dir": remote_dir, "start": str(offset), "limit": str(limit)},
+                ),
+            )
+            errno = _errno_of(payload)
+            if errno in NOT_FOUND_ERROR_CODES:
+                return None if start == 0 else result
+            if errno not in (0, None):
+                self._raise_api_error("列目录", payload)
+            page = payload.get("list")
+            if not isinstance(page, list) or not page:
+                break
+            result.extend(page)
+            if len(page) < limit:
+                break
+            start += len(page)
+        return result
 
     def remove_dir_if_empty(self, remote_dir: str, depth: int = 0) -> bool:
         """递归清理只含空子目录的目录；包含任何文件时返回 False 并保留。"""
