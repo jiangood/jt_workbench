@@ -14,14 +14,14 @@ WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     TZ=Asia/Shanghai \
-    SPRING_PROFILES_ACTIVE=prod \
+    OPEN_ADMIN_PROFILE=prod \
     JT_WEB_DIST=/app/static
 
 COPY python/pyproject.toml ./python/
 COPY python/src ./python/src
 RUN pip install --no-cache-dir ./python
 
-# 配置文件与 Java 版保持同名同键（application.yml + application-prod.yml）
+# 业务配置只保留覆盖项，其余沿用 open-admin-py 默认（application.yml + application-prod.yml）
 COPY application.yml application-prod.yml ./
 COPY --from=build-frontend /build/dist ./static
 

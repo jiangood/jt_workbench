@@ -1,38 +1,16 @@
-# jt_workbench 后端配置（与 Java open-admin 相同的 YAML 键；环境变量优先级更高）
+# jt_workbench 后端配置：只写需要覆盖框架默认值的项，其余沿用 open-admin-py 默认配置；
+# 环境变量优先级最高（键名转大写并把 . 换成 _，如 SYS_FILE_STORE_TYPE）。
 sys:
   title: 个人工作台
   data-dir: /data
   # 长期会话：原生端（Windows/Android）持久化 remember-me 令牌并按需续期；
   # 只要 180 天内有使用就一直保持登录，连续 180 天不活跃才失效。
   maximum-sessions: 50
-  max-sessions-prevents-login: true
-  session-idle-time: 180
   remember-me-days: 180
-  login-lock-minutes: 5
-  login-lock-max-attempts: 10
-  job-enable: true
-  job-auto-register: true
-  job-log-retain-days: 30
-  job-log-size-warn-mb: 1024
   file:
     # 生产环境通过 compose 的 SYS_FILE_STORE_TYPE=S3 / SYS_FILE_S3_* 覆盖
-    store-type: LOCAL
-    upload-path: "${sys.data-dir}/upload"
     allow-upload: doc,docx,xls,xlsx,ppt,pptx,pdf,zip,rar,7z,epub,csv,md,json,txt,log,mp3,m4a,mp4,wav,png,jpg,jpeg,webp,gif
-    clean-temp-minutes: 120
 
 server:
-  address: 0.0.0.0
-  port: 8080
-  servlet:
-    session:
-      cookie:
-        name: JSESSIONID
-        same-site: lax
-        secure: false
-
-spring:
-  servlet:
-    multipart:
-      max-file-size: 100MB
-      max-request-size: 200MB
+  multipart:
+    max-file-size: 100MB

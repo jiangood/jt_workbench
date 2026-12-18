@@ -1,9 +1,7 @@
 server:
-  servlet:
-    session:
-      cookie:
-        same-site: none
-        secure: true
+  session:
+    cookie:
+      same-site: none
 
 sys:
   allowed-origins:

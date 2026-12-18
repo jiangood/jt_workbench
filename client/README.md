@@ -5,7 +5,7 @@
 - 前端构建产物 `web/dist` 由 Tauri 内嵌，运行时由 `https://tauri.localhost` 提供，不再从远端加载 JS/CSS/字体；
 - 接口、附件、下载仍直连线上服务（构建期 `JT_API_BASE`，默认 `https://jt.soulsoup.cn`），不再起本地反向代理；
 - 页面脚本前注入 `window.__OPEN_ADMIN_API_BASE__`，open-admin 前端据此把 `HttpClient`、`UrlContext`、附件与下载地址指向线上源站；
-- 后端 `application-prod.yml` 已配置 `sys.allowed-origins: [https://jt.soulsoup.cn, https://tauri.localhost]` 与 `server.servlet.session.cookie.same-site: none` + `secure: true`。
+- 后端 `application-prod.yml` 已配置 `sys.allowed-origins: [https://jt.soulsoup.cn, https://tauri.localhost]` 与 `server.session.cookie.same-site: none`（自动 `Secure`）。
 
 ## 结构
 
