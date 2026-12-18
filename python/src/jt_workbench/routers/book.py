@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import threading
 import urllib.parse
-import uuid
+
+from open_admin.core.tasklog import TaskLogContext, finish_task, start_task
 
 from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy import func, or_, select
@@ -20,6 +22,7 @@ from open_admin.core.utils import now
 from open_admin.models import uuid7
 from jt_workbench.models import Book
 from jt_workbench.services import book as book_service
+from jt_workbench.services import book_migration, object_storage
 
 router = APIRouter(prefix="/book", dependencies=[Depends(get_current_user)])
 
@@ -83,6 +86,51 @@ def stats(db: DbSession, _perm=Depends(require_perm("book:read"))):
 def categories(db: DbSession, _perm=Depends(require_perm("book:read"))):
     rows = db.execute(select(Book.category).distinct()).scalars().all()
     return ok(sorted(cat for cat in rows if cat and str(cat).strip()))
+
+
+@router.post("/storage/migrate")
+async def migrate_storage(request: Request, db: DbSession, _perm=Depends(require_perm("book:edit"))):
+    """后台把旧存储中的书籍复制到百度网盘并切换 r2_key；默认保留旧文件。"""
+    settings = request.app.state.settings
+    if object_storage.backend_type(settings) != "BAIDU":
+        raise BusinessException("请先将「系统参数 → 存储设置 → 默认存储后端」切换为 BAIDU")
+    if book_migration.is_migrating():
+        raise BusinessException("已有书库迁移任务在执行")
+    payload = await request.json() if request.headers.get("content-type") else {}
+    payload = payload if isinstance(payload, dict) else {}
+    try:
+        limit = max(0, int(payload.get("limit") or 0))
+    except (TypeError, ValueError) as exc:
+        raise BusinessException("limit 参数无效") from exc
+    delete_source = bool(payload.get("deleteSource"))
+    log_id = uuid7()
+    start_task(db, log_id, "book-storage-migrate", "书库迁移到百度网盘", "book:edit")
+    db.commit()
+    session_factory = request.app.state.session_factory
+
+    def worker():
+        with session_factory() as worker_db:
+            logger = TaskLogContext(settings, worker_db, log_id)
+            try:
+                book_migration.migrate_legacy_books(
+                    settings,
+                    worker_db,
+                    logger,
+                    limit=limit,
+                    delete_source=delete_source,
+                )
+                finish_task(worker_db, log_id, True)
+                worker_db.commit()
+            except Exception as exc:
+                try:
+                    worker_db.rollback()
+                except Exception:
+                    pass
+                finish_task(worker_db, log_id, False, str(exc))
+                worker_db.commit()
+
+    threading.Thread(target=worker, name=f"book-migrate-{log_id[:6]}", daemon=True).start()
+    return ok({"logId": log_id}, msg="已开始书库迁移，可在后台任务中查看进度")
 
 
 @router.get("/info/{book_id}")
@@ -176,9 +224,7 @@ async def delete(request: Request, db: DbSession, _perm=Depends(require_perm("bo
         db.delete(row)
         db.flush()
         if r2_key:
-            from open_admin.core.files import delete_physical
-
-            delete_physical(request.app.state.settings, r2_key)
+            object_storage.delete_object(request.app.state.settings, r2_key)
     return ok()
 
 
@@ -235,11 +281,9 @@ async def upload(request: Request, db: DbSession, _perm=Depends(require_perm("bo
     if book_id and row is None:
         raise BusinessException("书籍不存在")
 
-    key = f"book/{uuid.uuid4()}/{urllib.parse.quote(filename)}"
-    from open_admin.core.files import delete_physical, save_physical
-
+    key = object_storage.new_object_key(settings, "book", filename)
     try:
-        save_physical(settings, key, data)
+        object_storage.save_object(settings, key, data)
     except Exception as exc:
         raise BusinessException(f"上传失败：{exc}") from exc
 
@@ -288,7 +332,7 @@ async def upload(request: Request, db: DbSession, _perm=Depends(require_perm("bo
     except Exception:
         pass
     if old_key and old_key != key:
-        delete_physical(settings, old_key)
+        object_storage.delete_object(settings, old_key)
     write_log(db, "书架-上传", f"上传 EPUB「{row.title or filename}」", request=request)
     return ok(book_service.serialize_book(row), msg="已上传")
 
@@ -486,11 +530,9 @@ async def remove_section(book_id: str, request: Request, db: DbSession, _perm=De
         raise BusinessException(str(exc)) from exc
     old_key = row.r2_key
     filename = row.filename or "book.epub"
-    new_key = f"book/{uuid.uuid4()}/{urllib.parse.quote(filename)}"
-    from open_admin.core.files import delete_physical, save_physical
-
+    new_key = object_storage.new_object_key(settings, "book", filename)
     try:
-        save_physical(settings, new_key, modified)
+        object_storage.save_object(settings, new_key, modified)
     except Exception as exc:
         raise BusinessException(f"保存修改后的 EPUB 失败：{exc}") from exc
     row.r2_key = new_key
@@ -505,6 +547,6 @@ async def remove_section(book_id: str, request: Request, db: DbSession, _perm=De
     except Exception:
         pass
     if old_key and old_key != new_key:
-        delete_physical(settings, old_key)
+        object_storage.delete_object(settings, old_key)
     write_log(db, "书架-删除章节", f"删除 EPUB 内容页「{row.title or ''}」", request=request)
     return ok(book_service.serialize_book(row), msg="已删除当前页")

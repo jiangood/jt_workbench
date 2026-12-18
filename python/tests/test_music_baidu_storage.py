@@ -609,6 +609,113 @@ def test_baidu_oauth_callback_saves_token_to_admin_config(fake_baidu, tmp_path):
         client.__exit__(None, None, None)
 
 
+
+
+def _minimal_epub_bytes() -> bytes:
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        zf.writestr("mimetype", "application/epub+zip")
+        zf.writestr(
+            "META-INF/container.xml",
+            """<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>""",
+        )
+        zf.writestr(
+            "OEBPS/content.opf",
+            """<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>测试之书</dc:title>
+    <dc:creator>作者甲</dc:creator>
+    <dc:identifier id="bookid">9781234567890</dc:identifier>
+  </metadata>
+  <manifest><item id="c1" href="chapter1.xhtml" media-type="application/xhtml+xml"/></manifest>
+  <spine><itemref idref="c1"/></spine>
+</package>""",
+        )
+        zf.writestr("OEBPS/chapter1.xhtml", "<html xmlns='http://www.w3.org/1999/xhtml'><body><p>第一章</p></body></html>")
+    return buffer.getvalue()
+
+
+def test_book_uses_generic_baidu_storage_and_migration(fake_baidu, tmp_path):
+    import time
+    import uuid as uuid_lib
+
+    from open_admin.core.files import exists_physical, save_physical
+    from jt_workbench.models import Book
+
+    app, client = _build_client(tmp_path)
+    try:
+        _set_token(client)
+        epub = _minimal_epub_bytes()
+        uploaded = client.post(
+            "/api/book/upload",
+            files={"file": ("测试之书.epub", epub, "application/epub+zip")},
+        ).json()
+        assert uploaded["success"] is True, uploaded
+        book = uploaded["data"]
+        book_id = book["id"]
+        key = book["r2Key"]
+        assert key.startswith("book/baidu/")
+        assert book["version"] == key.split("/")[2]
+        remote_path = "/apps/music-test-app/" + key
+        assert fake_baidu.files[remote_path] == epub
+        assert client.get(f"/api/book/file/{book_id}").content == epub
+
+        # 清掉本地缓存后从百度回源读取
+        import shutil
+        for name in ("baidu-cache", "book_cache"):
+            shutil.rmtree(tmp_path / name, ignore_errors=True)
+        before_downloads = len(fake_baidu.download_requests)
+        fetched = client.get(f"/api/book/file/{book_id}")
+        assert fetched.status_code == 200 and fetched.content == epub
+        assert len(fake_baidu.download_requests) > before_downloads
+
+        # 旧书迁移：本地/旧存储 key 复制到 book/baidu/<原 uuid>/<文件名>，保留版本号
+        legacy_uuid = str(uuid_lib.uuid4())
+        legacy_key = f"book/{legacy_uuid}/legacy.epub"
+        settings = app.state.settings
+        save_physical(settings, legacy_key, epub)
+        with app.state.session_factory() as db:
+            legacy = Book(
+                id="legacy-book-1",
+                title="旧书",
+                status="unread",
+                r2_key=legacy_key,
+                filename="legacy.epub",
+                fmt="epub",
+                format="epub",
+                size=len(epub),
+            )
+            db.add(legacy)
+            db.commit()
+
+        migrated = client.post("/api/book/storage/migrate", json={"limit": 0, "deleteSource": False}).json()
+        assert migrated["success"] is True, migrated
+        assert migrated["data"]["logId"]
+        deadline = time.time() + 10
+        new_key = None
+        while time.time() < deadline:
+            with app.state.session_factory() as db:
+                row = db.get(Book, "legacy-book-1")
+                if row is not None and row.r2_key and row.r2_key.startswith("book/baidu/"):
+                    new_key = row.r2_key
+                    break
+            time.sleep(0.1)
+        assert new_key == f"book/baidu/{legacy_uuid}/legacy.epub"
+        assert fake_baidu.files["/apps/music-test-app/" + new_key] == epub
+        assert exists_physical(settings, legacy_key) is True
+        legacy_detail = client.get("/api/book/info/legacy-book-1").json()["data"]
+        assert legacy_detail["version"] == legacy_uuid
+    finally:
+        client.__exit__(None, None, None)
+
+
 def test_music_legacy_prepare_not_supported(monkeypatch, tmp_path):
     monkeypatch.delenv("SYS_STORAGE_BACKEND", raising=False)
     monkeypatch.delenv("SYS_MUSIC_STORE_TYPE", raising=False)

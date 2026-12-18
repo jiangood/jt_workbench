@@ -27,15 +27,23 @@ def is_baidu_key(object_key: str | None) -> bool:
     return len(parts) >= 2 and parts[1] == BAIDU_SEGMENT
 
 
-def new_object_key(settings, namespace: str, filename: str | None) -> str:
+def new_object_key(
+    settings,
+    namespace: str,
+    filename: str | None,
+    object_id: str | None = None,
+) -> str:
     ns = str(namespace or "").strip().strip("/")
     if not ns or "/" in ns or ns in (".", "..") or not _KEY_NAMESPACE_RE.fullmatch(ns):
         raise BusinessException("非法存储命名空间")
     name = str(filename or "file").strip() or "file"
     quoted = urllib.parse.quote(name)
+    oid = str(object_id or uuid.uuid4()).strip().strip("/")
+    if not oid or "/" in oid or ".." in oid:
+        raise BusinessException("非法对象标识")
     if backend_type(settings) == "BAIDU":
-        return f"{ns}/{BAIDU_SEGMENT}/{uuid.uuid4()}/{quoted}"
-    return f"{ns}/{uuid.uuid4()}/{quoted}"
+        return f"{ns}/{BAIDU_SEGMENT}/{oid}/{quoted}"
+    return f"{ns}/{oid}/{quoted}"
 
 
 def _baidu(settings) -> BaiduBackend:

@@ -13,11 +13,11 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import httpx
-from open_admin.core.files import read_physical
+from jt_workbench.services import object_storage
 from jt_workbench.util import audit_fields
 
 VERSION_UUID = re.compile(
-    r"book/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/"
+    r"book/(?:baidu/)?([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/"
 )
 SUBJECT_ID = re.compile(r"/subject/(\d+)/?")
 JSON_LD_RE = re.compile(
@@ -187,7 +187,7 @@ def ensure_prepared(settings, book) -> Path:
         try:
             if is_prepared(directory):
                 return directory
-            data = read_physical(settings, book.r2_key)
+            data = object_storage.read_object(settings, book.r2_key)
             _prepare_bytes(directory, data)
             return directory
         finally:
@@ -368,7 +368,7 @@ def _parse_opf_metadata_from_bytes(data: bytes) -> dict:
 def download_bytes(settings, book) -> bytes:
     if not book.r2_key:
         raise ValueError("这本书还没有 EPUB 文件")
-    return read_physical(settings, book.r2_key)
+    return object_storage.read_object(settings, book.r2_key)
 
 
 def local_source_file(settings, book) -> Path | None:
