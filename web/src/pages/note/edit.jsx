@@ -2,6 +2,7 @@ import ArrowLeftOutlined from '@ant-design/icons/ArrowLeftOutlined';
 import BoldOutlined from '@ant-design/icons/BoldOutlined';
 import CheckSquareOutlined from '@ant-design/icons/CheckSquareOutlined';
 import CodeOutlined from '@ant-design/icons/CodeOutlined';
+import CodeSandboxOutlined from '@ant-design/icons/CodeSandboxOutlined';
 import EditOutlined from '@ant-design/icons/EditOutlined';
 import EyeOutlined from '@ant-design/icons/EyeOutlined';
 import FolderOutlined from '@ant-design/icons/FolderOutlined';
@@ -10,13 +11,18 @@ import ItalicOutlined from '@ant-design/icons/ItalicOutlined';
 import LinkOutlined from '@ant-design/icons/LinkOutlined';
 import LockOutlined from '@ant-design/icons/LockOutlined';
 import MessageOutlined from '@ant-design/icons/MessageOutlined';
+import MinusOutlined from '@ant-design/icons/MinusOutlined';
 import OrderedListOutlined from '@ant-design/icons/OrderedListOutlined';
+import PictureOutlined from '@ant-design/icons/PictureOutlined';
 import SaveOutlined from '@ant-design/icons/SaveOutlined';
 import SettingOutlined from '@ant-design/icons/SettingOutlined';
+import StarFilled from '@ant-design/icons/StarFilled';
+import StarOutlined from '@ant-design/icons/StarOutlined';
 import StrikethroughOutlined from '@ant-design/icons/StrikethroughOutlined';
+import TableOutlined from '@ant-design/icons/TableOutlined';
 import UnlockOutlined from '@ant-design/icons/UnlockOutlined';
 import UnorderedListOutlined from '@ant-design/icons/UnorderedListOutlined';
-import {Button, Drawer, Form, Input, Modal, Select, Space, Spin, Switch, Tag, Tooltip, message} from 'antd'
+import {Button, Drawer, Dropdown, Form, Input, Modal, Select, Space, Spin, Switch, Tag, Tooltip, message} from 'antd'
 import React from 'react'
 import {FieldUploadFile, HttpClient, Page, PageUtils, history} from '@jiangood/open-admin'
 import {validateSourceUrl} from './html'
@@ -73,12 +79,16 @@ export default class NoteEditPage extends React.Component {
         settingsOpen: false,
         content: '',
         dirty: false,
+        starred: false,
+        uploadingImage: false,
         isMobile: typeof window !== 'undefined' && typeof window.matchMedia === 'function'
             ? window.matchMedia('(max-width: 768px)').matches
             : false,
     }
 
     formRef = React.createRef()
+    imageInputRef = React.createRef()
+    autoSaveTimer = null
     mobileMediaQuery = null
     handleMobileChange = null
     /** 当前笔记密码：只在内存中保留，用于保存时重新加密 */
@@ -112,6 +122,7 @@ export default class NoteEditPage extends React.Component {
     }
 
     componentWillUnmount() {
+        this.clearAutoSave()
         this.mobileMediaQuery?.removeEventListener('change', this.handleMobileChange)
         window.removeEventListener('keydown', this.handleKeyDown)
         window.removeEventListener('beforeunload', this.handleBeforeUnload)
@@ -182,6 +193,7 @@ export default class NoteEditPage extends React.Component {
             locked: false,
             content,
             dirty: false,
+            starred: !!data.starred,
         }, () => {
             this.formRef.current?.setFieldsValue({
                 id: data.id,
@@ -218,29 +230,52 @@ export default class NoteEditPage extends React.Component {
         }).finally(() => this.setState({unlocking: false}))
     }
 
+    clearAutoSave = () => {
+        if (this.autoSaveTimer) {
+            window.clearTimeout(this.autoSaveTimer)
+            this.autoSaveTimer = null
+        }
+    }
+
+    scheduleAutoSave = () => {
+        this.clearAutoSave()
+        const {id, dirty, locked, saving, encrypted, originalEncrypted} = this.state
+        if (!id || !dirty || locked || saving || encrypted !== originalEncrypted) return
+        this.autoSaveTimer = window.setTimeout(() => {
+            this.autoSaveTimer = null
+            void this.handleAutoSave()
+        }, 1500)
+    }
+
+    buildSavePayload = (values, originalEncrypted) => {
+        const payload = {...values}
+        delete payload.passwordConfirm
+        payload.encrypted = !!values.encrypted
+        if (originalEncrypted) {
+            payload.password = this.password
+            if (!payload.newPassword) delete payload.newPassword
+        }
+        return payload
+    }
+
     handleSave = async () => {
+        this.clearAutoSave()
         try {
             const values = await this.formRef.current?.validateFields()
             if (!values) return
             this.setState({saving: true})
             const {originalEncrypted} = this.state
-            const payload = {...values}
-            delete payload.passwordConfirm
-            payload.encrypted = !!values.encrypted
-            if (originalEncrypted) {
-                payload.password = this.password
-                if (!payload.newPassword) delete payload.newPassword
-            }
-
+            const payload = this.buildSavePayload(values, originalEncrypted)
             const url = values.id ? 'note/update' : 'note/create'
-            await HttpClient.post(url, payload)
+            const rs = await HttpClient.post(url, payload)
 
             const effectivePassword = payload.newPassword
                 || (originalEncrypted ? this.password : payload.password)
-            if (payload.encrypted && values.id && effectivePassword) {
-                rememberPassword(values.id, effectivePassword)
-            } else if (!payload.encrypted && values.id) {
-                forgetPassword(values.id)
+            const noteId = values.id || rs?.data?.id
+            if (payload.encrypted && noteId && effectivePassword) {
+                rememberPassword(noteId, effectivePassword)
+            } else if (!payload.encrypted && noteId) {
+                forgetPassword(noteId)
             }
             if (values.id) {
                 message.success('已保存')
@@ -261,6 +296,53 @@ export default class NoteEditPage extends React.Component {
         }
     }
 
+    /** 已有笔记编辑停顿 1.5 秒后自动保存（加密开关变化时不自动保存，等待手动确认密码） */
+    handleAutoSave = async () => {
+        const {id, dirty, saving, locked, originalEncrypted, encrypted} = this.state
+        if (!id || !dirty || saving || locked || encrypted !== originalEncrypted) return
+        try {
+            await this.formRef.current?.validateFields(['title', 'sourceUrl'])
+        } catch {
+            return
+        }
+        const values = this.formRef.current?.getFieldsValue(true)
+        if (!values) return
+        const payload = this.buildSavePayload(values, originalEncrypted)
+        this.setState({saving: true})
+        let needsReschedule = false
+        try {
+            const rs = await HttpClient.post('note/update', payload, null, {autoShowErrorMessage: false})
+            if (!rs?.success || rs?.data == null) return
+            const effectivePassword = payload.newPassword
+                || (originalEncrypted ? this.password : payload.password)
+            if (payload.encrypted && effectivePassword) {
+                rememberPassword(id, effectivePassword)
+                this.password = effectivePassword
+            } else if (!payload.encrypted) forgetPassword(id)
+
+            const currentValues = this.formRef.current?.getFieldsValue(true)
+            const currentPayload = currentValues
+                ? this.buildSavePayload(currentValues, originalEncrypted)
+                : payload
+            const stillDirty = JSON.stringify(currentPayload) !== JSON.stringify(payload)
+            const latestEncrypted = currentValues
+                ? !!currentValues.encrypted
+                : payload.encrypted
+            needsReschedule = stillDirty
+            this.setState({
+                originalEncrypted: payload.encrypted,
+                encrypted: latestEncrypted,
+                dirty: stillDirty,
+            })
+        } catch {
+            // 自动保存失败时保持未保存状态，手动保存时再展示错误
+        } finally {
+            this.setState({saving: false}, () => {
+                if (needsReschedule && this.state.dirty) this.scheduleAutoSave()
+            })
+        }
+    }
+
     handleBack = () => {
         if (this.state.dirty && !this.state.saving) {
             Modal.confirm({
@@ -269,10 +351,14 @@ export default class NoteEditPage extends React.Component {
                 okText: '放弃修改',
                 cancelText: '继续编辑',
                 okButtonProps: {danger: true},
-                onOk: () => history.push('/note'),
+                onOk: () => {
+                    this.clearAutoSave()
+                    history.push('/note')
+                },
             })
             return
         }
+        this.clearAutoSave()
         history.push('/note')
     }
 
@@ -283,6 +369,16 @@ export default class NoteEditPage extends React.Component {
     openSettings = () => this.setState({settingsOpen: true})
 
     closeSettings = () => this.setState({settingsOpen: false})
+
+    handleToggleStar = () => {
+        const {id, starred} = this.state
+        if (!id) return
+        HttpClient.post('note/star', {id, starred: !starred}).then(rs => {
+            if (!rs.data) return
+            this.setState({starred: !!rs.data.starred})
+            message.success(rs.data.starred ? '已加星' : '已取消加星')
+        })
+    }
 
     handleValuesChange = (changed) => {
         if (!Object.keys(changed).length) return
@@ -295,12 +391,12 @@ export default class NoteEditPage extends React.Component {
                 next.content = changed.content || ''
             }
             return next
-        })
+        }, () => this.scheduleAutoSave())
     }
 
     applyContent = (next, selectionStart, selectionEnd) => {
         this.formRef.current?.setFieldsValue({content: next})
-        this.setState({content: next, dirty: true})
+        this.setState({content: next, dirty: true}, () => this.scheduleAutoSave())
         const textarea = document.getElementById(CONTENT_EDITOR_ID)
         if (!textarea) return
         textarea.focus()
@@ -334,7 +430,93 @@ export default class NoteEditPage extends React.Component {
         this.applyContent(next, lineStart + prefix.length, lineStart + prefixed.length)
     }
 
+    insertBlock = (block) => {
+        const textarea = document.getElementById(CONTENT_EDITOR_ID)
+        const content = this.state.content || ''
+        const start = textarea?.selectionStart ?? content.length
+        const end = textarea?.selectionEnd ?? content.length
+        const before = content.slice(0, start)
+        const after = content.slice(end)
+        let prefix = ''
+        if (before) {
+            if (!before.endsWith('\n')) prefix = '\n\n'
+            else if (!before.endsWith('\n\n')) prefix = '\n'
+        }
+        let suffix = ''
+        if (after) {
+            if (!after.startsWith('\n')) suffix = '\n\n'
+            else if (!after.startsWith('\n\n')) suffix = '\n'
+        }
+        const insertion = `${prefix}${block}${suffix}`
+        const next = `${before}${insertion}${after}`
+        const cursor = before.length + prefix.length + block.length
+        this.applyContent(next, cursor, cursor)
+    }
+
+    insertCodeBlock = () => {
+        const textarea = document.getElementById(CONTENT_EDITOR_ID)
+        const content = this.state.content || ''
+        const start = textarea?.selectionStart ?? content.length
+        const end = textarea?.selectionEnd ?? content.length
+        const selected = content.slice(start, end) || '代码'
+        this.insertBlock(`\`\`\`\n${selected}\n\`\`\``)
+    }
+
+    handlePickImage = () => {
+        this.imageInputRef.current?.click()
+    }
+
+    handleImageChange = async (e) => {
+        const files = Array.from(e.target.files || [])
+        e.target.value = ''
+        if (!files.length) return
+        this.setState({uploadingImage: true})
+        try {
+            const snippets = []
+            for (const file of files) {
+                if (!file.type?.startsWith('image/')) {
+                    message.warning(`「${file.name}」不是图片，已跳过`)
+                    continue
+                }
+                const fd = new FormData()
+                fd.append('file', file)
+                fd.append('isPublic', 'true')
+                const rs = await HttpClient.post('sys-file/upload-image', fd, null, {autoShowErrorMessage: false})
+                const objectName = rs?.data?.objectName
+                if (!objectName) throw new Error('图片上传失败')
+                const alt = (file.name || '图片').replace(/\.[^.]+$/, '').replace(/[\[\]]/g, '')
+                snippets.push(`![${alt}](/file/${objectName})`)
+            }
+            if (snippets.length) {
+                this.insertBlock(snippets.join('\n\n'))
+                message.success(`已插入 ${snippets.length} 张图片`)
+            }
+        } catch (err) {
+            message.error(err?.message || '图片上传失败')
+        } finally {
+            this.setState({uploadingImage: false})
+        }
+    }
+
     handleEditorKeyDown = (e) => {
+        if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+            const key = String(e.key || '').toLowerCase()
+            if (key === 'b') {
+                e.preventDefault()
+                this.wrapSelection('**', '**', '粗体文字')
+                return
+            }
+            if (key === 'i') {
+                e.preventDefault()
+                this.wrapSelection('*', '*', '斜体文字')
+                return
+            }
+            if (key === 'k') {
+                e.preventDefault()
+                this.wrapSelection('[', '](https://)', '链接文字')
+                return
+            }
+        }
         if (e.key !== 'Tab' || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return
         e.preventDefault()
         const textarea = e.target
@@ -414,36 +596,79 @@ export default class NoteEditPage extends React.Component {
     }
 
     renderToolbar() {
+        const {uploadingImage} = this.state
         const tools = [
-            {key: 'heading', label: '标题', icon: <FontSizeOutlined/>, action: () => this.prefixLines('## ', '标题')},
-            {key: 'bold', label: '粗体', icon: <BoldOutlined/>, action: () => this.wrapSelection('**', '**', '粗体文字')},
-            {key: 'italic', label: '斜体', icon: <ItalicOutlined/>, action: () => this.wrapSelection('*', '*', '斜体文字')},
+            {
+                key: 'heading', label: '标题', icon: <FontSizeOutlined/>,
+                menu: {
+                    items: [
+                        {key: 'h1', label: '一级标题', onClick: () => this.prefixLines('# ', '标题')},
+                        {key: 'h2', label: '二级标题', onClick: () => this.prefixLines('## ', '标题')},
+                        {key: 'h3', label: '三级标题', onClick: () => this.prefixLines('### ', '标题')},
+                    ],
+                },
+            },
+            {key: 'bold', label: '粗体 (Ctrl+B)', icon: <BoldOutlined/>, action: () => this.wrapSelection('**', '**', '粗体文字')},
+            {key: 'italic', label: '斜体 (Ctrl+I)', icon: <ItalicOutlined/>, action: () => this.wrapSelection('*', '*', '斜体文字')},
             {key: 'strike', label: '删除线', icon: <StrikethroughOutlined/>, action: () => this.wrapSelection('~~', '~~', '删除线文字')},
             {key: 'ul', label: '无序列表', icon: <UnorderedListOutlined/>, action: () => this.prefixLines('- ', '列表项')},
             {key: 'ol', label: '有序列表', icon: <OrderedListOutlined/>, action: () => this.prefixLines('1. ', '列表项')},
             {key: 'task', label: '待办', icon: <CheckSquareOutlined/>, action: () => this.prefixLines('- [ ] ', '待办事项')},
             {key: 'quote', label: '引用', icon: <MessageOutlined/>, action: () => this.prefixLines('> ', '引用内容')},
             {key: 'code', label: '行内代码', icon: <CodeOutlined/>, action: () => this.wrapSelection('`', '`', 'code')},
-            {key: 'link', label: '链接', icon: <LinkOutlined/>, action: () => this.wrapSelection('[', '](https://)', '链接文字')},
+            {key: 'codeblock', label: '代码块', icon: <CodeSandboxOutlined/>, action: this.insertCodeBlock},
+            {key: 'link', label: '链接 (Ctrl+K)', icon: <LinkOutlined/>, action: () => this.wrapSelection('[', '](https://)', '链接文字')},
+            {
+                key: 'image', label: '插入图片', icon: <PictureOutlined/>, loading: uploadingImage,
+                action: this.handlePickImage,
+            },
+            {
+                key: 'table', label: '插入表格', icon: <TableOutlined/>,
+                action: () => this.insertBlock('| 列 1 | 列 2 | 列 3 |\n| --- | --- | --- |\n| 内容 | 内容 | 内容 |'),
+            },
+            {key: 'hr', label: '分割线', icon: <MinusOutlined/>, action: () => this.insertBlock('---')},
         ]
-        return <div className='note-editor-toolbar' role='toolbar' aria-label='Markdown 格式'>
-            {tools.map(tool => <Tooltip key={tool.key} title={tool.label}>
-                <Button
-                    type='text'
-                    size='small'
-                    icon={tool.icon}
-                    aria-label={tool.label}
-                    onMouseDown={e => e.preventDefault()}
-                    onClick={tool.action}
-                />
-            </Tooltip>)}
-        </div>
+        return <>
+            <div className='note-editor-toolbar' role='toolbar' aria-label='Markdown 格式'>
+                {tools.map(tool => tool.menu
+                    ? <Tooltip key={tool.key} title={tool.label}>
+                        <Dropdown menu={tool.menu} trigger={['click']}>
+                            <Button
+                                type='text'
+                                size='small'
+                                icon={tool.icon}
+                                aria-label={tool.label}
+                                onMouseDown={e => e.preventDefault()}
+                            />
+                        </Dropdown>
+                    </Tooltip>
+                    : <Tooltip key={tool.key} title={tool.label}>
+                        <Button
+                            type='text'
+                            size='small'
+                            icon={tool.icon}
+                            loading={tool.loading}
+                            aria-label={tool.label}
+                            onMouseDown={e => e.preventDefault()}
+                            onClick={tool.action}
+                        />
+                    </Tooltip>)}
+            </div>
+            <input
+                ref={this.imageInputRef}
+                type='file'
+                accept='image/*'
+                multiple
+                style={{display: 'none'}}
+                onChange={this.handleImageChange}
+            />
+        </>
     }
 
     render() {
         const {
             id, loading, saving, locked, encrypted, folders, isMobile,
-            previewOpen, settingsOpen, content, dirty,
+            previewOpen, settingsOpen, content, dirty, starred,
         } = this.state
         const isEdit = !!id
         const folderOptions = folders.map(f => ({label: f.name, value: f.id}))
@@ -462,6 +687,13 @@ export default class NoteEditPage extends React.Component {
                         {!locked ? <span className={`note-editor-status${dirty ? ' is-dirty' : ''}`}>{statusText}</span> : null}
                     </div>
                     {!locked ? <div className='note-editor-topbar-actions'>
+                        {isEdit ? <Tooltip title={starred ? '取消加星' : '加星'}>
+                            <Button
+                                icon={starred ? <StarFilled className='note-star-active'/> : <StarOutlined/>}
+                                aria-label={starred ? '取消加星' : '加星'}
+                                onClick={this.handleToggleStar}
+                            />
+                        </Tooltip> : null}
                         <Tooltip title={isMobile ? previewLabel : undefined}>
                             <Button
                                 icon={previewOpen ? (isMobile ? <EditOutlined/> : <EyeOutlined/>) : <EyeOutlined/>}

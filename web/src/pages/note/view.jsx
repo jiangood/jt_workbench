@@ -1,10 +1,13 @@
 import ArrowLeftOutlined from '@ant-design/icons/ArrowLeftOutlined';
+import CopyOutlined from '@ant-design/icons/CopyOutlined';
 import DeleteOutlined from '@ant-design/icons/DeleteOutlined';
 import DownloadOutlined from '@ant-design/icons/DownloadOutlined';
 import EditOutlined from '@ant-design/icons/EditOutlined';
 import EllipsisOutlined from '@ant-design/icons/EllipsisOutlined';
 import LockOutlined from '@ant-design/icons/LockOutlined';
 import PaperClipOutlined from '@ant-design/icons/PaperClipOutlined';
+import StarFilled from '@ant-design/icons/StarFilled';
+import StarOutlined from '@ant-design/icons/StarOutlined';
 import UnlockOutlined from '@ant-design/icons/UnlockOutlined';
 import {Button, Card, Dropdown, Empty, Input, Modal, Space, Spin, Tag, Tooltip, Typography, message} from 'antd'
 import React from 'react'
@@ -134,32 +137,116 @@ export default class NoteViewPage extends React.Component {
         if (id) history.push(`/note/edit?id=${encodeURIComponent(id)}`)
     }
 
+    handleToggleStar = () => {
+        const {note} = this.state
+        if (!note?.id) return
+        const next = !note.starred
+        HttpClient.post('note/star', {id: note.id, starred: next}).then(rs => {
+            if (!rs.data) return
+            message.success(rs.data.starred ? '已加星' : '已取消加星')
+            this.setState(prev => ({note: prev.note ? {...prev.note, starred: !!rs.data.starred} : prev.note}))
+        })
+    }
+
+    copyContent = async () => {
+        const {note, unlocked} = this.state
+        if (!note || (note.encrypted && !unlocked)) return
+        const content = String(note.content || '')
+        if (!content.trim()) {
+            message.info('正文为空')
+            return
+        }
+        try {
+            if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable')
+            await navigator.clipboard.writeText(content)
+            message.success('已复制正文')
+        } catch {
+            const textarea = document.createElement('textarea')
+            textarea.value = content
+            textarea.setAttribute('readonly', '')
+            textarea.style.position = 'fixed'
+            textarea.style.opacity = '0'
+            document.body.appendChild(textarea)
+            textarea.select()
+            try {
+                if (document.execCommand('copy')) message.success('已复制正文')
+                else message.error('复制失败，请手动选择复制')
+            } finally {
+                textarea.remove()
+            }
+        }
+    }
+
+    exportMarkdown = () => {
+        const {note, unlocked} = this.state
+        if (!note || (note.encrypted && !unlocked)) return
+        const content = String(note.content || '')
+        const safeName = (note.title || '笔记').replace(/[\\/:*?"<>|]/g, '_').trim() || '笔记'
+        const blob = new Blob([content], {type: 'text/markdown;charset=utf-8'})
+        const url = URL.createObjectURL(blob)
+        const link = document.createElement('a')
+        link.href = url
+        link.download = `${safeName}.md`
+        link.style.display = 'none'
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+        URL.revokeObjectURL(url)
+        message.success('已导出 Markdown')
+    }
+
     handleDelete = () => {
         const {id} = this.state
         if (!id) return
         HttpClient.post('note/delete', {id}, null).then(() => {
-            message.success('已删除')
+            message.success('已移入回收站')
             history.push('/note')
         })
     }
 
-    /** 详情页操作：编辑用图标按钮直出，删除收进独立的「...」下拉 */
+    /** 详情页操作：加星/编辑用图标按钮直出，复制/导出/删除收进独立的「...」下拉 */
     renderActions(note) {
-        const items = [{
-            key: 'delete',
-            label: '删除',
-            icon: <DeleteOutlined/>,
-            danger: true,
-            onClick: () => Modal.confirm({
-                title: '删除笔记',
-                content: `确定删除「${note.title || '无标题'}」？删除后不可恢复。`,
-                okText: '删除',
-                okButtonProps: {danger: true},
-                onOk: this.handleDelete,
-            }),
-        }]
+        const locked = !!(note.encrypted && !this.state.unlocked)
+        const items = [
+            {
+                key: 'copy',
+                label: '复制正文',
+                icon: <CopyOutlined/>,
+                disabled: locked,
+                onClick: this.copyContent,
+            },
+            {
+                key: 'export',
+                label: '导出 Markdown',
+                icon: <DownloadOutlined/>,
+                disabled: locked,
+                onClick: this.exportMarkdown,
+            },
+            {type: 'divider'},
+            {
+                key: 'delete',
+                label: '移入回收站',
+                icon: <DeleteOutlined/>,
+                danger: true,
+                onClick: () => Modal.confirm({
+                    title: '移入回收站',
+                    content: `确定将「${note.title || '无标题'}」移入回收站？可在回收站中恢复。`,
+                    okText: '移入回收站',
+                    okButtonProps: {danger: true},
+                    onOk: this.handleDelete,
+                }),
+            },
+        ]
         return <Perm code='note:edit'>
             <Space>
+                <Tooltip title={note.starred ? '取消加星' : '加星'}>
+                    <Button
+                        type='text'
+                        icon={note.starred ? <StarFilled className='note-star-active'/> : <StarOutlined/>}
+                        aria-label={note.starred ? '取消加星' : '加星'}
+                        onClick={this.handleToggleStar}
+                    />
+                </Tooltip>
                 <Tooltip title='编辑'>
                     <Button type='text' icon={<EditOutlined/>} aria-label='编辑' onClick={this.handleEdit}/>
                 </Tooltip>

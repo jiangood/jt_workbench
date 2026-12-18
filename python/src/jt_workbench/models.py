@@ -71,6 +71,16 @@ class NoteFolder(AuditMixin, Base):
     seq = Column(Integer, nullable=True)
 
 
+class NoteState(AuditMixin, Base):
+    """笔记状态：加星与回收站（独立表，便于存量库无迁移升级）。"""
+
+    __tablename__ = "note_state"
+
+    note_id = Column(String(36), unique=True, nullable=False)
+    starred = Column(Boolean, nullable=True, default=False)
+    deleted_at = Column(DateTime, nullable=True)
+
+
 class Reminder(AuditMixin, Base):
     __tablename__ = "reminder"
 

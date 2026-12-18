@@ -65,6 +65,68 @@ def test_note_crud_and_folders(client):
     assert client.get(f"/api/note/info/{note_id}").json()["data"] is None
 
 
+def test_note_star_and_trash_flow(client):
+    note_id = client.post(
+        "/api/note/create",
+        json={"title": "回收站测试", "content": "正文", "encrypted": False},
+    ).json()["data"]["id"]
+
+    # 加星/取消加星
+    r = client.post("/api/note/star", json={"id": note_id, "starred": True})
+    assert r.json()["data"]["starred"] is True
+    page = client.post("/api/note/page", params={"starred": "true"}).json()["data"]
+    assert [row["id"] for row in page["content"]] == [note_id]
+    assert page["content"][0]["starred"] is True
+
+    r = client.post("/api/note/star", json={"id": note_id, "starred": False})
+    assert r.json()["data"]["starred"] is False
+    page = client.post("/api/note/page", params={"starred": "true"}).json()["data"]
+    assert page["totalElements"] == 0
+
+    # 删除进入回收站，默认列表不可见，回收站可见，且不能编辑
+    client.post("/api/note/delete", json={"id": note_id})
+    assert client.post("/api/note/page", params={"size": 50}).json()["data"]["totalElements"] == 0
+    trash = client.post("/api/note/page", params={"trash": "true", "size": 50}).json()["data"]
+    assert trash["totalElements"] == 1
+    assert trash["content"][0]["id"] == note_id
+    assert trash["content"][0]["deleted"] is True
+    update_resp = client.post(
+        "/api/note/update",
+        json={"id": note_id, "title": "不应更新", "content": "x", "encrypted": False},
+    )
+    assert update_resp.json()["data"] is None
+
+    # 恢复后回到正常列表
+    restored = client.post("/api/note/restore", json={"id": note_id}).json()["data"]
+    assert restored["id"] == note_id
+    assert client.post("/api/note/page", params={"size": 50}).json()["data"]["totalElements"] == 1
+
+    # 再次删除后彻底删除 / 清空回收站
+    second_id = client.post(
+        "/api/note/create",
+        json={"title": "彻底删除测试", "content": "正文二", "encrypted": False},
+    ).json()["data"]["id"]
+    client.post("/api/note/delete", json={"id": note_id})
+    assert client.post("/api/note/purge", json={"id": note_id}).json()["success"] is True
+    client.post("/api/note/delete", json={"id": second_id})
+    cleared = client.post("/api/note/trash/clear").json()["data"]
+    assert cleared["count"] == 1
+    trash = client.post("/api/note/page", params={"trash": "true", "size": 50}).json()["data"]
+    assert trash["totalElements"] == 0
+
+
+def test_note_folder_delete_uncategorizes(client):
+    folder_id = client.post("/api/note/folders", json={"name": "待删目录"}).json()["data"]["id"]
+    note_id = client.post(
+        "/api/note/create",
+        json={"title": "目录笔记", "content": "x", "folderId": folder_id, "encrypted": False},
+    ).json()["data"]["id"]
+    assert client.delete(f"/api/note/folders/{folder_id}").json()["success"] is True
+    info = client.get(f"/api/note/info/{note_id}").json()["data"]
+    assert info["folderId"] is None
+    assert info["folderName"] is None
+
+
 def test_encrypted_note_flow(client):
     resp = client.post(
         "/api/note/create",

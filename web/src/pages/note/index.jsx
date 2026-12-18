@@ -7,7 +7,10 @@ import PaperClipOutlined from '@ant-design/icons/PaperClipOutlined';
 import PlusOutlined from '@ant-design/icons/PlusOutlined';
 import SearchOutlined from '@ant-design/icons/SearchOutlined';
 import SettingOutlined from '@ant-design/icons/SettingOutlined';
-import {Button, Form, Input, Modal, Select, Segmented, Space, Tooltip, Tree, Typography} from 'antd'
+import StarFilled from '@ant-design/icons/StarFilled';
+import StarOutlined from '@ant-design/icons/StarOutlined';
+import UndoOutlined from '@ant-design/icons/UndoOutlined';
+import {Button, Form, Input, Modal, Select, Segmented, Space, Tooltip, Tree, Typography, message} from 'antd'
 import React from 'react'
 import {FormModal, HttpClient, Page, PermActions, ProTable, history} from '@jiangood/open-admin'
 import {safeExternalUrl} from './html'
@@ -17,6 +20,8 @@ const MOBILE_QUERY = '(max-width: 768px)'
 
 const FOLDER_ALL = 'all'
 const FOLDER_NONE = 'none'
+const FOLDER_STARRED = '__starred__'
+const FOLDER_TRASH = '__trash__'
 
 /** 笔记：顶部扁平目录筛选 + 笔记列表；新增/编辑打开独立页面 */
 export default class NotePage extends React.Component {
@@ -64,8 +69,10 @@ export default class NotePage extends React.Component {
             .map(folder => ({label: folder.name, value: String(folder.id)}))
         return [
             {label: '全部笔记', value: FOLDER_ALL},
+            {label: '加星', value: FOLDER_STARRED},
             {label: '未分类', value: FOLDER_NONE},
             ...options,
+            {label: '回收站', value: FOLDER_TRASH},
         ]
     }
 
@@ -77,6 +84,49 @@ export default class NotePage extends React.Component {
 
     handleSelectFolder = (value) => {
         this.setState({folderId: String(value)}, () => this.tableRef.current?.reload())
+    }
+
+    handleToggleStar = (record) => {
+        const next = !record.starred
+        HttpClient.post('note/star', {id: record.id, starred: next}).then(rs => {
+            if (!rs.data) return
+            message.success(rs.data.starred ? '已加星' : '已取消加星')
+            this.tableRef.current?.reload()
+        })
+    }
+
+    handleRestore = (record) => {
+        HttpClient.post('note/restore', {id: record.id}).then(rs => {
+            if (!rs.data) return
+            message.success('已恢复到笔记列表')
+            this.tableRef.current?.reload()
+        })
+    }
+
+    handlePurge = (record) => {
+        Modal.confirm({
+            title: '彻底删除笔记',
+            content: `确定彻底删除「${record.title || '无标题'}」？删除后不可恢复。`,
+            okText: '彻底删除',
+            okButtonProps: {danger: true},
+            onOk: () => HttpClient.post('note/purge', {id: record.id}).then(() => {
+                message.success('已彻底删除')
+                this.tableRef.current?.reload()
+            }),
+        })
+    }
+
+    handleClearTrash = () => {
+        Modal.confirm({
+            title: '清空回收站',
+            content: '确定彻底删除回收站中的全部笔记？此操作不可恢复。',
+            okText: '清空回收站',
+            okButtonProps: {danger: true},
+            onOk: () => HttpClient.post('note/trash/clear', {}, null).then(rs => {
+                message.success(`已清空 ${rs.data?.count ?? 0} 篇笔记`)
+                this.tableRef.current?.reload()
+            }),
+        })
     }
 
     openAddNote = () => {
@@ -151,6 +201,82 @@ export default class NotePage extends React.Component {
     render() {
         const {folders, folderId, folderEditing, folderManageOpen, isMobile} = this.state
         const folderOptions = folders.map(f => ({label: f.name, value: f.id}))
+        const isTrash = folderId === FOLDER_TRASH
+        const isStarred = folderId === FOLDER_STARRED
+
+        const columns = [
+            {
+                title: '标题', dataIndex: 'title', className: 'note-cell-title',
+                render: (v, record) => {
+                    const sourceUrl = safeExternalUrl(record.sourceUrl)
+                    return <span className='note-title-cell'>
+                        {isTrash
+                            ? <span className='note-title-text'>{v || '无标题'}</span>
+                            : <a className='note-title-link' onClick={() => this.openViewNote(record)}>{v || '无标题'}</a>}
+                        {record.encrypted ? <Tooltip title='正文已加密'>
+                            <LockOutlined className='note-title-lock' aria-label='正文已加密'/>
+                        </Tooltip> : null}
+                        {Number(record.attachmentCount) > 0
+                            ? <PaperClipOutlined className='note-title-attachment'
+                                                 aria-label={`${record.attachmentCount} 个附件`}/>
+                            : null}
+                        {sourceUrl ? <Tooltip title='查看原文'>
+                            <a className='note-title-source' href={sourceUrl} target='_blank'
+                               rel='noreferrer' aria-label='查看原文'>
+                                <LinkOutlined/>
+                            </a>
+                        </Tooltip> : null}
+                        {!isTrash ? <Tooltip title={record.starred ? '取消加星' : '加星'}>
+                            <Button
+                                type='text'
+                                size='small'
+                                perm='note:edit'
+                                className={`note-title-star${record.starred ? ' is-starred' : ''}`}
+                                icon={record.starred ? <StarFilled/> : <StarOutlined/>}
+                                aria-label={record.starred ? '取消加星' : '加星'}
+                                onClick={e => {
+                                    e.stopPropagation()
+                                    this.handleToggleStar(record)
+                                }}
+                            />
+                        </Tooltip> : null}
+                    </span>
+                },
+            },
+            {
+                title: '内容', dataIndex: 'contentSummary', ellipsis: true, className: 'note-cell-content',
+                render: (v, record) => record.encrypted
+                    ? <Typography.Text type='secondary'>已加密，需密码查看</Typography.Text>
+                    : (v || '-'),
+            },
+            {
+                title: '目录', dataIndex: 'folderId', width: 96, ellipsis: true, className: 'note-cell-folder',
+                render: (v) => <Typography.Text type='secondary'>{this.folderName(v)}</Typography.Text>,
+            },
+            {
+                title: isTrash ? '删除时间' : '更新时间', dataIndex: 'updateTimeText', width: 160,
+                ellipsis: true, className: 'note-cell-updated',
+                render: (v, record) => {
+                    const raw = isTrash ? record.deletedAt : (v || record.updateTime)
+                    if (!raw) return <span>-</span>
+                    const text = isTrash ? String(raw).slice(0, 16) : raw
+                    return <Tooltip title={isTrash ? record.deletedAt : (record.updateTime || raw)}>
+                        <span>{text}</span>
+                    </Tooltip>
+                },
+            },
+        ]
+        if (isTrash) {
+            columns.push({
+                title: '操作', key: 'actions', width: 168, className: 'note-cell-actions',
+                render: (_, record) => <Space size={2} className='note-trash-actions'>
+                    <Button type='link' size='small' icon={<UndoOutlined/>} perm='note:edit'
+                            onClick={() => this.handleRestore(record)}>恢复</Button>
+                    <Button type='link' size='small' danger icon={<DeleteOutlined/>} perm='note:edit'
+                            onClick={() => this.handlePurge(record)}>彻底删除</Button>
+                </Space>,
+            })
+        }
 
         return <Page>
             <div className='note-page'>
@@ -161,13 +287,14 @@ export default class NotePage extends React.Component {
                         onChange={this.handleSelectFolder}
                         aria-label='按笔记目录筛选'
                     />
+                    {isStarred ? <Typography.Text type='secondary' className='note-filter-hint'>已加星的笔记会集中显示在这里</Typography.Text> : null}
                 </div>
 
                 <ProTable
                     actionRef={this.tableRef}
                     rowKey='id'
                     searchInline
-                    scrollX={700}
+                    scrollX={isTrash ? 860 : 700}
                     searchFormRender={() => (
                         <Form.Item name='keyword' noStyle>
                             <Input prefix={<SearchOutlined/>} placeholder='搜索标题或正文' allowClear/>
@@ -175,60 +302,29 @@ export default class NotePage extends React.Component {
                     )}
                     toolBarRightRender={() => (
                         <PermActions actions={[
-                            {
+                            ...(!isTrash ? [{
                                 label: isMobile ? <span className='note-sr-only'>新增笔记</span> : '新增笔记',
                                 type: 'primary', icon: <PlusOutlined/>, perm: 'note:edit', onClick: this.openAddNote,
-                            },
+                            }] : []),
+                            ...(isTrash ? [{
+                                label: isMobile ? <span className='note-sr-only'>清空回收站</span> : '清空回收站',
+                                danger: true, icon: <DeleteOutlined/>, perm: 'note:edit', onClick: this.handleClearTrash,
+                            }] : []),
                             {
                                 label: <span className='note-sr-only'>目录管理</span>,
                                 icon: <SettingOutlined/>, perm: 'note:edit', onClick: () => this.setState({folderManageOpen: true}),
                             },
                         ]}/>
                     )}
-                    request={(params) => HttpClient.post('note/page', null, {
-                        ...params,
-                        folderId: folderId === FOLDER_ALL ? undefined : folderId,
-                    })}
-                    columns={[
-                        {
-                            title: '标题', dataIndex: 'title', className: 'note-cell-title',
-                            render: (v, record) => {
-                                const sourceUrl = safeExternalUrl(record.sourceUrl)
-                                return <span className='note-title-cell'>
-                                    <a className='note-title-link' onClick={() => this.openViewNote(record)}>{v}</a>
-                                    {record.encrypted ? <Tooltip title='正文已加密'>
-                                        <LockOutlined className='note-title-lock' aria-label='正文已加密'/>
-                                    </Tooltip> : null}
-                                    {Number(record.attachmentCount) > 0
-                                        ? <PaperClipOutlined className='note-title-attachment'
-                                                             aria-label={`${record.attachmentCount} 个附件`}/>
-                                        : null}
-                                    {sourceUrl ? <Tooltip title='查看原文'>
-                                        <a className='note-title-source' href={sourceUrl} target='_blank'
-                                           rel='noreferrer' aria-label='查看原文'>
-                                            <LinkOutlined/>
-                                        </a>
-                                    </Tooltip> : null}
-                                </span>
-                            },
-                        },
-                        {
-                            title: '内容', dataIndex: 'contentSummary', ellipsis: true, className: 'note-cell-content',
-                            render: (v, record) => record.encrypted
-                                ? <Typography.Text type='secondary'>已加密，需密码查看</Typography.Text>
-                                : (v || '-'),
-                        },
-                        {
-                            title: '目录', dataIndex: 'folderId', width: 96, ellipsis: true, className: 'note-cell-folder',
-                            render: (v) => <Typography.Text type='secondary'>{this.folderName(v)}</Typography.Text>,
-                        },
-                        {
-                            title: '更新时间', dataIndex: 'updateTimeText', width: 152, className: 'note-cell-updated',
-                            render: (v, record) => v
-                                ? <Tooltip title={record.updateTime}><span>{v}</span></Tooltip>
-                                : <span>{record.updateTime || '-'}</span>,
-                        },
-                    ]}
+                    request={(params) => {
+                        const query = {...params}
+                        if (isTrash) query.trash = true
+                        else if (isStarred) query.starred = true
+                        else if (folderId === FOLDER_NONE) query.folderId = 'none'
+                        else if (folderId !== FOLDER_ALL) query.folderId = folderId
+                        return HttpClient.post('note/page', null, query)
+                    }}
+                    columns={columns}
                 />
             </div>
 

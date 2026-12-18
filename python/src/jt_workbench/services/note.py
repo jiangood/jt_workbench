@@ -8,7 +8,7 @@ from open_admin import BusinessException
 from open_admin.core.files import confirm_temp_files, discard_temp_files, extract_object_names_from_html
 from open_admin.core.utils import friendly_past_time, now
 from open_admin.models import SysFile, uuid7
-from jt_workbench.models import Note, NoteFolder
+from jt_workbench.models import Note, NoteFolder, NoteState
 from jt_workbench.services.note_crypto import decrypt_content, encrypt_content
 from jt_workbench.util import audit_fields, dt
 
@@ -138,6 +138,22 @@ def _is_encrypted(row: Note | None) -> bool:
     return row is not None and bool(row.encrypted)
 
 
+def _get_state(db, note_id: str | None, *, create: bool = False) -> NoteState | None:
+    if not note_id:
+        return None
+    state = db.execute(select(NoteState).where(NoteState.note_id == note_id)).scalars().first()
+    if state is None and create:
+        state = NoteState(id=uuid7(), note_id=note_id, starred=False, create_time=now(), update_time=now())
+        db.add(state)
+        db.flush()
+    return state
+
+
+def _is_trashed(db, note_id: str | None) -> bool:
+    state = _get_state(db, note_id)
+    return state is not None and state.deleted_at is not None
+
+
 def _lock_note(row: Note, password: str) -> None:
     row.encrypted_data = encrypt_content(row.content, password)
     row.encrypted = True
@@ -159,6 +175,8 @@ def serialize_note(row: Note, *, mask: bool = False) -> dict:
             "sourceUrl": row.source_url,
             "encrypted": bool(row.encrypted),
             "encryptedData": None,
+            "starred": False,
+            "deletedAt": None,
             "folderName": None,
             "attachmentFiles": [],
         }
@@ -167,6 +185,10 @@ def serialize_note(row: Note, *, mask: bool = False) -> dict:
 
 
 def enrich(db, row: Note, data: dict) -> None:
+    state = _get_state(db, row.id)
+    data["starred"] = bool(state and state.starred)
+    data["deletedAt"] = dt(state.deleted_at) if state is not None else None
+
     folder_id = _blank_to_null(row.folder_id)
     if folder_id:
         folder = db.get(NoteFolder, folder_id)
@@ -194,7 +216,7 @@ def info(db, note_id: str | None) -> dict | None:
     if not note_id:
         return None
     row = db.get(Note, note_id)
-    if row is None:
+    if row is None or _is_trashed(db, note_id):
         return None
     data = serialize_note(row, mask=True)
     enrich(db, row, data)
@@ -205,7 +227,7 @@ def unlock(db, note_id: str | None, password: str | None) -> dict | None:
     if not note_id:
         return None
     row = db.get(Note, note_id)
-    if row is None:
+    if row is None or _is_trashed(db, note_id):
         return None
     data = serialize_note(row)
     if _is_encrypted(row):
@@ -250,7 +272,7 @@ def update(db, payload: dict) -> dict | None:
     if not note_id:
         return None
     row = db.get(Note, note_id)
-    if row is None:
+    if row is None or _is_trashed(db, note_id):
         return None
     was_encrypted = _is_encrypted(row)
     if was_encrypted:
@@ -292,20 +314,94 @@ def update(db, payload: dict) -> dict | None:
     return serialize_note(row)
 
 
+def _discard_note_files(db, row: Note) -> None:
+    if not _is_encrypted(row) or row.content:
+        discard_temp_files(db, JOIN_TABLE, row.id, _all_refs(row))
+
+
 def delete(db, note_id: str | None) -> None:
+    """移入回收站（软删除），可在回收站恢复或彻底删除。"""
     if not note_id:
         return
     row = db.get(Note, note_id)
     if row is None:
         return
-    if not _is_encrypted(row) or row.content:
-        discard_temp_files(db, JOIN_TABLE, row.id, _all_refs(row))
+    state = _get_state(db, note_id, create=True)
+    if state.deleted_at is None:
+        state.deleted_at = now()
+        state.update_time = now()
+        db.flush()
+
+
+def restore(db, note_id: str | None) -> dict | None:
+    if not note_id:
+        return None
+    row = db.get(Note, note_id)
+    if row is None:
+        return None
+    state = _get_state(db, note_id)
+    if state is None or state.deleted_at is None:
+        return None
+    state.deleted_at = None
+    state.update_time = now()
+    db.flush()
+    return info(db, note_id)
+
+
+def purge(db, note_id: str | None) -> bool:
+    """彻底删除回收站中的笔记（物理删除），同时清理附件/正文图片引用。"""
+    if not note_id:
+        return False
+    row = db.get(Note, note_id)
+    state = _get_state(db, note_id)
+    if row is None:
+        if state is not None:
+            db.delete(state)
+            db.flush()
+        return False
+    if state is None or state.deleted_at is None:
+        return False
+    _discard_note_files(db, row)
+    db.delete(state)
     db.delete(row)
+    db.flush()
+    return True
 
 
-def to_list_item(row: Note) -> dict:
+def clear_trash(db) -> int:
+    note_ids = list(
+        db.execute(select(NoteState.note_id).where(NoteState.deleted_at.is_not(None))).scalars().all()
+    )
+    purged = 0
+    for note_id in note_ids:
+        if purge(db, note_id):
+            purged += 1
+    # 清理已不存在笔记的孤儿状态
+    existing_ids = set(db.execute(select(Note.id)).scalars().all())
+    for state in db.execute(select(NoteState)).scalars().all():
+        if state.note_id not in existing_ids:
+            db.delete(state)
+    db.flush()
+    return purged
+
+
+def set_star(db, note_id: str | None, starred: bool | None = None) -> dict | None:
+    if not note_id:
+        return None
+    row = db.get(Note, note_id)
+    if row is None or _is_trashed(db, note_id):
+        return None
+    state = _get_state(db, note_id, create=True)
+    state.starred = (not bool(state.starred)) if starred is None else bool(starred)
+    state.update_time = now()
+    db.flush()
+    return {"id": note_id, "starred": bool(state.starred)}
+
+
+def to_list_item(row: Note, state: NoteState | None = None) -> dict:
     encrypted = _is_encrypted(row)
     updated = row.update_time
+    deleted_at = state.deleted_at if state is not None else None
     return {
         "id": row.id,
         "title": row.title,
@@ -318,6 +414,9 @@ def to_list_item(row: Note) -> dict:
         "attachmentCount": len(split_object_names(row.attachments)),
         "sourceUrl": row.source_url,
         "encrypted": encrypted,
+        "starred": bool(state and state.starred),
+        "deleted": deleted_at is not None,
+        "deletedAt": dt(deleted_at) if deleted_at is not None else None,
     }
 
 

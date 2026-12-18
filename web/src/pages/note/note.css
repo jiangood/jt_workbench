@@ -265,6 +265,23 @@
                 font-size: 12px;
             }
 
+            .note-cell-actions {
+                grid-row: 5;
+                grid-column: 1 / -1;
+                width: auto;
+                padding-top: 4px !important;
+                border-top: 1px dashed var(--oa-color-border, #eee) !important;
+
+                .note-trash-actions {
+                    width: 100%;
+                    justify-content: flex-end;
+
+                    .ant-btn {
+                        min-height: 36px;
+                    }
+                }
+            }
+
             .ant-table-wrapper .ant-table-pagination {
                 align-items: center;
                 flex-wrap: wrap;
@@ -786,6 +803,49 @@
 
 .note-title-source:hover {
     color: var(--oa-color-primary, #1677ff);
+}
+
+.note-title-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.note-title-star.ant-btn {
+    flex: none;
+    width: 28px;
+    min-width: 28px;
+    height: 28px;
+    padding: 0;
+    color: var(--oa-color-text-tertiary, #999);
+
+    &:hover {
+        color: var(--oa-color-warning, #faad14);
+    }
+
+    &.is-starred {
+        color: var(--oa-color-warning, #faad14);
+    }
+}
+
+.note-star-active {
+    color: var(--oa-color-warning, #faad14);
+}
+
+.note-cell-actions {
+    white-space: nowrap;
+}
+
+.note-cell-updated {
+    white-space: nowrap;
+}
+
+.note-trash-actions {
+    white-space: nowrap;
+}
+
+.note-filter-hint {
+    flex: none;
+    font-size: 12px;
 }
 
 /* ---------- 笔记详情 ---------- */
