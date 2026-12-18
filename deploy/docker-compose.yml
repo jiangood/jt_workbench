@@ -19,7 +19,7 @@ services:
       SYS_FILE_S3_SECRET_KEY: ${SYS_FILE_S3_SECRET_KEY}
       SYS_FILE_S3_BUCKET_NAME: ${SYS_FILE_S3_BUCKET_NAME:-jt-workbench}
       SYS_FILE_S3_PATH_STYLE_ACCESS: ${SYS_FILE_S3_PATH_STYLE_ACCESS:-false}
-      # 音乐独立存储（百度网盘）：默认留空沿用旧 S3/本地流程；验证通过后可设 SYS_MUSIC_STORE_TYPE=BAIDU
+      # 音乐独立存储（百度网盘）：推荐在后台「系统参数 → 存储设置」配置；以下环境变量仅在后台未保存对应项时兜底
       SYS_MUSIC_STORE_TYPE: ${SYS_MUSIC_STORE_TYPE:-}
       SYS_FILE_BAIDU_APP_KEY: ${SYS_FILE_BAIDU_APP_KEY:-}
       SYS_FILE_BAIDU_SECRET_KEY: ${SYS_FILE_BAIDU_SECRET_KEY:-}

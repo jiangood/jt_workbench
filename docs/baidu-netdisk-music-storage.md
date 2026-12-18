@@ -7,24 +7,29 @@
 - 上传完成后直接写 `Music` 记录，不再产生 `SysFile` 临时文件，也不需要 `music/import` 登记。
 - 功能由 `SYS_MUSIC_STORE_TYPE=BAIDU` 开关控制，默认关闭，不影响现有 S3 / 本地存储。
 
-## 环境变量
+## 后台配置（推荐）
 
-| 变量 | 说明 |
+登录管理后台进入 **系统管理 → 系统参数 → 存储设置** 分组即可配置（保存后下次请求即生效，无需重启）：
+
+| 配置项 | 说明 |
 | --- | --- |
-| `SYS_MUSIC_STORE_TYPE` | 设为 `BAIDU` 时启用音乐独立存储；留空/其他值保持旧流程 |
-| `SYS_FILE_BAIDU_APP_KEY` | 百度网盘开放平台 AppKey |
-| `SYS_FILE_BAIDU_SECRET_KEY` | 百度网盘开放平台 SecretKey |
-| `SYS_FILE_BAIDU_APP_NAME` | 申请接入时填写的产品名称（如 `个人工作台`），对应 `/apps/<名称>` |
-| `SYS_FILE_BAIDU_TOKEN_FILE` | 可选，令牌 JSON 路径；默认 `${sys.data-dir}/config/baidu-oauth.json` |
-| `SYS_FILE_BAIDU_CACHE_DIR` | 可选，本地只读缓存目录；默认 `${sys.data-dir}/baidu-cache` |
-| `SYS_FILE_BAIDU_CACHE_MAX_MB` | 可选，缓存上限（MB），默认 2048；`0` 表示不淘汰 |
+| 音乐存储后端 | `LEGACY` 旧存储（S3/本地），`BAIDU` 百度网盘（音乐独立接口）；默认 `LEGACY` |
+| 百度 AppKey | 百度网盘开放平台应用详情中的 AppKey |
+| 百度 SecretKey | 控制台中获取的 SecretKey；按密钥字段隐藏保存，留空表示不修改（可点恢复默认清空） |
+| 百度产品名称 | 申请接入时填写的产品名称（如 `个人工作台`），对应 `/apps/<名称>` |
+| 授权回调地址 | 开放平台「安全设置」中配置的回调地址 |
+| 令牌文件路径 | 可选；默认 `${sys.data-dir}/config/baidu-oauth.json` |
+| 本地下载缓存目录 | 可选；默认 `${sys.data-dir}/baidu-cache` |
+| 本地缓存上限（MB） | 默认 2048，`0` 表示不淘汰 |
+
+> 环境变量（`SYS_MUSIC_STORE_TYPE`、`SYS_FILE_BAIDU_APP_KEY`、`SYS_FILE_BAIDU_SECRET_KEY`、`SYS_FILE_BAIDU_APP_NAME`、`SYS_FILE_BAIDU_TOKEN_FILE`、`SYS_FILE_BAIDU_CACHE_DIR`、`SYS_FILE_BAIDU_CACHE_MAX_MB`）仍作为兜底：后台未保存对应配置项时读取环境变量。后台保存的值优先于环境变量。
 
 ## 首次授权与令牌
 
-应用内暂未提供授权页面，先用验证脚本完成 OAuth，把令牌写到应用数据目录：
+应用内暂未提供 OAuth 授权页面，先用验证脚本完成授权，把令牌写到后台「令牌文件路径」对应的文件（默认 `${sys.data-dir}/config/baidu-oauth.json`）：
 
 ```bash
-# 在部署目录（data 卷对应容器 /data）执行
+# 在部署目录执行；脚本仍从环境变量读取应用凭证（与应用后台保存的值保持一致即可）
 export SYS_FILE_BAIDU_APP_KEY=...
 export SYS_FILE_BAIDU_SECRET_KEY=...
 export SYS_FILE_BAIDU_APP_NAME='个人工作台'

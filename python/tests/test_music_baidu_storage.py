@@ -463,6 +463,79 @@ def test_music_baidu_token_refresh_before_read(fake_baidu, tmp_path):
         client.__exit__(None, None, None)
 
 
+def test_music_storage_config_from_admin_panel(monkeypatch, fake_baidu, tmp_path):
+    for name in (
+        "SYS_MUSIC_STORE_TYPE",
+        "SYS_FILE_BAIDU_APP_KEY",
+        "SYS_FILE_BAIDU_SECRET_KEY",
+        "SYS_FILE_BAIDU_APP_NAME",
+        "SYS_FILE_BAIDU_CACHE_MAX_MB",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    _write_token(tmp_path)
+    app, client = _build_client(tmp_path)
+    try:
+        # 未配置时 prepare 返回不支持
+        initial = client.post(
+            "/api/music/upload/prepare",
+            json={"filename": "admin-config.mp3", "size": 100},
+        ).json()
+        assert initial["success"] is True
+        assert initial["data"] == {"supported": False}
+
+        updated = client.post(
+            "/api/sys-config/update",
+            json={
+                "values": [
+                    {"key": "storage.music-store-type", "value": "BAIDU"},
+                    {"key": "storage.baidu.app-key", "value": "test-app-key"},
+                    {"key": "storage.baidu.secret-key", "value": "test-secret-key"},
+                    {"key": "storage.baidu.app-name", "value": "music-test-app"},
+                    {"key": "storage.baidu.cache-max-mb", "value": 32},
+                ]
+            },
+        ).json()
+        assert updated["success"] is True, updated
+
+        items = client.get("/api/sys-config/items").json()["data"]["groups"]
+        storage_group = next(group for group in items if group["code"] == "storage")
+        secret_item = next(item for item in storage_group["items"] if item["key"] == "storage.baidu.secret-key")
+        assert secret_item["secret"] is True
+        assert secret_item["value"] is None
+        assert secret_item["hasValue"] is True
+
+        prepared = client.post(
+            "/api/music/upload/prepare",
+            json={"filename": "admin-config.mp3", "size": 100},
+        ).json()
+        assert prepared["success"] is True, prepared
+        assert prepared["data"]["supported"] is True
+        assert prepared["data"]["uploadId"]
+
+        direct = client.post(
+            "/api/music/upload/direct/prepare",
+            json={"filename": "admin-config.mp3", "size": 100},
+        ).json()
+        assert direct["success"] is True, direct
+        assert direct["data"]["supported"] is True
+        assert direct["data"]["accessToken"] == "access-1"
+        assert direct["data"]["remotePath"].startswith("/apps/music-test-app/")
+
+        back = client.post(
+            "/api/sys-config/update",
+            json={"values": [{"key": "storage.music-store-type", "value": "LEGACY"}]},
+        ).json()
+        assert back["success"] is True
+        legacy = client.post(
+            "/api/music/upload/prepare",
+            json={"filename": "admin-config.mp3", "size": 100},
+        ).json()
+        assert legacy["success"] is True
+        assert legacy["data"] == {"supported": False}
+    finally:
+        client.__exit__(None, None, None)
+
+
 def test_music_legacy_prepare_not_supported(monkeypatch, tmp_path):
     monkeypatch.delenv("SYS_MUSIC_STORE_TYPE", raising=False)
     app, client = _build_client(tmp_path)

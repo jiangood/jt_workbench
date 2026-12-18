@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import urllib.parse
 import uuid
 from pathlib import Path
@@ -13,8 +12,9 @@ BAIDU_MUSIC_PREFIX = "music/baidu/"
 
 
 def storage_kind(settings) -> str:
-    raw = (os.environ.get("SYS_MUSIC_STORE_TYPE") or "").strip().upper()
-    return "BAIDU" if raw == "BAIDU" else "LEGACY"
+    from jt_workbench.services.storage_config import load_runtime_storage_config
+
+    return load_runtime_storage_config(settings).music_store_type
 
 
 def is_baidu_key(object_key: str | None) -> bool:

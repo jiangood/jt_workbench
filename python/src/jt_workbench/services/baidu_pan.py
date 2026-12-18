@@ -65,40 +65,40 @@ class BaiduConfig:
     def missing(self, *, redirect: bool = False) -> list[str]:
         missing: list[str] = []
         if not self.app_key:
-            missing.append("SYS_FILE_BAIDU_APP_KEY")
+            missing.append("百度 AppKey")
         if not self.secret_key:
-            missing.append("SYS_FILE_BAIDU_SECRET_KEY")
+            missing.append("百度 SecretKey")
         if not self.app_name:
-            missing.append("SYS_FILE_BAIDU_APP_NAME")
+            missing.append("百度产品名称")
         if redirect and not self.redirect_uri:
-            missing.append("SYS_FILE_BAIDU_REDIRECT_URI")
+            missing.append("授权回调地址")
         return missing
 
     def require(self, *, redirect: bool = False) -> None:
         missing = self.missing(redirect=redirect)
         if missing:
-            raise BusinessException("百度网盘存储未配置，缺少环境变量：" + "、".join(missing))
+            raise BusinessException("百度网盘存储未配置，请在「系统管理 → 系统参数 → 存储设置」填写：" + "、".join(missing))
 
     @classmethod
     def from_env(cls, settings) -> "BaiduConfig":
+        from jt_workbench.services.storage_config import load_runtime_storage_config
+
+        runtime = load_runtime_storage_config(settings)
         data_dir = Path(settings.data_dir)
-        cache_raw = (os.environ.get("SYS_FILE_BAIDU_CACHE_DIR") or "").strip()
-        cache_dir = Path(cache_raw) if cache_raw else data_dir / "baidu-cache"
-        raw_max = (os.environ.get("SYS_FILE_BAIDU_CACHE_MAX_MB") or "2048").strip()
-        try:
-            cache_max_mb = max(0, int(raw_max))
-        except ValueError:
-            cache_max_mb = 2048
-        token_raw = (os.environ.get("SYS_FILE_BAIDU_TOKEN_FILE") or "").strip()
-        token_file = Path(token_raw) if token_raw else data_dir / "config" / "baidu-oauth.json"
+        cache_dir = Path(runtime.baidu_cache_dir) if runtime.baidu_cache_dir else data_dir / "baidu-cache"
+        token_file = (
+            Path(runtime.baidu_token_file)
+            if runtime.baidu_token_file
+            else data_dir / "config" / "baidu-oauth.json"
+        )
         return cls(
-            app_key=(os.environ.get("SYS_FILE_BAIDU_APP_KEY") or "").strip(),
-            secret_key=(os.environ.get("SYS_FILE_BAIDU_SECRET_KEY") or "").strip(),
-            app_name=(os.environ.get("SYS_FILE_BAIDU_APP_NAME") or "").strip().strip("/"),
-            redirect_uri=(os.environ.get("SYS_FILE_BAIDU_REDIRECT_URI") or "").strip(),
+            app_key=runtime.baidu_app_key,
+            secret_key=runtime.baidu_secret_key,
+            app_name=runtime.baidu_app_name.strip("/"),
+            redirect_uri=runtime.baidu_redirect_uri,
             token_file=token_file,
             cache_dir=cache_dir,
-            cache_max_mb=cache_max_mb,
+            cache_max_mb=runtime.baidu_cache_max_mb,
         )
 
 

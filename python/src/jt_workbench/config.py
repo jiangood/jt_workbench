@@ -157,3 +157,77 @@ def register_business_config() -> None:
         ),
         replace=True,
     )
+    register_config_group(
+        ConfigGroupDef(
+            code="storage",
+            label="存储设置",
+            description="音乐存储后端与百度网盘开放平台参数（保存后下次请求即生效；未填写时兼容环境变量）",
+            seq=300,
+            items=[
+                ConfigSpec(
+                    key="storage.music-store-type",
+                    label="音乐存储后端",
+                    type="select",
+                    default="LEGACY",
+                    options=[
+                        {"value": "LEGACY", "label": "旧存储（S3 / 本地）"},
+                        {"value": "BAIDU", "label": "百度网盘（音乐独立接口）"},
+                    ],
+                    hint="选择百度网盘后新上传/分片直连走 /apps/<产品名称>；旧 music/ 前缀文件仍自动走旧存储",
+                ),
+                ConfigSpec(
+                    key="storage.baidu.app-key",
+                    label="百度 AppKey",
+                    type="string",
+                    default=None,
+                    hint="百度网盘开放平台应用详情中的 AppKey",
+                ),
+                ConfigSpec(
+                    key="storage.baidu.secret-key",
+                    label="百度 SecretKey",
+                    type="string",
+                    default=None,
+                    secret=True,
+                    hint="百度网盘开放平台应用详情中的 SecretKey；留空表示不修改",
+                ),
+                ConfigSpec(
+                    key="storage.baidu.app-name",
+                    label="百度产品名称",
+                    type="string",
+                    default=None,
+                    hint="申请接入时填写的产品名称（如 个人工作台），对应网盘目录 /apps/<名称>",
+                ),
+                ConfigSpec(
+                    key="storage.baidu.redirect-uri",
+                    label="授权回调地址",
+                    type="string",
+                    default=None,
+                    hint="开放平台「安全设置」中配置的回调地址，如 https://jt.soulsoup.cn/api/storage/baidu/oauth/callback",
+                ),
+                ConfigSpec(
+                    key="storage.baidu.token-file",
+                    label="令牌文件路径",
+                    type="string",
+                    default=None,
+                    hint="可选；默认使用 ${sys.data-dir}/config/baidu-oauth.json",
+                ),
+                ConfigSpec(
+                    key="storage.baidu.cache-dir",
+                    label="本地下载缓存目录",
+                    type="string",
+                    default=None,
+                    hint="可选；默认使用 ${sys.data-dir}/baidu-cache",
+                ),
+                ConfigSpec(
+                    key="storage.baidu.cache-max-mb",
+                    label="本地缓存上限（MB）",
+                    type="int",
+                    default=2048,
+                    min=0,
+                    max=1048576,
+                    hint="服务端/直连下载回源缓存上限，按最近修改时间淘汰；0 表示不淘汰",
+                ),
+            ],
+        ),
+        replace=True,
+    )
