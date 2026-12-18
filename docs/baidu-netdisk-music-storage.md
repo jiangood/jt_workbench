@@ -65,6 +65,26 @@ Web 端 `web/src/pages/music/upload.js` 已优先尝试该接口：返回 `suppo
 - `music/baidu/` 前缀：优先读本地缓存；未命中时查询 `dlink`，带 `access_token` 与 `User-Agent: pan.baidu.com` 下载到缓存后响应；超过缓存上限按最近修改时间淘汰。
 - 旧 `music/` 前缀：仍走原框架 `read_physical`。
 
+## 原生客户端直连（Android / Windows）
+
+`SYS_MUSIC_STORE_TYPE=BAIDU` 时，原生客户端可以不经过服务端中转，直接访问百度网盘；Web 端继续走服务端代理。
+
+服务端新增接口：
+
+| 接口 | 说明 |
+| --- | --- |
+| `POST /api/music/upload/direct/prepare` | 校验文件名/大小，创建上传会话，返回 `uploadId`、`objectName`、`remotePath`、`chunkSize`、`accessToken`、`expiresAt`；未启用返回 `{supported: false}` |
+| `POST /api/music/upload/direct/complete` | 客户端直传百度成功后调用；服务端用 `filemetas` 校验远端存在且大小一致，再写入 `Music`，不接收文件字节 |
+| `POST /api/music/baidu/token` | 登录态取票接口，服务端刷新令牌后返回最新 `accessToken` 与过期时间（客户端仅在内存中使用） |
+| `POST /api/music/download/ticket` | `music/baidu/` 曲目返回 `dlink`（带 `access_token`）、`headers`（`User-Agent: pan.baidu.com`）、`version`、`size`；旧 key 或未启用时返回 `{supported: false}`，客户端继续走 `/api/music/file/{id}` |
+
+客户端实现：
+
+- **Android**（`JtApi.kt`）：优先走直连 prepare → 客户端 4MB 分片上传（`precreate` / `locateupload` / `superfile2` / `create`，客户端计算 MD5）→ direct/complete；令牌错误自动取票重试一次，直连失败回退服务端分片上传 `music/upload/prepare|chunk|complete`；旧服务端/非 BAIDU 模式保持原 S3 直传/代理流程。下载优先 `music/download/ticket`，用独立 OkHttp 客户端带 `User-Agent: pan.baidu.com` 直连并支持 `Range` 断点续传。
+- **Windows**（`JtApiClient.cs`）：同样的直连上传/下载票据与回退逻辑；`MusicCacheStore` 增加按版本区分的 `.part` 续传临时文件，下载中断后保留，下次同步按已有长度发送 `Range` 继续。
+- **Android 缓存**（`MusicCache.kt`）：增加按版本哈希区分的 `partialFile`，`MusicScreen` 同步失败保留 `.part` 以便续传，提交缓存/删除缓存时清理旧分片。
+- 客户端不会持久化 `access_token`，也不会接触 `SecretKey` / `refresh_token`；客户端缓存仍需完成下载后才允许播放。
+
 ## 测试
 
 ```bash
@@ -77,6 +97,6 @@ pytest -q
 
 ## 后续待办
 
-- 原生客户端（Android / Windows）切换到音乐独立分片接口；
-- 真实凭证授权后在 Web 验证大文件上传/下载吞吐；
-- 验证通过后再评估是否将更多文件类型迁移到百度网盘，并补 OAuth 管理页面/状态接口。
+- 真实凭证验证已完成最小链路（服务端分片上传/下载/删除 4MB+ 实测通过，客户端直连代码已编译测试）；
+- 后续可按需补 OAuth 管理页面/状态接口（当前先用验证脚本写令牌文件）；
+- 验证通过后再评估是否将更多文件类型迁移到百度网盘。

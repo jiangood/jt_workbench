@@ -68,3 +68,19 @@ def music_exists(settings, object_key: str) -> bool:
     if is_baidu_key(object_key):
         return _baidu(settings).exists(object_key)
     return exists_physical(settings, object_key)
+
+
+def baidu_token_info(settings) -> dict:
+    return _baidu(settings).token_info()
+
+
+def direct_upload_info(settings, object_key: str) -> dict:
+    return _baidu(settings).direct_upload_info(object_key)
+
+
+def remote_meta(settings, object_key: str) -> dict | None:
+    return _baidu(settings).stat(object_key)
+
+
+def download_ticket(settings, object_key: str) -> dict:
+    return _baidu(settings).download_ticket(object_key)

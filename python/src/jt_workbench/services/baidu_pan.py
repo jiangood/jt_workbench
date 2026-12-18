@@ -869,6 +869,44 @@ class BaiduBackend:
         finally:
             self.remove_cached(object_name)
 
+    def token_info(self) -> dict[str, Any]:
+        token = self.access_token()
+        data = self._load_token() or {}
+        try:
+            expires_at = float(data.get("expires_at")) if data.get("expires_at") else None
+        except (TypeError, ValueError):
+            expires_at = None
+        return {
+            "accessToken": token,
+            "expiresAt": int(expires_at * 1000) if expires_at else None,
+        }
+
+    def direct_upload_info(self, object_name: str) -> dict[str, Any]:
+        remote = self._remote_path(object_name)
+        info = self.token_info()
+        info.update(
+            {
+                "remotePath": remote,
+                "appName": self.cfg.app_name,
+                "rootPath": self.cfg.root_path,
+            }
+        )
+        return info
+
+    def download_ticket(self, object_name: str) -> dict[str, Any]:
+        meta = self.stat(object_name, dlink=True)
+        if meta is None:
+            raise BusinessException("百度网盘文件不存在:" + object_name)
+        dlink = str(meta.get("dlink") or "").strip()
+        if not dlink:
+            raise BusinessException("百度网盘未返回下载地址")
+        url = _append_query_param(dlink, "access_token", self.access_token())
+        return {
+            "url": url,
+            "headers": {"User-Agent": USER_AGENT},
+            "size": meta.get("size"),
+        }
+
     # ------------------------------------------------------------------ status
     def status(self) -> dict[str, Any]:
         cfg = self.cfg

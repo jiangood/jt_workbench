@@ -21,8 +21,10 @@ import okio.BufferedSink
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
 import kotlin.math.min
@@ -65,6 +67,15 @@ class JtApi(
     private val uploadClient: OkHttpClient = client.newBuilder()
         .readTimeout(30, TimeUnit.MINUTES)
         .writeTimeout(30, TimeUnit.MINUTES)
+        .build()
+
+    // 客户端直连百度网盘（上传域名/dlink）使用独立客户端：不带工作台 Cookie 与默认 UA。
+    private val baiduClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.MINUTES)
+        .writeTimeout(30, TimeUnit.MINUTES)
+        .followRedirects(true)
+        .followSslRedirects(true)
         .build()
 
     fun imageClient(): OkHttpClient = client
@@ -470,12 +481,413 @@ class JtApi(
         version = if (o.isNull("version")) null else o.optString("version").ifBlank { null },
     )
 
-    /** 流式下载音频文件到本地临时文件，播放只允许使用缓存完成的本地文件。 */
+    private fun musicTicketHeader(headers: JSONObject?, name: String): String? {
+        if (headers == null) return null
+        val keys = headers.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (key.equals(name, ignoreCase = true)) {
+                val value = headers.optString(key).trim()
+                if (value.isNotEmpty()) return value
+            }
+        }
+        return null
+    }
+
+    private fun baiduUrl(base: String, params: Map<String, String>): okhttp3.HttpUrl {
+        val builder = base.toHttpUrl().newBuilder()
+        params.forEach { (key, value) -> builder.addQueryParameter(key, value) }
+        return builder.build()
+    }
+
+    private fun md5Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("MD5").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    private fun executeBaidu(request: Request): JSONObject {
+        try {
+            baiduClient.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                val json = runCatching { JSONObject(raw) }.getOrNull()
+                if (!response.isSuccessful) {
+                    val errno = json?.optInt("errno", 0) ?: 0
+                    if (errno == -6 || errno == 110 || errno == 20016 || errno == 20017 || errno == 31045) {
+                        throw BaiduAuthException()
+                    }
+                    val message = json?.optString("errmsg").orEmpty()
+                        .ifBlank { json?.optString("error_msg").orEmpty() }
+                        .ifBlank { json?.optString("error_description").orEmpty() }
+                    throw ApiException(message.ifBlank { "百度网盘请求失败（HTTP ${response.code}）" })
+                }
+                return json ?: throw ApiException("百度网盘返回异常（HTTP ${response.code}）")
+            }
+        } catch (e: BaiduAuthException) {
+            throw e
+        } catch (e: ApiException) {
+            throw e
+        } catch (e: IOException) {
+            throw ApiException("百度网盘网络请求失败：${e.message ?: "网络错误"}")
+        }
+    }
+
+    private fun ensureBaiduOk(data: JSONObject, what: String, allow: Set<Int> = emptySet()) {
+        val errno = when {
+            data.has("errno") && !data.isNull("errno") -> data.optInt("errno", 0)
+            data.has("error_code") && !data.isNull("error_code") -> data.optInt("error_code", 0)
+            else -> 0
+        }
+        if (errno == 0 || errno in allow) return
+        if (errno == -6 || errno == 110 || errno == 20016 || errno == 20017 || errno == 31045) {
+            throw BaiduAuthException()
+        }
+        val message = data.optString("errmsg").ifBlank { data.optString("error_msg") }
+        throw ApiException("$what 失败（错误码 $errno）" + if (message.isNotBlank()) "：$message" else "")
+    }
+
+    private fun baiduFormPost(url: okhttp3.HttpUrl, fields: Map<String, String>, what: String): JSONObject {
+        val form = FormBody.Builder()
+        fields.forEach { (key, value) -> form.add(key, value) }
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "pan.baidu.com")
+            .post(form.build())
+            .build()
+        val json = executeBaidu(request)
+        ensureBaiduOk(json, what)
+        return json
+    }
+
+    private fun baiduGet(url: okhttp3.HttpUrl, what: String): JSONObject {
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "pan.baidu.com")
+            .get()
+            .build()
+        val json = executeBaidu(request)
+        ensureBaiduOk(json, what)
+        return json
+    }
+
+    private fun uploadToBaiduDirect(
+        info: JSONObject,
+        file: File,
+        size: Long,
+        onProgress: ((Long, Long) -> Unit)?,
+    ) {
+        val remotePath = info.optString("remotePath")
+        val token = info.optString("accessToken")
+        if (remotePath.isBlank() || token.isBlank()) throw ApiException("直连上传参数不完整")
+        val blockSize = info.optLong("chunkSize", 4L * 1024 * 1024).takeIf { it > 0L } ?: (4L * 1024 * 1024)
+        val totalChunks = max(1, ((size + blockSize - 1) / blockSize).toInt())
+        val md5s = ArrayList<String>(totalChunks)
+        for (index in 0 until totalChunks) {
+            val start = index * blockSize
+            val length = min(blockSize, size - start).toInt()
+            md5s.add(md5Hex(readFilePart(file, start, length)))
+        }
+        val blockListJson = JSONArray(md5s).toString()
+        val pre = baiduFormPost(
+            baiduUrl("https://pan.baidu.com/rest/2.0/xpan/file", mapOf("method" to "precreate", "access_token" to token)),
+            mapOf(
+                "path" to remotePath,
+                "size" to size.toString(),
+                "isdir" to "0",
+                "block_list" to blockListJson,
+                "autoinit" to "1",
+                "rtype" to "3",
+            ),
+            "预上传",
+        )
+        val uploadId = pre.optString("uploadid")
+        if (uploadId.isBlank()) throw ApiException("百度网盘预上传未返回 uploadid")
+        val needed = pre.optJSONArray("block_list")
+        val indexes = if (needed == null) {
+            (0 until totalChunks).toList()
+        } else {
+            (0 until needed.length()).map { needed.optInt(it, -1) }.filter { it in 0 until totalChunks }
+        }
+        if (indexes.isNotEmpty()) {
+            val located = baiduGet(
+                baiduUrl(
+                    "https://d.pcs.baidu.com/rest/2.0/pcs/file",
+                    mapOf(
+                        "method" to "locateupload",
+                        "appid" to "250528",
+                        "access_token" to token,
+                        "path" to remotePath,
+                        "uploadid" to uploadId,
+                        "upload_version" to "2.0",
+                    ),
+                ),
+                "获取上传域名",
+            )
+            val servers = located.optJSONArray("servers")
+            var uploadHost = ""
+            if (servers != null) {
+                for (i in 0 until servers.length()) {
+                    val server = servers.optJSONObject(i)?.optString("server").orEmpty().trim().trimEnd('/')
+                    if (server.startsWith("https://")) {
+                        uploadHost = server
+                        break
+                    }
+                }
+            }
+            if (uploadHost.isBlank()) {
+                val rawHost = located.optString("host").trim().trimEnd('/')
+                if (rawHost.isNotBlank()) {
+                    uploadHost = if (rawHost.startsWith("https://")) rawHost else "https://$rawHost"
+                }
+            }
+            if (uploadHost.isBlank()) throw ApiException("百度网盘未返回可用的上传域名")
+            var uploaded = 0L
+            for (index in indexes) {
+                val start = index * blockSize
+                val length = min(blockSize, size - start).toInt()
+                val partBytes = readFilePart(file, start, length)
+                val multipart = MultipartBody.Builder()
+                    .setType(MultipartBody.FORM)
+                    .addFormDataPart("file", "part_$index", partBytes.toRequestBody("application/octet-stream".toMediaType()))
+                    .build()
+                val request = Request.Builder()
+                    .url(
+                        baiduUrl(
+                            "$uploadHost/rest/2.0/pcs/superfile2",
+                            mapOf(
+                                "method" to "upload",
+                                "type" to "tmpfile",
+                                "access_token" to token,
+                                "path" to remotePath,
+                                "uploadid" to uploadId,
+                                "partseq" to index.toString(),
+                            ),
+                        )
+                    )
+                    .header("User-Agent", "pan.baidu.com")
+                    .post(multipart)
+                    .build()
+                val partResp = executeBaidu(request)
+                ensureBaiduOk(partResp, "上传分片")
+                val responseMd5 = partResp.optString("md5")
+                if (responseMd5.isNotBlank() && !responseMd5.equals(md5s[index], ignoreCase = true)) {
+                    throw ApiException("百度网盘分片校验失败")
+                }
+                uploaded += length
+                onProgress?.invoke(uploaded, size)
+            }
+        }
+        baiduFormPost(
+            baiduUrl("https://pan.baidu.com/rest/2.0/xpan/file", mapOf("method" to "create", "access_token" to token)),
+            mapOf(
+                "path" to remotePath,
+                "size" to size.toString(),
+                "isdir" to "0",
+                "block_list" to blockListJson,
+                "uploadid" to uploadId,
+                "rtype" to "3",
+            ),
+            "创建文件",
+        )
+    }
+
+    private suspend fun uploadByServerSession(
+        fileName: String,
+        file: File,
+        size: Long,
+        onProgress: ((Long, Long) -> Unit)?,
+    ): MusicItem {
+        val prepare = postJson(
+            "music/upload/prepare",
+            JSONObject().put("filename", fileName).put("size", size),
+        )
+        val info = prepare.optJSONObject("data")
+        if (info?.optBoolean("supported", false) != true) {
+            throw ApiException("当前音乐存储不支持大文件上传")
+        }
+        val uploadId = info.optString("uploadId")
+        val chunkSize = info.optLong("chunkSize", 4L * 1024 * 1024).takeIf { it > 0L } ?: (4L * 1024 * 1024)
+        val totalChunks = max(1, ((size + chunkSize - 1) / chunkSize).toInt())
+        var uploaded = 0L
+        for (index in 0 until totalChunks) {
+            val start = index * chunkSize
+            val length = min(chunkSize, size - start).toInt()
+            val bytes = readFilePart(file, start, length)
+            val request = Request.Builder()
+                .url(url("music/upload/chunk", mapOf("uploadId" to uploadId, "index" to index.toString())))
+                .post(bytes.toRequestBody("application/octet-stream".toMediaType()))
+                .build()
+            execute(request)
+            uploaded += length
+            onProgress?.invoke(uploaded, size)
+        }
+        val completed = postJson("music/upload/complete", JSONObject().put("uploadId", uploadId))
+        val data = completed.optJSONObject("data") ?: throw ApiException("保存音乐失败")
+        return parseMusic(data)
+    }
+
+    private suspend fun uploadByDirectBaidu(
+        fileName: String,
+        file: File,
+        size: Long,
+        info: JSONObject,
+        onProgress: ((Long, Long) -> Unit)?,
+    ): MusicItem {
+        val uploadId = info.optString("uploadId")
+        if (uploadId.isBlank()) throw ApiException("直连上传会话无效")
+        try {
+            try {
+                uploadToBaiduDirect(info, file, size, onProgress)
+            } catch (e: BaiduAuthException) {
+                val refreshed = postJson("music/baidu/token").optJSONObject("data")
+                val newToken = refreshed?.optString("accessToken").orEmpty()
+                if (newToken.isBlank()) throw e
+                uploadToBaiduDirect(JSONObject(info.toString()).put("accessToken", newToken), file, size, onProgress)
+            }
+            val completed = postJson("music/upload/direct/complete", JSONObject().put("uploadId", uploadId))
+            val data = completed.optJSONObject("data") ?: throw ApiException("保存音乐失败")
+            onProgress?.invoke(size, size)
+            return parseMusic(data)
+        } catch (e: UnauthorizedException) {
+            throw e
+        } catch (e: BaiduAuthException) {
+            return uploadByServerSession(fileName, file, size, onProgress)
+        } catch (e: ApiException) {
+            return uploadByServerSession(fileName, file, size, onProgress)
+        } catch (e: IOException) {
+            return uploadByServerSession(fileName, file, size, onProgress)
+        }
+    }
+
+    private suspend fun uploadMusicByDirectClient(
+        fileName: String,
+        file: File,
+        size: Long,
+        onProgress: ((Long, Long) -> Unit)?,
+    ): MusicItem? {
+        val prepare = try {
+            postJson(
+                "music/upload/direct/prepare",
+                JSONObject().put("filename", fileName).put("size", size),
+            )
+        } catch (e: ApiException) {
+            if (e.code == 404 || e.code == 405) return null else throw e
+        }
+        val info = prepare.optJSONObject("data")
+        if (info?.optBoolean("supported", false) != true) return null
+        return uploadByDirectBaidu(fileName, file, size, info, onProgress)
+    }
+
+    private suspend fun downloadMusicDirectToFile(
+        ticket: JSONObject,
+        target: File,
+        onProgress: ((Long, Long?) -> Unit)?,
+    ): MusicDownloadResult {
+        val musicUrl = ticket.optString("url")
+        if (musicUrl.isBlank()) throw ApiException("下载地址为空")
+        val headers = ticket.optJSONObject("headers")
+        val expectedTotal = ticket.optLong("size", 0L).takeIf { it > 0L }
+        var existing = if (target.isFile) target.length().coerceAtLeast(0L) else 0L
+        if (existing > 0L && expectedTotal != null && existing > expectedTotal) {
+            target.delete()
+            existing = 0L
+        }
+        if (existing > 0L && expectedTotal != null && existing == expectedTotal) {
+            val version = ticket.optString("version").trim().takeIf { it.isNotEmpty() }
+            onProgress?.invoke(existing, expectedTotal)
+            return MusicDownloadResult(version = version, size = existing)
+        }
+        val builder = Request.Builder().url(musicUrl).get()
+        builder.header("User-Agent", musicTicketHeader(headers, "User-Agent") ?: "pan.baidu.com")
+        if (headers != null) {
+            val keys = headers.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                if (key.equals("User-Agent", ignoreCase = true) ||
+                    key.equals("Host", ignoreCase = true) ||
+                    key.equals("Content-Length", ignoreCase = true)
+                ) {
+                    continue
+                }
+                val value = headers.optString(key)
+                if (value.isNotEmpty()) builder.header(key, value)
+            }
+        }
+        if (existing > 0L) builder.header("Range", "bytes=$existing-")
+        return try {
+            baiduClient.newCall(builder.build()).execute().use { response ->
+                if (response.code == 416 && existing > 0L && expectedTotal != null && existing >= expectedTotal) {
+                    onProgress?.invoke(existing, expectedTotal)
+                    return@use MusicDownloadResult(
+                        version = ticket.optString("version").trim().takeIf { it.isNotEmpty() },
+                        size = existing,
+                    )
+                }
+                if (!response.isSuccessful) throw ApiException("下载音乐失败（HTTP ${response.code}）")
+                val append = existing > 0L && response.code == 206
+                if (!append && response.code != 200) throw ApiException("下载音乐失败（HTTP ${response.code}）")
+                val body = response.body ?: throw ApiException("下载音乐失败")
+                val remaining = body.contentLength().takeIf { it >= 0L }
+                val total: Long? = when {
+                    response.code == 206 && remaining != null -> existing + remaining
+                    response.code == 206 -> expectedTotal
+                    remaining != null && remaining > 0L -> remaining
+                    else -> expectedTotal
+                }
+                target.parentFile?.mkdirs()
+                var received = if (append) existing else 0L
+                var lastReport = 0L
+                fun report(force: Boolean) {
+                    val now = System.currentTimeMillis()
+                    if (!force && now - lastReport < 100) return
+                    lastReport = now
+                    onProgress?.invoke(received, total)
+                }
+                report(true)
+                body.byteStream().use { input ->
+                    FileOutputStream(target, append).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            received += read
+                            report(false)
+                        }
+                    }
+                }
+                report(true)
+                if (expectedTotal != null && received != expectedTotal) {
+                    throw ApiException("下载音乐校验失败：文件大小不一致")
+                }
+                MusicDownloadResult(
+                    version = ticket.optString("version").trim().takeIf { it.isNotEmpty() },
+                    size = received,
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiException) {
+            throw e
+        } catch (e: IOException) {
+            throw ApiException("下载音乐失败：${e.message ?: "网络错误"}")
+        }
+    }
+
+    /** 流式下载音频文件到本地临时文件，播放只允许使用缓存完成的本地文件；百度存储优先客户端直连。 */
     suspend fun downloadMusicToFile(
         musicId: String,
         target: File,
         onProgress: ((Long, Long?) -> Unit)? = null,
     ): MusicDownloadResult = withContext(Dispatchers.IO) {
+        val ticket = try {
+            val rs = postJson("music/download/ticket", JSONObject().put("id", musicId))
+            val data = rs.optJSONObject("data")
+            if (data?.optBoolean("supported", false) == true) data else null
+        } catch (e: ApiException) {
+            if (e.code == 404 || e.code == 405) null else throw e
+        }
+        if (ticket != null) {
+            return@withContext downloadMusicDirectToFile(ticket, target, onProgress)
+        }
         val request = Request.Builder().url(url("music/file/$musicId")).get().build()
         try {
             client.newCall(request).execute().use { response ->
@@ -714,6 +1126,8 @@ class JtApi(
         audioExtension(fileName)
         val size = file.length()
         if (size <= 0L) throw ApiException("音频文件为空")
+        val byDirect = uploadMusicByDirectClient(fileName, file, size, onProgress)
+        if (byDirect != null) return@withContext byDirect
         val contentType = audioContentType(fileName)
         var objectName: String? = null
         val prepare = try {
@@ -753,6 +1167,8 @@ class JtApi(
     }
 
     private class DirectUploadException(message: String) : Exception(message)
+
+    private class BaiduAuthException : Exception("百度网盘授权已失效")
 
     private class ProgressFileRequestBody(
         private val file: File,

@@ -318,6 +318,94 @@ def test_music_baidu_chunked_upload_download_replace_delete(fake_baidu, tmp_path
         client.__exit__(None, None, None)
 
 
+def test_music_baidu_direct_client_tickets(fake_baidu, tmp_path):
+    app, client = _build_client(tmp_path)
+    try:
+        data = b"ID3" + b"direct-client-bytes" * 100
+        prepared = client.post(
+            "/api/music/upload/direct/prepare",
+            json={"filename": "周杰伦 - 晴天.mp3", "size": len(data)},
+        ).json()
+        assert prepared["success"] is True, prepared
+        info = prepared["data"]
+        assert info["supported"] is True
+        assert info["objectName"].startswith("music/baidu/")
+        assert info["remotePath"] == "/apps/music-test-app/" + info["objectName"]
+        assert info["accessToken"] == "access-1"
+        assert info["chunkSize"] == 4 * 1024 * 1024
+        assert info["totalChunks"] == 1
+
+        # 模拟原生客户端直接上传到百度网盘后回服务端登记
+        fake_baidu.files[info["remotePath"]] = data
+        completed = client.post(
+            "/api/music/upload/direct/complete",
+            json={"uploadId": info["uploadId"]},
+        ).json()
+        assert completed["success"] is True, completed
+        music = completed["data"]
+        assert music["r2Key"] == info["objectName"]
+        assert music["title"] == "晴天"
+        assert music["size"] == len(data)
+        with app.state.session_factory() as db:
+            assert db.execute(select(SysFile)).scalars().all() == []
+
+        token_resp = client.post("/api/music/baidu/token").json()
+        assert token_resp["success"] is True
+        assert token_resp["data"]["accessToken"] == "access-1"
+
+        ticket_resp = client.post("/api/music/download/ticket", json={"id": music["id"]}).json()
+        assert ticket_resp["success"] is True, ticket_resp
+        ticket = ticket_resp["data"]
+        assert ticket["supported"] is True
+        assert ticket["version"] == info["objectName"]
+        assert ticket["size"] == len(data)
+        assert ticket["headers"]["User-Agent"] == "pan.baidu.com"
+        assert "access_token=access-1" in ticket["url"]
+        with httpx.Client(transport=httpx.MockTransport(fake_baidu.handler)) as dl:
+            downloaded = dl.get(ticket["url"], headers=ticket["headers"])
+            assert downloaded.status_code == 200
+            assert downloaded.content == data
+
+        # 远端不存在或大小不一致时拒绝登记
+        missing_prepare = client.post(
+            "/api/music/upload/direct/prepare",
+            json={"filename": "missing.mp3", "size": 10},
+        ).json()["data"]
+        missing_complete = client.post(
+            "/api/music/upload/direct/complete",
+            json={"uploadId": missing_prepare["uploadId"]},
+        ).json()
+        assert missing_complete["success"] is False
+        assert "远端文件不存在" in missing_complete["message"]
+
+        wrong_prepare = client.post(
+            "/api/music/upload/direct/prepare",
+            json={"filename": "wrong.mp3", "size": 10},
+        ).json()["data"]
+        fake_baidu.files[wrong_prepare["remotePath"]] = b"123"
+        wrong_complete = client.post(
+            "/api/music/upload/direct/complete",
+            json={"uploadId": wrong_prepare["uploadId"]},
+        ).json()
+        assert wrong_complete["success"] is False
+        assert "大小不一致" in wrong_complete["message"]
+
+        # 旧 key 不返回直连票据，客户端继续走代理
+        with app.state.session_factory() as db:
+            from jt_workbench.models import Music
+            from open_admin.models import uuid7 as make_uuid
+
+            legacy = Music(id=make_uuid(), title="旧歌", format="mp3", filename="old.mp3", r2_key="music/old.mp3", size=3)
+            db.add(legacy)
+            db.commit()
+            legacy_id = legacy.id
+        legacy_ticket = client.post("/api/music/download/ticket", json={"id": legacy_id}).json()
+        assert legacy_ticket["success"] is True
+        assert legacy_ticket["data"] == {"supported": False}
+    finally:
+        client.__exit__(None, None, None)
+
+
 def test_music_baidu_session_validation(fake_baidu, tmp_path):
     app, client = _build_client(tmp_path)
     try:

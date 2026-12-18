@@ -630,7 +630,7 @@ internal sealed class MusicPage : UserControl
 
     private async Task<bool> DownloadCoreAsync(MusicItem music, bool showDialog)
     {
-        var temp = _cache.CreateTempPath(music.Id);
+        var temp = _cache.CreatePartialPath(music.Id, music.Version);
         _downloadingId = music.Id;
         _downloadPercent = -1;
         if (!_syncingAll) SetStatus($"正在同步《{music.Title}》…");
@@ -658,7 +658,7 @@ internal sealed class MusicPage : UserControl
         }
         catch (Exception ex)
         {
-            try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+            // 保留 .part 临时文件，下次同步可按 Range 续传；删除缓存时随前缀一起清理
             if (showDialog) HandleError(ex);
             else if (ex is UnauthorizedException) _onUnauthorized();
             else if (!IsDisposed) SetStatus($"同步《{music.Title}》失败：{ex.Message}", true);

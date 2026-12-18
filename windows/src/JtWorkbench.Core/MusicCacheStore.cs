@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using Newtonsoft.Json;
 
@@ -71,6 +72,7 @@ public sealed class MusicCacheStore
                 var name = Path.GetFileName(file);
                 if (!name.StartsWith(prefix, StringComparison.Ordinal)) continue;
                 if (name.EndsWith(".meta.json", StringComparison.OrdinalIgnoreCase) ||
+                    name.EndsWith(".part", StringComparison.OrdinalIgnoreCase) ||
                     name.IndexOf(".download-", StringComparison.OrdinalIgnoreCase) >= 0 ||
                     name.IndexOf(".tmp-", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
@@ -117,6 +119,14 @@ public sealed class MusicCacheStore
         return Path.Combine(_rootDir, SafeId(musicId) + ".download-" + Guid.NewGuid().ToString("N"));
     }
 
+    /// <summary>可续传的固定分片临时文件；按远端版本区分，版本变化时不会拼接旧数据。</summary>
+    public string CreatePartialPath(string musicId, string? version)
+    {
+        Directory.CreateDirectory(_rootDir);
+        var versionPart = ShortVersion(version);
+        return Path.Combine(_rootDir, SafeId(musicId) + "." + versionPart + ".part");
+    }
+
     public MusicCacheEntry Commit(string musicId, string tempPath, string? version, string? extension = null)
     {
         if (!File.Exists(tempPath) || new FileInfo(tempPath).Length <= 0)
@@ -161,6 +171,11 @@ public sealed class MusicCacheStore
                 if (!name.StartsWith(prefix, StringComparison.Ordinal)) continue;
                 if (string.Equals(name, fileName, StringComparison.Ordinal)) continue;
                 if (name.EndsWith(".meta.json", StringComparison.OrdinalIgnoreCase)) continue;
+                if (name.EndsWith(".part", StringComparison.OrdinalIgnoreCase))
+                {
+                    TryDeleteFile(file);
+                    continue;
+                }
                 if (name.IndexOf(".download-", StringComparison.OrdinalIgnoreCase) >= 0) continue;
                 TryDeleteFile(file);
             }
@@ -251,6 +266,16 @@ public sealed class MusicCacheStore
         {
             /* 忽略删除失败 */
         }
+    }
+
+    private static string ShortVersion(string? version)
+    {
+        if (string.IsNullOrWhiteSpace(version)) return "noversion";
+        using var sha = SHA1.Create();
+        var bytes = sha.ComputeHash(Encoding.UTF8.GetBytes(version!));
+        var sb = new StringBuilder(12);
+        for (var i = 0; i < 6 && i < bytes.Length; i++) sb.Append(bytes[i].ToString("x2"));
+        return sb.ToString();
     }
 
     private static string SafeId(string bookId)

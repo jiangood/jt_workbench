@@ -258,16 +258,7 @@ async def upload_chunk(request: Request, _perm=Depends(require_perm("music:edit"
     return ok(info)
 
 
-@router.post("/upload/complete")
-async def upload_complete(request: Request, db: DbSession, _perm=Depends(require_perm("music:edit"))):
-    settings = request.app.state.settings
-    if not music_upload.is_supported(settings):
-        raise BusinessException("当前音乐存储未启用独立上传接口")
-    payload = await request.json() if request.headers.get("content-type") else {}
-    payload = payload if isinstance(payload, dict) else {}
-    upload_id = str(payload.get("uploadId") or "")
-    user = getattr(request.state, "user", None)
-    meta, assembled = music_upload.assemble_session(settings, upload_id, getattr(user, "id", None))
+def _commit_music_upload(db, settings, request, meta: dict, size: int):
     filename = str(meta.get("filename") or "music.mp3").strip()
     ext = music_service.safe_extension(filename)
     target_id = meta.get("targetId")
@@ -276,11 +267,6 @@ async def upload_complete(request: Request, db: DbSession, _perm=Depends(require
         raise BusinessException("音乐不存在")
     old_key = row.r2_key if row is not None else None
     key = str(meta.get("key") or "")
-    try:
-        music_storage.save_music_file(settings, key, assembled)
-    except Exception as exc:
-        raise BusinessException(f"上传失败：{exc}") from exc
-
     parsed_title, parsed_artist = music_service.title_artist_from_filename(filename)
     current = now()
     if row is None:
@@ -293,15 +279,143 @@ async def upload_complete(request: Request, db: DbSession, _perm=Depends(require
     row.r2_key = key
     row.filename = filename
     row.format = ext
-    row.size = int(meta.get("size") or assembled.stat().st_size)
+    row.size = int(size)
     row.update_time = current
     db.add(row)
     db.flush()
     if old_key and old_key != key:
         _remove_stored_file(db, settings, old_key)
-    music_upload.cleanup_session(settings, upload_id)
     write_log(db, "音乐-上传", f"上传音乐「{row.title or filename}」", request=request)
+    return row
+
+
+@router.post("/upload/complete")
+async def upload_complete(request: Request, db: DbSession, _perm=Depends(require_perm("music:edit"))):
+    settings = request.app.state.settings
+    if not music_upload.is_supported(settings):
+        raise BusinessException("当前音乐存储未启用独立上传接口")
+    payload = await request.json() if request.headers.get("content-type") else {}
+    payload = payload if isinstance(payload, dict) else {}
+    upload_id = str(payload.get("uploadId") or "")
+    user = getattr(request.state, "user", None)
+    meta, assembled = music_upload.assemble_session(settings, upload_id, getattr(user, "id", None))
+    key = str(meta.get("key") or "")
+    try:
+        music_storage.save_music_file(settings, key, assembled)
+    except Exception as exc:
+        raise BusinessException(f"上传失败：{exc}") from exc
+    row = _commit_music_upload(
+        db,
+        settings,
+        request,
+        meta,
+        int(meta.get("size") or assembled.stat().st_size),
+    )
+    music_upload.cleanup_session(settings, upload_id)
     return ok(music_service.serialize_music(row), msg="已上传")
+
+
+@router.post("/upload/direct/prepare")
+async def upload_direct_prepare(request: Request, db: DbSession, _perm=Depends(require_perm("music:edit"))):
+    """原生客户端直连百度网盘上传：返回上传会话、目标路径与服务端令牌。"""
+    settings = request.app.state.settings
+    if not music_upload.is_supported(settings):
+        return ok({"supported": False})
+    payload = await request.json() if request.headers.get("content-type") else {}
+    payload = payload if isinstance(payload, dict) else {}
+    filename = str(payload.get("filename") or "").strip()
+    if not filename:
+        raise BusinessException("缺少文件名")
+    music_service.safe_extension(filename)
+    try:
+        size = int(payload.get("size") or 0)
+    except (TypeError, ValueError) as exc:
+        raise BusinessException("文件大小无效") from exc
+    if size <= 0:
+        raise BusinessException("文件不能为空")
+    if size > music_upload.max_upload_bytes():
+        raise BusinessException("文件超过 4GB 上限")
+    target_id = payload.get("id")
+    if target_id and db.get(Music, str(target_id)) is None:
+        raise BusinessException("音乐不存在")
+    user = getattr(request.state, "user", None)
+    meta = music_upload.create_session(settings, getattr(user, "id", None), filename, size, target_id)
+    info = music_storage.direct_upload_info(settings, meta["key"])
+    return ok(
+        {
+            "supported": True,
+            "uploadId": meta["uploadId"],
+            "objectName": meta["key"],
+            "remotePath": info["remotePath"],
+            "appName": info["appName"],
+            "chunkSize": meta["chunkSize"],
+            "size": size,
+            "totalChunks": music_upload.total_chunks(meta),
+            "accessToken": info["accessToken"],
+            "expiresAt": info["expiresAt"],
+        }
+    )
+
+
+@router.post("/upload/direct/complete")
+async def upload_direct_complete(request: Request, db: DbSession, _perm=Depends(require_perm("music:edit"))):
+    settings = request.app.state.settings
+    if not music_upload.is_supported(settings):
+        raise BusinessException("当前音乐存储未启用直连上传接口")
+    payload = await request.json() if request.headers.get("content-type") else {}
+    payload = payload if isinstance(payload, dict) else {}
+    upload_id = str(payload.get("uploadId") or "")
+    user = getattr(request.state, "user", None)
+    _directory, meta = music_upload.load_session(settings, upload_id, getattr(user, "id", None))
+    key = str(meta.get("key") or "")
+    expected_size = int(meta.get("size") or 0)
+    remote = music_storage.remote_meta(settings, key)
+    if remote is None:
+        raise BusinessException("远端文件不存在，请重新上传")
+    try:
+        actual_size = int(remote.get("size") or 0)
+    except (TypeError, ValueError):
+        actual_size = 0
+    if actual_size != expected_size:
+        raise BusinessException("远端文件大小不一致，请重新上传")
+    row = _commit_music_upload(db, settings, request, meta, expected_size)
+    music_upload.cleanup_session(settings, upload_id)
+    return ok(music_service.serialize_music(row), msg="已上传")
+
+
+@router.post("/baidu/token")
+def baidu_token(request: Request, _perm=Depends(require_perm("music:edit"))):
+    settings = request.app.state.settings
+    if not music_upload.is_supported(settings):
+        return ok({"supported": False})
+    info = music_storage.baidu_token_info(settings)
+    return ok({"supported": True, "accessToken": info["accessToken"], "expiresAt": info["expiresAt"]})
+
+
+@router.post("/download/ticket")
+async def download_ticket(request: Request, db: DbSession, _perm=Depends(require_perm("music:read"))):
+    settings = request.app.state.settings
+    if not music_upload.is_supported(settings):
+        return ok({"supported": False})
+    payload = await request.json() if request.headers.get("content-type") else {}
+    payload = payload if isinstance(payload, dict) else {}
+    music_id = str(payload.get("id") or "").strip()
+    row = db.get(Music, music_id) if music_id else None
+    if row is None or not row.r2_key:
+        raise BusinessException("这首音乐还没有上传音频文件")
+    if not music_storage.is_baidu_key(row.r2_key):
+        return ok({"supported": False})
+    ticket = music_storage.download_ticket(settings, row.r2_key)
+    return ok(
+        {
+            "supported": True,
+            "url": ticket["url"],
+            "headers": ticket["headers"],
+            "version": music_service.version_of(row),
+            "size": row.size or ticket.get("size"),
+            "filename": music_service.download_filename(row),
+        }
+    )
 
 
 @router.post("/import")

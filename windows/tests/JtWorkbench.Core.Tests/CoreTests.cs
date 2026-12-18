@@ -2,6 +2,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Net;
 using System.Text;
+using System.Security.Cryptography;
 using JtWorkbench.Core;
 using Xunit;
 
@@ -497,6 +498,118 @@ public class MusicApiAndCacheTests
         Assert.Equal("JSESSIONID=tok", proxyCookie);
         Assert.Contains("private/202612/proxy.mp3", importBody);
         Assert.Contains("陈奕迅 - 十年.mp3", importBody);
+        Assert.Equal(100, reports[^1].Percent);
+    }
+
+    [Fact]
+    public async Task DownloadMusicDirectUsesTicketAndResumesPartialFile()
+    {
+        var full = Encoding.UTF8.GetBytes("abcdef");
+        string? ticketCookie = null;
+        string? audioUa = null;
+        string? audioCookie = null;
+        string? rangeHeader = null;
+        var handler = new FakeHandler(request =>
+        {
+            var uri = request.RequestUri!;
+            if (uri.AbsolutePath.EndsWith("/api/music/download/ticket"))
+            {
+                ticketCookie = request.Headers.TryGetValues("Cookie", out var cookies) ? string.Join(";", cookies) : null;
+                return JsonResponse("{\"success\":true,\"code\":200,\"data\":{\"supported\":true,\"url\":\"https://baidu.test/download/song\",\"headers\":{\"User-Agent\":\"pan.baidu.com\"},\"version\":\"v-direct\",\"size\":6}}");
+            }
+            if (uri.Host == "baidu.test")
+            {
+                audioUa = request.Headers.TryGetValues("User-Agent", out var uas) ? string.Join(";", uas) : null;
+                audioCookie = request.Headers.TryGetValues("Cookie", out var c) ? string.Join(";", c) : null;
+                rangeHeader = request.Headers.Range?.ToString();
+                var response = new HttpResponseMessage(HttpStatusCode.PartialContent)
+                {
+                    Content = new ByteArrayContent(full.Skip(3).ToArray()),
+                };
+                response.Content.Headers.ContentRange = new System.Net.Http.Headers.ContentRangeHeaderValue(3, 5, 6);
+                return response;
+            }
+            return JsonResponse("{\"success\":true,\"code\":200,\"data\":null}");
+        });
+        var api = new JtApiClient("https://example.test", handler) { SessionToken = "tok" };
+        var path = Path.Combine(Path.GetTempPath(), $"jt-workbench-music-{Guid.NewGuid():N}.mp3");
+        try
+        {
+            File.WriteAllBytes(path, full.Take(3).ToArray());
+            var reports = new List<DownloadProgress>();
+            var result = await api.DownloadMusicToFileAsync("m1", path, new InlineProgress<DownloadProgress>(reports.Add));
+            Assert.Equal("JSESSIONID=tok", ticketCookie);
+            Assert.Equal("pan.baidu.com", audioUa);
+            Assert.Null(audioCookie);
+            Assert.Equal("bytes=3-", rangeHeader);
+            Assert.Equal(full, await File.ReadAllBytesAsync(path));
+            Assert.Equal("v-direct", result.Version);
+            Assert.Equal(6, result.Size);
+            Assert.NotEmpty(reports);
+            Assert.Equal(100, reports[^1].Percent);
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task UploadMusicDirectBaiduUploadsChunksAndCompletes()
+    {
+        var audio = Encoding.UTF8.GetBytes("direct-audio");
+        var md5 = Convert.ToHexString(MD5.HashData(audio)).ToLowerInvariant();
+        string? precreateBody = null;
+        string? partUa = null;
+        string? completeBody = null;
+        var importCalled = false;
+        var handler = new FakeHandler(request =>
+        {
+            var uri = request.RequestUri!;
+            var query = uri.Query;
+            if (uri.AbsolutePath.EndsWith("/api/music/upload/direct/prepare"))
+            {
+                return JsonResponse("{\"success\":true,\"code\":200,\"data\":{\"supported\":true,\"uploadId\":\"up-direct\",\"objectName\":\"music/baidu/x/a.mp3\",\"remotePath\":\"/apps/app/music/baidu/x/a.mp3\",\"chunkSize\":4194304,\"accessToken\":\"baidu-tok\",\"expiresAt\":1893456000000}}");
+            }
+            if (uri.Host == "pan.baidu.com" && query.Contains("method=precreate"))
+            {
+                precreateBody = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                return JsonResponse("{\"errno\":0,\"uploadid\":\"baidu-up\",\"block_list\":[0]}");
+            }
+            if (uri.Host == "d.pcs.baidu.com" && query.Contains("method=locateupload"))
+            {
+                return JsonResponse("{\"error_code\":0,\"servers\":[{\"server\":\"https://upload.test\"}]}");
+            }
+            if (uri.Host == "upload.test" && query.Contains("method=upload"))
+            {
+                partUa = request.Headers.TryGetValues("User-Agent", out var uas) ? string.Join(";", uas) : null;
+                return JsonResponse($"{{\"md5\":\"{md5}\"}}");
+            }
+            if (uri.Host == "pan.baidu.com" && query.Contains("method=create"))
+            {
+                return JsonResponse("{\"errno\":0}");
+            }
+            if (uri.AbsolutePath.EndsWith("/api/music/upload/direct/complete"))
+            {
+                completeBody = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                return JsonResponse("{\"success\":true,\"code\":200,\"data\":{\"id\":\"m-direct\",\"title\":\"直连\",\"format\":\"mp3\",\"size\":12,\"version\":\"music/baidu/x/a.mp3\"}}");
+            }
+            if (uri.AbsolutePath.EndsWith("/api/sys-file") || uri.AbsolutePath.Contains("/api/sys-file/") || uri.AbsolutePath.EndsWith("/api/music/import"))
+            {
+                importCalled = true;
+            }
+            return JsonResponse("{\"success\":true,\"code\":200,\"data\":null}");
+        });
+        var api = new JtApiClient("https://example.test", handler) { SessionToken = "tok" };
+        var reports = new List<UploadProgress>();
+        var music = await api.UploadMusicAsync("直连.mp3", audio, new InlineProgress<UploadProgress>(reports.Add));
+        Assert.Equal("m-direct", music.Id);
+        Assert.False(importCalled);
+        Assert.Contains("path=" + Uri.EscapeDataString("/apps/app/music/baidu/x/a.mp3"), precreateBody);
+        Assert.Contains(md5, precreateBody);
+        Assert.Equal("pan.baidu.com", partUa);
+        Assert.Contains("up-direct", completeBody);
+        Assert.NotEmpty(reports);
         Assert.Equal(100, reports[^1].Percent);
     }
 

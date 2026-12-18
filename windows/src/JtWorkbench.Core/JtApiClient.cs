@@ -1,6 +1,7 @@
 using System.Net.Http;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -12,6 +13,7 @@ public sealed class JtApiClient
     private readonly HttpClient _http;
     private readonly HttpClient _downloadHttp;
     private readonly HttpClient _uploadHttp;
+    private readonly HttpClient _baiduHttp;
     private readonly string _baseUrl;
 
     public string? SessionToken { get; set; }
@@ -41,6 +43,10 @@ public sealed class JtApiClient
             Timeout = TimeSpan.FromMinutes(30),
         };
         _uploadHttp.DefaultRequestHeaders.UserAgent.ParseAdd("JtWorkbench-Windows");
+        _baiduHttp = new HttpClient(handler)
+        {
+            Timeout = TimeSpan.FromMinutes(30),
+        };
     }
 
     private string BuildUrl(string path, string? query = null)
@@ -590,6 +596,21 @@ public sealed class JtApiClient
         IProgress<DownloadProgress>? progress = null,
         CancellationToken ct = default)
     {
+        JObject? ticket = null;
+        try
+        {
+            var ticketRoot = await PostJsonAsync("music/download/ticket", new JObject { ["id"] = musicId }, null, ct).ConfigureAwait(false);
+            var ticketData = ticketRoot["data"] as JObject;
+            if (ticketData?.Value<bool?>("supported") == true) ticket = ticketData;
+        }
+        catch (ApiException)
+        {
+            ticket = null;
+        }
+        if (ticket != null)
+        {
+            return await DownloadMusicDirectToFileAsync(ticket, targetPath, progress, ct).ConfigureAwait(false);
+        }
         try
         {
             using var request = NewRequest(HttpMethod.Get, "music/file/" + Uri.EscapeDataString(musicId));
@@ -759,6 +780,22 @@ public sealed class JtApiClient
         IProgress<UploadProgress>? progress,
         CancellationToken ct)
     {
+        var directMusic = await PrepareMusicDirectUploadAsync(fileName, size, ct).ConfigureAwait(false);
+        if (directMusic != null)
+        {
+            try
+            {
+                return await UploadMusicByDirectBaiduAsync(fileName, size, openStream, directMusic, progress, ct).ConfigureAwait(false);
+            }
+            catch (UnauthorizedException)
+            {
+                throw;
+            }
+            catch
+            {
+                return await UploadMusicByServerSessionAsync(fileName, size, openStream, progress, ct).ConfigureAwait(false);
+            }
+        }
         var contentType = AudioContentType(fileName);
         string? objectName = null;
         var info = await PrepareDirectUploadAsync(fileName, size, contentType, ct).ConfigureAwait(false);
@@ -788,6 +825,480 @@ public sealed class JtApiClient
         var data = root["data"] as JObject ?? throw new ApiException("保存音乐失败");
         progress?.Report(new UploadProgress(size, size));
         return ParseMusic(data);
+    }
+
+    private static string BaiduUrl(string baseUrl, Dictionary<string, string> query)
+    {
+        var sb = new StringBuilder(baseUrl);
+        var first = true;
+        foreach (var pair in query)
+        {
+            sb.Append(first ? '?' : '&');
+            first = false;
+            sb.Append(Uri.EscapeDataString(pair.Key)).Append('=').Append(Uri.EscapeDataString(pair.Value ?? ""));
+        }
+        return sb.ToString();
+    }
+
+    private static string Md5Hex(byte[] data, int length)
+    {
+        using var md5 = MD5.Create();
+        return BitConverter.ToString(md5.ComputeHash(data, 0, length)).Replace("-", "").ToLowerInvariant();
+    }
+
+    private static async Task ReadExactCountAsync(Stream stream, byte[] buffer, int count, CancellationToken ct)
+    {
+        var offset = 0;
+        while (offset < count)
+        {
+            var read = await stream.ReadAsync(buffer, offset, count - offset, ct).ConfigureAwait(false);
+            if (read <= 0) throw new ApiException("读取待上传文件失败");
+            offset += read;
+        }
+    }
+
+    private static async Task<byte[]> ReadStreamRangeAsync(Func<Stream> openStream, long offset, int length, CancellationToken ct)
+    {
+        var buffer = new byte[length];
+        using var stream = openStream();
+        if (offset > 0)
+        {
+            if (stream.CanSeek)
+            {
+                stream.Seek(offset, SeekOrigin.Begin);
+            }
+            else
+            {
+                var skip = new byte[64 * 1024];
+                var remaining = offset;
+                while (remaining > 0)
+                {
+                    var read = await stream.ReadAsync(skip, 0, (int)Math.Min(skip.Length, remaining), ct).ConfigureAwait(false);
+                    if (read <= 0) throw new ApiException("读取待上传文件失败");
+                    remaining -= read;
+                }
+            }
+        }
+        await ReadExactCountAsync(stream, buffer, length, ct).ConfigureAwait(false);
+        return buffer;
+    }
+
+    private async Task<JObject> SendBaiduJsonAsync(HttpRequestMessage request, string what, CancellationToken ct, params int[] allowErrnos)
+    {
+        try
+        {
+            using var response = await _baiduHttp.SendAsync(request, ct).ConfigureAwait(false);
+            var raw = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+            JObject json;
+            try
+            {
+                json = JObject.Parse(raw);
+            }
+            catch (Exception)
+            {
+                throw new ApiException($"百度网盘返回异常（HTTP {(int)response.StatusCode}）");
+            }
+            var errno = json.Value<int?>("errno") ?? json.Value<int?>("error_code") ?? 0;
+            if ((int)response.StatusCode == 401 || errno == -6 || errno == 110 || errno == 20016 || errno == 20017 || errno == 31045)
+            {
+                throw new BaiduAuthException();
+            }
+            if (!response.IsSuccessStatusCode)
+            {
+                var msg = json.Value<string>("errmsg") ?? json.Value<string>("error_msg") ?? json.Value<string>("error_description");
+                throw new ApiException(string.IsNullOrWhiteSpace(msg) ? $"百度网盘请求失败（HTTP {(int)response.StatusCode}）" : msg!);
+            }
+            if (errno != 0 && Array.IndexOf(allowErrnos, errno) < 0)
+            {
+                var msg = json.Value<string>("errmsg") ?? json.Value<string>("error_msg");
+                throw new ApiException($"{what}失败（错误码 {errno}）" + (string.IsNullOrWhiteSpace(msg) ? "" : "：" + msg));
+            }
+            return json;
+        }
+        catch (BaiduAuthException)
+        {
+            throw;
+        }
+        catch (ApiException)
+        {
+            throw;
+        }
+        catch (TaskCanceledException)
+        {
+            throw new ApiException($"{what}失败：请求超时");
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new ApiException($"{what}失败：" + ex.Message);
+        }
+    }
+
+    private async Task<JObject> BaiduFormPostAsync(string url, string what, Dictionary<string, string> fields, CancellationToken ct, params int[] allowErrnos)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, url);
+        request.Headers.TryAddWithoutValidation("User-Agent", "pan.baidu.com");
+        request.Content = new FormUrlEncodedContent(fields);
+        return await SendBaiduJsonAsync(request, what, ct, allowErrnos).ConfigureAwait(false);
+    }
+
+    private async Task<JObject> BaiduGetAsync(string url, string what, CancellationToken ct, params int[] allowErrnos)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.TryAddWithoutValidation("User-Agent", "pan.baidu.com");
+        return await SendBaiduJsonAsync(request, what, ct, allowErrnos).ConfigureAwait(false);
+    }
+
+    private async Task<JObject?> PrepareMusicDirectUploadAsync(string fileName, long size, CancellationToken ct)
+    {
+        try
+        {
+            var root = await PostJsonAsync("music/upload/direct/prepare", new JObject
+            {
+                ["filename"] = fileName,
+                ["size"] = size,
+            }, null, ct).ConfigureAwait(false);
+            var data = root["data"] as JObject;
+            return data?.Value<bool?>("supported") == true ? data : null;
+        }
+        catch (ApiException ex) when (ex.Code == 404 || ex.Code == 405)
+        {
+            return null;
+        }
+    }
+
+    private async Task<MusicItem> UploadMusicByDirectBaiduAsync(
+        string fileName,
+        long size,
+        Func<Stream> openStream,
+        JObject info,
+        IProgress<UploadProgress>? progress,
+        CancellationToken ct)
+    {
+        var uploadId = info.Value<string>("uploadId") ?? "";
+        if (string.IsNullOrWhiteSpace(uploadId)) throw new ApiException("直连上传会话无效");
+        var authRetried = false;
+        while (true)
+        {
+            try
+            {
+                await UploadToBaiduDirectAsync(size, openStream, info, progress, ct).ConfigureAwait(false);
+                break;
+            }
+            catch (BaiduAuthException)
+            {
+                if (authRetried) throw new ApiException("百度网盘授权已失效");
+                authRetried = true;
+                var tokenRoot = await PostJsonAsync("music/baidu/token", new JObject(), null, ct).ConfigureAwait(false);
+                var token = (tokenRoot["data"] as JObject)?.Value<string>("accessToken");
+                if (string.IsNullOrWhiteSpace(token)) throw new ApiException("百度网盘授权已失效");
+                info["accessToken"] = token;
+            }
+        }
+        var completeRoot = await PostJsonAsync("music/upload/direct/complete", new JObject { ["uploadId"] = uploadId }, null, ct).ConfigureAwait(false);
+        var data = completeRoot["data"] as JObject ?? throw new ApiException("保存音乐失败");
+        progress?.Report(new UploadProgress(size, size));
+        return ParseMusic(data);
+    }
+
+    private async Task UploadToBaiduDirectAsync(
+        long size,
+        Func<Stream> openStream,
+        JObject info,
+        IProgress<UploadProgress>? progress,
+        CancellationToken ct)
+    {
+        var remotePath = info.Value<string>("remotePath") ?? "";
+        var token = info.Value<string>("accessToken") ?? "";
+        if (string.IsNullOrWhiteSpace(remotePath) || string.IsNullOrWhiteSpace(token)) throw new ApiException("直连上传参数不完整");
+        var blockSize = info.Value<long?>("chunkSize") is > 0 ? info.Value<long>("chunkSize") : 4L * 1024 * 1024;
+        var totalChunks = (int)Math.Max(1, Math.Ceiling(size / (double)blockSize));
+        var md5s = new List<string>(totalChunks);
+        var hashBuffer = new byte[(int)blockSize];
+        using (var hashStream = openStream())
+        {
+            for (var index = 0; index < totalChunks; index++)
+            {
+                var length = (int)Math.Min(blockSize, size - index * blockSize);
+                await ReadExactCountAsync(hashStream, hashBuffer, length, ct).ConfigureAwait(false);
+                md5s.Add(Md5Hex(hashBuffer, length));
+            }
+        }
+        var blockListArray = new JArray();
+        foreach (var md5 in md5s) blockListArray.Add(md5);
+        var blockListJson = blockListArray.ToString(Formatting.None);
+        var pre = await BaiduFormPostAsync(
+            BaiduUrl("https://pan.baidu.com/rest/2.0/xpan/file", new Dictionary<string, string>
+            {
+                ["method"] = "precreate",
+                ["access_token"] = token,
+            }),
+            "预上传",
+            new Dictionary<string, string>
+            {
+                ["path"] = remotePath,
+                ["size"] = size.ToString(),
+                ["isdir"] = "0",
+                ["block_list"] = blockListJson,
+                ["autoinit"] = "1",
+                ["rtype"] = "3",
+            },
+            ct).ConfigureAwait(false);
+        var uploadId = pre.Value<string>("uploadid") ?? "";
+        if (string.IsNullOrWhiteSpace(uploadId)) throw new ApiException("百度网盘预上传未返回 uploadid");
+        var needed = new List<int>();
+        if (pre["block_list"] is JArray neededArray)
+        {
+            foreach (var tokenItem in neededArray)
+            {
+                var value = tokenItem.Value<int?>() ?? -1;
+                if (value >= 0 && value < totalChunks) needed.Add(value);
+            }
+        }
+        else
+        {
+            for (var index = 0; index < totalChunks; index++) needed.Add(index);
+        }
+        if (needed.Count > 0)
+        {
+            var located = await BaiduGetAsync(
+                BaiduUrl("https://d.pcs.baidu.com/rest/2.0/pcs/file", new Dictionary<string, string>
+                {
+                    ["method"] = "locateupload",
+                    ["appid"] = "250528",
+                    ["access_token"] = token,
+                    ["path"] = remotePath,
+                    ["uploadid"] = uploadId,
+                    ["upload_version"] = "2.0",
+                }),
+                "获取上传域名",
+                ct).ConfigureAwait(false);
+            string? uploadHost = null;
+            if (located["servers"] is JArray servers)
+            {
+                foreach (var serverToken in servers)
+                {
+                    if (serverToken is not JObject serverObj) continue;
+                    var server = (serverObj.Value<string>("server") ?? "").Trim().TrimEnd('/');
+                    if (server.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                    {
+                        uploadHost = server;
+                        break;
+                    }
+                }
+            }
+            if (string.IsNullOrWhiteSpace(uploadHost))
+            {
+                var rawHost = (located.Value<string>("host") ?? "").Trim().TrimEnd('/');
+                if (!string.IsNullOrWhiteSpace(rawHost))
+                {
+                    uploadHost = rawHost.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? rawHost : "https://" + rawHost;
+                }
+            }
+            if (string.IsNullOrWhiteSpace(uploadHost)) throw new ApiException("百度网盘未返回可用的上传域名");
+            long uploaded = 0;
+            foreach (var index in needed)
+            {
+                var start = index * blockSize;
+                var length = (int)Math.Min(blockSize, size - start);
+                var partBytes = await ReadStreamRangeAsync(openStream, start, length, ct).ConfigureAwait(false);
+                using var content = new MultipartFormDataContent();
+                var partContent = new ByteArrayContent(partBytes);
+                partContent.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+                content.Add(partContent, "file", $"part_{index}");
+                using var request = new HttpRequestMessage(HttpMethod.Post, BaiduUrl($"{uploadHost}/rest/2.0/pcs/superfile2", new Dictionary<string, string>
+                {
+                    ["method"] = "upload",
+                    ["type"] = "tmpfile",
+                    ["access_token"] = token,
+                    ["path"] = remotePath,
+                    ["uploadid"] = uploadId,
+                    ["partseq"] = index.ToString(),
+                }))
+                {
+                    Content = content,
+                };
+                request.Headers.TryAddWithoutValidation("User-Agent", "pan.baidu.com");
+                var partResp = await SendBaiduJsonAsync(request, "上传分片", ct).ConfigureAwait(false);
+                var responseMd5 = partResp.Value<string>("md5") ?? "";
+                if (!string.IsNullOrWhiteSpace(responseMd5) && !string.Equals(responseMd5, md5s[index], StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new ApiException("百度网盘分片校验失败");
+                }
+                uploaded += length;
+                progress?.Report(new UploadProgress(uploaded, size));
+            }
+        }
+        await BaiduFormPostAsync(
+            BaiduUrl("https://pan.baidu.com/rest/2.0/xpan/file", new Dictionary<string, string>
+            {
+                ["method"] = "create",
+                ["access_token"] = token,
+            }),
+            "创建文件",
+            new Dictionary<string, string>
+            {
+                ["path"] = remotePath,
+                ["size"] = size.ToString(),
+                ["isdir"] = "0",
+                ["block_list"] = blockListJson,
+                ["uploadid"] = uploadId,
+                ["rtype"] = "3",
+            },
+            ct).ConfigureAwait(false);
+    }
+
+    private async Task<MusicItem> UploadMusicByServerSessionAsync(
+        string fileName,
+        long size,
+        Func<Stream> openStream,
+        IProgress<UploadProgress>? progress,
+        CancellationToken ct)
+    {
+        var prepareRoot = await PostJsonAsync("music/upload/prepare", new JObject
+        {
+            ["filename"] = fileName,
+            ["size"] = size,
+        }, null, ct).ConfigureAwait(false);
+        var info = prepareRoot["data"] as JObject;
+        if (info?.Value<bool?>("supported") != true) throw new ApiException("当前音乐存储不支持大文件上传");
+        var uploadId = info.Value<string>("uploadId") ?? "";
+        var chunkSize = info.Value<long?>("chunkSize") is > 0 ? info.Value<long>("chunkSize") : 4L * 1024 * 1024;
+        var totalChunks = (int)Math.Max(1, Math.Ceiling(size / (double)chunkSize));
+        long uploaded = 0;
+        for (var index = 0; index < totalChunks; index++)
+        {
+            var start = index * chunkSize;
+            var length = (int)Math.Min(chunkSize, size - start);
+            var bytes = await ReadStreamRangeAsync(openStream, start, length, ct).ConfigureAwait(false);
+            using var request = NewRequest(HttpMethod.Post, "music/upload/chunk", "uploadId=" + Uri.EscapeDataString(uploadId) + "&index=" + index);
+            var content = new ByteArrayContent(bytes);
+            content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            request.Content = content;
+            await SendForJsonAsync(request, ct, _uploadHttp).ConfigureAwait(false);
+            uploaded += length;
+            progress?.Report(new UploadProgress(uploaded, size));
+        }
+        var completeRoot = await PostJsonAsync("music/upload/complete", new JObject { ["uploadId"] = uploadId }, null, ct).ConfigureAwait(false);
+        var data = completeRoot["data"] as JObject ?? throw new ApiException("保存音乐失败");
+        return ParseMusic(data);
+    }
+
+    private async Task<DownloadedMusic> DownloadMusicDirectToFileAsync(
+        JObject ticket,
+        string targetPath,
+        IProgress<DownloadProgress>? progress,
+        CancellationToken ct)
+    {
+        var url = ticket.Value<string>("url") ?? "";
+        if (string.IsNullOrWhiteSpace(url)) throw new ApiException("下载地址为空");
+        var headers = ticket["headers"] as JObject;
+        var expectedTotal = ticket.Value<long?>("size") is > 0 ? ticket.Value<long?>("size") : null;
+        var version = ticket.Value<string>("version")?.Trim();
+        if (string.IsNullOrWhiteSpace(version)) version = null;
+        var dir = Path.GetDirectoryName(targetPath);
+        if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir!);
+        var existing = File.Exists(targetPath) ? new FileInfo(targetPath).Length : 0;
+        if (existing > 0 && expectedTotal != null && existing > expectedTotal.Value)
+        {
+            File.Delete(targetPath);
+            existing = 0;
+        }
+        if (existing > 0 && expectedTotal != null && existing == expectedTotal.Value)
+        {
+            progress?.Report(new DownloadProgress(existing, expectedTotal));
+            return new DownloadedMusic { Version = version, Size = existing };
+        }
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        var userAgent = "pan.baidu.com";
+        if (headers != null)
+        {
+            foreach (var prop in headers.Properties())
+            {
+                var name = prop.Name;
+                var value = prop.Value?.ToString() ?? "";
+                if (string.IsNullOrWhiteSpace(value)) continue;
+                if (string.Equals(name, "User-Agent", StringComparison.OrdinalIgnoreCase))
+                {
+                    userAgent = value;
+                    continue;
+                }
+                if (string.Equals(name, "Host", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(name, "Content-Length", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                request.Headers.TryAddWithoutValidation(name, value);
+            }
+        }
+        request.Headers.TryAddWithoutValidation("User-Agent", userAgent);
+        if (existing > 0) request.Headers.Range = new RangeHeaderValue(existing, null);
+        try
+        {
+            using var response = await _baiduHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable &&
+                existing > 0 && expectedTotal != null && existing >= expectedTotal.Value)
+            {
+                progress?.Report(new DownloadProgress(existing, expectedTotal));
+                return new DownloadedMusic { Version = version, Size = existing };
+            }
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new ApiException($"下载音乐失败（HTTP {(int)response.StatusCode}）");
+            }
+            var append = existing > 0 && response.StatusCode == HttpStatusCode.PartialContent;
+            if (!append && response.StatusCode != HttpStatusCode.OK)
+            {
+                throw new ApiException($"下载音乐失败（HTTP {(int)response.StatusCode}）");
+            }
+            var remaining = response.Content.Headers.ContentLength;
+            long? total;
+            if (response.StatusCode == HttpStatusCode.PartialContent)
+            {
+                total = remaining is >= 0 ? existing + remaining.Value : expectedTotal;
+            }
+            else
+            {
+                total = remaining is > 0 ? remaining.Value : expectedTotal;
+            }
+            using var input = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+            using var output = new FileStream(targetPath, append ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.None);
+            var buffer = new byte[64 * 1024];
+            long received = append ? existing : 0;
+            long lastReport = 0;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            progress?.Report(new DownloadProgress(received, total));
+            while (true)
+            {
+                var read = await input.ReadAsync(buffer, 0, buffer.Length, ct).ConfigureAwait(false);
+                if (read <= 0) break;
+                await output.WriteAsync(buffer, 0, read, ct).ConfigureAwait(false);
+                received += read;
+                if (watch.ElapsedMilliseconds - lastReport >= 100)
+                {
+                    lastReport = watch.ElapsedMilliseconds;
+                    progress?.Report(new DownloadProgress(received, total));
+                }
+            }
+            await output.FlushAsync(ct).ConfigureAwait(false);
+            progress?.Report(new DownloadProgress(received, total));
+            if (expectedTotal != null && received != expectedTotal.Value)
+            {
+                throw new ApiException("下载音乐校验失败：文件大小不一致");
+            }
+            return new DownloadedMusic { Version = version, Size = received };
+        }
+        catch (ApiException)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            throw new ApiException("下载音乐失败：请求超时");
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new ApiException("下载音乐失败：" + ex.Message);
+        }
     }
 
     private async Task<JObject?> PrepareDirectUploadAsync(string fileName, long size, string contentType, CancellationToken ct)
@@ -1143,6 +1654,11 @@ public sealed class JtApiClient
 
     private static string BlankTo(string? value, string fallback) =>
         string.IsNullOrWhiteSpace(value) ? fallback : value!;
+}
+
+internal sealed class BaiduAuthException : Exception
+{
+    public BaiduAuthException() : base("百度网盘授权已失效") { }
 }
 
 public sealed class DownloadProgress

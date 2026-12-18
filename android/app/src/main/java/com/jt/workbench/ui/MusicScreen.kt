@@ -255,7 +255,7 @@ fun MusicScreen(
         downloadPercent = null
         error = null
         val ext = MusicCache.extensionOf(music.format, music.filename) ?: "audio"
-        val temp = withContext(Dispatchers.IO) { cache.newTempFile(music.id) }
+        val temp = withContext(Dispatchers.IO) { cache.partialFile(music.id, music.version) }
         return try {
             val result = api.downloadMusicToFile(music.id, temp) { received, total ->
                 val pct = if (total != null && total > 0L) {
@@ -271,11 +271,9 @@ fun MusicScreen(
             cacheInfo = cacheInfo + (music.id to entry)
             true
         } catch (e: UnauthorizedException) {
-            runCatching { temp.delete() }
             onUnauthorized()
             false
         } catch (e: Throwable) {
-            runCatching { temp.delete() }
             error = e.message ?: "同步下载失败"
             false
         } finally {

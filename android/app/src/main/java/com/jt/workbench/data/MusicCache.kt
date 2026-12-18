@@ -4,6 +4,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.Properties
 import java.util.UUID
 
@@ -31,6 +32,18 @@ class MusicCache(private val rootDir: File) {
     fun newTempFile(musicId: String): File {
         rootDir.mkdirs()
         return File(rootDir, "${safeId(musicId)}.tmp-${UUID.randomUUID()}")
+    }
+
+    /** 可续传的固定分片临时文件；按远端版本哈希区分，版本变化时不会拼接旧数据。 */
+    fun partialFile(musicId: String, version: String? = null): File {
+        rootDir.mkdirs()
+        val versionPart = if (version.isNullOrBlank()) {
+            "noversion"
+        } else {
+            MessageDigest.getInstance("MD5").digest(version.toByteArray())
+                .take(6).joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
+        }
+        return File(rootDir, "${safeId(musicId)}.$versionPart.part")
     }
 
     fun isCached(musicId: String): Boolean = audioFile(musicId) != null
@@ -74,6 +87,9 @@ class MusicCache(private val rootDir: File) {
         if (previous != null && previous.fileName != fileName) {
             File(rootDir, previous.fileName).delete()
         }
+        rootDir.listFiles()
+            ?.filter { it.isFile && it.name.startsWith("${safeId(musicId)}.") && it.name.endsWith(".part") }
+            ?.forEach { it.delete() }
         val entry = CachedMusic(
             musicId = musicId,
             version = version?.trim()?.takeIf { it.isNotEmpty() },
@@ -94,7 +110,10 @@ class MusicCache(private val rootDir: File) {
 
     private fun isAudioName(name: String): Boolean {
         val lower = name.lowercase()
-        return !lower.endsWith(".meta") && !lower.contains(".tmp-") && !lower.contains(".bak-")
+        return !lower.endsWith(".meta") &&
+            !lower.endsWith(".part") &&
+            !lower.contains(".tmp-") &&
+            !lower.contains(".bak-")
     }
 
     private fun readMeta(file: File): Properties? {
