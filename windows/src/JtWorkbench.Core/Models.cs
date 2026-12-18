@@ -107,6 +107,13 @@ public sealed class BookItem
     public long? Size { get; set; }
     public long? LastReadAt { get; set; }
     public string? UpdateTime { get; set; }
+    public string? Version { get; set; }
+}
+
+public sealed class DownloadedBook
+{
+    public string? Version { get; set; }
+    public long Size { get; set; }
 }
 
 public sealed class ReleaseInfo

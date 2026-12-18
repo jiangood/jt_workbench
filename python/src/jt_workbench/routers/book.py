@@ -301,9 +301,12 @@ def file_inline(book_id: str, request: Request, db: DbSession, _perm=Depends(req
     data = book_service.download_bytes(request.app.state.settings, row)
     filename = row.filename or f"{book_id}.epub"
     media_type = "application/epub+zip" if filename.lower().endswith(".epub") else "application/octet-stream"
+    version = book_service.version_of(row)
     headers = {
         "Content-Disposition": _content_disposition("inline", filename),
         "Cache-Control": "private, max-age=86400",
+        "X-Book-Version": version,
+        "ETag": f'"{version}"',
     }
     if row.size and row.size > 0:
         headers["Content-Length"] = str(row.size)
@@ -330,7 +333,12 @@ def download(
             data = source.read_bytes()
     if data is None:
         data = book_service.download_bytes(settings, row)
-    headers = {"Content-Disposition": _content_disposition("attachment", filename)}
+    version = book_service.version_of(row)
+    headers = {
+        "Content-Disposition": _content_disposition("attachment", filename),
+        "X-Book-Version": version,
+        "ETag": f'"{version}"',
+    }
     if row.size and row.size > 0:
         headers["Content-Length"] = str(row.size)
     return Response(content=data, media_type="application/epub+zip", headers=headers)

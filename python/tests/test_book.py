@@ -66,6 +66,7 @@ def test_book_upload_read_and_remove_section(client):
     assert book["summary"] == "一本测试书"
     assert book["status"] == "unread"
     assert book["size"] == len(payload)
+    assert book["version"]
 
     stats = client.get("/api/book/stats").json()["data"]
     assert stats["total"] == 1 and stats["unread"] == 1
@@ -78,6 +79,7 @@ def test_book_upload_read_and_remove_section(client):
     assert opened["opfPath"] == "OEBPS/content.opf"
     assert opened["editable"] is True
     version = opened["version"]
+    assert book["version"] == version
 
     chapter = client.get(f"/api/book/resource/{book_id}/{version}/OEBPS/chapter1.xhtml")
     assert chapter.status_code == 200
@@ -89,9 +91,12 @@ def test_book_upload_read_and_remove_section(client):
 
     inline = client.get(f"/api/book/file/{book_id}")
     assert inline.status_code == 200 and inline.content[:2] == b"PK"
+    assert inline.headers["x-book-version"] == version
+    assert inline.headers["etag"] == f'"{version}"'
     downloaded = client.get(f"/api/book/download/{book_id}")
     assert downloaded.status_code == 200
     assert "attachment" in downloaded.headers["content-disposition"]
+    assert downloaded.headers["x-book-version"] == version
 
     assert client.post(f"/api/book/reading/{book_id}").json()["success"] is True
     assert client.get(f"/api/book/info/{book_id}").json()["data"]["status"] == "reading"
@@ -109,7 +114,11 @@ def test_book_upload_read_and_remove_section(client):
     assert removed["data"]["readCfi"] is None
     assert removed["data"]["progress"] == 0
     opened2 = client.get(f"/api/book/open/{book_id}").json()["data"]
+    assert opened2["version"] != version
+    assert removed["data"]["version"] == opened2["version"]
     assert client.get(f"/api/book/resource/{book_id}/{opened2['version']}/OEBPS/chapter2.xhtml").status_code == 404
+    inline2 = client.get(f"/api/book/file/{book_id}")
+    assert inline2.headers["x-book-version"] == opened2["version"]
 
     updated = client.post("/api/book/update", json={"id": book_id, "title": "改名", "category": "小说"}).json()
     assert updated["success"] is True

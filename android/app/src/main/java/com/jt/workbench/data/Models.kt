@@ -63,4 +63,10 @@ data class BookItem(
     val size: Long?,
     val lastReadAt: Long?,
     val updateTime: String?,
+    val version: String?,
+)
+
+data class BookDownloadResult(
+    val version: String?,
+    val size: Long,
 )

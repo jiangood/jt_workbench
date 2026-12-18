@@ -2,7 +2,10 @@ package com.jt.workbench.data
 
 import android.util.Base64
 import com.jt.workbench.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -316,22 +319,7 @@ class JtApi(
         if (!keyword.isNullOrBlank()) query["keyword"] = keyword.trim()
         val data = postJson("book/page", JSONObject(), query).optJSONObject("data")
         val arr = data?.optJSONArray("content") ?: return emptyList()
-        return (0 until arr.length()).map { i ->
-            val o = arr.getJSONObject(i)
-            BookItem(
-                id = o.optString("id"),
-                title = o.optString("title").ifBlank { "未命名书籍" },
-                author = if (o.isNull("author")) null else o.optString("author"),
-                status = if (o.isNull("status")) null else o.optString("status"),
-                progress = o.optInt("progress", 0),
-                category = if (o.isNull("category")) null else o.optString("category"),
-                coverUrl = if (o.isNull("coverUrl")) null else o.optString("coverUrl"),
-                filename = if (o.isNull("filename")) null else o.optString("filename"),
-                size = if (o.isNull("size")) null else o.optLong("size"),
-                lastReadAt = if (o.isNull("lastReadAt")) null else o.optLong("lastReadAt"),
-                updateTime = if (o.isNull("updateTime")) null else o.optString("updateTime"),
-            )
-        }
+        return (0 until arr.length()).map { i -> parseBook(arr.getJSONObject(i)) }
     }
 
     suspend fun uploadBook(fileName: String, bytes: ByteArray): BookItem = withContext(Dispatchers.IO) {
@@ -364,14 +352,62 @@ class JtApi(
         size = if (o.isNull("size")) null else o.optLong("size"),
         lastReadAt = if (o.isNull("lastReadAt")) null else o.optLong("lastReadAt"),
         updateTime = if (o.isNull("updateTime")) null else o.optString("updateTime"),
+        version = if (o.isNull("version")) null else o.optString("version").ifBlank { null },
     )
 
-    suspend fun bookBytes(bookId: String): ByteArray = withContext(Dispatchers.IO) {
+    /** 流式下载整本 EPUB 到本地临时文件，返回服务端版本标识用于离线缓存失效判断。 */
+    suspend fun downloadBookToFile(
+        bookId: String,
+        target: File,
+        onProgress: ((Long, Long?) -> Unit)? = null,
+    ): BookDownloadResult = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(url("book/file/$bookId")).get().build()
-        client.newCall(request).execute().use { response ->
-            if (response.code == 401) throw UnauthorizedException()
-            if (!response.isSuccessful) throw ApiException("下载书籍失败（HTTP ${response.code}）")
-            response.body?.bytes() ?: throw ApiException("下载书籍失败")
+        try {
+            client.newCall(request).execute().use { response ->
+                if (response.code == 401) throw UnauthorizedException()
+                if (!response.isSuccessful) throw ApiException("下载书籍失败（HTTP ${response.code}）")
+                val body = response.body ?: throw ApiException("下载书籍失败")
+                val total = body.contentLength().takeIf { it > 0 }
+                val version = response.header("X-Book-Version")?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: response.header("ETag")?.trim('"')?.trim()?.takeIf { it.isNotEmpty() }
+                target.parentFile?.mkdirs()
+                var received = 0L
+                var lastReport = 0L
+                fun report(force: Boolean) {
+                    val now = System.currentTimeMillis()
+                    if (!force && now - lastReport < 100) return
+                    lastReport = now
+                    onProgress?.invoke(received, total)
+                }
+                report(true)
+                body.byteStream().use { input ->
+                    target.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            received += read
+                            report(false)
+                        }
+                    }
+                }
+                report(true)
+                BookDownloadResult(version = version, size = received)
+            }
+        } catch (e: CancellationException) {
+            runCatching { target.delete() }
+            throw e
+        } catch (e: UnauthorizedException) {
+            runCatching { target.delete() }
+            throw e
+        } catch (e: ApiException) {
+            runCatching { target.delete() }
+            throw e
+        } catch (e: Throwable) {
+            runCatching { target.delete() }
+            throw ApiException(e.message ?: "下载书籍失败")
         }
     }
 

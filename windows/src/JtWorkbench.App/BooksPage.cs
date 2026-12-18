@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -13,18 +14,23 @@ internal sealed class BooksPage : UserControl
 {
     private readonly JtApiClient _api;
     private readonly Action _onUnauthorized;
+    private readonly BookCacheStore _cache;
     private readonly TextBox _search;
     private readonly ListView _list;
     private readonly Label _status;
     private readonly Button _readButton;
+    private readonly Button _downloadCacheButton;
+    private readonly Button _deleteCacheButton;
     private readonly ImageList _coverImages = new() { ImageSize = new Size(44, 60), ColorDepth = ColorDepth.Depth32Bit };
     private CancellationTokenSource? _coverCts;
     private List<BookItem> _books = new();
+    private bool _downloadingCache;
 
-    public BooksPage(JtApiClient api, Action onUnauthorized)
+    public BooksPage(JtApiClient api, Action onUnauthorized, BookCacheStore? cache = null)
     {
         _api = api;
         _onUnauthorized = onUnauthorized;
+        _cache = cache ?? BookCacheStore.CreateDefault();
         BackColor = Theme.Background;
 
         var toolbar = new FlowLayoutPanel
@@ -44,9 +50,16 @@ internal sealed class BooksPage : UserControl
         upload.Click += async (_, _) => await UploadAsync();
         _readButton = Theme.CreateButton("阅读");
         _readButton.Click += (_, _) => OpenSelected();
+        _downloadCacheButton = Theme.CreateButton("下载缓存");
+        _downloadCacheButton.Click += async (_, _) => await DownloadCacheAsync();
+        _deleteCacheButton = Theme.CreateButton("删除缓存");
+        _deleteCacheButton.Click += (_, _) => DeleteCache();
         var refresh = Theme.CreateButton("刷新");
         refresh.Click += async (_, _) => await LoadAsync();
-        toolbar.Controls.AddRange(new Control[] { _search, searchButton, upload, _readButton, refresh });
+        toolbar.Controls.AddRange(new Control[]
+        {
+            _search, searchButton, upload, _readButton, _downloadCacheButton, _deleteCacheButton, refresh,
+        });
 
         _status = new Label
         {
@@ -59,14 +72,15 @@ internal sealed class BooksPage : UserControl
         _list = Theme.CreateListView();
         _list.Dock = DockStyle.Fill;
         _list.SmallImageList = _coverImages;
-        _list.Columns.Add("书名", 320);
-        _list.Columns.Add("作者", 150);
-        _list.Columns.Add("状态", 80);
-        _list.Columns.Add("进度", 80);
-        _list.Columns.Add("分类", 120);
-        _list.Columns.Add("文件名", 220);
+        _list.Columns.Add("书名", 280);
+        _list.Columns.Add("作者", 130);
+        _list.Columns.Add("状态", 64);
+        _list.Columns.Add("进度", 64);
+        _list.Columns.Add("本地缓存", 140);
+        _list.Columns.Add("分类", 100);
+        _list.Columns.Add("文件名", 180);
         _list.DoubleClick += (_, _) => OpenSelected();
-        _list.SelectedIndexChanged += (_, _) => _readButton.Enabled = SelectedBook != null;
+        _list.SelectedIndexChanged += (_, _) => UpdateActionButtons();
 
         Controls.Add(_list);
         Controls.Add(_status);
@@ -76,6 +90,7 @@ internal sealed class BooksPage : UserControl
 
     internal int ItemCountForSmoke => _books.Count;
     internal int CoverCountForSmoke => _coverImages.Images.Count;
+    internal bool HasDownloadedCacheForSmoke(string bookId) => _cache.IsCached(bookId);
     private BookItem? SelectedBook =>
         _list.SelectedItems.Count > 0 ? _list.SelectedItems[0].Tag as BookItem : null;
 
@@ -93,16 +108,98 @@ internal sealed class BooksPage : UserControl
                 row.SubItems.Add(book.Author ?? "");
                 row.SubItems.Add(book.Status switch { "reading" => "在读", "read" => "已读", _ => "未读" });
                 row.SubItems.Add(book.Progress + "%");
+                row.SubItems.Add(CacheLabel(book));
                 row.SubItems.Add(book.Category ?? "");
                 row.SubItems.Add(book.Filename ?? "");
                 _list.Items.Add(row);
             }
             _list.EndUpdate();
-            _status.Text = $"共 {_books.Count} 本书";
-            _readButton.Enabled = SelectedBook != null;
+            var cachedCount = _books.Count(b => _cache.IsCached(b.Id));
+            _status.Text = $"共 {_books.Count} 本书 · 已缓存 {cachedCount} 本";
+            UpdateActionButtons();
             _ = LoadCoversAsync(_books);
         }
         catch (Exception ex) { HandleError(ex); }
+    }
+
+    private string CacheLabel(BookItem book)
+    {
+        var entry = _cache.GetCached(book.Id);
+        if (entry == null) return "未缓存";
+        var size = BookCacheStore.FormatSize(entry.Size);
+        return BookCacheStore.IsStale(entry, book.Version) ? $"有更新 · {size}" : $"已缓存 · {size}";
+    }
+
+    private void RefreshCacheView()
+    {
+        foreach (ListViewItem item in _list.Items)
+        {
+            if (item.Tag is BookItem book && item.SubItems.Count > 4)
+            {
+                item.SubItems[4].Text = CacheLabel(book);
+            }
+        }
+        UpdateActionButtons();
+    }
+
+    private void UpdateActionButtons()
+    {
+        var selected = SelectedBook;
+        _readButton.Enabled = selected != null;
+        var cached = selected != null && _cache.IsCached(selected.Id);
+        var entry = cached ? _cache.GetCached(selected!.Id) : null;
+        var stale = BookCacheStore.IsStale(entry, selected?.Version);
+        _downloadCacheButton.Enabled = selected != null && !_downloadingCache;
+        _downloadCacheButton.Text = _downloadingCache ? "缓存中…" : (cached && stale ? "更新缓存" : "下载缓存");
+        _deleteCacheButton.Enabled = selected != null && cached && !_downloadingCache;
+    }
+
+    private async Task DownloadCacheAsync()
+    {
+        var book = SelectedBook;
+        if (book == null || _downloadingCache) return;
+        _downloadingCache = true;
+        UpdateActionButtons();
+        var temp = _cache.CreateTempPath(book.Id);
+        _status.Text = $"正在下载《{book.Title}》…";
+        var progress = new Progress<DownloadProgress>(p =>
+        {
+            if (IsDisposed || !_downloadingCache) return;
+            _status.Text = p.Percent is { } pct
+                ? $"正在下载《{book.Title}》 {Math.Round(pct):0}%（{BookCacheStore.FormatSize(p.BytesReceived)} / {(p.TotalBytes is { } total ? BookCacheStore.FormatSize(total) : "?")}）"
+                : $"正在下载《{book.Title}》 {BookCacheStore.FormatSize(p.BytesReceived)}";
+        });
+        try
+        {
+            var downloaded = await _api.DownloadBookToFileAsync(book.Id, temp, progress);
+            var entry = _cache.Commit(book.Id, temp, downloaded.Version);
+            RefreshCacheView();
+            _status.Text = $"已缓存《{book.Title}》 {BookCacheStore.FormatSize(entry.Size)}";
+        }
+        catch (Exception ex)
+        {
+            try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+            HandleError(ex);
+        }
+        finally
+        {
+            _downloadingCache = false;
+            if (!IsDisposed) UpdateActionButtons();
+        }
+    }
+
+    private void DeleteCache()
+    {
+        var book = SelectedBook;
+        if (book == null || _downloadingCache || !_cache.IsCached(book.Id)) return;
+        if (MessageBox.Show(this, $"确定删除《{book.Title}》的本地缓存吗？删除后需要联网才能阅读。",
+                "个人工作台", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+        {
+            return;
+        }
+        _cache.Remove(book.Id);
+        RefreshCacheView();
+        _status.Text = $"已删除《{book.Title}》的本地缓存";
     }
 
     private async Task LoadCoversAsync(List<BookItem> books)
@@ -181,7 +278,7 @@ internal sealed class BooksPage : UserControl
     {
         var book = SelectedBook;
         if (book == null) return;
-        using var reader = new BookReaderForm(_api, book);
+        using var reader = new BookReaderForm(_api, book, _cache);
         reader.ShowDialog(this);
         if (reader.Unauthorized) _onUnauthorized();
         else _ = LoadAsync();

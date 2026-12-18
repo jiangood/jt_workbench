@@ -10,7 +10,9 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -66,6 +68,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.jt.workbench.TtsService
+import com.jt.workbench.data.BookCache
 import com.jt.workbench.data.BookItem
 import com.jt.workbench.data.EpubBlock
 import com.jt.workbench.data.EpubParser
@@ -116,8 +119,11 @@ fun ReaderScreen(
     var readerPrefs by remember { mutableStateOf(ReaderPrefsStore.load(prefs)) }
     val theme = remember(readerPrefs.theme) { readerTheme(readerPrefs.theme) }
 
+    val bookCache = remember(context) { BookCache(File(context.filesDir, "books")) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     var parsed by remember { mutableStateOf<ParsedEpub?>(null) }
     var loading by remember { mutableStateOf(true) }
+    var loadingText by remember { mutableStateOf("正在打开书籍…") }
     var error by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
     var chapterIndex by remember { mutableIntStateOf(0) }
@@ -404,15 +410,31 @@ fun ReaderScreen(
 
     LaunchedEffect(book.id, reloadKey) {
         loading = true
+        loadingText = "正在打开书籍…"
         error = null
         stopSpeechInternal()
         ttsPlan = null
         try {
-            val cacheDir = File(context.cacheDir, "books").apply { mkdirs() }
-            val file = File(cacheDir, "${book.id}.epub")
-            if (!file.isFile || file.length() <= 0L) {
-                val bytes = api.bookBytes(book.id)
-                withContext(Dispatchers.IO) { file.writeBytes(bytes) }
+            val file = bookCache.epubFile(book.id)
+            if (!bookCache.isCached(book.id)) {
+                val temp = bookCache.newTempFile(book.id)
+                try {
+                    loadingText = "正在下载全书…"
+                    val downloaded = api.downloadBookToFile(book.id, temp) { received, total ->
+                        val pct = if (total != null && total > 0) {
+                            ((received * 100) / total).coerceIn(0, 100).toInt()
+                        } else {
+                            null
+                        }
+                        mainHandler.post {
+                            loadingText = if (pct != null) "正在下载全书… $pct%" else "正在下载全书…"
+                        }
+                    }
+                    withContext(Dispatchers.IO) { bookCache.commit(book.id, temp, downloaded.version) }
+                } catch (e: Throwable) {
+                    runCatching { temp.delete() }
+                    throw e
+                }
             }
             val result = withContext(Dispatchers.IO) { EpubParser.parse(file.readBytes()) }
             val total = result.chapters.size
@@ -632,7 +654,7 @@ fun ReaderScreen(
                     ) {
                         CircularProgressIndicator(color = theme.fg)
                         Spacer(Modifier.height(12.dp))
-                        Text("正在打开书籍…", color = theme.sub)
+                        Text(loadingText, color = theme.sub)
                     }
                     error != null -> Column(
                         modifier = Modifier.fillMaxSize().padding(24.dp),

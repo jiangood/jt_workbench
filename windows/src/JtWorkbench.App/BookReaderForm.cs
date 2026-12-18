@@ -17,6 +17,7 @@ internal sealed class BookReaderForm : Form
 {
     private readonly JtApiClient _api;
     private readonly BookItem _bookMeta;
+    private readonly BookCacheStore _cache;
     private readonly ListBox _toc;
     private readonly HtmlPanel _panel;
     private readonly Label _status;
@@ -39,10 +40,11 @@ internal sealed class BookReaderForm : Form
     internal bool IsReadyForSmoke => _book != null && _chapters.Count > 0 && !string.IsNullOrEmpty(_panel.Text);
     internal bool HasImageTagForSmoke => _panel.Text != null && _panel.Text.IndexOf("file:///", StringComparison.OrdinalIgnoreCase) >= 0;
 
-    public BookReaderForm(JtApiClient api, BookItem book)
+    public BookReaderForm(JtApiClient api, BookItem book, BookCacheStore? cache = null)
     {
         _api = api;
         _bookMeta = book;
+        _cache = cache ?? BookCacheStore.CreateDefault();
         Theme.ApplyForm(this);
         Text = "阅读 - " + book.Title;
         StartPosition = FormStartPosition.CenterParent;
@@ -135,16 +137,31 @@ internal sealed class BookReaderForm : Form
         _status.Text = "正在打开书籍…";
         try
         {
-            var dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "JtWorkbench", "books");
-            Directory.CreateDirectory(dataDir);
-            _imageDir = Path.Combine(dataDir, _bookMeta.Id + "_images");
-            Directory.CreateDirectory(_imageDir);
-            var epubPath = Path.Combine(dataDir, _bookMeta.Id + ".epub");
-            if (!File.Exists(epubPath) || new FileInfo(epubPath).Length == 0)
+            var epubPath = _cache.GetEpubPath(_bookMeta.Id);
+            _imageDir = _cache.GetImageDir(_bookMeta.Id);
+            if (!_cache.IsCached(_bookMeta.Id))
             {
-                var bytes = await _api.DownloadBookAsync(_bookMeta.Id);
-                await Task.Run(() => File.WriteAllBytes(epubPath, bytes));
+                _status.Text = "正在下载全书…";
+                var temp = _cache.CreateTempPath(_bookMeta.Id);
+                try
+                {
+                    var progress = new Progress<DownloadProgress>(p =>
+                    {
+                        if (IsDisposed || !_loading) return;
+                        _status.Text = p.Percent is { } pct
+                            ? $"正在下载全书… {Math.Round(pct):0}%"
+                            : $"正在下载全书… {BookCacheStore.FormatSize(p.BytesReceived)}";
+                    });
+                    var downloaded = await _api.DownloadBookToFileAsync(_bookMeta.Id, temp, progress);
+                    _cache.Commit(_bookMeta.Id, temp, downloaded.Version);
+                }
+                catch
+                {
+                    try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+                    throw;
+                }
             }
+            Directory.CreateDirectory(_imageDir);
             var book = await Task.Run(() => EpubReader.ReadBook(epubPath));
             _book = book;
             _chapters.Clear();

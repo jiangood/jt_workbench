@@ -434,6 +434,97 @@ public sealed class JtApiClient
         return await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
     }
 
+    public async Task<DownloadedBook> DownloadBookToFileAsync(
+        string bookId,
+        string targetPath,
+        IProgress<DownloadProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            using var request = NewRequest(HttpMethod.Get, "book/file/" + Uri.EscapeDataString(bookId));
+            using var response = await _downloadHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (response.StatusCode == HttpStatusCode.Unauthorized) throw new UnauthorizedException();
+            if (!response.IsSuccessStatusCode) throw new ApiException($"下载书籍失败（HTTP {(int)response.StatusCode}）");
+            string? version = null;
+            if (response.Headers.TryGetValues("X-Book-Version", out var versions))
+            {
+                version = System.Linq.Enumerable.FirstOrDefault(versions);
+            }
+            if (string.IsNullOrWhiteSpace(version) && response.Headers.ETag != null)
+            {
+                version = response.Headers.ETag.Tag?.Trim('"');
+            }
+            var total = response.Content.Headers.ContentLength;
+            if (total is <= 0) total = null;
+            var dir = Path.GetDirectoryName(targetPath);
+            if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir!);
+            using var input = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+            using var output = File.Create(targetPath);
+            var buffer = new byte[64 * 1024];
+            long received = 0;
+            long lastReport = 0;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            progress?.Report(new DownloadProgress(0, total));
+            while (true)
+            {
+                var read = await input.ReadAsync(buffer, 0, buffer.Length, ct).ConfigureAwait(false);
+                if (read <= 0) break;
+                await output.WriteAsync(buffer, 0, read, ct).ConfigureAwait(false);
+                received += read;
+                if (watch.ElapsedMilliseconds - lastReport >= 100)
+                {
+                    lastReport = watch.ElapsedMilliseconds;
+                    progress?.Report(new DownloadProgress(received, total));
+                }
+            }
+            await output.FlushAsync(ct).ConfigureAwait(false);
+            progress?.Report(new DownloadProgress(received, total));
+            return new DownloadedBook
+            {
+                Version = string.IsNullOrWhiteSpace(version) ? null : version!.Trim(),
+                Size = received,
+            };
+        }
+        catch (UnauthorizedException)
+        {
+            TryDelete(targetPath);
+            throw;
+        }
+        catch (ApiException)
+        {
+            TryDelete(targetPath);
+            throw;
+        }
+        catch (TaskCanceledException)
+        {
+            TryDelete(targetPath);
+            throw new ApiException("下载书籍失败：请求超时");
+        }
+        catch (HttpRequestException ex)
+        {
+            TryDelete(targetPath);
+            throw new ApiException("下载书籍失败：" + ex.Message);
+        }
+        catch
+        {
+            TryDelete(targetPath);
+            throw;
+        }
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+        catch
+        {
+            /* 忽略清理失败 */
+        }
+    }
+
     public async Task SaveBookProgressAsync(string bookId, int progress, CancellationToken ct = default)
     {
         try
@@ -463,6 +554,7 @@ public sealed class JtApiClient
         Size = o.Value<long?>("size"),
         LastReadAt = o.Value<long?>("lastReadAt"),
         UpdateTime = o.Value<string>("updateTime"),
+        Version = o.Value<string>("version"),
     };
 
     // ---------------- App update ----------------

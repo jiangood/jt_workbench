@@ -66,6 +66,7 @@ def serialize_book(row) -> dict:
             "category": row.category,
             "rating": row.rating,
             "r2Key": row.r2_key,
+            "version": version_of(row),
             "filename": row.filename,
             "fmt": row.fmt,
             "size": row.size,

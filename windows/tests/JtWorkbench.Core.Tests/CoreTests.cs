@@ -1,3 +1,5 @@
+using System.IO;
+using System.IO.Compression;
 using System.Net;
 using System.Text;
 using JtWorkbench.Core;
@@ -199,6 +201,62 @@ public class JtApiClientTests
     }
 
     [Fact]
+    public async Task DownloadBookToFileStreamsAndReadsVersion()
+    {
+        var payload = new byte[80 * 1024];
+        for (var i = 0; i < payload.Length; i++) payload[i] = (byte)(i % 239);
+        string? requestPath = null;
+        string? cookieHeader = null;
+        var handler = new FakeHandler(request =>
+        {
+            requestPath = request.RequestUri!.AbsolutePath;
+            cookieHeader = request.Headers.TryGetValues("Cookie", out var values) ? string.Join(";", values) : null;
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(payload) };
+            response.Headers.TryAddWithoutValidation("X-Book-Version", "ver-1");
+            return response;
+        });
+        var api = new JtApiClient("https://example.test", handler) { SessionToken = "tok" };
+        var path = Path.Combine(Path.GetTempPath(), $"jt-workbench-book-{Guid.NewGuid():N}.epub");
+        var reports = new List<DownloadProgress>();
+        try
+        {
+            var result = await api.DownloadBookToFileAsync("b1", path, new InlineProgress<DownloadProgress>(reports.Add));
+            Assert.Equal("/api/book/file/b1", requestPath);
+            Assert.Equal("JSESSIONID=tok", cookieHeader);
+            Assert.Equal(payload, await File.ReadAllBytesAsync(path));
+            Assert.Equal("ver-1", result.Version);
+            Assert.Equal(payload.Length, result.Size);
+            Assert.NotEmpty(reports);
+            Assert.Equal(100, reports[^1].Percent);
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task DownloadBookToFileFailureDeletesPartialFile()
+    {
+        var handler = new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.NotFound)
+        {
+            Content = new ByteArrayContent(Array.Empty<byte>()),
+        });
+        var api = new JtApiClient("https://example.test", handler);
+        var path = Path.Combine(Path.GetTempPath(), $"jt-workbench-book-{Guid.NewGuid():N}.epub");
+        try
+        {
+            var ex = await Assert.ThrowsAsync<ApiException>(() => api.DownloadBookToFileAsync("missing", path));
+            Assert.Contains("HTTP 404", ex.Message);
+            Assert.False(File.Exists(path));
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
     public async Task ExternalCoverDoesNotLeakCookie()
     {
         string? cookieHeader = "unset";
@@ -213,4 +271,104 @@ public class JtApiClientTests
         Assert.Null(cookieHeader);
     }
 
+}
+
+public class BookCacheStoreTests
+{
+    private static byte[] BuildEpub()
+    {
+        using var ms = new MemoryStream();
+        using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, true))
+        {
+            var mimetype = zip.CreateEntry("mimetype");
+            using (var writer = new StreamWriter(mimetype.Open(), new UTF8Encoding(false))) writer.Write("application/epub+zip");
+            var container = zip.CreateEntry("META-INF/container.xml");
+            using (var writer = new StreamWriter(container.Open(), new UTF8Encoding(false))) writer.Write("<container/>");
+        }
+        return ms.ToArray();
+    }
+
+    private static string TempDir() => Path.Combine(Path.GetTempPath(), "jt-book-cache-" + Guid.NewGuid().ToString("N"));
+
+    [Fact]
+    public void CommitStoresVersionAndDetectsStale()
+    {
+        var root = TempDir();
+        try
+        {
+            var store = new BookCacheStore(root);
+            var temp = store.CreateTempPath("book-1");
+            File.WriteAllBytes(temp, BuildEpub());
+            Assert.False(store.IsCached("book-1"));
+            var entry = store.Commit("book-1", temp, "v1");
+            Assert.True(store.IsCached("book-1"));
+            Assert.Equal("v1", entry.Version);
+            Assert.True(entry.Size > 0);
+            Assert.False(File.Exists(temp));
+            var cached = store.GetCached("book-1");
+            Assert.NotNull(cached);
+            Assert.Equal("v1", cached!.Version);
+            Assert.False(BookCacheStore.IsStale(cached, "v1"));
+            Assert.True(BookCacheStore.IsStale(cached, "v2"));
+            Assert.False(BookCacheStore.IsStale(null, "v2"));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public void InvalidDownloadKeepsExistingCache()
+    {
+        var root = TempDir();
+        try
+        {
+            var store = new BookCacheStore(root);
+            var first = store.CreateTempPath("book-2");
+            File.WriteAllBytes(first, BuildEpub());
+            store.Commit("book-2", first, "v1");
+
+            var second = store.CreateTempPath("book-2");
+            File.WriteAllText(second, "not an epub");
+            Assert.Throws<InvalidDataException>(() => store.Commit("book-2", second, "v2"));
+            Assert.True(File.Exists(second));
+            Assert.True(store.IsCached("book-2"));
+            Assert.Equal("v1", store.GetCached("book-2")?.Version);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public void ReplacesVersionAndRemovesAllFiles()
+    {
+        var root = TempDir();
+        try
+        {
+            var store = new BookCacheStore(root);
+            var first = store.CreateTempPath("book-3");
+            File.WriteAllBytes(first, BuildEpub());
+            store.Commit("book-3", first, "v1");
+            var second = store.CreateTempPath("book-3");
+            File.WriteAllBytes(second, BuildEpub());
+            var updated = store.Commit("book-3", second, "v2");
+            Assert.Equal("v2", updated.Version);
+            Assert.Equal("v2", store.GetCached("book-3")?.Version);
+
+            var images = store.GetImageDir("book-3");
+            Directory.CreateDirectory(images);
+            File.WriteAllText(Path.Combine(images, "a.txt"), "x");
+            store.Remove("book-3");
+            Assert.False(store.IsCached("book-3"));
+            Assert.Null(store.GetCached("book-3"));
+            Assert.False(Directory.Exists(images));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
 }
