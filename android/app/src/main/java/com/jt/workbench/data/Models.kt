@@ -6,6 +6,12 @@ data class UserInfo(
     val account: String,
 )
 
+data class Attachment(
+    val objectName: String,
+    val name: String,
+    val size: Long?,
+)
+
 data class NoteItem(
     val id: String,
     val title: String,
@@ -17,6 +23,7 @@ data class NoteItem(
     val deletedAt: String?,
     val updateTime: String?,
     val createTime: String?,
+    val attachments: List<Attachment> = emptyList(),
 )
 
 data class NoteFolder(

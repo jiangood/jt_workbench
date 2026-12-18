@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using JtWorkbench.Core;
@@ -16,6 +17,8 @@ internal sealed class BooksPage : UserControl
     private readonly ListView _list;
     private readonly Label _status;
     private readonly Button _readButton;
+    private readonly ImageList _coverImages = new() { ImageSize = new Size(44, 60), ColorDepth = ColorDepth.Depth32Bit };
+    private CancellationTokenSource? _coverCts;
     private List<BookItem> _books = new();
 
     public BooksPage(JtApiClient api, Action onUnauthorized)
@@ -55,6 +58,7 @@ internal sealed class BooksPage : UserControl
 
         _list = Theme.CreateListView();
         _list.Dock = DockStyle.Fill;
+        _list.SmallImageList = _coverImages;
         _list.Columns.Add("书名", 320);
         _list.Columns.Add("作者", 150);
         _list.Columns.Add("状态", 80);
@@ -94,8 +98,58 @@ internal sealed class BooksPage : UserControl
             _list.EndUpdate();
             _status.Text = $"共 {_books.Count} 本书";
             _readButton.Enabled = SelectedBook != null;
+            _ = LoadCoversAsync(_books);
         }
         catch (Exception ex) { HandleError(ex); }
+    }
+
+    private async Task LoadCoversAsync(List<BookItem> books)
+    {
+        _coverCts?.Cancel();
+        _coverCts = new CancellationTokenSource();
+        var token = _coverCts.Token;
+        _coverImages.Images.Clear();
+        _list.Invalidate();
+        var items = new Dictionary<string, ListViewItem>();
+        foreach (ListViewItem item in _list.Items)
+        {
+            if (item.Tag is BookItem b) items[b.Id] = item;
+        }
+        foreach (var book in books)
+        {
+            if (token.IsCancellationRequested || IsDisposed) return;
+            if (string.IsNullOrWhiteSpace(book.CoverUrl)) continue;
+            try
+            {
+                var bytes = await _api.GetCoverBytesAsync(book.CoverUrl, token);
+                if (bytes.Length == 0 || token.IsCancellationRequested || IsDisposed) continue;
+                using var stream = new MemoryStream(bytes);
+                using var source = Image.FromStream(stream);
+                var thumb = new Bitmap(44, 60);
+                using (var g = Graphics.FromImage(thumb))
+                {
+                    g.Clear(Color.FromArgb(0xEA, 0xE8, 0xDF));
+                    var scale = Math.Max(44f / source.Width, 60f / source.Height);
+                    var w = (int)Math.Round(source.Width * scale);
+                    var h = (int)Math.Round(source.Height * scale);
+                    g.DrawImage(source, (44 - w) / 2, (60 - h) / 2, w, h);
+                }
+                if (token.IsCancellationRequested || IsDisposed) { thumb.Dispose(); return; }
+                var index = _coverImages.Images.Count;
+                _coverImages.Images.Add(thumb);
+                if (items.TryGetValue(book.Id, out var item)) item.ImageIndex = index;
+                _list.Invalidate();
+            }
+            catch (UnauthorizedException)
+            {
+                _onUnauthorized();
+                return;
+            }
+            catch
+            {
+                /* 单张封面失败不影响书架 */
+            }
+        }
     }
 
     private async Task UploadAsync()

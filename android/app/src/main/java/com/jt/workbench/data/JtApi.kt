@@ -191,6 +191,7 @@ class JtApi(
                 deletedAt = if (o.isNull("deletedAt")) null else o.optString("deletedAt"),
                 updateTime = if (o.isNull("updateTime")) null else o.optString("updateTime"),
                 createTime = if (o.isNull("createTime")) null else o.optString("createTime"),
+                attachments = parseAttachments(o.optJSONArray("attachmentFiles")),
             )
         }
     }
@@ -206,6 +207,20 @@ class JtApi(
     suspend fun deleteFolder(id: String) {
         withContext(Dispatchers.IO) {
             execute(Request.Builder().url(url("note/folders/$id")).delete().build())
+        }
+    }
+
+    private fun parseAttachments(arr: JSONArray?): List<Attachment> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val objectName = o.optString("objectName").trim()
+            if (objectName.isEmpty()) return@mapNotNull null
+            Attachment(
+                objectName = objectName,
+                name = o.optString("name").ifBlank { objectName.substringAfterLast('/') },
+                size = if (o.isNull("size")) null else o.optLong("size"),
+            )
         }
     }
 
@@ -403,6 +418,21 @@ class JtApi(
         val request = Request.Builder().url(url("sys-file/upload-image")).post(form).build()
         val data = execute(request).optJSONObject("data") ?: throw ApiException("图片上传失败")
         data.optString("objectName").ifBlank { throw ApiException("图片上传失败") }
+    }
+
+    /** 鉴权下载附件/文件对象（objectName 形如 public/img/... 或 note/...）。 */
+    suspend fun downloadObject(objectName: String, target: File): File = withContext(Dispatchers.IO) {
+        val builder = "$baseUrl/api/sys-file/download/".toHttpUrl().newBuilder()
+        objectName.split('/').filter { it.isNotBlank() }.forEach { builder.addPathSegment(it) }
+        val request = Request.Builder().url(builder.build()).get().build()
+        client.newCall(request).execute().use { response ->
+            if (response.code == 401) throw UnauthorizedException()
+            if (!response.isSuccessful) throw ApiException("下载附件失败（HTTP ${response.code}）")
+            val bytes = response.body?.bytes() ?: throw ApiException("下载附件失败")
+            target.parentFile?.mkdirs()
+            target.writeBytes(bytes)
+            target
+        }
     }
 
     suspend fun downloadToFile(path: String, target: File): ByteArray? = withContext(Dispatchers.IO) {

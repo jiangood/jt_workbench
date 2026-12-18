@@ -388,6 +388,37 @@ public sealed class JtApiClient
         return objectName!;
     }
 
+    public async Task<byte[]> GetCoverBytesAsync(string? coverUrl, CancellationToken ct = default)
+    {
+        var raw = (coverUrl ?? "").Trim();
+        if (raw.Length == 0) return Array.Empty<byte>();
+        string resolved;
+        if (raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            resolved = raw.IndexOf("douban", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                       raw.IndexOf("/book/cover/proxy", StringComparison.OrdinalIgnoreCase) < 0
+                ? BuildUrl("book/cover/proxy", "url=" + Uri.EscapeDataString(raw))
+                : raw;
+        }
+        else if (raw.StartsWith("/api/", StringComparison.OrdinalIgnoreCase)) resolved = _baseUrl + raw;
+        else if (raw.StartsWith("/")) resolved = _baseUrl + "/api" + raw;
+        else resolved = _baseUrl + "/api/" + raw.TrimStart('/');
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, resolved);
+        var baseHost = new Uri(_baseUrl).Host;
+        var requestHost = new Uri(resolved).Host;
+        if (!string.IsNullOrWhiteSpace(SessionToken) &&
+            string.Equals(baseHost, requestHost, StringComparison.OrdinalIgnoreCase))
+        {
+            request.Headers.TryAddWithoutValidation("Cookie", "JSESSIONID=" + SessionToken);
+        }
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.Unauthorized) throw new UnauthorizedException();
+        if (!response.IsSuccessStatusCode) return Array.Empty<byte>();
+        return await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+    }
+
     public async Task<byte[]> DownloadBookAsync(string bookId, CancellationToken ct = default)
     {
         using var request = NewRequest(HttpMethod.Get, "book/file/" + Uri.EscapeDataString(bookId));

@@ -1,10 +1,13 @@
 package com.jt.workbench.ui
 
 import android.content.Intent
+import android.graphics.BitmapFactory
+import android.webkit.MimeTypeMap
 import android.widget.TextView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -49,10 +52,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import com.jt.workbench.data.Attachment
 import androidx.compose.ui.viewinterop.AndroidView
 import com.jt.workbench.data.ApiException
 import com.jt.workbench.data.JtApi
@@ -62,8 +70,11 @@ import com.jt.workbench.data.UnauthorizedException
 import io.noties.markwon.Markwon
 import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
 import io.noties.markwon.ext.tables.TablePlugin
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 private enum class NoteView(val label: String) {
     ALL("全部"),
@@ -454,6 +465,8 @@ private fun NoteEditor(
     var folders by remember { mutableStateOf<List<NoteFolder>>(emptyList()) }
     var encryptNote by remember(seed.note?.id) { mutableStateOf(seed.encrypted || (seed.note?.encrypted ?: false)) }
     var notePassword by remember(seed.note?.id) { mutableStateOf(seed.password ?: "") }
+    var attachments by remember(seed.note?.id) { mutableStateOf(seed.note?.attachments ?: emptyList()) }
+    var openingAttachment by remember { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var uploading by remember { mutableStateOf(false) }
@@ -473,6 +486,46 @@ private fun NoteEditor(
         try {
             folders = api.noteFolders()
         } catch (_: Throwable) {
+        }
+    }
+
+    LaunchedEffect(existingId) {
+        if (existingId != null) {
+            runCatching {
+                val info = api.noteInfo(existingId)
+                if (info != null) {
+                    if (info.attachments.isNotEmpty()) attachments = info.attachments
+                    if (!info.encrypted && content.isBlank()) content = info.content ?: ""
+                }
+            }
+        }
+    }
+
+    fun openAttachment(attachment: Attachment) {
+        scope.launch {
+            openingAttachment = attachment.objectName
+            error = null
+            try {
+                val safeName = attachment.name.map { ch ->
+                    if (ch.code < 128 && ch != '"' && ch != '\\' && ch != '/') ch else '_'
+                }.joinToString("").ifBlank { "attachment.bin" }
+                val dir = File(context.cacheDir, "preview").apply { mkdirs() }
+                val target = File(dir, "${attachment.objectName.hashCode()}_$safeName")
+                val file = api.downloadObject(attachment.objectName, target)
+                val ext = safeName.substringAfterLast('.', "").lowercase()
+                val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                val intent = Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, mime)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                context.startActivity(Intent.createChooser(intent, "打开附件"))
+            } catch (e: UnauthorizedException) {
+                onUnauthorized()
+            } catch (e: Throwable) {
+                error = e.message ?: "下载附件失败"
+            } finally {
+                openingAttachment = null
+            }
         }
     }
 
@@ -582,11 +635,49 @@ private fun NoteEditor(
                 )
             }
         }
+        if (attachments.isNotEmpty()) {
+            Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                Text(
+                    "附件 ${attachments.size}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                attachments.forEach { attachment ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            attachment.name,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        attachment.size?.let { size ->
+                            Text(
+                                formatFileSize(size),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        TextButton(
+                            enabled = openingAttachment == null,
+                            onClick = { openAttachment(attachment) },
+                        ) {
+                            Text(if (openingAttachment == attachment.objectName) "打开中…" else "打开")
+                        }
+                    }
+                }
+            }
+        }
         if (error != null) {
             Text(error ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
         Spacer(Modifier.height(4.dp))
         if (preview) {
+            val imagePaths = remember(content) { extractNoteImagePaths(content) }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -594,18 +685,23 @@ private fun NoteEditor(
                     .verticalScroll(rememberScrollState())
                     .padding(bottom = 12.dp)
             ) {
-                AndroidView(
-                    factory = { ctx ->
-                        TextView(ctx).apply {
-                            textSize = 16f
-                            setTextIsSelectable(true)
-                        }
-                    },
-                    update = { textView ->
-                        markwon.setMarkdown(textView, content)
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Column {
+                    AndroidView(
+                        factory = { ctx ->
+                            TextView(ctx).apply {
+                                textSize = 16f
+                                setTextIsSelectable(true)
+                            }
+                        },
+                        update = { textView ->
+                            markwon.setMarkdown(textView, content)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    imagePaths.forEach { path ->
+                        NotePreviewImage(api = api, path = path, onUnauthorized = onUnauthorized)
+                    }
+                }
             }
         } else {
             OutlinedTextField(
@@ -792,4 +888,55 @@ private fun FolderManagerDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } },
     )
+}
+
+private fun formatFileSize(size: Long): String = when {
+    size >= 1024 * 1024 -> "%.1f MB".format(size / 1024.0 / 1024.0)
+    size >= 1024 -> "%.1f KB".format(size / 1024.0)
+    else -> "$size B"
+}
+
+private fun extractNoteImagePaths(content: String): List<String> {
+    val regex = Regex("!\\[[^\\]]*\\]\\(([^)]+)\\)")
+    return regex.findAll(content)
+        .map { it.groupValues[1].trim() }
+        .filter { it.startsWith("/file/") || it.startsWith("/api/") || it.startsWith("http://") || it.startsWith("https://") }
+        .distinct()
+        .toList()
+}
+
+@Composable
+private fun NotePreviewImage(api: JtApi, path: String, onUnauthorized: () -> Unit) {
+    var bitmap by remember(path) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    var failed by remember(path) { mutableStateOf(false) }
+    LaunchedEffect(path) {
+        try {
+            val bytes = api.fetchImageBytes(path)
+            val decoded = bytes?.let {
+                withContext(Dispatchers.Default) {
+                    runCatching { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }.getOrNull()
+                }
+            }
+            if (decoded == null) failed = true else bitmap = decoded
+        } catch (e: UnauthorizedException) {
+            onUnauthorized()
+        } catch (e: Throwable) {
+            failed = true
+        }
+    }
+    val image = bitmap
+    if (image != null) {
+        Image(
+            bitmap = image,
+            contentDescription = null,
+            contentScale = ContentScale.FillWidth,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        )
+    } else if (failed) {
+        Text(
+            "图片加载失败：$path",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+    }
 }
