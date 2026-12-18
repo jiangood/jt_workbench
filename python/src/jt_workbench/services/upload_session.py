@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 from open_admin import BusinessException
-from jt_workbench.services import music_storage
+from jt_workbench.services import object_storage
 
 CHUNK_SIZE = 4 * 1024 * 1024
 MAX_SESSION_BYTES = CHUNK_SIZE * 1024  # 4GB，对应百度网盘 1024 个 4MB 分片上限
@@ -19,7 +19,7 @@ _UPLOAD_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 
 
 def is_supported(settings) -> bool:
-    return music_storage.storage_kind(settings) == "BAIDU"
+    return object_storage.backend_type(settings) == "BAIDU"
 
 
 def max_upload_bytes() -> int:
@@ -27,7 +27,7 @@ def max_upload_bytes() -> int:
 
 
 def sessions_root(settings) -> Path:
-    return Path(settings.data_dir) / "music-upload-sessions"
+    return Path(settings.data_dir) / "upload-sessions"
 
 
 def _validate_upload_id(upload_id: str) -> str:
@@ -67,6 +67,7 @@ def cleanup_expired_sessions(settings) -> None:
 def create_session(
     settings,
     user_id: str | None,
+    namespace: str,
     filename: str,
     size: int,
     target_id: str | None = None,
@@ -82,7 +83,8 @@ def create_session(
         "userId": str(user_id or ""),
         "filename": filename,
         "size": int(size),
-        "key": music_storage.new_music_key(settings, filename),
+        "namespace": namespace,
+        "key": object_storage.new_object_key(settings, namespace, filename),
         "targetId": str(target_id) if target_id else None,
         "chunkSize": CHUNK_SIZE,
         "createdAt": time.time(),

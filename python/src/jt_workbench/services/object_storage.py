@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import urllib.parse
 import uuid
 from pathlib import Path
@@ -8,39 +9,47 @@ from open_admin import BusinessException
 from open_admin.core.files import delete_physical, exists_physical, read_physical, save_physical
 from jt_workbench.services.baidu_pan import BaiduBackend
 
-BAIDU_MUSIC_PREFIX = "music/baidu/"
+BAIDU_SEGMENT = "baidu"
+_KEY_NAMESPACE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
-def storage_kind(settings) -> str:
+def backend_type(settings) -> str:
     from jt_workbench.services.storage_config import load_runtime_storage_config
 
-    return load_runtime_storage_config(settings).music_store_type
+    return load_runtime_storage_config(settings).store_type
 
 
 def is_baidu_key(object_key: str | None) -> bool:
-    return str(object_key or "").startswith(BAIDU_MUSIC_PREFIX)
+    key = str(object_key or "").strip("/")
+    if not key:
+        return False
+    parts = key.split("/")
+    return len(parts) >= 2 and parts[1] == BAIDU_SEGMENT
 
 
-def new_music_key(settings, filename: str | None) -> str:
-    name = str(filename or "music.mp3").strip() or "music.mp3"
+def new_object_key(settings, namespace: str, filename: str | None) -> str:
+    ns = str(namespace or "").strip().strip("/")
+    if not ns or "/" in ns or ns in (".", "..") or not _KEY_NAMESPACE_RE.fullmatch(ns):
+        raise BusinessException("非法存储命名空间")
+    name = str(filename or "file").strip() or "file"
     quoted = urllib.parse.quote(name)
-    if storage_kind(settings) == "BAIDU":
-        return f"{BAIDU_MUSIC_PREFIX}{uuid.uuid4()}/{quoted}"
-    return f"music/{uuid.uuid4()}/{quoted}"
+    if backend_type(settings) == "BAIDU":
+        return f"{ns}/{BAIDU_SEGMENT}/{uuid.uuid4()}/{quoted}"
+    return f"{ns}/{uuid.uuid4()}/{quoted}"
 
 
 def _baidu(settings) -> BaiduBackend:
     return BaiduBackend(settings)
 
 
-def save_music(settings, object_key: str, data: bytes) -> None:
+def save_object(settings, object_key: str, data: bytes) -> None:
     if is_baidu_key(object_key):
         _baidu(settings).save(object_key, data)
     else:
         save_physical(settings, object_key, data)
 
 
-def save_music_file(settings, object_key: str, file_path: Path) -> None:
+def save_object_file(settings, object_key: str, file_path: Path) -> None:
     if is_baidu_key(object_key):
         _baidu(settings).save_file(object_key, Path(file_path))
         return
@@ -51,20 +60,20 @@ def save_music_file(settings, object_key: str, file_path: Path) -> None:
     save_physical(settings, object_key, data)
 
 
-def read_music(settings, object_key: str) -> bytes:
+def read_object(settings, object_key: str) -> bytes:
     if is_baidu_key(object_key):
         return _baidu(settings).read_bytes(object_key)
     return read_physical(settings, object_key)
 
 
-def delete_music(settings, object_key: str) -> None:
+def delete_object(settings, object_key: str) -> None:
     if is_baidu_key(object_key):
         _baidu(settings).delete(object_key)
     else:
         delete_physical(settings, object_key)
 
 
-def music_exists(settings, object_key: str) -> bool:
+def object_exists(settings, object_key: str) -> bool:
     if is_baidu_key(object_key):
         return _baidu(settings).exists(object_key)
     return exists_physical(settings, object_key)

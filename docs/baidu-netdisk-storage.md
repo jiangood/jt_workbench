@@ -1,11 +1,10 @@
-# 音乐存储接入百度网盘（独立接口，不经过 SysFile）
+# 通用对象存储接入百度网盘（独立接口，不经过 SysFile）
 
-当前阶段只把**音乐**作为百度网盘主存储的试点，不使用框架 `SysFile` / `open_admin.core.files` 存储层：
+存储层做成**通用对象存储抽象**（`services/object_storage.py` + `services/upload_session.py` + `services/storage_config.py`），不经过框架 `SysFile` / `open_admin.core.files` 存储层；当前先由音乐业务接入作为第一个使用方，后续模块可按命名空间复用：
 
-- 新上传音乐：`Music.r2_key` 以 `music/baidu/` 开头，直接通过音乐专用接口保存到百度网盘 `/apps/<产品名称>/music/baidu/...`。
-- 旧音乐：`Music.r2_key` 仍为 `music/<uuid>/...`，继续走原来的 S3/本地 `read_physical` / `delete_physical`，可以新旧共存、随时回滚。
-- 上传完成后直接写 `Music` 记录，不再产生 `SysFile` 临时文件，也不需要 `music/import` 登记。
-- 功能由 `SYS_MUSIC_STORE_TYPE=BAIDU` 开关控制，默认关闭，不影响现有 S3 / 本地存储。
+- 对象 key 采用 `<namespace>/baidu/<uuid>/<文件名>` 表示百度网盘存储（如音乐的 `music/baidu/...`），后续业务可使用 `book/baidu/...`、`note/baidu/...` 等命名空间；无 `/baidu/` 段的旧 key 继续走原 S3/本地 `read_physical` / `delete_physical`，新旧共存可回滚。
+- 新上传音乐仍写 `Music.r2_key`，但通过通用存储接口保存到百度网盘 `/apps/<产品名称>/<对象 key>`；不产生 `SysFile` 临时文件。
+- 通用存储后端由后台「系统参数 → 存储设置 → 默认存储后端」控制（`storage.store-type`，`LEGACY`/`BAIDU`），默认关闭，不影响现有 S3 / 本地存储。
 
 ## 后台配置（推荐）
 
@@ -13,39 +12,35 @@
 
 | 配置项 | 说明 |
 | --- | --- |
-| 音乐存储后端 | `LEGACY` 旧存储（S3/本地），`BAIDU` 百度网盘（音乐独立接口）；默认 `LEGACY` |
+| 默认存储后端 | `LEGACY` 旧存储（S3/本地），`BAIDU` 百度网盘；默认 `LEGACY`（通用，后续模块可复用） |
 | 百度 AppKey | 百度网盘开放平台应用详情中的 AppKey |
 | 百度 SecretKey | 控制台中获取的 SecretKey；按密钥字段隐藏保存，留空表示不修改（可点恢复默认清空） |
 | 百度产品名称 | 申请接入时填写的产品名称（如 `个人工作台`），对应 `/apps/<名称>` |
 | 授权回调地址 | 开放平台「安全设置」中配置的回调地址 |
-| 令牌文件路径 | 可选；默认 `${sys.data-dir}/config/baidu-oauth.json` |
 | 本地下载缓存目录 | 可选；默认 `${sys.data-dir}/baidu-cache` |
 | 本地缓存上限（MB） | 默认 2048，`0` 表示不淘汰 |
+| 访问令牌 / 刷新令牌 / 过期时间 / 授权范围 / 已授权目录 / 最近授权错误 | 授权流程自动写入数据库后台参数，不再使用本地令牌文件 |
 
-> 环境变量（`SYS_MUSIC_STORE_TYPE`、`SYS_FILE_BAIDU_APP_KEY`、`SYS_FILE_BAIDU_SECRET_KEY`、`SYS_FILE_BAIDU_APP_NAME`、`SYS_FILE_BAIDU_TOKEN_FILE`、`SYS_FILE_BAIDU_CACHE_DIR`、`SYS_FILE_BAIDU_CACHE_MAX_MB`）仍作为兜底：后台未保存对应配置项时读取环境变量。后台保存的值优先于环境变量。
+> 令牌全部保存在数据库 `sys_config` 后台参数中，不再读写 `baidu-oauth.json` 文件。环境变量（`SYS_STORAGE_BACKEND`、`SYS_FILE_BAIDU_APP_KEY`、`SYS_FILE_BAIDU_SECRET_KEY`、`SYS_FILE_BAIDU_APP_NAME`、`SYS_FILE_BAIDU_REDIRECT_URI`、`SYS_FILE_BAIDU_CACHE_DIR`、`SYS_FILE_BAIDU_CACHE_MAX_MB`）仅作为未保存对应后台参数时的兜底。
 
 ## 首次授权与令牌
 
-应用内暂未提供 OAuth 授权页面，先用验证脚本完成授权，把令牌写到后台「令牌文件路径」对应的文件（默认 `${sys.data-dir}/config/baidu-oauth.json`）：
+无需本地令牌文件：
 
-```bash
-# 在部署目录执行；脚本仍从环境变量读取应用凭证（与应用后台保存的值保持一致即可）
-export SYS_FILE_BAIDU_APP_KEY=...
-export SYS_FILE_BAIDU_SECRET_KEY=...
-export SYS_FILE_BAIDU_APP_NAME='个人工作台'
-export SYS_FILE_BAIDU_REDIRECT_URI='https://jt.soulsoup.cn/api/storage/baidu/oauth/callback'
-export SYS_FILE_BAIDU_TOKEN_FILE=./data/config/baidu-oauth.json
+1. 在 **系统管理 → 系统参数 → 存储设置** 保存 AppKey、SecretKey、产品名称、授权回调地址（回调需与控制台一致，如 `https://jt.soulsoup.cn/api/storage/baidu/oauth/callback`）；
+2. 后台调用 `POST /api/storage/baidu/authorize`（或后续在前端系统参数页增加按钮），打开返回的百度授权地址；
+3. 浏览器同意授权后回调 `/api/storage/baidu/oauth/callback`，系统自动用授权码换取 `access_token` / `refresh_token` 并写入系统参数的「存储设置」分组；
+4. 访问令牌过期前 5 分钟内，后端会自动用 `refresh_token` 刷新并把新令牌写回数据库（`refresh_token` 单次有效）。
 
-python python/scripts/baidu_music_probe.py auth-url
-# 浏览器授权后复制回调地址 ?code=... 的值
-python python/scripts/baidu_music_probe.py exchange-code --code <授权码>
-```
+后台接口（复用系统参数权限 `sys-config:read` / `sys-config:update`）：
+- `GET /api/storage/baidu/status`（权限 `sys-config:read`）：查看配置与授权状态（不返回令牌值）；
+- `POST /api/storage/baidu/authorize`（权限 `sys-config:update`）：返回百度授权地址；
+- `GET /api/storage/baidu/oauth/callback`：授权回调，完成后跳回 `/system/config`；
+- `POST /api/storage/baidu/clear`（权限 `sys-config:update`）：清除已保存的授权令牌。
 
-令牌文件权限为 `0600`，包含 `access_token`、`refresh_token`、`expires_at`，应用运行时会自动刷新并回写；不要提交到仓库。
+## 音乐上传接口（复用通用存储会话/直连接口，不经过 SysFile）
 
-## 上传接口（音乐专用，不经过 SysFile）
-
-仅当 `SYS_MUSIC_STORE_TYPE=BAIDU` 时启用：
+仅当默认存储后端为 `BAIDU` 时启用：
 
 1. `POST /api/music/upload/prepare`
    ```json
@@ -55,24 +50,24 @@ python python/scripts/baidu_music_probe.py exchange-code --code <授权码>
 2. `POST /api/music/upload/chunk?uploadId=...&index=0`
    - 请求体为 `application/octet-stream` 原始分片字节
    - 固定 4MB 分片（最后一片按实际大小），大小不匹配会拒绝
-   - 上传会话放在 `${sys.data-dir}/music-upload-sessions/<uploadId>/`，绑定当前用户，24 小时过期清理
+   - 上传会话放在 `${sys.data-dir}/upload-sessions/<uploadId>/`，绑定当前用户，24 小时过期清理
 3. `POST /api/music/upload/complete`
    ```json
    {"uploadId": "..."}
    ```
    服务端合并分片并流式上传到百度网盘（4MB 分片，最多 1024 片，单文件上限 4GB），随后直接创建/更新 `Music` 记录并返回序列化结果。
 
-Web 端 `web/src/pages/music/upload.js` 已优先尝试该接口：返回 `supported: false` 或 404/405 时继续使用原来的 S3 直传/代理上传；Android / Windows 原生客户端暂未切换。
+Web 端 `web/src/pages/music/upload.js` 以及 Android / Windows 原生客户端均已优先尝试百度直连/存储接口；返回 `supported: false` 或 404/405 时继续使用原来的 S3 直传/代理上传。
 
 ## 读取与缓存
 
-- 播放/下载接口 `/api/music/file/{id}`、`/api/music/download/{id}` 统一走 `music_storage.read_music`。
-- `music/baidu/` 前缀：优先读本地缓存；未命中时查询 `dlink`，带 `access_token` 与 `User-Agent: pan.baidu.com` 下载到缓存后响应；超过缓存上限按最近修改时间淘汰。
+- 播放/下载接口 `/api/music/file/{id}`、`/api/music/download/{id}` 统一走通用 `object_storage.read_object`。
+- 含 `/baidu/` 段的 key（如 `music/baidu/...`）：优先读本地缓存；未命中时查询 `dlink`，带 `access_token` 与 `User-Agent: pan.baidu.com` 下载到缓存后响应；超过缓存上限按最近修改时间淘汰。
 - 旧 `music/` 前缀：仍走原框架 `read_physical`。
 
 ## 原生客户端直连（Android / Windows）
 
-`SYS_MUSIC_STORE_TYPE=BAIDU` 时，原生客户端可以不经过服务端中转，直接访问百度网盘；Web 端继续走服务端代理。
+默认存储后端为 `BAIDU` 时，原生客户端可以不经过服务端中转，直接访问百度网盘；Web 端继续走服务端代理。
 
 服务端新增接口：
 
@@ -103,5 +98,6 @@ pytest -q
 ## 后续待办
 
 - 真实凭证验证已完成最小链路（服务端分片上传/下载/删除 4MB+ 实测通过，客户端直连代码已编译测试）；
-- 后续可按需补 OAuth 管理页面/状态接口（当前先用验证脚本写令牌文件）；
+- 令牌由后台授权回调自动写入数据库参数；不再使用 `baidu-oauth.json` 文件；
+- 其他业务模块可按 `<namespace>/baidu/...` 复用通用对象存储层；
 - 验证通过后再评估是否将更多文件类型迁移到百度网盘。

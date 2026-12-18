@@ -4,7 +4,7 @@ import re
 import urllib.parse
 
 from open_admin import BusinessException
-from jt_workbench.services import music_storage
+from jt_workbench.services import object_storage
 from jt_workbench.util import audit_fields
 
 AUDIO_EXTS = {
@@ -137,4 +137,4 @@ def content_disposition(kind: str, filename: str) -> str:
 def download_bytes(settings, music) -> bytes:
     if not music.r2_key:
         raise BusinessException("这首音乐还没有上传音频文件")
-    return music_storage.read_music(settings, music.r2_key)
+    return object_storage.read_object(settings, music.r2_key)

@@ -34,6 +34,18 @@ class FakeBaidu:
         if path == "/xpan/oauth/refreshtoken":
             body = json.loads(request.content.decode("utf-8"))
             return self._refresh(body.get("refresh_token"))
+        if path == "/oauth/2.0/token" and url.params.get("grant_type") == "authorization_code":
+            if url.params.get("code") != "good-code":
+                return httpx.Response(400, json={"error": "invalid_grant", "error_description": "bad code"})
+            return httpx.Response(
+                200,
+                json={
+                    "access_token": "access-oauth",
+                    "refresh_token": "refresh-oauth",
+                    "expires_in": 2592000,
+                    "scope": "basic netdisk",
+                },
+            )
         if path == "/oauth/2.0/token" and url.params.get("grant_type") == "refresh_token":
             return self._refresh(url.params.get("refresh_token"))
         if path == "/rest/2.0/xpan/file":
@@ -186,36 +198,17 @@ def _multipart_file_bytes(request: httpx.Request) -> bytes:
     return b""
 
 
-def _write_token(tmp_path, app_key: str = "test-app-key", expires_at: float = 9999999999.0) -> None:
-    token_file = tmp_path / "config" / "baidu-oauth.json"
-    token_file.parent.mkdir(parents=True, exist_ok=True)
-    token_file.write_text(
-        json.dumps(
-            {
-                "app_key": app_key,
-                "access_token": "access-1",
-                "refresh_token": "refresh-1",
-                "expires_at": expires_at,
-                "scope": "basic netdisk",
-                "revoked": False,
-            }
-        ),
-        encoding="utf-8",
-    )
-
-
 @pytest.fixture
 def fake_baidu(monkeypatch, tmp_path):
     fake = FakeBaidu()
-    monkeypatch.setenv("SYS_MUSIC_STORE_TYPE", "BAIDU")
+    monkeypatch.setenv("SYS_STORAGE_BACKEND", "BAIDU")
     monkeypatch.setenv("SYS_FILE_BAIDU_APP_KEY", "test-app-key")
     monkeypatch.setenv("SYS_FILE_BAIDU_SECRET_KEY", "test-secret-key")
     monkeypatch.setenv("SYS_FILE_BAIDU_APP_NAME", "music-test-app")
+    monkeypatch.setenv("SYS_FILE_BAIDU_REDIRECT_URI", "https://jt.example.com/api/storage/baidu/oauth/callback")
     monkeypatch.setenv("SYS_FILE_BAIDU_CACHE_MAX_MB", "32")
-    monkeypatch.delenv("SYS_FILE_BAIDU_TOKEN_FILE", raising=False)
     monkeypatch.setattr(baidu_pan, "_HTTP_TRANSPORT", httpx.MockTransport(fake.handler))
     baidu_pan._ensured_dirs.clear()
-    _write_token(tmp_path)
     yield fake
     monkeypatch.setattr(baidu_pan, "_HTTP_TRANSPORT", None)
     baidu_pan._ensured_dirs.clear()
@@ -240,6 +233,21 @@ def _build_client(tmp_path):
         json={"username": "admin", "password": encode_web_password("Admin@1234")},
     ).json()["success"] is True
     return app, client
+
+
+def _set_token(client, access: str = "access-1", refresh: str = "refresh-1", expires_at: int = 9999999999) -> None:
+    resp = client.post(
+        "/api/sys-config/update",
+        json={
+            "values": [
+                {"key": "storage.baidu.access-token", "value": access},
+                {"key": "storage.baidu.refresh-token", "value": refresh},
+                {"key": "storage.baidu.token-expires-at", "value": expires_at},
+                {"key": "storage.baidu.token-scope", "value": "basic netdisk"},
+            ]
+        },
+    ).json()
+    assert resp["success"] is True, resp
 
 
 def _upload_by_session(client, filename: str, data: bytes, music_id: str | None = None) -> dict:
@@ -268,6 +276,7 @@ def _upload_by_session(client, filename: str, data: bytes, music_id: str | None 
 def test_music_baidu_chunked_upload_download_replace_delete(fake_baidu, tmp_path):
     app, client = _build_client(tmp_path)
     try:
+        _set_token(client)
         data = b"ID3\x04" + b"x" * (4 * 1024 * 1024) + b"tail-bytes"
         music = _upload_by_session(client, "周杰伦 - 稻香.mp3", data)
         assert music["title"] == "稻香"
@@ -321,6 +330,7 @@ def test_music_baidu_chunked_upload_download_replace_delete(fake_baidu, tmp_path
 def test_music_baidu_direct_client_tickets(fake_baidu, tmp_path):
     app, client = _build_client(tmp_path)
     try:
+        _set_token(client)
         data = b"ID3" + b"direct-client-bytes" * 100
         prepared = client.post(
             "/api/music/upload/direct/prepare",
@@ -409,6 +419,7 @@ def test_music_baidu_direct_client_tickets(fake_baidu, tmp_path):
 def test_music_baidu_session_validation(fake_baidu, tmp_path):
     app, client = _build_client(tmp_path)
     try:
+        _set_token(client)
         prepared = client.post(
             "/api/music/upload/prepare",
             json={"filename": "demo.mp3", "size": 100},
@@ -437,9 +448,9 @@ def test_music_baidu_session_validation(fake_baidu, tmp_path):
 
 
 def test_music_baidu_token_refresh_before_read(fake_baidu, tmp_path):
-    _write_token(tmp_path, expires_at=1.0)
     app, client = _build_client(tmp_path)
     try:
+        _set_token(client, expires_at=1)
         data = b"audio-after-refresh"
         # 预置远端对象，直接走下载缓存路径
         key = "music/baidu/preloaded/song.mp3"
@@ -456,15 +467,19 @@ def test_music_baidu_token_refresh_before_read(fake_baidu, tmp_path):
         assert resp.status_code == 200
         assert resp.content == data, resp.text
         assert fake_baidu.refresh_calls == 1
-        token = json.loads((tmp_path / "config" / "baidu-oauth.json").read_text(encoding="utf-8"))
-        assert token["access_token"] == "access-2"
-        assert token["refresh_token"] == "refresh-2"
+        from open_admin.core.config_specs import ConfigService
+
+        with app.state.session_factory() as db:
+            config = ConfigService(db)
+            assert config.get("storage.baidu.access-token") == "access-2"
+            assert config.get("storage.baidu.refresh-token") == "refresh-2"
     finally:
         client.__exit__(None, None, None)
 
 
 def test_music_storage_config_from_admin_panel(monkeypatch, fake_baidu, tmp_path):
     for name in (
+        "SYS_STORAGE_BACKEND",
         "SYS_MUSIC_STORE_TYPE",
         "SYS_FILE_BAIDU_APP_KEY",
         "SYS_FILE_BAIDU_SECRET_KEY",
@@ -472,7 +487,6 @@ def test_music_storage_config_from_admin_panel(monkeypatch, fake_baidu, tmp_path
         "SYS_FILE_BAIDU_CACHE_MAX_MB",
     ):
         monkeypatch.delenv(name, raising=False)
-    _write_token(tmp_path)
     app, client = _build_client(tmp_path)
     try:
         # 未配置时 prepare 返回不支持
@@ -487,11 +501,15 @@ def test_music_storage_config_from_admin_panel(monkeypatch, fake_baidu, tmp_path
             "/api/sys-config/update",
             json={
                 "values": [
-                    {"key": "storage.music-store-type", "value": "BAIDU"},
+                    {"key": "storage.store-type", "value": "BAIDU"},
                     {"key": "storage.baidu.app-key", "value": "test-app-key"},
                     {"key": "storage.baidu.secret-key", "value": "test-secret-key"},
                     {"key": "storage.baidu.app-name", "value": "music-test-app"},
                     {"key": "storage.baidu.cache-max-mb", "value": 32},
+                    {"key": "storage.baidu.access-token", "value": "access-1"},
+                    {"key": "storage.baidu.refresh-token", "value": "refresh-1"},
+                    {"key": "storage.baidu.token-expires-at", "value": 9999999999},
+                    {"key": "storage.baidu.token-scope", "value": "basic netdisk"},
                 ]
             },
         ).json()
@@ -523,7 +541,7 @@ def test_music_storage_config_from_admin_panel(monkeypatch, fake_baidu, tmp_path
 
         back = client.post(
             "/api/sys-config/update",
-            json={"values": [{"key": "storage.music-store-type", "value": "LEGACY"}]},
+            json={"values": [{"key": "storage.store-type", "value": "LEGACY"}]},
         ).json()
         assert back["success"] is True
         legacy = client.post(
@@ -536,7 +554,63 @@ def test_music_storage_config_from_admin_panel(monkeypatch, fake_baidu, tmp_path
         client.__exit__(None, None, None)
 
 
+def test_baidu_oauth_callback_saves_token_to_admin_config(fake_baidu, tmp_path):
+    app, client = _build_client(tmp_path)
+    try:
+        status = client.get("/api/storage/baidu/status").json()["data"]
+        assert status["configured"] is True
+        assert status["authorized"] is False
+
+        auth = client.post("/api/storage/baidu/authorize").json()
+        assert auth["success"] is True, auth
+        state = auth["data"]["state"]
+        assert "scope=basic%2Cnetdisk" in auth["data"]["url"] or "scope=basic,netdisk" in auth["data"]["url"]
+
+        callback = client.get(
+            "/api/storage/baidu/oauth/callback",
+            params={"code": "good-code", "state": state},
+            follow_redirects=False,
+        )
+        assert callback.status_code == 302
+        assert callback.headers["location"].startswith("/system/config?baidu=ok")
+
+        from open_admin.core.config_specs import ConfigService
+
+        with app.state.session_factory() as db:
+            config = ConfigService(db)
+            assert config.get("storage.baidu.access-token") == "access-oauth"
+            assert config.get("storage.baidu.refresh-token") == "refresh-oauth"
+            assert int(config.get("storage.baidu.token-expires-at") or 0) > 0
+            assert config.get("storage.baidu.token-scope") == "basic netdisk"
+
+        status = client.get("/api/storage/baidu/status").json()["data"]
+        assert status["authorized"] is True
+        assert status["lastError"] is None
+        direct = client.post(
+            "/api/music/upload/direct/prepare",
+            json={"filename": "oauth.mp3", "size": 100},
+        ).json()
+        assert direct["success"] is True, direct
+        assert direct["data"]["accessToken"] == "access-oauth"
+
+        cleared = client.post("/api/storage/baidu/clear").json()
+        assert cleared["success"] is True
+        status = client.get("/api/storage/baidu/status").json()["data"]
+        assert status["authorized"] is False
+
+        bad = client.get(
+            "/api/storage/baidu/oauth/callback",
+            params={"code": "bad", "state": "invalid"},
+            follow_redirects=False,
+        )
+        assert bad.status_code == 302
+        assert bad.headers["location"].startswith("/system/config?baidu=error")
+    finally:
+        client.__exit__(None, None, None)
+
+
 def test_music_legacy_prepare_not_supported(monkeypatch, tmp_path):
+    monkeypatch.delenv("SYS_STORAGE_BACKEND", raising=False)
     monkeypatch.delenv("SYS_MUSIC_STORE_TYPE", raising=False)
     app, client = _build_client(tmp_path)
     try:

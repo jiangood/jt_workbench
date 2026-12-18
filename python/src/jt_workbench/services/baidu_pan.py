@@ -16,6 +16,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import httpx
 
 from open_admin import BusinessException
+from jt_workbench.services.storage_config import clear_baidu_token, load_baidu_token, load_token_error, save_baidu_token
 
 AUTH_BASE = "https://openapi.baidu.com"
 API_BASE = "https://pan.baidu.com"
@@ -50,7 +51,6 @@ class BaiduConfig:
     secret_key: str
     app_name: str
     redirect_uri: str
-    token_file: Path
     cache_dir: Path
     cache_max_mb: int
 
@@ -86,17 +86,11 @@ class BaiduConfig:
         runtime = load_runtime_storage_config(settings)
         data_dir = Path(settings.data_dir)
         cache_dir = Path(runtime.baidu_cache_dir) if runtime.baidu_cache_dir else data_dir / "baidu-cache"
-        token_file = (
-            Path(runtime.baidu_token_file)
-            if runtime.baidu_token_file
-            else data_dir / "config" / "baidu-oauth.json"
-        )
         return cls(
             app_key=runtime.baidu_app_key,
             secret_key=runtime.baidu_secret_key,
             app_name=runtime.baidu_app_name.strip("/"),
             redirect_uri=runtime.baidu_redirect_uri,
-            token_file=token_file,
             cache_dir=cache_dir,
             cache_max_mb=runtime.baidu_cache_max_mb,
         )
@@ -191,28 +185,10 @@ class BaiduBackend:
         )
 
     def _load_token(self) -> dict[str, Any] | None:
-        try:
-            data = json.loads(self.cfg.token_file.read_text(encoding="utf-8"))
-        except (FileNotFoundError, OSError, ValueError):
-            return None
-        return data if isinstance(data, dict) else None
+        return load_baidu_token(self.settings)
 
     def _write_token(self, data: dict[str, Any]) -> None:
-        path = self.cfg.token_file
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + f".{os.getpid()}.{threading.get_ident()}.tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(data, handle, ensure_ascii=False, indent=2)
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, path)
-        finally:
-            try:
-                if tmp.exists():
-                    tmp.unlink()
-            except OSError:
-                pass
+        save_baidu_token(self.settings, data)
 
     def _build_token_data(self, payload: dict[str, Any], previous: dict[str, Any] | None = None) -> dict[str, Any]:
         now = time.time()
@@ -237,17 +213,7 @@ class BaiduBackend:
         return data
 
     def _invalidate_token(self, reason: str) -> None:
-        token = self._load_token() or {}
-        token.update(
-            {
-                "access_token": None,
-                "refresh_token": None,
-                "revoked": True,
-                "last_error": reason,
-                "updated_at": time.time(),
-            }
-        )
-        self._write_token(token)
+        clear_baidu_token(self.settings, reason)
 
     def exchange_code(self, code: str) -> None:
         self.cfg.require(redirect=True)
@@ -319,9 +285,9 @@ class BaiduBackend:
         with _token_lock:
             token = self._load_token()
             if token is None or token.get("revoked"):
-                raise BusinessException("百度网盘尚未授权，请在「系统管理 → 存储设置」中完成授权")
+                raise BusinessException("百度网盘尚未授权，请在「系统管理 → 存储设置」中点击「前往百度授权」")
             if not token.get("access_token") and not token.get("refresh_token"):
-                raise BusinessException("百度网盘尚未授权，请在「系统管理 → 存储设置」中完成授权")
+                raise BusinessException("百度网盘尚未授权，请在「系统管理 → 存储设置」中点击「前往百度授权」")
             if token.get("app_key") and token.get("app_key") != self.cfg.app_key:
                 raise BusinessException("百度网盘授权与应用凭证不匹配，请重新授权")
             if force_refresh:
@@ -916,15 +882,17 @@ class BaiduBackend:
             expires_at = float(token.get("expires_at")) if token.get("expires_at") else None
         except (TypeError, ValueError):
             expires_at = None
-        token_matches = bool(cfg.app_key and token.get("app_key") == cfg.app_key)
+        token_matches = bool(cfg.app_key and (token.get("app_key") in (None, cfg.app_key)))
         linked = bool(
             token
             and not token.get("revoked")
             and token_matches
             and (token.get("access_token") or token.get("refresh_token"))
         )
+        from jt_workbench.services.storage_config import load_runtime_storage_config
+
         return {
-            "storeType": (getattr(self.settings, "file_store_type", "LOCAL") or "LOCAL").upper(),
+            "storeType": load_runtime_storage_config(self.settings).store_type,
             "configured": cfg.configured,
             "missing": cfg.missing(),
             "appName": cfg.app_name or None,
@@ -935,6 +903,6 @@ class BaiduBackend:
             "expiresAt": _iso_time(expires_at) if linked else None,
             "scope": token.get("scope") if linked else None,
             "authorizedPaths": token.get("authorized_paths") if linked else None,
-            "lastError": token.get("last_error") if token.get("revoked") else None,
+            "lastError": load_token_error(self.settings),
             "cache": self.cache_stats(),
         }
