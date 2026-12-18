@@ -1,6 +1,7 @@
 package com.jt.workbench.ui
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -54,6 +55,7 @@ fun HomeScreen(
 ) {
     var tab by rememberSaveable { mutableStateOf(0) }
     var readingBook by remember { mutableStateOf<BookItem?>(null) }
+    var notesEditing by remember { mutableStateOf(false) }
 
     val currentReader = readingBook
     if (currentReader != null) {
@@ -69,20 +71,22 @@ fun HomeScreen(
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         bottomBar = {
-            NavigationBar(tonalElevation = 2.dp) {
-                tabs.forEachIndexed { index, item ->
-                    val selected = tab == index
-                    NavigationBarItem(
-                        selected = selected,
-                        onClick = { tab = index },
-                        icon = {
-                            Icon(
-                                imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                contentDescription = item.label,
-                            )
-                        },
-                        label = { Text(item.label) },
-                    )
+            if (!notesEditing) {
+                NavigationBar(tonalElevation = 2.dp) {
+                    tabs.forEachIndexed { index, item ->
+                        val selected = tab == index
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = { tab = index },
+                            icon = {
+                                Icon(
+                                    imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                                    contentDescription = item.label,
+                                )
+                            },
+                            label = { Text(item.label) },
+                        )
+                    }
                 }
             }
         },
@@ -91,9 +95,14 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
         ) {
             when (tab) {
-                0 -> NotesScreen(api = api, onUnauthorized = onLogout)
+                0 -> NotesScreen(
+                    api = api,
+                    onUnauthorized = onLogout,
+                    onEditorOpenChange = { notesEditing = it },
+                )
                 1 -> BooksScreen(
                     api = api,
                     onOpenBook = { readingBook = it },
