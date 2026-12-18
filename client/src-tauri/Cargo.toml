@@ -1,6 +1,6 @@
 [package]
 name = "jt-workbench-client"
-version = "2.3.8"
+version = "2.3.9"
 description = "JT Workbench client"
 authors = ["jiangood"]
 edition = "2024"
