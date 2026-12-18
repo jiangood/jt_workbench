@@ -70,3 +70,21 @@ data class BookDownloadResult(
     val version: String?,
     val size: Long,
 )
+
+data class MusicItem(
+    val id: String,
+    val title: String,
+    val artist: String?,
+    val album: String?,
+    val duration: Int?,
+    val format: String?,
+    val filename: String?,
+    val size: Long?,
+    val updateTime: String?,
+    val version: String?,
+)
+
+data class MusicDownloadResult(
+    val version: String?,
+    val size: Long,
+)

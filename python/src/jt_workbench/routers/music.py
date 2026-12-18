@@ -1,0 +1,291 @@
+from __future__ import annotations
+
+import os
+import urllib.parse
+import uuid
+
+from fastapi import APIRouter, Depends, Request, Response
+from sqlalchemy import func, or_, select
+
+from open_admin import (
+    BusinessException,
+    DbSession,
+    confirm_temp_files,
+    get_current_user,
+    ok,
+    page_params,
+    page_payload,
+    require_perm,
+    write_log,
+)
+from open_admin.core.files import (
+    delete_by_object_name,
+    delete_physical,
+    exists_physical,
+    find_by_object_name,
+    save_physical,
+)
+from open_admin.core.utils import now
+from open_admin.models import uuid7
+from jt_workbench.models import Music
+from jt_workbench.services import music as music_service
+
+router = APIRouter(prefix="/music", dependencies=[Depends(get_current_user)])
+
+
+def _apply_music_fields(row: Music, payload: dict) -> None:
+    if "title" in payload:
+        row.title = music_service._clean_text(payload.get("title"), 512)
+    if "artist" in payload:
+        row.artist = music_service._clean_text(payload.get("artist"), 512)
+    if "album" in payload:
+        row.album = music_service._clean_text(payload.get("album"), 512)
+    if "duration" in payload:
+        row.duration = music_service.normalize_duration(payload.get("duration"))
+
+
+def _remove_stored_file(db, settings, object_key: str | None) -> None:
+    if not object_key:
+        return
+    file_row = find_by_object_name(db, object_key)
+    if file_row is not None:
+        if file_row.join_table and file_row.join_table != "music":
+            return
+        delete_by_object_name(db, settings, object_key)
+        return
+    delete_physical(settings, object_key)
+
+
+@router.post("/page")
+async def page(request: Request, db: DbSession, _perm=Depends(require_perm("music:read"))):
+    params = dict(request.query_params)
+    try:
+        body = await request.json()
+        if isinstance(body, dict):
+            params.update(body)
+    except Exception:
+        pass
+    keyword = str(params.get("keyword") or "").strip()
+    order = str(params.get("order") or "").strip()
+
+    stmt = select(Music)
+    if keyword:
+        like = f"%{keyword}%"
+        stmt = stmt.where(
+            or_(
+                Music.title.like(like),
+                Music.artist.like(like),
+                Music.album.like(like),
+                Music.filename.like(like),
+            )
+        )
+    order_map = {
+        "recent": (Music.update_time.desc(),),
+        "created": (Music.create_time.desc(),),
+        "title": (Music.title.asc(),),
+        "artist": (Music.artist.asc(), Music.title.asc()),
+    }
+    stmt = stmt.order_by(*(order_map.get(order) or order_map["recent"]), Music.id.asc())
+
+    page_no, size = page_params(request)
+    if "size" not in request.query_params:
+        size = 50
+    size = max(1, min(int(size or 50), 200))
+    total = db.scalar(select(func.count()).select_from(stmt.order_by(None).subquery())) or 0
+    rows = db.execute(stmt.offset((page_no - 1) * size).limit(size)).scalars().all()
+    content = [music_service.serialize_music(row) for row in rows]
+    return ok(page_payload(content, int(total), page_no, size))
+
+
+@router.get("/stats")
+def stats(db: DbSession, _perm=Depends(require_perm("music:read"))):
+    total = db.scalar(select(func.count()).select_from(Music)) or 0
+    size = db.scalar(select(func.coalesce(func.sum(Music.size), 0)).select_from(Music)) or 0
+    return ok({"total": int(total), "size": int(size)})
+
+
+@router.get("/info/{music_id}")
+def info(music_id: str, db: DbSession, _perm=Depends(require_perm("music:read"))):
+    row = db.get(Music, music_id)
+    return ok(music_service.serialize_music(row)) if row is not None else ok(None)
+
+
+@router.post("/create")
+async def create(request: Request, db: DbSession, _perm=Depends(require_perm("music:edit"))):
+    payload = await request.json()
+    payload = payload if isinstance(payload, dict) else {}
+    current = now()
+    row = Music(id=uuid7(), create_time=current, update_time=current)
+    _apply_music_fields(row, payload)
+    if not row.title:
+        row.title = music_service._clean_text(payload.get("filename") or payload.get("title"), 512) or "未命名音乐"
+    db.add(row)
+    db.flush()
+    return ok(music_service.serialize_music(row))
+
+
+@router.post("/update")
+async def update(request: Request, db: DbSession, _perm=Depends(require_perm("music:edit"))):
+    payload = await request.json()
+    payload = payload if isinstance(payload, dict) else {}
+    row = db.get(Music, str(payload.get("id"))) if payload.get("id") else None
+    if row is not None:
+        _apply_music_fields(row, payload)
+        row.update_time = now()
+        db.flush()
+    return ok(music_service.serialize_music(row)) if row is not None else ok(None)
+
+
+@router.post("/delete")
+async def delete(request: Request, db: DbSession, _perm=Depends(require_perm("music:edit"))):
+    payload = await request.json() if request.headers.get("content-type") else {}
+    payload = payload if isinstance(payload, dict) else {}
+    music_id = payload.get("id")
+    row = db.get(Music, str(music_id)) if music_id else None
+    if row is not None:
+        old_key = row.r2_key
+        title = row.title or row.filename or ""
+        db.delete(row)
+        db.flush()
+        _remove_stored_file(db, request.app.state.settings, old_key)
+        write_log(db, "音乐-删除", f"删除音乐「{title}」", request=request)
+    return ok()
+
+
+@router.post("/upload")
+async def upload(request: Request, db: DbSession, _perm=Depends(require_perm("music:edit"))):
+    settings = request.app.state.settings
+    form = await request.form()
+    file = form.get("file")
+    if file is None:
+        raise BusinessException("请选择音频文件")
+    filename = (getattr(file, "filename", None) or "music.mp3").strip()
+    ext = music_service.safe_extension(filename)
+    data = await file.read()
+    if not data:
+        raise BusinessException("请选择音频文件")
+
+    music_id = form.get("id") or request.query_params.get("id")
+    row = db.get(Music, str(music_id)) if music_id else None
+    if music_id and row is None:
+        raise BusinessException("音乐不存在")
+
+    old_key = row.r2_key if row is not None else None
+    key = f"music/{uuid.uuid4()}/{urllib.parse.quote(filename)}"
+    try:
+        save_physical(settings, key, data)
+    except Exception as exc:
+        raise BusinessException(f"上传失败：{exc}") from exc
+
+    parsed_title, parsed_artist = music_service.title_artist_from_filename(filename)
+    current = now()
+    if row is None:
+        row = Music(
+            id=uuid7(),
+            title=parsed_title,
+            artist=parsed_artist,
+            create_time=current,
+        )
+    row.r2_key = key
+    row.filename = filename
+    row.format = ext
+    row.size = len(data)
+    row.update_time = current
+    _apply_music_fields(row, {k: v for k, v in form.items() if k in ("title", "artist", "album", "duration")})
+    db.add(row)
+    db.flush()
+    if old_key and old_key != key:
+        _remove_stored_file(db, settings, old_key)
+    write_log(db, "音乐-上传", f"上传音乐「{row.title or filename}」", request=request)
+    return ok(music_service.serialize_music(row), msg="已上传")
+
+
+@router.post("/import")
+async def import_uploaded(request: Request, db: DbSession, _perm=Depends(require_perm("music:edit"))):
+    """把框架 SysFile 直传/分片上传得到的 objectName 登记为音乐。"""
+    settings = request.app.state.settings
+    payload = await request.json() if request.headers.get("content-type") else {}
+    payload = payload if isinstance(payload, dict) else {}
+    object_name = str(payload.get("objectName") or "").strip().lstrip("/")
+    if not object_name:
+        raise BusinessException("缺少上传文件标识")
+    if ".." in object_name or "\\" in object_name:
+        raise BusinessException("非法文件路径")
+
+    file_row = find_by_object_name(db, object_name)
+    origin_name = (file_row.origin_name if file_row is not None else None) or payload.get("filename") or object_name.rsplit("/", 1)[-1]
+    filename = str(payload.get("filename") or origin_name).strip()
+    ext = music_service.safe_extension(filename, fallback=object_name)
+    if not exists_physical(settings, object_name):
+        raise BusinessException("上传文件不存在，请重新上传")
+
+    music_id = payload.get("id")
+    row = db.get(Music, str(music_id)) if music_id else None
+    if music_id and row is None:
+        raise BusinessException("音乐不存在")
+    old_key = row.r2_key if row is not None else None
+
+    parsed_title, parsed_artist = music_service.title_artist_from_filename(filename)
+    current = now()
+    if row is None:
+        row = Music(
+            id=uuid7(),
+            title=parsed_title,
+            artist=parsed_artist,
+            create_time=current,
+        )
+    row.r2_key = object_name
+    row.filename = filename
+    row.format = ext
+    row.size = int(file_row.size) if file_row is not None and file_row.size else None
+    if not row.size:
+        try:
+            row.size = int(os.path.getsize(settings.upload_dir / object_name)) if str(settings.file_store_type or "LOCAL").upper() != "S3" else None
+        except Exception:
+            row.size = None
+    row.update_time = current
+    _apply_music_fields(row, payload)
+    db.add(row)
+    db.flush()
+    confirm_temp_files(db, "music", row.id, [object_name])
+    if old_key and old_key != object_name:
+        _remove_stored_file(db, settings, old_key)
+    write_log(db, "音乐-上传", f"上传音乐「{row.title or filename}」", request=request)
+    return ok(music_service.serialize_music(row), msg="已上传")
+
+
+@router.get("/file/{music_id}")
+def file_inline(music_id: str, request: Request, db: DbSession, _perm=Depends(require_perm("music:read"))):
+    row = db.get(Music, music_id)
+    if row is None or not row.r2_key:
+        return Response(status_code=404)
+    data = music_service.download_bytes(request.app.state.settings, row)
+    filename = music_service.download_filename(row)
+    version = music_service.version_of(row)
+    headers = {
+        "Content-Disposition": music_service.content_disposition("inline", filename),
+        "Cache-Control": "private, max-age=86400",
+        "X-Music-Version": version,
+        "ETag": f'"{version}"',
+    }
+    if row.size and row.size > 0:
+        headers["Content-Length"] = str(row.size)
+    return Response(content=data, media_type=music_service.media_type(row), headers=headers)
+
+
+@router.get("/download/{music_id}")
+def download(music_id: str, request: Request, db: DbSession, _perm=Depends(require_perm("music:read"))):
+    row = db.get(Music, music_id)
+    if row is None or not row.r2_key:
+        return Response(status_code=404)
+    filename = music_service.download_filename(row)
+    data = music_service.download_bytes(request.app.state.settings, row)
+    version = music_service.version_of(row)
+    headers = {
+        "Content-Disposition": music_service.content_disposition("attachment", filename),
+        "X-Music-Version": version,
+        "ETag": f'"{version}"',
+    }
+    if row.size and row.size > 0:
+        headers["Content-Length"] = str(row.size)
+    return Response(content=data, media_type=music_service.media_type(row), headers=headers)

@@ -116,6 +116,26 @@ public sealed class DownloadedBook
     public long Size { get; set; }
 }
 
+public sealed class MusicItem
+{
+    public string Id { get; set; } = "";
+    public string Title { get; set; } = "";
+    public string? Artist { get; set; }
+    public string? Album { get; set; }
+    public int? Duration { get; set; }
+    public string? Format { get; set; }
+    public string? Filename { get; set; }
+    public long? Size { get; set; }
+    public string? UpdateTime { get; set; }
+    public string? Version { get; set; }
+}
+
+public sealed class DownloadedMusic
+{
+    public string? Version { get; set; }
+    public long Size { get; set; }
+}
+
 public sealed class ReleaseInfo
 {
     public string Version { get; set; } = "";

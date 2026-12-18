@@ -1,0 +1,473 @@
+import CloudUploadOutlined from '@ant-design/icons/CloudUploadOutlined'
+import DeleteOutlined from '@ant-design/icons/DeleteOutlined'
+import DownloadOutlined from '@ant-design/icons/DownloadOutlined'
+import EditOutlined from '@ant-design/icons/EditOutlined'
+import EllipsisOutlined from '@ant-design/icons/EllipsisOutlined'
+import InboxOutlined from '@ant-design/icons/InboxOutlined'
+import ReloadOutlined from '@ant-design/icons/ReloadOutlined'
+import SearchOutlined from '@ant-design/icons/SearchOutlined'
+import {
+    Button,
+    Dropdown,
+    Empty,
+    Form,
+    Input,
+    InputNumber,
+    Modal,
+    Progress,
+    Select,
+    Space,
+    Table,
+    Tag,
+    Tooltip,
+    Typography,
+    Upload,
+    message,
+} from 'antd'
+import React from 'react'
+import {FormModal, HttpClient, Page, PermUtils, getModalApi} from '@jiangood/open-admin'
+import {downloadMusic} from './download'
+import {uploadAudioFile} from './upload'
+import './music.css'
+
+export const pageMeta = {title: '音乐'}
+
+const PAGE_SIZE = 50
+const ACCEPT = '.mp3,.flac,.wav,.m4a,.aac,.ogg,.opus,.wma,.ape,.aif,.aiff,audio/*'
+const AUDIO_EXT_RE = /\.(mp3|flac|wav|m4a|aac|ogg|opus|wma|ape|aif|aiff)$/i
+
+const ORDER_OPTIONS = [
+    {value: 'recent', label: '最近更新'},
+    {value: 'title', label: '歌名 A → Z'},
+    {value: 'artist', label: '歌手 A → Z'},
+    {value: 'created', label: '最近上传'},
+]
+
+function hasEditPerm() {
+    return PermUtils.hasPermission('music:edit')
+}
+
+function formatDuration(seconds) {
+    const total = Number(seconds)
+    if (!Number.isFinite(total) || total <= 0) return '—'
+    const s = Math.round(total)
+    const m = Math.floor(s / 60)
+    return `${m}:${String(s % 60).padStart(2, '0')}`
+}
+
+function formatSize(bytes) {
+    const value = Number(bytes)
+    if (!Number.isFinite(value) || value <= 0) return '—'
+    if (value < 1024) return `${value} B`
+    if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`
+    return `${(value / 1024 / 1024).toFixed(1)} MB`
+}
+
+/** 音乐管理：纯 Web 端只负责管理、上传（大文件分片直传）和下载，播放仅在原生客户端同步下载后进行。 */
+export default class MusicPage extends React.Component {
+    state = {
+        tracks: [],
+        total: 0,
+        page: 1,
+        loading: true,
+        firstLoad: true,
+        keyword: '',
+        order: 'recent',
+        stats: {total: 0, size: 0},
+        editing: null,
+        uploadOpen: false,
+        uploadTarget: null,
+        uploading: false,
+        uploadPct: 0,
+        uploadTotal: 0,
+        uploadDone: 0,
+        uploadCurrent: '',
+    }
+
+    loadSeq = 0
+    searchTimer = null
+    uploadQueue = []
+    queueRunning = false
+    modalRef = React.createRef()
+
+    componentDidMount() {
+        this.loadStats()
+        this.loadTracks()
+    }
+
+    componentWillUnmount() {
+        clearTimeout(this.searchTimer)
+    }
+
+    loadStats = () => {
+        HttpClient.get('music/stats')
+            .then(rs => this.setState({stats: rs?.data || {total: 0, size: 0}}))
+            .catch(() => {})
+    }
+
+    loadTracks = async () => {
+        const seq = ++this.loadSeq
+        const {page, keyword, order} = this.state
+        const params = {page, size: PAGE_SIZE, order}
+        const kw = keyword.trim()
+        if (kw) params.keyword = kw
+        this.setState({loading: true})
+        try {
+            const rs = await HttpClient.post('music/page', null, params)
+            if (seq !== this.loadSeq) return
+            const data = rs?.data || {}
+            const content = Array.isArray(data.content) ? data.content : []
+            const totalElements = Number(data.totalElements) || 0
+            if (!content.length && page > 1 && totalElements > 0) {
+                this.setState({page: Math.max(1, Math.ceil(totalElements / PAGE_SIZE)), loading: false}, () => this.loadTracks())
+                return
+            }
+            this.setState({
+                tracks: content,
+                total: totalElements,
+                loading: false,
+                firstLoad: false,
+            })
+        } catch (_) {
+            if (seq !== this.loadSeq) return
+            this.setState({loading: false, firstLoad: false})
+        }
+    }
+
+    reload = () => {
+        this.loadStats()
+        return this.loadTracks()
+    }
+
+    resetAndLoad = (patch) => {
+        this.setState({...patch, page: 1}, () => this.loadTracks())
+    }
+
+    onKeywordChange = (e) => {
+        const keyword = e.target.value
+        this.setState({keyword})
+        clearTimeout(this.searchTimer)
+        this.searchTimer = setTimeout(() => this.resetAndLoad({keyword}), 320)
+    }
+
+    onKeywordSearch = (keyword) => {
+        clearTimeout(this.searchTimer)
+        this.resetAndLoad({keyword})
+    }
+
+    openEdit = (record) => {
+        this.setState({editing: record})
+        this.modalRef.current.open({...record})
+    }
+
+    handleSubmit = async (values) => {
+        await HttpClient.post('music/update', values)
+        message.success('已保存')
+        this.reload()
+    }
+
+    confirmDelete = (record) => {
+        getModalApi().confirm({
+            title: '删除音乐',
+            content: `确定删除《${record.title || record.filename || '未命名'}》？音频文件也会一并删除，客户端已同步的本地缓存需重新同步。操作不可恢复。`,
+            okText: '删除',
+            okButtonProps: {danger: true},
+            cancelText: '取消',
+            onOk: async () => {
+                await HttpClient.post('music/delete', {id: record.id}, null)
+                message.success('已删除')
+                const {tracks, page} = this.state
+                const nextPage = tracks.length === 1 && page > 1 ? page - 1 : page
+                this.setState({page: nextPage}, () => this.reload())
+            },
+        })
+    }
+
+    openUpload = (record) => {
+        this.setState({
+            uploadTarget: record || null,
+            uploadOpen: true,
+            uploading: false,
+            uploadPct: 0,
+            uploadTotal: 0,
+            uploadDone: 0,
+            uploadCurrent: '',
+        })
+    }
+
+    closeUpload = () => {
+        if (this.state.uploading) return
+        this.setState({
+            uploadOpen: false,
+            uploadTarget: null,
+            uploadPct: 0,
+            uploadTotal: 0,
+            uploadDone: 0,
+            uploadCurrent: '',
+        })
+    }
+
+    uploadAudio = ({file, onSuccess, onError}) => {
+        const name = String(file?.name || '')
+        if (!AUDIO_EXT_RE.test(name)) {
+            message.error('仅支持常见音频格式（MP3/FLAC/WAV/M4A/AAC/OGG/OPUS/WMA/APE/AIFF）')
+            onError?.(new Error('不支持的音频格式'))
+            return
+        }
+        this.uploadQueue.push({file, onSuccess, onError, targetId: this.state.uploadTarget?.id})
+        this.setState(prev => ({uploadTotal: prev.uploadTotal + 1}))
+        this.drainUploadQueue()
+    }
+
+    drainUploadQueue = async () => {
+        if (this.queueRunning) return
+        this.queueRunning = true
+        this.setState({uploading: true})
+        let ok = 0
+        let failed = 0
+        let firstError = ''
+        while (this.uploadQueue.length) {
+            const item = this.uploadQueue.shift()
+            this.setState({uploadPct: 0, uploadCurrent: item.file.name})
+            try {
+                const objectName = await uploadAudioFile(item.file, pct => this.setState({uploadPct: pct}))
+                const payload = {objectName, filename: item.file.name}
+                if (item.targetId) payload.id = item.targetId
+                await HttpClient.post('music/import', payload, null)
+                ok++
+                item.onSuccess?.({})
+            } catch (e) {
+                failed++
+                if (!firstError) firstError = e?.message || '上传失败'
+                item.onError?.(e)
+            }
+            this.setState(prev => ({uploadDone: prev.uploadDone + 1}))
+        }
+        this.queueRunning = false
+        const target = this.state.uploadTarget
+        this.setState({uploading: false, uploadPct: 0, uploadCurrent: ''})
+        if (ok) {
+            message.success(target
+                ? '音频已更换'
+                : (ok === 1 ? '已上传 1 首音乐' : `已上传 ${ok} 首音乐`))
+            this.setState({uploadOpen: false, uploadTarget: null, uploadTotal: 0, uploadDone: 0})
+            this.reload()
+        }
+        if (failed) {
+            message.error(failed === 1 ? `上传失败：${firstError}` : `${failed} 个文件上传失败：${firstError}`)
+            if (!ok) this.setState({uploadTotal: 0, uploadDone: 0, uploadPct: 0})
+        }
+    }
+
+    buildRowMenu(record) {
+        const canEdit = hasEditPerm()
+        if (!canEdit) return []
+        return [
+            {key: 'edit', icon: <EditOutlined/>, label: '编辑信息'},
+            {key: 'replace', icon: <CloudUploadOutlined/>, label: '更换音频文件'},
+            {type: 'divider'},
+            {key: 'delete', icon: <DeleteOutlined/>, label: '删除', danger: true},
+        ]
+    }
+
+    onRowMenu = (record, key) => {
+        if (key === 'edit') this.openEdit(record)
+        else if (key === 'replace') this.openUpload(record)
+        else if (key === 'delete') this.confirmDelete(record)
+    }
+
+    renderToolbar() {
+        const {keyword, order, stats, loading} = this.state
+        return <div className='jt-music-toolbar'>
+            <Space wrap>
+                <Input
+                    className='jt-music-search'
+                    allowClear
+                    value={keyword}
+                    prefix={<SearchOutlined/>}
+                    placeholder='搜索歌名 / 歌手 / 专辑'
+                    onChange={this.onKeywordChange}
+                    onPressEnter={() => this.onKeywordSearch(this.state.keyword)}
+                />
+                <Select
+                    className='jt-music-select'
+                    value={order}
+                    options={ORDER_OPTIONS}
+                    onChange={v => this.resetAndLoad({order: v})}
+                />
+                <Tooltip title='刷新列表'>
+                    <Button icon={<ReloadOutlined/>} loading={loading} onClick={this.reload} aria-label='刷新列表'/>
+                </Tooltip>
+            </Space>
+            <Typography.Text type='secondary' className='jt-music-stats'>
+                共 {stats.total || 0} 首 · {formatSize(stats.size)}
+            </Typography.Text>
+        </div>
+    }
+
+    render() {
+        const {
+            tracks, total, page, loading, firstLoad, editing,
+            uploadOpen, uploadTarget, uploading, uploadPct, uploadTotal, uploadDone, uploadCurrent,
+        } = this.state
+        const canEdit = hasEditPerm()
+        const columns = [
+            {
+                title: '歌名',
+                dataIndex: 'title',
+                key: 'title',
+                render: (_, record) => <div className='jt-music-title-cell'>
+                    <div className='jt-music-title'>{record.title || '未命名音乐'}</div>
+                    {record.filename ? <div className='jt-music-filename' title={record.filename}>{record.filename}</div> : null}
+                </div>,
+            },
+            {title: '歌手', dataIndex: 'artist', key: 'artist', width: 160, render: v => v || <Typography.Text type='secondary'>—</Typography.Text>},
+            {title: '专辑', dataIndex: 'album', key: 'album', width: 160, render: v => v || <Typography.Text type='secondary'>—</Typography.Text>},
+            {title: '时长', dataIndex: 'duration', key: 'duration', width: 80, render: v => formatDuration(v)},
+            {
+                title: '格式',
+                dataIndex: 'format',
+                key: 'format',
+                width: 84,
+                render: v => v ? <Tag>{String(v).toUpperCase()}</Tag> : <Tag>—</Tag>,
+            },
+            {title: '大小', dataIndex: 'size', key: 'size', width: 96, render: v => formatSize(v)},
+            {
+                title: '状态',
+                key: 'status',
+                width: 92,
+                render: (_, record) => record.r2Key
+                    ? <Tag color='green'>可下载</Tag>
+                    : <Tag color='orange'>未上传音频</Tag>,
+            },
+            {
+                title: '操作',
+                key: 'actions',
+                width: 132,
+                fixed: 'right',
+                render: (_, record) => <Space size={4}>
+                    <Button
+                        size='small'
+                        type='link'
+                        icon={<DownloadOutlined/>}
+                        disabled={!record.r2Key}
+                        onClick={() => downloadMusic(record)}
+                    >
+                        下载
+                    </Button>
+                    {canEdit ? <Dropdown
+                        trigger={['click']}
+                        menu={{items: this.buildRowMenu(record), onClick: ({key}) => this.onRowMenu(record, key)}}
+                    >
+                        <Button size='small' type='text' icon={<EllipsisOutlined/>} aria-label='更多操作'/>
+                    </Dropdown> : null}
+                </Space>,
+            },
+        ]
+        const overallPct = uploadTotal > 0
+            ? Math.min(100, Math.round(((uploadDone + uploadPct / 100) / uploadTotal) * 100))
+            : uploadPct
+        const uploadTitle = uploadTarget
+            ? `更换音频文件 · ${uploadTarget.title || '未命名音乐'}`
+            : '上传音乐'
+
+        return <Page>
+            <div className='jt-music-page'>
+                <header className='jt-music-head'>
+                    <div>
+                        <h1>音乐</h1>
+                        <div className='jt-music-desc'>Web 端仅用于管理、上传和下载；请在 Windows / Android 客户端「同步下载」后离线播放。</div>
+                    </div>
+                    {canEdit && <Button type='primary' icon={<CloudUploadOutlined/>} onClick={() => this.openUpload()}>
+                        上传音乐
+                    </Button>}
+                </header>
+
+                {this.renderToolbar()}
+
+                {firstLoad && loading ? (
+                    <div className='jt-music-loading'>加载中…</div>
+                ) : (
+                    <Table
+                        rowKey='id'
+                        size='middle'
+                        className='jt-music-table'
+                        loading={loading && !firstLoad}
+                        columns={columns}
+                        dataSource={tracks}
+                        scroll={{x: 960}}
+                        locale={{
+                            emptyText: <Empty
+                                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                                description='还没有音乐，点击右上角上传音频文件'
+                            />,
+                        }}
+                        pagination={total > PAGE_SIZE ? {
+                            current: page,
+                            pageSize: PAGE_SIZE,
+                            total,
+                            showSizeChanger: false,
+                            showTotal: () => `共 ${total} 首`,
+                            onChange: nextPage => this.setState({page: nextPage}, () => this.loadTracks()),
+                        } : false}
+                    />
+                )}
+            </div>
+
+            <Modal
+                open={uploadOpen}
+                title={uploadTitle}
+                footer={null}
+                mask={{closable: !uploading}}
+                closable={!uploading}
+                onCancel={this.closeUpload}
+                destroyOnHidden
+            >
+                <Upload.Dragger
+                    accept={ACCEPT}
+                    multiple={!uploadTarget}
+                    showUploadList={false}
+                    disabled={uploading}
+                    customRequest={this.uploadAudio}
+                >
+                    <p className='ant-upload-drag-icon'><InboxOutlined/></p>
+                    <p className='ant-upload-text'>
+                        {uploadTarget ? '点击或拖拽音频文件到此处' : '点击或拖拽音频文件到此处，可一次选择多个'}
+                    </p>
+                    <p className='ant-upload-hint'>
+                        支持 MP3 / FLAC / WAV / M4A / AAC / OGG / OPUS / WMA / APE / AIFF；
+                        大文件自动走对象存储分片直传，上传后由客户端同步下载播放
+                    </p>
+                </Upload.Dragger>
+                {uploading && <>
+                    <Progress percent={overallPct} size='small' style={{marginTop: 16}}/>
+                    <div className='jt-music-upload-progress'>
+                        {uploadTotal > 1 ? `正在上传 ${Math.min(uploadDone + 1, uploadTotal)}/${uploadTotal}：` : '正在上传：'}
+                        {uploadCurrent}
+                    </div>
+                </>}
+            </Modal>
+
+            <FormModal
+                ref={this.modalRef}
+                title={editing ? '编辑音乐信息' : '编辑音乐信息'}
+                onFinish={this.handleSubmit}
+                labelCol={{flex: '72px'}}
+                width={560}
+            >
+                <Form.Item label='歌名' name='title' rules={[{required: true, message: '请输入歌名'}]}>
+                    <Input/>
+                </Form.Item>
+                <Form.Item label='歌手' name='artist'>
+                    <Input placeholder='可选'/>
+                </Form.Item>
+                <Form.Item label='专辑' name='album'>
+                    <Input placeholder='可选'/>
+                </Form.Item>
+                <Form.Item label='时长' name='duration' extra='秒；可选，客户端播放时会读取实际时长'>
+                    <InputNumber min={0} precision={0} style={{width: 160}} addonAfter='秒'/>
+                </Form.Item>
+            </FormModal>
+        </Page>
+    }
+}

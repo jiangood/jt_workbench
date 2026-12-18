@@ -557,6 +557,115 @@ public sealed class JtApiClient
         Version = o.Value<string>("version"),
     };
 
+    // ---------------- Music ----------------
+
+    public async Task<List<MusicItem>> GetMusicAsync(string? keyword = null, CancellationToken ct = default)
+    {
+        var body = new JObject();
+        if (!string.IsNullOrWhiteSpace(keyword)) body["keyword"] = keyword!.Trim();
+        var root = await PostJsonAsync("music/page", body, "page=1&size=200&order=recent", ct).ConfigureAwait(false);
+        var arr = (root["data"] as JObject)?["content"] as JArray ?? new JArray();
+        var list = new List<MusicItem>();
+        foreach (var token in arr)
+        {
+            if (token is JObject o) list.Add(ParseMusic(o));
+        }
+        return list;
+    }
+
+    public async Task<DownloadedMusic> DownloadMusicToFileAsync(
+        string musicId,
+        string targetPath,
+        IProgress<DownloadProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            using var request = NewRequest(HttpMethod.Get, "music/file/" + Uri.EscapeDataString(musicId));
+            using var response = await _downloadHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (response.StatusCode == HttpStatusCode.Unauthorized) throw new UnauthorizedException();
+            if (!response.IsSuccessStatusCode) throw new ApiException($"下载音乐失败（HTTP {(int)response.StatusCode}）");
+            string? version = null;
+            if (response.Headers.TryGetValues("X-Music-Version", out var versions))
+            {
+                version = System.Linq.Enumerable.FirstOrDefault(versions);
+            }
+            if (string.IsNullOrWhiteSpace(version) && response.Headers.ETag != null)
+            {
+                version = response.Headers.ETag.Tag?.Trim('"');
+            }
+            var total = response.Content.Headers.ContentLength;
+            if (total is <= 0) total = null;
+            var dir = Path.GetDirectoryName(targetPath);
+            if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir!);
+            using var input = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+            using var output = File.Create(targetPath);
+            var buffer = new byte[64 * 1024];
+            long received = 0;
+            long lastReport = 0;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            progress?.Report(new DownloadProgress(0, total));
+            while (true)
+            {
+                var read = await input.ReadAsync(buffer, 0, buffer.Length, ct).ConfigureAwait(false);
+                if (read <= 0) break;
+                await output.WriteAsync(buffer, 0, read, ct).ConfigureAwait(false);
+                received += read;
+                if (watch.ElapsedMilliseconds - lastReport >= 100)
+                {
+                    lastReport = watch.ElapsedMilliseconds;
+                    progress?.Report(new DownloadProgress(received, total));
+                }
+            }
+            await output.FlushAsync(ct).ConfigureAwait(false);
+            progress?.Report(new DownloadProgress(received, total));
+            return new DownloadedMusic
+            {
+                Version = string.IsNullOrWhiteSpace(version) ? null : version!.Trim(),
+                Size = received,
+            };
+        }
+        catch (UnauthorizedException)
+        {
+            TryDelete(targetPath);
+            throw;
+        }
+        catch (ApiException)
+        {
+            TryDelete(targetPath);
+            throw;
+        }
+        catch (TaskCanceledException)
+        {
+            TryDelete(targetPath);
+            throw new ApiException("下载音乐失败：请求超时");
+        }
+        catch (HttpRequestException ex)
+        {
+            TryDelete(targetPath);
+            throw new ApiException("下载音乐失败：" + ex.Message);
+        }
+        catch
+        {
+            TryDelete(targetPath);
+            throw;
+        }
+    }
+
+    private static MusicItem ParseMusic(JObject o) => new MusicItem
+    {
+        Id = o.Value<string>("id") ?? "",
+        Title = BlankTo(o.Value<string>("title"), "未命名音乐"),
+        Artist = o.Value<string>("artist"),
+        Album = o.Value<string>("album"),
+        Duration = o.Value<int?>("duration"),
+        Format = o.Value<string>("format"),
+        Filename = o.Value<string>("filename"),
+        Size = o.Value<long?>("size"),
+        UpdateTime = o.Value<string>("updateTime"),
+        Version = o.Value<string>("version"),
+    };
+
     // ---------------- App update ----------------
 
     public async Task<ReleaseInfo> GetLatestReleaseAsync(CancellationToken ct = default)

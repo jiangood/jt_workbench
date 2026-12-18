@@ -15,6 +15,7 @@ internal sealed class MainForm : Form
     private readonly Label _header;
     private readonly Button _navNotes;
     private readonly Button _navBooks;
+    private readonly Button _navMusic;
     private readonly Button _navReminders;
     private readonly Button _navSettings;
     private UserControl? _currentPage;
@@ -50,10 +51,12 @@ internal sealed class MainForm : Form
         };
         _navNotes = CreateNavButton("笔记", 82);
         _navBooks = CreateNavButton("书籍", 128);
-        _navReminders = CreateNavButton("提醒", 174);
-        _navSettings = CreateNavButton("设置", 220);
+        _navMusic = CreateNavButton("音乐", 174);
+        _navReminders = CreateNavButton("提醒", 220);
+        _navSettings = CreateNavButton("设置", 266);
         _navNotes.Click += (_, _) => ShowPage(new NotesPage(_api, HandleUnauthorized));
         _navBooks.Click += (_, _) => ShowPage(new BooksPage(_api, HandleUnauthorized));
+        _navMusic.Click += (_, _) => ShowPage(new MusicPage(_api, HandleUnauthorized));
         _navReminders.Click += (_, _) => ShowPage(new RemindersPage(_api, HandleUnauthorized));
         _navSettings.Click += (_, _) => ShowPage(new SettingsPage(_api, _user, DoLogout));
 
@@ -75,7 +78,7 @@ internal sealed class MainForm : Form
 
         sidebar.Controls.AddRange(new Control[]
         {
-            brand, _navNotes, _navBooks, _navReminders, _navSettings, userName, logoutButton,
+            brand, _navNotes, _navBooks, _navMusic, _navReminders, _navSettings, userName, logoutButton,
         });
 
         _header = new Label
@@ -137,6 +140,7 @@ internal sealed class MainForm : Form
         _content.ResumeLayout();
         _header.Text = page is NotesPage ? "笔记"
             : page is BooksPage ? "书籍"
+            : page is MusicPage ? "音乐"
             : page is RemindersPage ? "提醒"
             : page is SettingsPage ? "设置"
             : "";
@@ -149,6 +153,7 @@ internal sealed class MainForm : Form
     {
         if (page == "notes") _navNotes.PerformClick();
         else if (page == "books") _navBooks.PerformClick();
+        else if (page == "music") _navMusic.PerformClick();
         else if (page == "reminders") _navReminders.PerformClick();
         else if (page == "settings") _navSettings.PerformClick();
     }
@@ -159,6 +164,7 @@ internal sealed class MainForm : Form
                  {
                      (_navNotes, page is NotesPage),
                      (_navBooks, page is BooksPage),
+                     (_navMusic, page is MusicPage),
                      (_navReminders, page is RemindersPage),
                      (_navSettings, page is SettingsPage),
                  })

@@ -47,6 +47,19 @@ class Book(AuditMixin, Base):
     read_chapter = Column(String(1024), nullable=True)
 
 
+class Music(AuditMixin, Base):
+    __tablename__ = "music"
+
+    title = Column(String(512), nullable=True)
+    artist = Column(String(512), nullable=True)
+    album = Column(String(512), nullable=True)
+    duration = Column(Integer, nullable=True)
+    format = Column(String(32), nullable=True)
+    r2_key = Column(String(1024), nullable=True)
+    filename = Column(String(1024), nullable=True)
+    size = Column(BigInteger, nullable=True)
+
+
 class Note(AuditMixin, Base):
     __tablename__ = "note"
 

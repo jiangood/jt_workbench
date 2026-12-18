@@ -106,7 +106,8 @@ dependencies {
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-
+    // 开源播放器：Media3 ExoPlayer，仅播放本地已同步下载的音频文件
+    implementation("androidx.media3:media3-exoplayer:1.11.1")
 
     implementation("org.jsoup:jsoup:1.22.2")
     implementation("io.noties.markwon:core:4.6.2")

@@ -9,7 +9,7 @@ sys:
   remember-me-days: 180
   file:
     # 生产环境通过 compose 的 SYS_FILE_STORE_TYPE=S3 / SYS_FILE_S3_* 覆盖
-    allow-upload: doc,docx,xls,xlsx,ppt,pptx,pdf,zip,rar,7z,epub,csv,md,json,txt,log,mp3,m4a,mp4,wav,png,jpg,jpeg,webp,gif
+    allow-upload: doc,docx,xls,xlsx,ppt,pptx,pdf,zip,rar,7z,epub,csv,md,json,txt,log,mp3,m4a,mp4,wav,flac,ogg,opus,aac,wma,ape,aif,aiff,png,jpg,jpeg,webp,gif
 
 server:
   multipart:

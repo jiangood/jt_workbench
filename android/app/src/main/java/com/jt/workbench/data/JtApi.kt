@@ -419,6 +419,90 @@ class JtApi(
         runCatching { postJson("book/reading/$bookId", JSONObject()) }
     }
 
+    // ---------------- Music ----------------
+
+    suspend fun musicPage(keyword: String? = null): List<MusicItem> {
+        val query = mutableMapOf(
+            "page" to "1",
+            "size" to "200",
+            "order" to "recent",
+        )
+        val body = JSONObject()
+        if (!keyword.isNullOrBlank()) body.put("keyword", keyword.trim())
+        val data = postJson("music/page", body, query).optJSONObject("data")
+        val arr = data?.optJSONArray("content") ?: return emptyList()
+        return (0 until arr.length()).map { i -> parseMusic(arr.getJSONObject(i)) }
+    }
+
+    private fun parseMusic(o: JSONObject): MusicItem = MusicItem(
+        id = o.optString("id"),
+        title = o.optString("title").ifBlank { "未命名音乐" },
+        artist = if (o.isNull("artist")) null else o.optString("artist").ifBlank { null },
+        album = if (o.isNull("album")) null else o.optString("album").ifBlank { null },
+        duration = if (o.isNull("duration")) null else o.optInt("duration"),
+        format = if (o.isNull("format")) null else o.optString("format").ifBlank { null },
+        filename = if (o.isNull("filename")) null else o.optString("filename").ifBlank { null },
+        size = if (o.isNull("size")) null else o.optLong("size"),
+        updateTime = if (o.isNull("updateTime")) null else o.optString("updateTime"),
+        version = if (o.isNull("version")) null else o.optString("version").ifBlank { null },
+    )
+
+    /** 流式下载音频文件到本地临时文件，播放只允许使用缓存完成的本地文件。 */
+    suspend fun downloadMusicToFile(
+        musicId: String,
+        target: File,
+        onProgress: ((Long, Long?) -> Unit)? = null,
+    ): MusicDownloadResult = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url(url("music/file/$musicId")).get().build()
+        try {
+            client.newCall(request).execute().use { response ->
+                if (response.code == 401) throw UnauthorizedException()
+                if (!response.isSuccessful) throw ApiException("下载音乐失败（HTTP ${response.code}）")
+                val body = response.body ?: throw ApiException("下载音乐失败")
+                val total = body.contentLength().takeIf { it > 0 }
+                val version = response.header("X-Music-Version")?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: response.header("ETag")?.trim('"')?.trim()?.takeIf { it.isNotEmpty() }
+                target.parentFile?.mkdirs()
+                var received = 0L
+                var lastReport = 0L
+                fun report(force: Boolean) {
+                    val now = System.currentTimeMillis()
+                    if (!force && now - lastReport < 100) return
+                    lastReport = now
+                    onProgress?.invoke(received, total)
+                }
+                report(true)
+                body.byteStream().use { input ->
+                    target.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            received += read
+                            report(false)
+                        }
+                    }
+                }
+                report(true)
+                MusicDownloadResult(version = version, size = received)
+            }
+        } catch (e: CancellationException) {
+            runCatching { target.delete() }
+            throw e
+        } catch (e: UnauthorizedException) {
+            runCatching { target.delete() }
+            throw e
+        } catch (e: ApiException) {
+            runCatching { target.delete() }
+            throw e
+        } catch (e: Throwable) {
+            runCatching { target.delete() }
+            throw ApiException(e.message ?: "下载音乐失败")
+        }
+    }
+
     suspend fun fetchImageBytes(coverUrl: String): ByteArray? = withContext(Dispatchers.IO) {
         val trimmed = coverUrl.trim()
         if (trimmed.isEmpty()) return@withContext null

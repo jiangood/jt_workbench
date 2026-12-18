@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Edit
@@ -30,6 +31,7 @@ private data class TabItem(val label: String, val icon: ImageVector)
 private val tabs = listOf(
     TabItem("笔记", Icons.Outlined.Edit),
     TabItem("书籍", Icons.Filled.MenuBook),
+    TabItem("音乐", Icons.Filled.MusicNote),
     TabItem("提醒", Icons.Filled.Notifications),
     TabItem("设置", Icons.Filled.Settings),
 )
@@ -81,7 +83,8 @@ fun HomeScreen(
                     onOpenBook = { readingBook = it },
                     onUnauthorized = onLogout,
                 )
-                2 -> RemindersScreen(api = api, onUnauthorized = onLogout)
+                2 -> MusicScreen(api = api, onUnauthorized = onLogout)
+                3 -> RemindersScreen(api = api, onUnauthorized = onLogout)
                 else -> SettingsScreen(api = api, user = user, onLogout = onLogout)
             }
         }

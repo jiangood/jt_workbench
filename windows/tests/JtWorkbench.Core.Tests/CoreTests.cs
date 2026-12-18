@@ -273,6 +273,179 @@ public class JtApiClientTests
 
 }
 
+public class MusicApiAndCacheTests
+{
+    [Fact]
+    public async Task GetMusicParsesPageAndSendsKeyword()
+    {
+        string? body = null;
+        string? query = null;
+        var handler = new FakeHandler(request =>
+        {
+            query = request.RequestUri!.Query;
+            body = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    "{\"success\":true,\"code\":200,\"data\":{\"content\":[{\"id\":\"m1\",\"title\":\"稻香\",\"artist\":\"周杰伦\",\"album\":\"魔杰座\",\"duration\":223,\"format\":\"mp3\",\"filename\":\"周杰伦 - 稻香.mp3\",\"size\":1024,\"version\":\"v1\"}]}}",
+                    Encoding.UTF8, "application/json"),
+            };
+        });
+        var api = new JtApiClient("https://example.test", handler);
+        var list = await api.GetMusicAsync("周杰伦");
+        Assert.Single(list);
+        Assert.Equal("稻香", list[0].Title);
+        Assert.Equal("周杰伦", list[0].Artist);
+        Assert.Equal("魔杰座", list[0].Album);
+        Assert.Equal(223, list[0].Duration);
+        Assert.Equal("mp3", list[0].Format);
+        Assert.Equal("v1", list[0].Version);
+        Assert.Contains("page=1", query);
+        Assert.Contains("size=200", query);
+        Assert.Contains("周杰伦", body);
+    }
+
+    [Fact]
+    public async Task DownloadMusicToFileStreamsAndReadsVersion()
+    {
+        var payload = new byte[70 * 1024];
+        for (var i = 0; i < payload.Length; i++) payload[i] = (byte)(i % 233);
+        string? requestPath = null;
+        string? cookieHeader = null;
+        var handler = new FakeHandler(request =>
+        {
+            requestPath = request.RequestUri!.AbsolutePath;
+            cookieHeader = request.Headers.TryGetValues("Cookie", out var values) ? string.Join(";", values) : null;
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(payload) };
+            response.Headers.TryAddWithoutValidation("X-Music-Version", "mv-1");
+            return response;
+        });
+        var api = new JtApiClient("https://example.test", handler) { SessionToken = "tok" };
+        var path = Path.Combine(Path.GetTempPath(), $"jt-workbench-music-{Guid.NewGuid():N}.mp3");
+        var reports = new List<DownloadProgress>();
+        try
+        {
+            var result = await api.DownloadMusicToFileAsync("m1", path, new InlineProgress<DownloadProgress>(reports.Add));
+            Assert.Equal("/api/music/file/m1", requestPath);
+            Assert.Equal("JSESSIONID=tok", cookieHeader);
+            Assert.Equal(payload, await File.ReadAllBytesAsync(path));
+            Assert.Equal("mv-1", result.Version);
+            Assert.Equal(payload.Length, result.Size);
+            Assert.NotEmpty(reports);
+            Assert.Equal(100, reports[^1].Percent);
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task DownloadMusicFailureDeletesPartialFile()
+    {
+        var handler = new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.NotFound)
+        {
+            Content = new ByteArrayContent(Array.Empty<byte>()),
+        });
+        var api = new JtApiClient("https://example.test", handler);
+        var path = Path.Combine(Path.GetTempPath(), $"jt-workbench-music-{Guid.NewGuid():N}.mp3");
+        try
+        {
+            var ex = await Assert.ThrowsAsync<ApiException>(() => api.DownloadMusicToFileAsync("missing", path));
+            Assert.Contains("HTTP 404", ex.Message);
+            Assert.False(File.Exists(path));
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    private static string TempMusicDir() => Path.Combine(Path.GetTempPath(), "jt-music-cache-" + Guid.NewGuid().ToString("N"));
+
+    [Fact]
+    public void MusicCacheCommitStoresVersionExtensionAndDetectsStale()
+    {
+        var root = TempMusicDir();
+        try
+        {
+            var store = new MusicCacheStore(root);
+            var temp = store.CreateTempPath("music-1");
+            File.WriteAllBytes(temp, new byte[] { 1, 2, 3, 4 });
+            Assert.False(store.IsCached("music-1"));
+            var entry = store.Commit("music-1", temp, "v1", "mp3");
+            Assert.True(store.IsCached("music-1"));
+            Assert.Equal("v1", entry.Version);
+            Assert.Equal("music-1.mp3", entry.FileName);
+            Assert.Equal(4, entry.Size);
+            Assert.False(File.Exists(temp));
+            var path = store.GetAudioPath("music-1");
+            Assert.NotNull(path);
+            Assert.EndsWith("music-1.mp3", path);
+            var cached = store.GetCached("music-1");
+            Assert.NotNull(cached);
+            Assert.Equal("v1", cached!.Version);
+            Assert.False(MusicCacheStore.IsStale(cached, "v1"));
+            Assert.True(MusicCacheStore.IsStale(cached, "v2"));
+            Assert.False(MusicCacheStore.IsStale(null, "v2"));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public void MusicCacheReplacesExtensionAndRemovesAllFiles()
+    {
+        var root = TempMusicDir();
+        try
+        {
+            var store = new MusicCacheStore(root);
+            var first = store.CreateTempPath("music-2");
+            File.WriteAllBytes(first, new byte[] { 1 });
+            store.Commit("music-2", first, "v1", "mp3");
+            var second = store.CreateTempPath("music-2");
+            File.WriteAllBytes(second, new byte[] { 2, 3 });
+            var updated = store.Commit("music-2", second, "v2", "flac");
+            Assert.Equal("v2", updated.Version);
+            Assert.Equal("music-2.flac", updated.FileName);
+            Assert.False(File.Exists(Path.Combine(root, "music-2.mp3")));
+            Assert.Equal(2, new FileInfo(store.GetAudioPath("music-2")!).Length);
+
+            store.Remove("music-2");
+            Assert.False(store.IsCached("music-2"));
+            Assert.Null(store.GetCached("music-2"));
+            Assert.Empty(Directory.GetFiles(root));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public void MusicCacheRejectsEmptyDownloadAndKeepsExisting()
+    {
+        var root = TempMusicDir();
+        try
+        {
+            var store = new MusicCacheStore(root);
+            var first = store.CreateTempPath("music-3");
+            File.WriteAllBytes(first, new byte[] { 9 });
+            store.Commit("music-3", first, "v1", "mp3");
+            var empty = store.CreateTempPath("music-3");
+            Assert.Throws<InvalidDataException>(() => store.Commit("music-3", empty, "v2", "mp3"));
+            Assert.True(store.IsCached("music-3"));
+            Assert.Equal("v1", store.GetCached("music-3")?.Version);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+}
+
 public class BookCacheStoreTests
 {
     private static byte[] BuildEpub()

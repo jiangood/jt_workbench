@@ -10,7 +10,7 @@ from sqlalchemy import select
 from jt_workbench import jobs as _jobs  # noqa: F401  # 注册定时任务
 from jt_workbench import models as _models  # noqa: F401  # 先导入业务模型，注册到 Base.metadata
 from jt_workbench.config import register_business_config
-from jt_workbench.routers import book, dashboard, exchange, note, reminder, shortterm, stock, zsxq
+from jt_workbench.routers import book, dashboard, exchange, music, note, reminder, shortterm, stock, zsxq
 
 from open_admin import Settings, create_app, get_settings
 from open_admin.models import SysJob
@@ -93,6 +93,7 @@ def build_app(settings: Settings | None = None):
         book.router,
         dashboard.router,
         exchange.router,
+        music.router,
         note.router,
         reminder.router,
         shortterm.router,

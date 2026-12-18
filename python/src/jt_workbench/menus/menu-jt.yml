@@ -8,6 +8,14 @@ menus:
     perms:
       - {name: 读取, code: book:read}
       - {name: 编辑, code: book:edit}
+  jt-music:
+    name: 音乐
+    seq: 15
+    icon: CustomerServiceOutlined
+    path: /music
+    perms:
+      - {name: 读取, code: music:read}
+      - {name: 编辑, code: music:edit}
   jt-note:
     name: 笔记
     seq: 20

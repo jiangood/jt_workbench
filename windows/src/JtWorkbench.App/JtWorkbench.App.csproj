@@ -18,6 +18,8 @@
     <PackageReference Include="VersOne.Epub" Version="3.3.6" />
     <PackageReference Include="HtmlRenderer.WinForms" Version="1.6.1" />
     <PackageReference Include="Markdig" Version="1.6.0" />
+    <!-- 开源音频播放库（MIT）：MediaFoundationReader + WaveOutEvent，仅播放本地已同步文件 -->
+    <PackageReference Include="NAudio" Version="2.2.1" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
     <Compile Include="..\JtWorkbench.Core\*.cs" Link="Core\%(Filename)%(Extension)" Exclude="..\JtWorkbench.Core\obj\**" />
     <Reference Include="System.Net.Http" />
