@@ -73,6 +73,7 @@ import com.jt.workbench.data.UnauthorizedException
 import com.jt.workbench.data.buildSpeechPlan
 import com.jt.workbench.data.positionToProgress
 import com.jt.workbench.data.progressToPosition
+import com.jt.workbench.data.sliceSpeechPlan
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -164,13 +165,26 @@ fun ReaderScreen(
         ttsPlan = null
     }
 
-    fun startSpeechForChapter(service: TtsService, current: ParsedEpub, index: Int) {
+    fun topVisibleBlockIndex(): Int =
+        listState.layoutInfo.visibleItemsInfo.firstOrNull()?.index
+            ?: listState.firstVisibleItemIndex
+
+    fun startSpeechForChapter(
+        service: TtsService,
+        current: ParsedEpub,
+        index: Int,
+        startBlockIndex: Int = 0,
+    ) {
         val chapter = current.chapters.getOrNull(index) ?: return
-        val plan = buildSpeechPlan(chapter.blocks)
-        if (plan.chunks.isEmpty()) {
+        val fullPlan = buildSpeechPlan(chapter.blocks)
+        val plan = if (startBlockIndex <= 0) fullPlan else sliceSpeechPlan(fullPlan, startBlockIndex)
+        if (plan == null || plan.chunks.isEmpty()) {
             listenMode = false
+            runCatching { service.stop() }
             ttsState = TtsUiState.IDLE
-            notice = "本章没有可朗读的内容"
+            ttsChunkIndex = -1
+            ttsPlan = null
+            notice = if (startBlockIndex > 0) "当前位置之后没有可朗读的内容" else "本章没有可朗读的内容"
             return
         }
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -199,8 +213,17 @@ fun ReaderScreen(
                 ttsState = TtsUiState.PAUSED
             }
             TtsUiState.PAUSED -> {
-                runCatching { service.resume() }
-                ttsState = TtsUiState.PLAYING
+                val current = parsed
+                val speakingBlock = ttsPlan?.blockIndices?.getOrNull(ttsChunkIndex) ?: -1
+                val speechVisible = speakingBlock >= 0 &&
+                    listState.layoutInfo.visibleItemsInfo.any { it.index == speakingBlock }
+                if (current != null && !speechVisible) {
+                    // 暂停后已翻走：从当前页面重新开始，而不是跳回旧位置
+                    startSpeechForChapter(service, current, chapterIndex, topVisibleBlockIndex())
+                } else {
+                    runCatching { service.resume() }
+                    ttsState = TtsUiState.PLAYING
+                }
             }
             TtsUiState.IDLE -> {
                 val current = parsed ?: return
@@ -208,7 +231,7 @@ fun ReaderScreen(
                     notice = "本章没有可朗读的内容"
                     return
                 }
-                startSpeechForChapter(service, current, chapterIndex)
+                startSpeechForChapter(service, current, chapterIndex, topVisibleBlockIndex())
             }
         }
     }

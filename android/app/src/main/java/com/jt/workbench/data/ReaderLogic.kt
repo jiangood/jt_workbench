@@ -66,3 +66,13 @@ fun buildSpeechPlan(blocks: List<EpubBlock>, maxLength: Int = 180): SpeechPlan {
     }
     return SpeechPlan(chunks, blockIndices)
 }
+
+/** 从指定正文块开始截取朗读计划；该块及之后没有可读内容时返回 null。 */
+fun sliceSpeechPlan(plan: SpeechPlan, startBlockIndex: Int): SpeechPlan? {
+    val start = plan.blockIndices.indexOfFirst { it >= startBlockIndex }
+    if (start < 0) return null
+    return SpeechPlan(
+        chunks = plan.chunks.subList(start, plan.chunks.size).toList(),
+        blockIndices = plan.blockIndices.subList(start, plan.blockIndices.size).toList(),
+    )
+}

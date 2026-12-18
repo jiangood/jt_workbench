@@ -41,4 +41,27 @@ class ReaderLogicTest {
         assertEquals(listOf("第一章", "第一句。第二句。"), plan.chunks)
         assertEquals(listOf(0, 2), plan.blockIndices)
     }
+
+    @Test
+    fun slicesSpeechPlanFromCurrentBlock() {
+        val blocks = listOf(
+            EpubBlock.Text("第一章", BlockStyle.TITLE),
+            EpubBlock.Image("img.png"),
+            EpubBlock.Text("第一段。第二段。", BlockStyle.BODY),
+            EpubBlock.Text("第三段。", BlockStyle.BODY),
+        )
+        val plan = buildSpeechPlan(blocks, 180)
+
+        assertEquals(plan, sliceSpeechPlan(plan, 0))
+        val fromImage = sliceSpeechPlan(plan, 1)
+        assertEquals(listOf("第一段。第二段。", "第三段。"), fromImage?.chunks)
+        assertEquals(listOf(2, 3), fromImage?.blockIndices)
+
+        val fromLast = sliceSpeechPlan(plan, 3)
+        assertEquals(listOf("第三段。"), fromLast?.chunks)
+        assertEquals(listOf(3), fromLast?.blockIndices)
+
+        assertEquals(null, sliceSpeechPlan(plan, 4))
+        assertEquals(null, sliceSpeechPlan(SpeechPlan(emptyList(), emptyList()), 0))
+    }
 }
