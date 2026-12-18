@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import re
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
@@ -16,6 +18,8 @@ SUMMARY_MAX_LENGTH = 80
 PASSWORD_MIN_LENGTH = 4
 PASSWORD_MAX_LENGTH = 128
 JOIN_TABLE = "note"
+SHANGHAI = ZoneInfo("Asia/Shanghai")
+_WEEKDAY_CN = ("一", "二", "三", "四", "五", "六", "日")
 
 _IMAGE_RE = re.compile(r"!\[([^\]]*)]\([^)]*\)")
 _LINK_RE = re.compile(r"\[([^\]]*)]\([^)]*\)")
@@ -68,6 +72,12 @@ def split_object_names(value: str | None) -> list[str]:
 def clean_attachments(value: str | None) -> str | None:
     names = split_object_names(value)
     return ",".join(names) if names else None
+
+
+def default_note_title(day: date | None = None) -> str:
+    """标题留空时生成「年月日 星期」格式的默认标题。"""
+    day = day or datetime.now(SHANGHAI).date()
+    return f"{day.year}年{day.month}月{day.day}日 星期{_WEEKDAY_CN[day.weekday()]}"
 
 
 def _blank_to_null(value) -> str | None:
@@ -242,7 +252,7 @@ def create(db, payload: dict) -> dict:
     payload = payload or {}
     row = Note(
         id=uuid7(),
-        title=_blank_to_null(payload.get("title")),
+        title=_blank_to_null(payload.get("title")) or default_note_title(),
         content=payload.get("content"),
         attachments=payload.get("attachments"),
         folder_id=_blank_to_null(payload.get("folderId")),
@@ -281,7 +291,7 @@ def update(db, payload: dict) -> dict | None:
 
     discard_temp_files(db, JOIN_TABLE, row.id, _all_refs(row))
 
-    row.title = _blank_to_null(payload.get("title"))
+    row.title = _blank_to_null(payload.get("title")) or default_note_title()
     row.folder_id = _blank_to_null(payload.get("folderId"))
     row.content = payload.get("content")
     row.attachments = payload.get("attachments")

@@ -267,7 +267,7 @@ public sealed class JtApiClient
     {
         var body = new JObject
         {
-            ["title"] = string.IsNullOrWhiteSpace(title) ? "无标题笔记" : title.Trim(),
+            ["title"] = (title ?? "").Trim(),
             ["content"] = content ?? "",
             ["folderId"] = string.IsNullOrWhiteSpace(folderId) ? null : folderId,
             ["encrypted"] = encrypted,

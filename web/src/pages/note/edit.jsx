@@ -357,7 +357,9 @@ export class NoteEditorPane extends React.Component {
             }
             if (this.props.embedded) {
                 if (saved?.id) {
-                    this.formRef.current?.setFieldsValue({id: saved.id})
+                    const patch = {id: saved.id}
+                    if (!String(values.title || '').trim() && saved.title) patch.title = saved.title
+                    this.formRef.current?.setFieldsValue(patch)
                     this.setState({id: saved.id})
                 }
                 message.success('已保存')
@@ -401,7 +403,7 @@ export class NoteEditorPane extends React.Component {
             }
         } else {
             try {
-                await this.formRef.current?.validateFields(['title', 'sourceUrl'])
+                await this.formRef.current?.validateFields(['sourceUrl'])
             } catch {
                 return
             }
@@ -409,10 +411,6 @@ export class NoteEditorPane extends React.Component {
         const values = this.formRef.current?.getFieldsValue(true)
         if (!values) return
         const isNew = !id
-        if (isNew && !String(values.title || '').trim()) {
-            values.title = '无标题笔记'
-            this.formRef.current?.setFieldsValue({title: values.title})
-        }
         const payload = this.buildSavePayload(values, originalEncrypted)
         this.setState({saving: true})
         let needsReschedule = false
@@ -423,11 +421,17 @@ export class NoteEditorPane extends React.Component {
             if (!rs?.success || rs?.data == null) return
             const saved = rs.data
             const noteId = isNew ? saved.id : id
+            const patch = {}
             if (isNew) {
                 payload.id = noteId
-                this.formRef.current?.setFieldsValue({id: noteId})
-                this.setState({id: noteId})
+                patch.id = noteId
             }
+            if (!String(payload.title || '').trim() && saved.title) {
+                payload.title = saved.title
+                patch.title = saved.title
+            }
+            if (Object.keys(patch).length) this.formRef.current?.setFieldsValue(patch)
+            if (isNew) this.setState({id: noteId})
             const effectivePassword = payload.newPassword
                 || (originalEncrypted ? this.password : payload.password)
             if (payload.encrypted && effectivePassword) {
@@ -861,13 +865,12 @@ export class NoteEditorPane extends React.Component {
                                     <Input/>
                                 </Form.Item>
                                 <div className={`note-editor-document${previewOpen ? ' has-preview' : ''}`}>
-                                    <Form.Item name='title' className='note-title-item'
-                                               rules={[{required: true, message: '请输入标题'}]}>
+                                    <Form.Item name='title' className='note-title-item'>
                                         <Input
                                             id='note-title-input'
                                             className='note-title-input'
                                             variant='borderless'
-                                            placeholder='无标题笔记'
+                                            placeholder='标题（可选）'
                                             aria-label='笔记标题'
                                             autoComplete='off'
                                             maxLength={200}

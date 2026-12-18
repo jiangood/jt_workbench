@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import re
+from datetime import date
+
+from jt_workbench.services.note import default_note_title
+
 
 def _find(rows, title):
     return next(row for row in rows if row["title"] == title)
@@ -184,3 +189,29 @@ def test_encrypted_note_flow(client):
     info = client.get(f"/api/note/info/{note_id}").json()["data"]
     assert info["encrypted"] is False
     assert info["content"] == "明文正文"
+
+
+def test_note_default_title_format():
+    assert default_note_title(date(2026, 12, 18)) == "2026年12月18日 星期五"
+    assert default_note_title(date(2026, 12, 20)) == "2026年12月20日 星期日"
+    assert default_note_title(date(2028, 2, 29)) == "2028年2月29日 星期二"
+
+
+def test_note_blank_title_auto_generates_date_title(client):
+    before = default_note_title()
+    resp = client.post(
+        "/api/note/create",
+        json={"title": "   ", "content": "无标题正文", "encrypted": False},
+    )
+    data = resp.json()["data"]
+    after = default_note_title()
+    assert data["title"] in {before, after}
+    assert data["title"] != "无标题笔记"
+    assert re.fullmatch(r"\d{4}年\d{1,2}月\d{1,2}日 星期[一二三四五六日]", data["title"])
+
+    cleared = client.post(
+        "/api/note/update",
+        json={"id": data["id"], "title": "", "content": "更新正文", "encrypted": False},
+    ).json()["data"]
+    assert cleared["title"] in {default_note_title(), before, after}
+    assert cleared["title"] != "无标题笔记"

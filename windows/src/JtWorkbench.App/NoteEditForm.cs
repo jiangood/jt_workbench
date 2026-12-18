@@ -77,7 +77,7 @@ internal sealed class NoteEditForm : Form
             e.Graphics.DrawLine(pen, 0, header.Height - 1, header.Width, header.Height - 1);
         };
 
-        _title = Theme.CreateTextBox("笔记标题");
+        _title = Theme.CreateTextBox("标题（可选）");
         _title.Font = new Font(Theme.UiFontFamily, 13.5f, FontStyle.Bold);
         _title.BackColor = Theme.Surface;
         _title.Dock = DockStyle.Top;

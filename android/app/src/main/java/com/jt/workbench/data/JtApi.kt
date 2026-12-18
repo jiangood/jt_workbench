@@ -275,7 +275,7 @@ class JtApi(
         password: String? = null,
     ): NoteItem {
         val body = JSONObject()
-            .put("title", title.trim().ifBlank { "无标题笔记" })
+            .put("title", title.trim())
             .put("content", content)
             .put("folderId", folderId ?: JSONObject.NULL)
             .put("encrypted", encrypted)
