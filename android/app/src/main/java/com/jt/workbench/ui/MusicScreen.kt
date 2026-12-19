@@ -106,6 +106,13 @@ private fun isSupportedAudioName(name: String): Boolean {
     return ext in SUPPORTED_AUDIO_EXTS
 }
 
+private fun normalizeAudioFilename(name: String): String = name.trim().lowercase(Locale.ROOT)
+
+private fun isDuplicateAudioError(error: Throwable): Boolean {
+    val message = error.message.orEmpty()
+    return message.contains("同名") && (message.contains("已存在") || message.contains("重复"))
+}
+
 private fun formatClock(ms: Long): String {
     val total = (ms.coerceAtLeast(0L) / 1000L)
     val h = total / 3600
@@ -405,8 +412,12 @@ fun MusicScreen(
         uploadStatusIsError = false
         scope.launch {
             var okCount = 0
+            var skippedCount = 0
             var failedCount = 0
             var firstError: String? = null
+            val existingNames = tracks.mapNotNull { track ->
+                track.filename?.trim()?.takeIf { it.isNotEmpty() }?.let(::normalizeAudioFilename)
+            }.toMutableSet()
             val resolver = context.contentResolver
             val dir = File(context.cacheDir, "uploads").apply { mkdirs() }
             try {
@@ -429,6 +440,11 @@ fun MusicScreen(
                 }
                 for ((index, item) in picked.withIndex()) {
                     val (uri, name) = item
+                    val normalizedName = normalizeAudioFilename(name)
+                    if (normalizedName.isNotEmpty() && normalizedName in existingNames) {
+                        skippedCount++
+                        continue
+                    }
                     var temp: File? = null
                     try {
                         uploadName = if (picked.size > 1) "${index + 1}/${picked.size} · $name" else name
@@ -447,22 +463,39 @@ fun MusicScreen(
                             }
                         }
                         okCount++
+                        if (normalizedName.isNotEmpty()) existingNames.add(normalizedName)
                     } catch (e: UnauthorizedException) {
                         onUnauthorized()
                         return@launch
                     } catch (e: Throwable) {
-                        failedCount++
-                        if (firstError == null) firstError = e.message ?: "上传失败"
+                        if (isDuplicateAudioError(e)) {
+                            skippedCount++
+                            if (normalizedName.isNotEmpty()) existingNames.add(normalizedName)
+                        } else {
+                            failedCount++
+                            if (firstError == null) firstError = e.message ?: "上传失败"
+                        }
                     } finally {
                         runCatching { temp?.delete() }
                     }
                 }
                 uploadStatus = when {
-                    okCount > 0 && failedCount > 0 -> "上传完成：成功 $okCount 首，失败 $failedCount 首${firstError?.let { "（$it）" } ?: ""}"
-                    okCount > 0 -> "已上传 $okCount 首音乐"
-                    else -> "上传失败：${firstError ?: "未知错误"}"
+                    okCount == 0 && failedCount == 0 && skippedCount > 0 ->
+                        "所选歌曲均已在音乐库中，已跳过同名 $skippedCount 首"
+                    else -> {
+                        val parts = buildList {
+                            if (okCount > 0) add("成功 $okCount 首")
+                            if (skippedCount > 0) add("跳过同名 $skippedCount 首")
+                            if (failedCount > 0) add("失败 $failedCount 首")
+                        }
+                        if (okCount == 0 && skippedCount == 0) {
+                            "上传失败：${firstError ?: "未知错误"}"
+                        } else {
+                            "上传完成：${parts.joinToString("，")}${firstError?.takeIf { failedCount > 0 }?.let { "（$it）" } ?: ""}"
+                        }
+                    }
                 }
-                uploadStatusIsError = okCount == 0
+                uploadStatusIsError = okCount == 0 && failedCount > 0
                 if (okCount > 0) refreshKey++
             } catch (e: UnauthorizedException) {
                 onUnauthorized()
