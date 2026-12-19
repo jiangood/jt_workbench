@@ -110,6 +110,7 @@ fun BooksScreen(
     var uploadStatusIsError by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var refreshKey by remember { mutableStateOf(0) }
+    var headerMenuOpen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val requestTransferNotification = rememberTransferNotificationRequester()
 
@@ -325,18 +326,6 @@ fun BooksScreen(
 
     Column(modifier = Modifier.fillMaxSize()) {
         ScreenHeader(title = "书籍") {
-            IconButton(onClick = { refreshKey++ }, enabled = !loading && !uploading) {
-                Icon(Icons.Filled.Refresh, contentDescription = "刷新书籍")
-            }
-            FilledTonalButton(
-                onClick = { folderPicker.launch(null) },
-                enabled = !uploading,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-            ) {
-                Icon(Icons.Outlined.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("文件夹")
-            }
             FilledTonalButton(
                 onClick = { picker.launch(arrayOf("application/epub+zip", "application/pdf", "application/octet-stream", "*/*")) },
                 enabled = !uploading,
@@ -345,6 +334,31 @@ fun BooksScreen(
                 Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
                 Text(if (uploading) "上传中…" else "上传")
+            }
+            Box {
+                IconButton(onClick = { headerMenuOpen = true }) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "更多操作")
+                }
+                DropdownMenu(expanded = headerMenuOpen, onDismissRequest = { headerMenuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("上传文件夹") },
+                        leadingIcon = { Icon(Icons.Outlined.Folder, contentDescription = null) },
+                        enabled = !uploading,
+                        onClick = {
+                            headerMenuOpen = false
+                            folderPicker.launch(null)
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("刷新") },
+                        leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null) },
+                        enabled = !loading && !uploading,
+                        onClick = {
+                            headerMenuOpen = false
+                            refreshKey++
+                        },
+                    )
+                }
             }
         }
         OutlinedTextField(

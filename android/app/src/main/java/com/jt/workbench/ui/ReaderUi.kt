@@ -141,13 +141,6 @@ internal fun ReaderTopBar(
                     )
                 }
             }
-            IconButton(onClick = onToggleSpeech, enabled = ttsAvailable) {
-                Icon(
-                    imageVector = if (ttsState == TtsUiState.PLAYING) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    contentDescription = if (ttsState == TtsUiState.PLAYING) "暂停听书" else "听书",
-                    tint = if (ttsAvailable) theme.fg else theme.sub.copy(alpha = 0.4f),
-                )
-            }
             IconButton(onClick = onOpenToc) {
                 Icon(Icons.AutoMirrored.Filled.List, contentDescription = "目录", tint = theme.fg)
             }

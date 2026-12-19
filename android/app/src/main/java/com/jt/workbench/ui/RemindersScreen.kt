@@ -94,6 +94,7 @@ fun RemindersScreen(api: JtApi, onUnauthorized: () -> Unit) {
     var editing by remember { mutableStateOf<ReminderItem?>(null) }
     var creating by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<ReminderItem?>(null) }
+    var headerMenuOpen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(refreshKey) {
@@ -125,9 +126,6 @@ fun RemindersScreen(api: JtApi, onUnauthorized: () -> Unit) {
 
     Column(modifier = Modifier.fillMaxSize()) {
         ScreenHeader(title = "提醒") {
-            IconButton(onClick = { refreshKey++ }, enabled = !loading) {
-                Icon(Icons.Filled.Refresh, contentDescription = "刷新提醒")
-            }
             FilledTonalButton(
                 onClick = { creating = true },
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -135,6 +133,22 @@ fun RemindersScreen(api: JtApi, onUnauthorized: () -> Unit) {
                 Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("新建")
+            }
+            Box {
+                IconButton(onClick = { headerMenuOpen = true }) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "更多操作")
+                }
+                DropdownMenu(expanded = headerMenuOpen, onDismissRequest = { headerMenuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("刷新") },
+                        leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null) },
+                        enabled = !loading,
+                        onClick = {
+                            headerMenuOpen = false
+                            refreshKey++
+                        },
+                    )
+                }
             }
         }
         if (error != null) {

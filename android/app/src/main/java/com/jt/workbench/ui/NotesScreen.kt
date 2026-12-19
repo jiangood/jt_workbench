@@ -405,21 +405,6 @@ fun NotesScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Surface(
-                onClick = { manageFolders = true },
-                shape = RoundedCornerShape(14.dp),
-                color = palette.pill,
-                modifier = Modifier.size(width = 48.dp, height = 44.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.Outlined.Folder,
-                        contentDescription = "管理文件夹",
-                        tint = palette.text,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
             NoteFilterPill(
                 label = "全部笔记",
                 selected = view == NoteView.ALL && selectedFolder == null,
@@ -1550,11 +1535,6 @@ private fun NoteEditor(
                     contentDescription = "重做",
                     tint = if (redoStack.isNotEmpty() && !saving) palette.secondary else palette.muted.copy(alpha = 0.4f),
                 )
-            }
-            if (existingId != null) {
-                IconButton(onClick = { shareMarkdown() }, enabled = !saving) {
-                    Icon(Icons.Filled.Share, contentDescription = "分享笔记", tint = palette.text)
-                }
             }
             Box {
                 IconButton(onClick = { editorMenuOpen = true }, enabled = !saving) {

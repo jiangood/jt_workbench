@@ -163,6 +163,7 @@ fun MusicScreen(
     var uploadStatus by remember { mutableStateOf<String?>(null) }
     var uploadStatusIsError by remember { mutableStateOf(false) }
     var uploadMenuOpen by remember { mutableStateOf(false) }
+    var headerMenuOpen by remember { mutableStateOf(false) }
     var pendingRemoval by remember { mutableStateOf<MusicItem?>(null) }
     var currentLyricLines by remember { mutableStateOf<List<LrcLine>>(emptyList()) }
     var showLyrics by remember { mutableStateOf(false) }
@@ -693,19 +694,7 @@ fun MusicScreen(
 
     Column(modifier = Modifier.fillMaxSize()) {
         ScreenHeader(title = "音乐") {
-            IconButton(onClick = { refreshKey++ }, enabled = !loading) {
-                Icon(Icons.Filled.Refresh, contentDescription = "刷新音乐")
-            }
             if (canUpload) {
-                FilledTonalButton(
-                    onClick = { if (!lyricUploading) lyricPicker.launch(arrayOf("*/*")) },
-                    enabled = !lyricUploading && !uploading && !syncingAll && downloadingId == null,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                ) {
-                    Icon(Icons.Filled.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (lyricUploading) "歌词中" else "歌词")
-                }
                 Box {
                     FilledTonalButton(
                         onClick = { uploadMenuOpen = true },
@@ -739,14 +728,41 @@ fun MusicScreen(
                     }
                 }
             }
-            FilledTonalButton(
-                onClick = { syncAll() },
-                enabled = !syncingAll && !uploading && downloadingId == null && tracks.isNotEmpty(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(if (syncingAll) "同步中" else "同步")
+            Box {
+                IconButton(onClick = { headerMenuOpen = true }) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "更多操作")
+                }
+                DropdownMenu(expanded = headerMenuOpen, onDismissRequest = { headerMenuOpen = false }) {
+                    if (canUpload) {
+                        DropdownMenuItem(
+                            text = { Text(if (lyricUploading) "歌词上传中…" else "上传歌词") },
+                            leadingIcon = { Icon(Icons.Filled.MusicNote, contentDescription = null) },
+                            enabled = !lyricUploading && !uploading && !syncingAll && downloadingId == null,
+                            onClick = {
+                                headerMenuOpen = false
+                                lyricPicker.launch(arrayOf("*/*"))
+                            },
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text(if (syncingAll) "同步中…" else "同步全部") },
+                        leadingIcon = { Icon(Icons.Filled.Sync, contentDescription = null) },
+                        enabled = !syncingAll && !uploading && downloadingId == null && tracks.isNotEmpty(),
+                        onClick = {
+                            headerMenuOpen = false
+                            syncAll()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("刷新") },
+                        leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null) },
+                        enabled = !loading,
+                        onClick = {
+                            headerMenuOpen = false
+                            refreshKey++
+                        },
+                    )
+                }
             }
         }
         OutlinedTextField(
