@@ -16,11 +16,21 @@ data class CachedBook(
 )
 
 /**
- * 书籍整本离线缓存：EPUB 持久化保存在应用私有 files/books 目录，不随系统清理 cacheDir 丢失。
- * 每本书一个 `<id>.epub` 与 `<id>.meta` 元数据文件，写入时先落临时文件并校验 EPUB，再原子替换。
+ * 书籍整本离线缓存：EPUB/PDF 持久化保存在应用私有 files/books 目录，不随系统清理 cacheDir 丢失。
+ * 每本书一个 `<id>.<格式>` 与 `<id>.meta` 元数据文件，写入时先落临时文件并校验格式，再原子替换。
  */
 class BookCache(private val rootDir: File) {
     fun epubFile(bookId: String): File = File(rootDir, "${safeId(bookId)}.epub")
+
+    fun pdfFile(bookId: String): File = File(rootDir, "${safeId(bookId)}.pdf")
+
+    fun bookFile(bookId: String, format: String?): File {
+        val ext = if (format.equals("pdf", ignoreCase = true)) "pdf" else "epub"
+        return File(rootDir, "${safeId(bookId)}.$ext")
+    }
+
+    private fun existingFile(bookId: String): File? =
+        listOf(epubFile(bookId), pdfFile(bookId)).firstOrNull { it.isFile && it.length() > 0L }
 
     private fun metaFile(bookId: String): File = File(rootDir, "${safeId(bookId)}.meta")
 
@@ -29,14 +39,10 @@ class BookCache(private val rootDir: File) {
         return File(rootDir, "${safeId(bookId)}.tmp-${UUID.randomUUID()}")
     }
 
-    fun isCached(bookId: String): Boolean {
-        val file = epubFile(bookId)
-        return file.isFile && file.length() > 0
-    }
+    fun isCached(bookId: String): Boolean = existingFile(bookId) != null
 
     fun info(bookId: String): CachedBook? {
-        val file = epubFile(bookId)
-        if (!file.isFile || file.length() <= 0L) return null
+        val file = existingFile(bookId) ?: return null
         val props = readMeta(metaFile(bookId))
         return CachedBook(
             bookId = bookId,
@@ -48,15 +54,16 @@ class BookCache(private val rootDir: File) {
 
     /**
      * 把下载完成的临时文件提交为正式缓存。成功前不会破坏已有缓存；
-     * 文件为空或不是合法 EPUB（缺少 META-INF/container.xml）时抛出异常并保留临时文件供调用方清理。
+     * 文件为空或格式校验失败（EPUB 缺 container.xml / PDF 缺文件头）时抛出异常并保留临时文件供调用方清理。
      */
-    fun commit(bookId: String, tempFile: File, version: String?): CachedBook {
+    fun commit(bookId: String, tempFile: File, version: String?, format: String? = "epub"): CachedBook {
         if (!tempFile.isFile || tempFile.length() <= 0L) {
             throw IOException("下载的文件为空")
         }
-        validateEpub(tempFile)
+        val normalized = if (format.equals("pdf", ignoreCase = true)) "pdf" else "epub"
+        if (normalized == "pdf") validatePdf(tempFile) else validateEpub(tempFile)
         rootDir.mkdirs()
-        val target = epubFile(bookId)
+        val target = bookFile(bookId, normalized)
         val backup = if (target.exists()) File(rootDir, "${safeId(bookId)}.bak-${UUID.randomUUID()}") else null
         if (backup != null && !target.renameTo(backup)) {
             throw IOException("保存缓存失败：无法替换旧文件")
@@ -66,6 +73,8 @@ class BookCache(private val rootDir: File) {
             throw IOException("保存缓存失败")
         }
         backup?.delete()
+        val other = if (normalized == "pdf") epubFile(bookId) else pdfFile(bookId)
+        other.delete()
         val entry = CachedBook(
             bookId = bookId,
             version = version?.trim()?.takeIf { it.isNotEmpty() },
@@ -79,10 +88,20 @@ class BookCache(private val rootDir: File) {
     fun remove(bookId: String) {
         val prefix = "${safeId(bookId)}."
         epubFile(bookId).delete()
+        pdfFile(bookId).delete()
         metaFile(bookId).delete()
         rootDir.listFiles()
             ?.filter { it.name.startsWith(prefix) && (it.name.contains(".tmp-") || it.name.contains(".bak-")) }
             ?.forEach { it.delete() }
+    }
+
+    private fun validatePdf(file: File) {
+        val header = ByteArray(5)
+        val read = runCatching { FileInputStream(file).use { it.read(header) } }.getOrDefault(0)
+        val text = String(header, 0, read.coerceAtLeast(0), Charsets.US_ASCII)
+        if (!text.startsWith("%PDF-")) {
+            throw IllegalArgumentException("下载的文件不是有效的 PDF")
+        }
     }
 
     private fun validateEpub(file: File) {

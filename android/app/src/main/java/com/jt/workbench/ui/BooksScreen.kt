@@ -1,8 +1,13 @@
 package com.jt.workbench.ui
 
+import android.content.ContentResolver
+import android.content.Context
+import android.content.Intent
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,6 +35,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.LibraryBooks
 import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material3.AlertDialog
@@ -79,6 +85,55 @@ import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 
+private fun isSupportedBookName(name: String): Boolean {
+    val lower = name.lowercase(Locale.ROOT)
+    return (lower.endsWith(".epub") || lower.endsWith(".pdf")) && !name.startsWith(".")
+}
+
+private fun queryDisplayName(resolver: ContentResolver, uri: Uri): String? =
+    runCatching {
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (!cursor.moveToFirst()) return@use null
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0) cursor.getString(idx) else null
+        }
+    }.getOrNull()
+
+/** 递归读取 SAF 文件夹树中的 EPUB / PDF 文件（跳过隐藏文件与超过 12 层的深层目录）。 */
+private fun collectBookFilesFromTree(context: Context, treeUri: Uri): List<Pair<Uri, String>> {
+    val resolver = context.contentResolver
+    val result = mutableListOf<Pair<Uri, String>>()
+    val projection = arrayOf(
+        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+        DocumentsContract.Document.COLUMN_MIME_TYPE,
+    )
+    fun walk(docUri: Uri, depth: Int) {
+        if (depth > 12) return
+        val docId = runCatching { DocumentsContract.getDocumentId(docUri) }.getOrNull() ?: return
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(docUri, docId)
+        resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val childId = cursor.getString(0) ?: continue
+                val name = cursor.getString(1).orEmpty()
+                val mime = cursor.getString(2).orEmpty()
+                if (name.isBlank() || name.startsWith(".")) continue
+                val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+                if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                    runCatching { walk(childUri, depth + 1) }
+                } else if (isSupportedBookName(name)) {
+                    result.add(childUri to name)
+                }
+            }
+        }
+    }
+    runCatching {
+        val rootId = DocumentsContract.getTreeDocumentId(treeUri)
+        walk(DocumentsContract.buildDocumentUriUsingTree(treeUri, rootId), 0)
+    }
+    return result.sortedBy { it.second.lowercase(Locale.ROOT) }
+}
+
 @Composable
 fun BooksScreen(
     api: JtApi,
@@ -96,6 +151,8 @@ fun BooksScreen(
     var keyword by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var uploading by remember { mutableStateOf(false) }
+    var uploadStatus by remember { mutableStateOf<String?>(null) }
+    var uploadStatusIsError by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var refreshKey by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
@@ -140,7 +197,7 @@ fun BooksScreen(
                     }
                 }
                 val info = withContext(Dispatchers.IO) {
-                    bookCache.commit(book.id, temp, result.version)
+                    bookCache.commit(book.id, temp, result.version, book.format)
                 }
                 cacheInfo = cacheInfo + (book.id to info)
             } catch (e: UnauthorizedException) {
@@ -168,43 +225,106 @@ fun BooksScreen(
         load()
     }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    fun startUpload(uris: List<Uri>, treeUri: Uri? = null) {
+        if (uploading) return
+        uploading = true
+        uploadStatus = null
+        uploadStatusIsError = false
+        error = null
         scope.launch {
-            uploading = true
-            error = null
             try {
-                val resolver = context.contentResolver
-                var name = "book.epub"
-                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (idx >= 0) name = cursor.getString(idx) ?: name
+                uploadStatus = "正在读取文件…"
+                val picked = withContext(Dispatchers.IO) {
+                    val resolver = context.contentResolver
+                    if (treeUri != null) {
+                        collectBookFilesFromTree(context, treeUri)
+                    } else {
+                        uris.mapNotNull { uri ->
+                            val name = queryDisplayName(resolver, uri)
+                                ?: uri.lastPathSegment?.substringAfterLast('/')
+                                ?: "book.epub"
+                            if (isSupportedBookName(name)) uri to name else null
+                        }
                     }
                 }
-                val bytes = withContext(Dispatchers.IO) {
-                    resolver.openInputStream(uri)?.use { it.readBytes() } ?: throw ApiException("读取文件失败")
+                if (picked.isEmpty()) {
+                    uploadStatus = "文件夹或所选文件中没有 EPUB / PDF 文件"
+                    uploadStatusIsError = true
+                    return@launch
                 }
-                api.uploadBook(name, bytes)
-                keyword = ""
-                refreshKey++
+                var okCount = 0
+                var failedCount = 0
+                var firstError: String? = null
+                val resolver = context.contentResolver
+                for ((index, item) in picked.withIndex()) {
+                    val (uri, name) = item
+                    uploadStatus = "正在上传 ${index + 1}/${picked.size}：$name"
+                    try {
+                        val bytes = withContext(Dispatchers.IO) {
+                            resolver.openInputStream(uri)?.use { it.readBytes() } ?: throw ApiException("读取文件失败")
+                        }
+                        api.uploadBook(name, bytes)
+                        okCount++
+                    } catch (e: UnauthorizedException) {
+                        uploadStatus = null
+                        onUnauthorized()
+                        return@launch
+                    } catch (e: Throwable) {
+                        failedCount++
+                        if (firstError == null) firstError = e.message ?: "上传失败"
+                    }
+                }
+                uploadStatus = when {
+                    okCount > 0 && failedCount > 0 -> "上传完成：成功 $okCount 本，失败 $failedCount 本${firstError?.let { "（$it）" } ?: ""}"
+                    okCount > 0 -> "已上传 $okCount 本电子书"
+                    else -> "上传失败：${firstError ?: "未知错误"}"
+                }
+                uploadStatusIsError = okCount == 0
+                if (okCount > 0) {
+                    keyword = ""
+                    refreshKey++
+                }
             } catch (e: UnauthorizedException) {
+                uploadStatus = null
                 onUnauthorized()
             } catch (e: Throwable) {
-                error = e.message ?: "上传失败"
+                uploadStatus = "上传失败：${e.message ?: "未知错误"}"
+                uploadStatusIsError = true
             } finally {
                 uploading = false
             }
         }
     }
 
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty() || uploading) return@rememberLauncherForActivityResult
+        startUpload(uris)
+    }
+
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri == null || uploading) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startUpload(emptyList(), treeUri = uri)
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         ScreenHeader(title = "书籍") {
-            IconButton(onClick = { refreshKey++ }, enabled = !loading) {
+            IconButton(onClick = { refreshKey++ }, enabled = !loading && !uploading) {
                 Icon(Icons.Filled.Refresh, contentDescription = "刷新书籍")
             }
             FilledTonalButton(
-                onClick = { picker.launch(arrayOf("application/epub+zip", "application/octet-stream", "*/*")) },
+                onClick = { folderPicker.launch(null) },
+                enabled = !uploading,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Icon(Icons.Outlined.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("文件夹")
+            }
+            FilledTonalButton(
+                onClick = { picker.launch(arrayOf("application/epub+zip", "application/pdf", "application/octet-stream", "*/*")) },
                 enabled = !uploading,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             ) {
@@ -219,7 +339,7 @@ fun BooksScreen(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
-            placeholder = { Text("搜索书名、作者或出版社") },
+            placeholder = { Text("搜索书名") },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
         )
         if (error != null) {
@@ -228,6 +348,13 @@ fun BooksScreen(
                 isError = true,
                 actionLabel = "重试",
                 onAction = { refreshKey++ },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
+        }
+        if (uploadStatus != null) {
+            StatusBanner(
+                message = uploadStatus.orEmpty(),
+                isError = uploadStatusIsError,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )
         }
@@ -246,11 +373,11 @@ fun BooksScreen(
                     EmptyState(
                         icon = Icons.Outlined.LibraryBooks,
                         title = "书架还是空的",
-                        description = "上传 EPUB 电子书，开始离线阅读与整本缓存",
-                        actionLabel = if (uploading) "上传中…" else "上传 EPUB",
+                        description = "上传 EPUB / PDF 电子书，支持一次多选或选择文件夹批量上传",
+                        actionLabel = if (uploading) "上传中…" else "上传电子书",
                         onAction = {
                             if (!uploading) {
-                                picker.launch(arrayOf("application/epub+zip", "application/octet-stream", "*/*"))
+                                picker.launch(arrayOf("application/epub+zip", "application/pdf", "application/octet-stream", "*/*"))
                             }
                         },
                     )

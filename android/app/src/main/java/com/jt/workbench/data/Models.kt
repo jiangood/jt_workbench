@@ -63,12 +63,17 @@ data class BookItem(
     val progress: Int,
     val category: String?,
     val coverUrl: String?,
+    val format: String? = null,
     val filename: String?,
     val size: Long?,
     val lastReadAt: Long?,
     val updateTime: String?,
     val version: String?,
-)
+) {
+    val isPdf: Boolean
+        get() = format.equals("pdf", ignoreCase = true) ||
+            filename?.endsWith(".pdf", ignoreCase = true) == true
+}
 
 data class BookDownloadResult(
     val version: String?,

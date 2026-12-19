@@ -171,7 +171,7 @@ internal sealed class BookReaderForm : Form
         _status.Text = "正在打开书籍…";
         try
         {
-            var epubPath = _cache.GetEpubPath(_bookMeta.Id);
+            var epubPath = _cache.GetBookPath(_bookMeta.Id, _bookMeta.Format);
             _imageDir = _cache.GetImageDir(_bookMeta.Id);
             if (!_cache.IsCached(_bookMeta.Id))
             {
@@ -187,7 +187,7 @@ internal sealed class BookReaderForm : Form
                             : $"正在下载全书… {BookCacheStore.FormatSize(p.BytesReceived)}";
                     });
                     var downloaded = await _api.DownloadBookToFileAsync(_bookMeta.Id, temp, progress);
-                    _cache.Commit(_bookMeta.Id, temp, downloaded.Version);
+                    _cache.Commit(_bookMeta.Id, temp, downloaded.Version, _bookMeta.Format);
                 }
                 catch
                 {

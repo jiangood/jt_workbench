@@ -377,13 +377,15 @@ public sealed class JtApiClient
     public async Task<BookItem> UploadBookAsync(string fileName, byte[] bytes, CancellationToken ct = default)
     {
         using var form = new MultipartFormDataContent();
-        var content = new ByteArrayContent(bytes);
-        content.Headers.ContentType = new MediaTypeHeaderValue("application/epub+zip");
-        // .NET 的多部分表单对非 ASCII 文件名兼容性差，使用安全的 ASCII 文件名（书籍标题由后端解析 OPF 元数据得到）
+        // .NET 的多部分表单对非 ASCII 文件名兼容性差，使用安全的 ASCII 文件名
         var safeNameText = string.IsNullOrWhiteSpace(fileName)
             ? "upload.epub"
             : new string(fileName.Select(ch => ch < 128 ? ch : '_').ToArray());
-        if (!safeNameText.EndsWith(".epub", StringComparison.OrdinalIgnoreCase)) safeNameText += ".epub";
+        if (!safeNameText.EndsWith(".epub", StringComparison.OrdinalIgnoreCase) &&
+            !safeNameText.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) safeNameText += ".epub";
+        var content = new ByteArrayContent(bytes);
+        content.Headers.ContentType = new MediaTypeHeaderValue(
+            safeNameText.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) ? "application/pdf" : "application/epub+zip");
         form.Add(content, "file", safeNameText);
         using var request = NewRequest(HttpMethod.Post, "book/upload");
         request.Content = form;
@@ -567,6 +569,7 @@ public sealed class JtApiClient
         Progress = o.Value<int?>("progress") ?? 0,
         Category = o.Value<string>("category"),
         CoverUrl = o.Value<string>("coverUrl"),
+        Format = o.Value<string>("format"),
         Filename = o.Value<string>("filename"),
         Size = o.Value<long?>("size"),
         LastReadAt = o.Value<long?>("lastReadAt"),

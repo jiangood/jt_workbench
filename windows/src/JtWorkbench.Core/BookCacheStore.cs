@@ -16,7 +16,7 @@ public sealed class BookCacheEntry
 
 /// <summary>
 /// 书籍整本离线缓存：存放在 %LOCALAPPDATA%\JtWorkbench\books，
-/// 每本书一个 epub 文件与 version 元数据，支持手动下载、更新检测和删除。
+/// 每本书一个 epub/pdf 文件与 version 元数据，支持手动下载、更新检测和删除。
 /// </summary>
 public sealed class BookCacheStore
 {
@@ -36,19 +36,30 @@ public sealed class BookCacheStore
 
     public string GetEpubPath(string bookId) => Path.Combine(_rootDir, SafeId(bookId) + ".epub");
 
+    public string GetPdfPath(string bookId) => Path.Combine(_rootDir, SafeId(bookId) + ".pdf");
+
+    public string GetBookPath(string bookId, string? format) =>
+        string.Equals(format, "pdf", StringComparison.OrdinalIgnoreCase) ? GetPdfPath(bookId) : GetEpubPath(bookId);
+
+    public string? GetExistingPath(string bookId)
+    {
+        var epub = GetEpubPath(bookId);
+        if (File.Exists(epub) && new FileInfo(epub).Length > 0) return epub;
+        var pdf = GetPdfPath(bookId);
+        if (File.Exists(pdf) && new FileInfo(pdf).Length > 0) return pdf;
+        return null;
+    }
+
     public string GetImageDir(string bookId) => Path.Combine(_rootDir, SafeId(bookId) + "_images");
 
     private string GetMetaPath(string bookId) => Path.Combine(_rootDir, SafeId(bookId) + ".meta.json");
 
-    public bool IsCached(string bookId)
-    {
-        var path = GetEpubPath(bookId);
-        return File.Exists(path) && new FileInfo(path).Length > 0;
-    }
+    public bool IsCached(string bookId) => GetExistingPath(bookId) != null;
 
     public BookCacheEntry? GetCached(string bookId)
     {
-        if (!IsCached(bookId)) return null;
+        var existingPath = GetExistingPath(bookId);
+        if (existingPath == null) return null;
         BookCacheEntry? meta = null;
         try
         {
@@ -66,7 +77,7 @@ public sealed class BookCacheStore
         {
             BookId = bookId,
             Version = string.IsNullOrWhiteSpace(meta?.Version) ? null : meta!.Version,
-            Size = new FileInfo(GetEpubPath(bookId)).Length,
+            Size = new FileInfo(existingPath).Length,
             CachedAt = meta?.CachedAt ?? 0,
         };
     }
@@ -84,31 +95,46 @@ public sealed class BookCacheStore
         return Path.Combine(_rootDir, SafeId(bookId) + ".download-" + Guid.NewGuid().ToString("N"));
     }
 
-    public BookCacheEntry Commit(string bookId, string tempPath, string? version)
+    public BookCacheEntry Commit(string bookId, string tempPath, string? version, string? format = null)
     {
         if (!File.Exists(tempPath) || new FileInfo(tempPath).Length <= 0)
         {
             throw new InvalidDataException("下载的文件为空");
         }
-        try
+        var normalized = string.Equals(format, "pdf", StringComparison.OrdinalIgnoreCase) ? "pdf" : "epub";
+        if (normalized == "pdf")
         {
-            using var zip = ZipFile.OpenRead(tempPath);
-            if (zip.GetEntry("META-INF/container.xml") == null)
+            byte[] header = new byte[5];
+            int read;
+            using (var stream = File.OpenRead(tempPath)) read = stream.Read(header, 0, header.Length);
+            var text = Encoding.ASCII.GetString(header, 0, Math.Max(0, read));
+            if (!text.StartsWith("%PDF-", StringComparison.Ordinal))
             {
-                throw new InvalidDataException("下载的文件不是有效的 EPUB");
+                throw new InvalidDataException("下载的文件不是有效的 PDF");
             }
         }
-        catch (InvalidDataException)
+        else
         {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            throw new InvalidDataException("下载的文件不是有效的 EPUB", ex);
+            try
+            {
+                using var zip = ZipFile.OpenRead(tempPath);
+                if (zip.GetEntry("META-INF/container.xml") == null)
+                {
+                    throw new InvalidDataException("下载的文件不是有效的 EPUB");
+                }
+            }
+            catch (InvalidDataException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidDataException("下载的文件不是有效的 EPUB", ex);
+            }
         }
 
         Directory.CreateDirectory(_rootDir);
-        var target = GetEpubPath(bookId);
+        var target = GetBookPath(bookId, normalized);
         if (File.Exists(target))
         {
             try
@@ -125,6 +151,8 @@ public sealed class BookCacheStore
         {
             File.Move(tempPath, target);
         }
+        var other = normalized == "pdf" ? GetEpubPath(bookId) : GetPdfPath(bookId);
+        TryDeleteFile(other);
 
         var entry = new BookCacheEntry
         {
@@ -140,6 +168,7 @@ public sealed class BookCacheStore
     public void Remove(string bookId)
     {
         TryDeleteFile(GetEpubPath(bookId));
+        TryDeleteFile(GetPdfPath(bookId));
         TryDeleteFile(GetMetaPath(bookId));
         try
         {

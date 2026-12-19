@@ -227,3 +227,46 @@ def test_legacy_book_progress_migrates_and_drops_old_tables(fake_baidu, tmp_path
             db.commit()
     finally:
         client.__exit__(None, None, None)
+
+
+def test_book_pdf_upload_scan_download_and_open_guard(fake_baidu, tmp_path):
+    app, client = _build_client(tmp_path)
+    try:
+        _set_token(client)
+        pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n"
+        uploaded = client.post(
+            "/api/book/upload",
+            files={"file": ("网盘指南.pdf", pdf, "application/pdf")},
+        ).json()
+        assert uploaded["success"] is True, uploaded
+        book = uploaded["data"]
+        assert book["format"] == "pdf"
+        assert book["title"] == "网盘指南"
+        assert book["r2Key"] == "baidu:书籍/网盘指南.pdf"
+        assert fake_baidu.files["/apps/music-test-app/书籍/网盘指南.pdf"] == pdf
+
+        page = client.post("/api/book/page", params={"page": 1, "size": 24}).json()["data"]
+        assert page["totalElements"] == 1
+        assert page["content"][0]["format"] == "pdf"
+
+        inline = client.get(f"/api/book/file/{book['id']}")
+        assert inline.status_code == 200
+        assert inline.content == pdf
+        assert inline.headers["content-type"].startswith("application/pdf")
+
+        downloaded = client.get(f"/api/book/download/{book['id']}")
+        assert downloaded.status_code == 200
+        assert downloaded.content == pdf
+        assert downloaded.headers["content-type"].startswith("application/pdf")
+
+        opened = client.get(f"/api/book/open/{book['id']}").json()
+        assert opened["success"] is False
+        assert "PDF" in opened["message"]
+
+        invalid = client.post(
+            "/api/book/upload",
+            files={"file": ("note.txt", b"hello", "text/plain")},
+        ).json()
+        assert invalid["success"] is False
+    finally:
+        client.__exit__(None, None, None)

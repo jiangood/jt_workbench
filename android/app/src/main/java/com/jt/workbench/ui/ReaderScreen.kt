@@ -415,7 +415,8 @@ fun ReaderScreen(
         stopSpeechInternal()
         ttsPlan = null
         try {
-            val file = bookCache.epubFile(book.id)
+            val bookFormat = book.format ?: "epub"
+            val file = bookCache.bookFile(book.id, bookFormat)
             if (!bookCache.isCached(book.id)) {
                 val temp = bookCache.newTempFile(book.id)
                 try {
@@ -430,7 +431,7 @@ fun ReaderScreen(
                             loadingText = if (pct != null) "正在下载全书… $pct%" else "正在下载全书…"
                         }
                     }
-                    withContext(Dispatchers.IO) { bookCache.commit(book.id, temp, downloaded.version) }
+                    withContext(Dispatchers.IO) { bookCache.commit(book.id, temp, downloaded.version, bookFormat) }
                 } catch (e: Throwable) {
                     runCatching { temp.delete() }
                     throw e

@@ -59,12 +59,21 @@ fun HomeScreen(
 
     val currentReader = readingBook
     if (currentReader != null) {
-        ReaderScreen(
-            api = api,
-            book = currentReader,
-            onBack = { readingBook = null },
-            onUnauthorized = onLogout,
-        )
+        if (currentReader.isPdf) {
+            PdfReaderScreen(
+                api = api,
+                book = currentReader,
+                onBack = { readingBook = null },
+                onUnauthorized = onLogout,
+            )
+        } else {
+            ReaderScreen(
+                api = api,
+                book = currentReader,
+                onBack = { readingBook = null },
+                onUnauthorized = onLogout,
+            )
+        }
         return
     }
 

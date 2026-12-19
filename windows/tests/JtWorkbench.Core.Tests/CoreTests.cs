@@ -791,6 +791,35 @@ public class BookCacheStoreTests
     }
 
     [Fact]
+    public void CommitsPdfValidatesHeaderAndPath()
+    {
+        var root = TempDir();
+        try
+        {
+            var store = new BookCacheStore(root);
+            var temp = store.CreateTempPath("book-pdf");
+            File.WriteAllBytes(temp, Encoding.ASCII.GetBytes("%PDF-1.4\n1 0 obj\n%%EOF\n"));
+            var entry = store.Commit("book-pdf", temp, "v1", "pdf");
+            Assert.True(store.IsCached("book-pdf"));
+            Assert.Equal("v1", entry.Version);
+            Assert.True(File.Exists(store.GetPdfPath("book-pdf")));
+            Assert.Equal(store.GetPdfPath("book-pdf"), store.GetExistingPath("book-pdf"));
+            Assert.False(File.Exists(store.GetEpubPath("book-pdf")));
+
+            var bad = store.CreateTempPath("book-pdf");
+            File.WriteAllText(bad, "not a pdf");
+            Assert.Throws<InvalidDataException>(() => store.Commit("book-pdf", bad, "v2", "pdf"));
+            Assert.Equal("v1", store.GetCached("book-pdf")?.Version);
+            store.Remove("book-pdf");
+            Assert.False(store.IsCached("book-pdf"));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
     public void ReplacesVersionAndRemovesAllFiles()
     {
         var root = TempDir();

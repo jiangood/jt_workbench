@@ -196,7 +196,7 @@ export default class BookPage extends React.Component {
     confirmDelete = (record) => {
         getModalApi().confirm({
             title: '删除书籍',
-            content: `确定删除《${record.title || '未命名'}》？EPUB 文件也会一并删除，操作不可恢复。`,
+            content: `确定删除《${record.title || '未命名'}》？文件也会一并删除，操作不可恢复。`,
             okText: '删除',
             okButtonProps: {danger: true},
             cancelText: '取消',
@@ -215,10 +215,14 @@ export default class BookPage extends React.Component {
             this.openUpload(record)
             return
         }
+        if (String(record.format || '').toLowerCase() === 'pdf') {
+            history.push(`/book/pdf/${record.id}`)
+            return
+        }
         history.push(`/book/read/${record.id}`)
     }
 
-    /** 打开发送 EPUB 弹窗：传 record 为更换某本书的文件，不传则为直接上传到书架 */
+    /** 打开发送书籍弹窗：传 record 为更换某本书的文件，不传则为直接上传到书架 */
     openUpload = (record) => {
         this.setState({
             uploadTarget: record || null,
@@ -243,12 +247,12 @@ export default class BookPage extends React.Component {
         })
     }
 
-    /** EPUB 走独立上传接口（直接写对象存储，避免临时文件被清理），XHR 上报进度；多文件按队列顺序上传 */
+    /** EPUB / PDF 走独立上传接口（直接写对象存储，避免临时文件被清理），XHR 上报进度；多文件按队列顺序上传 */
     uploadEpub = ({file, onSuccess, onError}) => {
         const name = String(file?.name || '').toLowerCase()
-        if (!name.endsWith('.epub')) {
-            message.error('仅支持 EPUB 文件')
-            onError?.(new Error('仅支持 EPUB 文件'))
+        if (!name.endsWith('.epub') && !name.endsWith('.pdf')) {
+            message.error('仅支持 EPUB 或 PDF 文件')
+            onError?.(new Error('仅支持 EPUB 或 PDF 文件'))
             return
         }
         this.uploadQueue.push({file, onSuccess, onError, bookId: this.state.uploadTarget?.id})
@@ -286,7 +290,7 @@ export default class BookPage extends React.Component {
 
         if (ok) {
             message.success(target
-                ? 'EPUB 已上传，可以开始阅读'
+                ? '书籍已上传，可以开始阅读'
                 : (ok === 1 ? '已上传 1 本书' : `已上传 ${ok} 本书`))
             this.setState({uploadOpen: false, uploadTarget: null, uploadTotal: 0, uploadDone: 0})
             this.reload()
@@ -335,14 +339,14 @@ export default class BookPage extends React.Component {
             {
                 key: 'read',
                 icon: hasFile ? <BookOutlined/> : <CloudUploadOutlined/>,
-                label: hasFile ? '阅读' : '上传 EPUB',
+                label: hasFile ? '阅读' : '上传电子书',
             },
         ]
         if (canEdit) {
-            items.push({key: 'upload', icon: <InboxOutlined/>, label: hasFile ? '更换 EPUB 文件' : '上传 EPUB 文件'})
+            items.push({key: 'upload', icon: <InboxOutlined/>, label: hasFile ? '更换书籍文件' : '上传书籍文件'})
         }
         if (hasFile) {
-            items.push({key: 'download', icon: <DownloadOutlined/>, label: '下载 EPUB'})
+            items.push({key: 'download', icon: <DownloadOutlined/>, label: '下载文件'})
         }
         if (canEdit) {
             items.push(
@@ -392,7 +396,7 @@ export default class BookPage extends React.Component {
             key={record.id}
             className='jt-book-card'
             onClick={() => this.openReader(record)}
-            title={readable ? '打开阅读' : '上传 EPUB 后可阅读'}
+            title={readable ? '打开阅读' : '上传 EPUB / PDF 后可阅读'}
         >
             <div className='jt-book-cover-wrap'>
                 <BookCover record={record} hasFile={readable}/>
@@ -400,7 +404,7 @@ export default class BookPage extends React.Component {
                 <div className='jt-book-hover'>
                     <span className='jt-book-hover-read'>{readable
                         ? (status === 'reading' ? '继续阅读' : status === 'read' ? '再读一次' : '开始阅读')
-                        : '上传 EPUB'}</span>
+                        : '上传电子书'}</span>
                     {(canEdit || readable) && <Dropdown
                         trigger={['click']}
                         placement='bottomRight'
@@ -502,12 +506,12 @@ export default class BookPage extends React.Component {
             return <div className='jt-book-empty'>
                 <Empty
                     image={Empty.PRESENTED_IMAGE_SIMPLE}
-                    description={filtered ? '没有符合条件的书' : '书架还是空的，添加第一本书开始阅读吧'}
+                    description={filtered ? '没有符合条件的书' : '书架还是空的，上传 EPUB 或 PDF 开始阅读吧'}
                 >
                     {filtered
                         ? <Button onClick={this.clearFilters}>清除筛选</Button>
                         : canEdit ? <Button type='primary' icon={<CloudUploadOutlined/>}
-                                            onClick={() => this.openUpload()}>上传 EPUB</Button> : null}
+                                            onClick={() => this.openUpload()}>上传电子书</Button> : null}
                 </Empty>
             </div>
         }
@@ -526,8 +530,8 @@ export default class BookPage extends React.Component {
             ? Math.min(100, Math.round(((uploadDone + uploadPct / 100) / uploadTotal) * 100))
             : uploadPct
         const uploadTitle = uploadTarget
-            ? `上传 EPUB · ${uploadTarget.title || '未命名'}`
-            : '上传 EPUB 到书架'
+            ? `上传书籍 · ${uploadTarget.title || '未命名'}`
+            : '上传书籍到书架'
 
         return <Page>
             <div className='jt-book-shelf'>
@@ -537,7 +541,7 @@ export default class BookPage extends React.Component {
                     </div>
                     {hasEditPerm() && <Space>
                         <Button type='primary' icon={<CloudUploadOutlined/>}
-                                onClick={() => this.openUpload()}>上传 EPUB</Button>
+                                onClick={() => this.openUpload()}>上传电子书</Button>
                     </Space>}
                 </header>
 
@@ -559,16 +563,16 @@ export default class BookPage extends React.Component {
             <Modal open={uploadOpen} title={uploadTitle}
                    footer={null} mask={{closable: !uploading}} closable={!uploading}
                    onCancel={this.closeUpload} destroyOnHidden>
-                <Upload.Dragger accept='.epub' multiple={!uploadTarget} showUploadList={false} disabled={uploading}
+                <Upload.Dragger accept='.epub,.pdf' multiple={!uploadTarget} showUploadList={false} disabled={uploading}
                                 customRequest={this.uploadEpub}>
                     <p className='ant-upload-drag-icon'><InboxOutlined/></p>
                     <p className='ant-upload-text'>
-                        {uploadTarget ? '点击或拖拽 EPUB 文件到此处' : '点击或拖拽 EPUB 文件到此处，可一次选择多个'}
+                        {uploadTarget ? '点击或拖拽 EPUB / PDF 文件到此处' : '点击或拖拽 EPUB / PDF 文件到此处，可一次选择多个'}
                     </p>
                     <p className='ant-upload-hint'>
                         {uploadTarget
-                            ? '仅支持 .epub；同名文件将覆盖当前书籍并重置阅读位置，改名上传会移除旧文件'
-                            : '仅支持 .epub；书名取自文件名，文件直接写入百度网盘「书籍」目录；同名文件会被拒绝'}
+                            ? '支持 .epub / .pdf；同名文件将覆盖当前书籍并重置阅读位置，改名上传会移除旧文件'
+                            : '支持 .epub / .pdf；书名取自文件名，文件直接写入百度网盘「书籍」目录；同名文件会被拒绝'}
                     </p>
                 </Upload.Dragger>
                 {uploading && <>

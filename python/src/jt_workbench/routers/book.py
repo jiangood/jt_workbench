@@ -18,6 +18,15 @@ def _content_disposition(kind: str, filename: str) -> str:
     return f"{kind}; filename*=UTF-8''{urllib.parse.quote(filename)}"
 
 
+def _media_type(filename: str | None) -> str:
+    name = str(filename or "").lower()
+    if name.endswith(".pdf"):
+        return "application/pdf"
+    if name.endswith(".epub"):
+        return "application/epub+zip"
+    return "application/octet-stream"
+
+
 def _progress_map(db, keys: list[str]) -> dict[str, BookProgress]:
     if not keys:
         return {}
@@ -177,13 +186,13 @@ async def upload(request: Request, db: DbSession, _perm=Depends(require_perm("bo
     form = await request.form()
     file = form.get("file")
     if file is None:
-        raise BusinessException("请选择 EPUB 文件")
+        raise BusinessException("请选择 EPUB 或 PDF 文件")
     filename = (getattr(file, "filename", None) or "book.epub").strip()
-    if not filename.lower().endswith(".epub"):
-        raise BusinessException("仅支持 EPUB 文件")
+    if not (filename.lower().endswith(".epub") or filename.lower().endswith(".pdf")):
+        raise BusinessException("仅支持 EPUB 或 PDF 文件")
     data = await file.read()
     if not data:
-        raise BusinessException("请选择 EPUB 文件")
+        raise BusinessException("请选择 EPUB 或 PDF 文件")
     old_item = None
     book_id = form.get("bookId") or request.query_params.get("bookId")
     if book_id:
@@ -220,7 +229,7 @@ def file_inline(book_id: str, request: Request, _perm=Depends(require_perm("book
         return Response(status_code=404)
     data = object_storage.read_object(settings, item["r2Key"])
     filename = item.get("filename") or f"{book_id}.epub"
-    media_type = "application/epub+zip" if filename.lower().endswith(".epub") else "application/pdf"
+    media_type = _media_type(filename)
     headers = {
         "Content-Disposition": _content_disposition("inline", filename),
         "Cache-Control": "private, max-age=86400",
@@ -253,7 +262,7 @@ def download(book_id: str, request: Request, local: bool | None = None, _perm=De
     }
     if item.get("size"):
         headers["Content-Length"] = str(item["size"])
-    return Response(content=data, media_type="application/epub+zip", headers=headers)
+    return Response(content=data, media_type=_media_type(filename), headers=headers)
 
 
 @router.get("/open/{book_id}")

@@ -107,11 +107,16 @@ public sealed class BookItem
     public int Progress { get; set; }
     public string? Category { get; set; }
     public string? CoverUrl { get; set; }
+    public string? Format { get; set; }
     public string? Filename { get; set; }
     public long? Size { get; set; }
     public long? LastReadAt { get; set; }
     public string? UpdateTime { get; set; }
     public string? Version { get; set; }
+
+    public bool IsPdf =>
+        string.Equals(Format, "pdf", StringComparison.OrdinalIgnoreCase) ||
+        (Filename ?? "").EndsWith(".pdf", StringComparison.OrdinalIgnoreCase);
 }
 
 public sealed class DownloadedBook

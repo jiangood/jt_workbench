@@ -57,7 +57,8 @@
 - 书籍虚拟 id 由对象 key 哈希生成；列表 `POST /api/book/page`、统计 `GET /api/book/stats`、详情 `GET /api/book/info/{id}` 均实时扫描网盘；直接在网盘增删改文件名后生效。
 - 数据库仅保留 `BookProgress`（表 `book_progress`），按 `book_key = baidu:书籍/<文件名>` 保存阅读状态、进度、CFI 阅读位置、章节、最近阅读/读完时间。
 - 阅读接口保持不变：`GET /api/book/file/{id}`、`/download/{id}`、`/open/{id}`、`/resource/{id}/{version}/{path}`、`POST /api/book/removeSection/{id}`；进度接口 `POST /api/book/reading/{id}`、`/progress/{id}`、`/position/{id}`；状态标记 `POST /api/book/update {id,status}`。
-- 上传/更换 EPUB：`POST /api/book/upload`（表单 `file`，更换时可带 `bookId`）；删除 `POST /api/book/delete` 会同时删除网盘文件和对应阅读进度。`/book/create` 与豆瓣信息接口已停用。
+- 上传/更换 EPUB 或 PDF：`POST /api/book/upload`（表单 `file`，更换时可带 `bookId`）；删除 `POST /api/book/delete` 会同时删除网盘文件和对应阅读进度。`/book/create` 与豆瓣信息接口已停用。
+- PDF 支持：Web 使用浏览器内置 PDF 视图（独立阅读页，可下载/标记已读）；Android 客户端使用系统 `PdfRenderer` 内置分页阅读并按页保存阅读进度，缓存支持 `.pdf`；Windows 客户端下载缓存后调用系统默认 PDF 阅读器打开（仍不使用 WebView/WebBrowser）。`/book/open/{id}` 的 OPF 接口仅用于 EPUB，PDF 直接走 `/book/file/{id}` / 下载。
 - 版本号由 `baidu:<key>:<size>:<updateTime>` 生成 `baidu-<16位哈希>`，文件变更后自动更新缓存版本。
 - 升级兼容：启动时 `services/book_progress.py` 会检查旧 `book` 表，把其中 `baidu:书籍/...` 记录的阅读进度一次性复制到 `book_progress`，随后删除旧 `book` 表；已下线的旧 `music` / `music_lyric` 表也会一并清理。新部署直接只创建 `book_progress`，不会创建 `book` / `music` / `music_lyric`。
 
@@ -75,6 +76,7 @@
 - **Android**（`JtApi.kt`）：优先直连 prepare → 客户端 4MB 分片上传 → direct/complete；令牌错误自动取票重试一次，直连失败回退服务端分片上传；下载优先 `music/download/ticket`，独立 OkHttp 客户端支持 `Range` 断点续传；`MusicCache` 按版本区分 `.part`，同步下载缓存音频与同名 LRC。
 - **Windows**（`JtApiClient.cs`）：同样支持直连上传/下载票据与回退；`MusicCacheStore` 按版本保存 `.part` 续传临时文件，下载中断后下次同步按已有长度发送 `Range`。
 - 客户端不会持久化 `access_token`，也不会接触 `SecretKey` / `refresh_token`。
+- Android 书籍上传支持一次多选多个 EPUB/PDF，也支持选择文件夹后递归扫描子目录批量上传（自动跳过非 EPUB/PDF 与隐藏文件）；音乐上传支持多选音频。
 
 ## 测试
 

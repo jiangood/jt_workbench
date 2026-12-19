@@ -357,13 +357,16 @@ class JtApi(
     }
 
     suspend fun uploadBook(fileName: String, bytes: ByteArray): BookItem = withContext(Dispatchers.IO) {
-        // OkHttp 的 multipart 头只允许 ASCII 文件名；书籍标题由后端解析 OPF 元数据得到
-        val safeName = fileName.map { if (it.code < 128 && it != '"' && it != '\\') it else '_' }
-            .joinToString("").let { if (it.endsWith(".epub", ignoreCase = true)) it else "$it.epub" }
+        // 保留中文文件名（书名取文件名），仅清理引号与换行
+        val safeName = fileName.trim().replace("\r", "").replace("\n", "").replace("\"", "_")
+            .let {
+                if (it.endsWith(".epub", ignoreCase = true) || it.endsWith(".pdf", ignoreCase = true)) it else "$it.epub"
+            }
+        val mime = if (safeName.endsWith(".pdf", ignoreCase = true)) "application/pdf" else "application/epub+zip"
         val part = MultipartBody.Part.createFormData(
             "file",
             safeName,
-            bytes.toRequestBody("application/epub+zip".toMediaType()),
+            bytes.toRequestBody(mime.toMediaType()),
         )
         val request = Request.Builder()
             .url(url("book/upload"))
@@ -382,6 +385,7 @@ class JtApi(
         progress = o.optInt("progress", 0),
         category = if (o.isNull("category")) null else o.optString("category"),
         coverUrl = if (o.isNull("coverUrl")) null else o.optString("coverUrl"),
+        format = if (o.isNull("format")) null else o.optString("format").ifBlank { null },
         filename = if (o.isNull("filename")) null else o.optString("filename"),
         size = if (o.isNull("size")) null else o.optLong("size"),
         lastReadAt = if (o.isNull("lastReadAt")) null else o.optLong("lastReadAt"),

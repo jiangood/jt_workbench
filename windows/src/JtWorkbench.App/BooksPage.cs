@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -73,7 +74,7 @@ internal sealed class BooksPage : UserControl
             _searchDebounce.Start();
         };
 
-        _uploadButton = Theme.CreateButton("上传 EPUB", ButtonKind.Primary);
+        _uploadButton = Theme.CreateButton("上传电子书", ButtonKind.Primary);
         _uploadButton.AutoSize = false;
         _uploadButton.Size = new Size(116, 36);
         _uploadButton.Click += async (_, _) => await UploadAsync();
@@ -264,7 +265,7 @@ internal sealed class BooksPage : UserControl
                 if (!string.IsNullOrWhiteSpace(_search.Text))
                     _overlay.ShowEmpty(Icons.Search, "没有找到匹配的书籍", "换个关键词试试", "清空搜索");
                 else
-                    _overlay.ShowEmpty(Icons.Library, "书架还是空的", "上传 EPUB 电子书，开始离线阅读与整本缓存", "上传 EPUB");
+                    _overlay.ShowEmpty(Icons.Library, "书架还是空的", "上传 EPUB / PDF 电子书，开始离线阅读与整本缓存", "上传电子书");
                 _overlay.BringToFront();
             }
             else
@@ -352,7 +353,7 @@ internal sealed class BooksPage : UserControl
         try
         {
             var downloaded = await _api.DownloadBookToFileAsync(book.Id, temp, progress);
-            var entry = _cache.Commit(book.Id, temp, downloaded.Version);
+            var entry = _cache.Commit(book.Id, temp, downloaded.Version, book.Format);
             RefreshCacheView();
             SetStatus($"已缓存《{book.Title}》 {BookCacheStore.FormatSize(entry.Size)}", false, true);
         }
@@ -513,15 +514,15 @@ internal sealed class BooksPage : UserControl
     {
         using var dialog = new OpenFileDialog
         {
-            Title = "选择 EPUB 文件",
-            Filter = "EPUB 电子书 (*.epub)|*.epub",
+            Title = "选择 EPUB / PDF 文件",
+            Filter = "电子书 (*.epub;*.pdf)|*.epub;*.pdf",
             CheckFileExists = true,
         };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         var path = dialog.FileName;
         _uploadButton.Enabled = false;
         _status.ForeColor = Theme.Muted;
-        _status.Text = "正在上传 EPUB…";
+        _status.Text = "正在上传…";
         try
         {
             var bytes = await Task.Run(() => File.ReadAllBytes(path));
@@ -543,14 +544,66 @@ internal sealed class BooksPage : UserControl
         }
     }
 
-    private void OpenSelected()
+    private async void OpenSelected()
     {
         var book = SelectedBook;
         if (book == null) return;
+        if (book.IsPdf)
+        {
+            await OpenPdfAsync(book);
+            return;
+        }
         using var reader = new BookReaderForm(_api, book, _cache);
         reader.ShowDialog(this);
         if (reader.Unauthorized) _onUnauthorized();
         else _ = LoadAsync();
+    }
+
+    private async Task OpenPdfAsync(BookItem book)
+    {
+        if (_downloadingCache || IsDisposed) return;
+        _downloadingCache = true;
+        _statusTimer.Stop();
+        UpdateActionButtons();
+        var temp = _cache.CreateTempPath(book.Id);
+        _status.ForeColor = Theme.Muted;
+        try
+        {
+            if (!_cache.IsCached(book.Id))
+            {
+                _status.Text = $"正在下载《{book.Title}》…";
+                var progress = new Progress<DownloadProgress>(p =>
+                {
+                    if (IsDisposed || !_downloadingCache) return;
+                    _status.Text = p.Percent is { } pct
+                        ? $"正在下载《{book.Title}》 {Math.Round(pct):0}%（{BookCacheStore.FormatSize(p.BytesReceived)} / {(p.TotalBytes is { } total ? BookCacheStore.FormatSize(total) : "?")}）"
+                        : $"正在下载《{book.Title}》 {BookCacheStore.FormatSize(p.BytesReceived)}";
+                });
+                var downloaded = await _api.DownloadBookToFileAsync(book.Id, temp, progress);
+                _cache.Commit(book.Id, temp, downloaded.Version, book.Format);
+            }
+            await _api.MarkBookReadingAsync(book.Id);
+            var pdfPath = _cache.GetExistingPath(book.Id);
+            if (string.IsNullOrWhiteSpace(pdfPath)) throw new InvalidDataException("PDF 缓存不存在");
+            Process.Start(new ProcessStartInfo(pdfPath) { UseShellExecute = true });
+            RefreshCacheView();
+            SetStatus($"已用系统默认 PDF 阅读器打开《{book.Title}》", false, true);
+            await LoadAsync();
+        }
+        catch (UnauthorizedException)
+        {
+            _onUnauthorized();
+        }
+        catch (Exception ex)
+        {
+            try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+            HandleError(ex);
+        }
+        finally
+        {
+            _downloadingCache = false;
+            if (!IsDisposed) UpdateActionButtons();
+        }
     }
 
     private void SetStatus(string message, bool error = false, bool temporary = false)

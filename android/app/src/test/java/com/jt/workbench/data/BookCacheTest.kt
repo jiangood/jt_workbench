@@ -83,6 +83,38 @@ class BookCacheTest {
     }
 
     @Test
+    fun commitsPdfValidatesHeaderAndUsesPdfPath() {
+        val root = tempRoot()
+        val cache = BookCache(root)
+        val temp = writeTemp(root, "%PDF-1.4\n1 0 obj\n%%EOF\n".toByteArray())
+        try {
+            assertFalse(cache.isCached("pdf-1"))
+            val entry = cache.commit("pdf-1", temp, "v1", "pdf")
+            assertTrue(cache.isCached("pdf-1"))
+            assertEquals("v1", entry.version)
+            assertTrue(cache.pdfFile("pdf-1").exists())
+            assertFalse(cache.epubFile("pdf-1").exists())
+            assertEquals(cache.pdfFile("pdf-1").path, cache.bookFile("pdf-1", "pdf").path)
+
+            val bad = writeTemp(root, "not a pdf".toByteArray())
+            var failed = false
+            try {
+                cache.commit("pdf-1", bad, "v2", "pdf")
+            } catch (_: IllegalArgumentException) {
+                failed = true
+            }
+            assertTrue(failed)
+            assertEquals("v1", cache.info("pdf-1")?.version)
+
+            cache.remove("pdf-1")
+            assertFalse(cache.isCached("pdf-1"))
+            assertFalse(cache.pdfFile("pdf-1").exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun replacesOldVersionAndRemovesFiles() {
         val root = tempRoot()
         val cache = BookCache(root)
