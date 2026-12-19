@@ -248,7 +248,7 @@
                     max-width: 100%;
                     padding: 2px 8px;
                     border-radius: 10px;
-                    background: var(--oa-color-fill-secondary, rgba(0, 0, 0, 0.04));
+                    background: var(--oa-color-fill, rgba(0, 0, 0, 0.04));
                     font-size: 12px;
                     line-height: 18px;
                     overflow: hidden;
@@ -546,7 +546,7 @@
     }
 
     &:focus-visible {
-        outline: 2px solid var(--oa-color-primary, #1677ff);
+        outline: 2px solid var(--primary-color, #1677ff);
         outline-offset: 6px;
     }
 }
@@ -808,7 +808,7 @@
 }
 
 .note-title-source:hover {
-    color: var(--oa-color-primary, #1677ff);
+    color: var(--primary-color, #1677ff);
 }
 
 .note-title-text {
@@ -885,7 +885,7 @@
     font-size: 12px;
 
     a {
-        color: var(--oa-color-primary, #1677ff);
+        color: var(--primary-color, #1677ff);
         text-decoration: none;
     }
 
@@ -921,7 +921,7 @@
     }
 
     a {
-        color: var(--oa-color-primary, #1677ff);
+        color: var(--primary-color, #1677ff);
     }
 
     blockquote {
@@ -933,7 +933,7 @@
 
     pre,
     code {
-        background: var(--oa-color-fill-secondary, rgba(0, 0, 0, 0.04));
+        background: var(--oa-color-fill, rgba(0, 0, 0, 0.04));
         border-radius: 4px;
     }
 
@@ -997,7 +997,7 @@
     text-decoration: none;
 
     &:hover {
-        background: var(--oa-color-fill-secondary, rgba(0, 0, 0, 0.06));
+        background: var(--oa-color-fill, rgba(0, 0, 0, 0.06));
     }
 }
 
@@ -1022,7 +1022,7 @@
     color: var(--oa-color-text-secondary, #666);
 
     &:hover {
-        background: var(--oa-color-fill-secondary, rgba(0, 0, 0, 0.06));
+        background: var(--oa-color-fill, rgba(0, 0, 0, 0.06));
     }
 }
 
@@ -1116,13 +1116,13 @@
         }
 
         &:hover {
-            background: var(--oa-color-fill-secondary, rgba(0, 0, 0, .04));
+            background: var(--oa-color-fill, rgba(0, 0, 0, .04));
             color: var(--oa-color-text, #1f1f1f);
         }
 
         &.is-active {
             background: var(--oa-color-primary-bg, rgba(22, 119, 255, .10));
-            color: var(--oa-color-primary, #1677ff);
+            color: var(--primary-color, #1677ff);
             font-weight: 600;
         }
     }
@@ -1255,11 +1255,11 @@
         transition: background .15s ease, border-color .15s ease, box-shadow .15s ease;
 
         &:hover {
-            background: var(--oa-color-fill-secondary, #f1f3f5);
+            background: var(--oa-color-fill, #f1f3f5);
         }
 
         &.is-active {
-            border-color: var(--oa-color-primary-border, rgba(22, 119, 255, .35));
+            border-color: var(--oa-color-primary-bg, rgba(22, 119, 255, .35));
             background: var(--oa-color-primary-bg, #eef5ff);
             box-shadow: 0 1px 4px rgba(22, 119, 255, .08);
         }
@@ -1349,7 +1349,7 @@
         max-width: 120px;
         padding: 1px 6px;
         border-radius: 8px;
-        background: var(--oa-color-fill-secondary, rgba(0, 0, 0, .04));
+        background: var(--oa-color-fill, rgba(0, 0, 0, .04));
         overflow: hidden;
         white-space: nowrap;
         text-overflow: ellipsis;
@@ -1364,7 +1364,7 @@
     }
 
     .note-ws-card-source:hover {
-        color: var(--oa-color-primary, #1677ff);
+        color: var(--primary-color, #1677ff);
     }
 
     .note-ws-card-time {

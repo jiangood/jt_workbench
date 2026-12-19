@@ -160,6 +160,7 @@ private data class NotePalette(
     val toolbar: Color,
     val pill: Color,
     val pillSelected: Color,
+    val onPillSelected: Color,
     val text: Color,
     val secondary: Color,
     val muted: Color,
@@ -172,41 +173,24 @@ private data class NotePalette(
 
 @Composable
 private fun notePalette(): NotePalette {
-    return if (isSystemInDarkTheme()) {
-        NotePalette(
-            background = Color(0xFF101010),
-            editorBackground = Color(0xFF101010),
-            card = Color(0xFF242424),
-            toolbar = Color(0xFF1A1A1A),
-            pill = Color(0xFF282828),
-            pillSelected = Color(0xFF4A4A4A),
-            text = Color(0xFFF2F2F2),
-            secondary = Color(0xFFA3A3A3),
-            muted = Color(0xFF6F6F6F),
-            divider = Color(0xFF343434),
-            accent = Color(0xFFFFB300),
-            onAccent = Color.White,
-            error = Color(0xFFFF8A80),
-            errorContainer = Color(0xFF3A2020),
-        )
-    } else {
-        NotePalette(
-            background = Color(0xFFF2F2F2),
-            editorBackground = Color(0xFFFFFFFF),
-            card = Color(0xFFFFFFFF),
-            toolbar = Color(0xFFFFFFFF),
-            pill = Color(0xFFFFFFFF),
-            pillSelected = Color(0xFFD9D9D9),
-            text = Color(0xFF151515),
-            secondary = Color(0xFF767676),
-            muted = Color(0xFFA0A0A0),
-            divider = Color(0xFFEEEEEE),
-            accent = Color(0xFFFFB300),
-            onAccent = Color.White,
-            error = Color(0xFFB3261E),
-            errorContainer = Color(0xFFF7E4E2),
-        )
-    }
+    val scheme = MaterialTheme.colorScheme
+    return NotePalette(
+        background = scheme.background,
+        editorBackground = scheme.background,
+        card = scheme.surface,
+        toolbar = scheme.surface,
+        pill = scheme.surfaceVariant,
+        pillSelected = scheme.primaryContainer,
+        onPillSelected = scheme.onPrimaryContainer,
+        text = scheme.onSurface,
+        secondary = scheme.onSurfaceVariant,
+        muted = scheme.outline,
+        divider = scheme.outlineVariant,
+        accent = scheme.primary,
+        onAccent = scheme.onPrimary,
+        error = scheme.error,
+        errorContainer = scheme.errorContainer,
+    )
 }
 
 private data class NoteSection(
@@ -783,7 +767,7 @@ private fun NoteFilterPill(
         onClick = onClick,
         shape = RoundedCornerShape(14.dp),
         color = if (selected) palette.pillSelected else palette.pill,
-        contentColor = if (selected) palette.text else palette.secondary,
+        contentColor = if (selected) palette.onPillSelected else palette.secondary,
         modifier = Modifier.height(44.dp),
     ) {
         Box(
