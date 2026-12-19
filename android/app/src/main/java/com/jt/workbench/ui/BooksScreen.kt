@@ -68,6 +68,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.jt.workbench.TransferKind
+import com.jt.workbench.TransferNotifications
 import com.jt.workbench.data.ApiException
 import com.jt.workbench.data.BookCache
 import com.jt.workbench.data.BookItem
@@ -109,6 +111,7 @@ fun BooksScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var refreshKey by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
+    val requestTransferNotification = rememberTransferNotificationRequester()
 
     fun load() {
         scope.launch {
@@ -133,13 +136,22 @@ fun BooksScreen(
 
     fun downloadBook(book: BookItem) {
         if (downloadingId != null) return
+        requestTransferNotification()
         downloadingId = book.id
         downloadPercent = null
         error = null
         scope.launch {
-            val temp = withContext(Dispatchers.IO) { bookCache.newTempFile(book.id) }
+            var temp: File? = null
+            TransferNotifications.start(
+                context,
+                TransferKind.DOWNLOAD,
+                "正在下载书籍",
+                "《${book.title}》准备下载…",
+            )
             try {
-                val result = api.downloadBookToFile(book.id, temp) { received, total ->
+                val target = withContext(Dispatchers.IO) { bookCache.newTempFile(book.id) }
+                temp = target
+                val result = api.downloadBookToFile(book.id, target) { received, total ->
                     val pct = if (total != null && total > 0) {
                         (received * 100f / total).coerceIn(0f, 100f)
                     } else {
@@ -147,18 +159,34 @@ fun BooksScreen(
                     }
                     mainHandler.post {
                         if (downloadingId == book.id) downloadPercent = pct
+                        val suffix = pct?.let { "${it.roundToInt()}%" } ?: "下载中…"
+                        TransferNotifications.update(
+                            context,
+                            TransferKind.DOWNLOAD,
+                            "正在下载书籍",
+                            "《${book.title}》 $suffix",
+                            pct,
+                        )
                     }
                 }
                 val info = withContext(Dispatchers.IO) {
-                    bookCache.commit(book.id, temp, result.version, book.format)
+                    bookCache.commit(book.id, target, result.version, book.format)
                 }
                 cacheInfo = cacheInfo + (book.id to info)
+                TransferNotifications.finish(context, "书籍下载完成", "《${book.title}》已缓存到本地")
             } catch (e: UnauthorizedException) {
-                runCatching { temp.delete() }
+                runCatching { temp?.delete() }
+                TransferNotifications.finish(context, "下载已中止", "《${book.title}》", clear = true)
                 onUnauthorized()
             } catch (e: Throwable) {
-                runCatching { temp.delete() }
+                runCatching { temp?.delete() }
                 error = e.message ?: "下载缓存失败"
+                TransferNotifications.finish(
+                    context,
+                    "书籍下载失败",
+                    "《${book.title}》${e.message?.let { "：$it" } ?: ""}",
+                    error = true,
+                )
             } finally {
                 downloadingId = null
                 downloadPercent = null
@@ -180,13 +208,21 @@ fun BooksScreen(
 
     fun startUpload(uris: List<Uri>, treeUri: Uri? = null) {
         if (uploading) return
+        requestTransferNotification()
         uploading = true
         uploadStatus = null
         uploadStatusIsError = false
         error = null
         scope.launch {
+            var finishedNotification = false
             try {
                 uploadStatus = "正在读取文件…"
+                TransferNotifications.start(
+                    context,
+                    TransferKind.UPLOAD,
+                    "正在上传书籍",
+                    "正在读取文件…",
+                )
                 val picked = withContext(Dispatchers.IO) {
                     val resolver = context.contentResolver
                     if (treeUri != null) {
@@ -203,6 +239,8 @@ fun BooksScreen(
                 if (picked.isEmpty()) {
                     uploadStatus = "文件夹或所选文件中没有 EPUB / PDF 文件"
                     uploadStatusIsError = true
+                    TransferNotifications.finish(context, "无可上传文件", uploadStatus.orEmpty(), error = true)
+                    finishedNotification = true
                     return@launch
                 }
                 var okCount = 0
@@ -212,6 +250,12 @@ fun BooksScreen(
                 for ((index, item) in picked.withIndex()) {
                     val (uri, name) = item
                     uploadStatus = "正在上传 ${index + 1}/${picked.size}：$name"
+                    TransferNotifications.update(
+                        context,
+                        TransferKind.UPLOAD,
+                        "正在上传书籍",
+                        "${index + 1}/${picked.size} · $name",
+                    )
                     try {
                         val bytes = withContext(Dispatchers.IO) {
                             resolver.openInputStream(uri)?.use { it.readBytes() } ?: throw ApiException("读取文件失败")
@@ -220,6 +264,8 @@ fun BooksScreen(
                         okCount++
                     } catch (e: UnauthorizedException) {
                         uploadStatus = null
+                        TransferNotifications.finish(context, "上传已中止", "登录已失效", clear = true)
+                        finishedNotification = true
                         onUnauthorized()
                         return@launch
                     } catch (e: Throwable) {
@@ -233,16 +279,31 @@ fun BooksScreen(
                     else -> "上传失败：${firstError ?: "未知错误"}"
                 }
                 uploadStatusIsError = okCount == 0
+                TransferNotifications.finish(
+                    context,
+                    if (okCount > 0) "书籍上传完成" else "书籍上传失败",
+                    uploadStatus.orEmpty(),
+                    error = okCount == 0,
+                )
+                finishedNotification = true
                 if (okCount > 0) {
                     keyword = ""
                     refreshKey++
                 }
             } catch (e: UnauthorizedException) {
                 uploadStatus = null
+                if (!finishedNotification) {
+                    TransferNotifications.finish(context, "上传已中止", "登录已失效", clear = true)
+                    finishedNotification = true
+                }
                 onUnauthorized()
             } catch (e: Throwable) {
                 uploadStatus = "上传失败：${e.message ?: "未知错误"}"
                 uploadStatusIsError = true
+                if (!finishedNotification) {
+                    TransferNotifications.finish(context, "书籍上传失败", uploadStatus.orEmpty(), error = true)
+                    finishedNotification = true
+                }
             } finally {
                 uploading = false
             }

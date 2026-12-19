@@ -76,7 +76,8 @@
 - **Android**（`JtApi.kt`）：优先直连 prepare → 客户端 4MB 分片上传 → direct/complete；令牌错误自动取票重试一次，直连失败回退服务端分片上传；下载优先 `music/download/ticket`，独立 OkHttp 客户端支持 `Range` 断点续传；`MusicCache` 按版本区分 `.part`，同步下载缓存音频与同名 LRC。
 - **Windows**（`JtApiClient.cs`）：同样支持直连上传/下载票据与回退；`MusicCacheStore` 按版本保存 `.part` 续传临时文件，下载中断后下次同步按已有长度发送 `Range`。
 - 客户端不会持久化 `access_token`，也不会接触 `SecretKey` / `refresh_token`。
-- Android 书籍上传支持一次多选多个 EPUB/PDF，也支持选择文件夹后递归扫描子目录批量上传（自动跳过非 EPUB/PDF 与隐藏文件）；音乐上传支持多选音频。
+- Android 书籍上传支持一次多选多个 EPUB/PDF，也支持选择文件夹后递归扫描子目录批量上传（自动跳过非 EPUB/PDF 与隐藏文件）；音乐上传支持多选音频与选择文件夹。
+- Android 所有上传/下载（书籍、音乐、歌词、笔记图片与附件；应用更新已有独立服务）统一使用前台服务 `TransferService`（`dataSync` 类型 + Ongoing 进度通知 + 短时 WakeLock），首次传输时请求通知权限（Android 13+），切后台/锁屏时尽量保活并在通知栏展示进度与完成/失败结果。
 
 ## 测试
 

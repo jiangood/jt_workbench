@@ -123,6 +123,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
+import com.jt.workbench.TransferKind
+import com.jt.workbench.TransferNotifications
 import com.jt.workbench.data.ApiException
 import com.jt.workbench.data.Attachment
 import com.jt.workbench.data.JtApi
@@ -1161,6 +1163,7 @@ private fun NoteEditor(
     onUnauthorized: () -> Unit,
 ) {
     val context = LocalContext.current
+    val requestTransferNotification = rememberTransferNotificationRequester()
     val focusManager = LocalFocusManager.current
     val palette = notePalette()
     val draftStore = remember(context) { NoteDraftStore(context) }
@@ -1352,9 +1355,11 @@ private fun NoteEditor(
 
     fun openAttachment(attachment: Attachment) {
         attachmentsOpen = false
+        requestTransferNotification()
         scope.launch {
             openingAttachment = attachment.objectName
             error = null
+            TransferNotifications.start(context, TransferKind.DOWNLOAD, "正在下载附件", attachment.name)
             try {
                 val safeName = attachment.name.map { ch ->
                     if (ch.code < 128 && ch != '"' && ch != '\\' && ch != '/') ch else '_'
@@ -1362,6 +1367,7 @@ private fun NoteEditor(
                 val dir = File(context.cacheDir, "preview").apply { mkdirs() }
                 val target = File(dir, "${attachment.objectName.hashCode()}_$safeName")
                 val file = api.downloadObject(attachment.objectName, target)
+                TransferNotifications.finish(context, "附件下载完成", attachment.name)
                 val ext = safeName.substringAfterLast('.', "").lowercase()
                 val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
@@ -1370,9 +1376,16 @@ private fun NoteEditor(
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 context.startActivity(Intent.createChooser(intent, "打开附件"))
             } catch (e: UnauthorizedException) {
+                TransferNotifications.finish(context, "附件下载已中止", "登录已失效", clear = true)
                 onUnauthorized()
             } catch (e: Throwable) {
                 error = e.message ?: "下载附件失败"
+                TransferNotifications.finish(
+                    context,
+                    "附件下载失败",
+                    "${attachment.name}${e.message?.let { "：$it" } ?: ""}",
+                    error = true,
+                )
             } finally {
                 openingAttachment = null
             }
@@ -1383,12 +1396,20 @@ private fun NoteEditor(
         ActivityResultContracts.PickMultipleVisualMedia(9),
     ) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        requestTransferNotification()
         scope.launch {
             uploading = true
             error = null
+            TransferNotifications.start(context, TransferKind.UPLOAD, "正在上传图片", "共 ${uris.size} 张图片…")
             try {
                 uris.forEachIndexed { index, uri ->
                     uploadProgress = if (uris.size > 1) "上传图片 ${index + 1}/${uris.size}…" else "上传图片…"
+                    TransferNotifications.update(
+                        context,
+                        TransferKind.UPLOAD,
+                        "正在上传图片",
+                        "${index + 1}/${uris.size}",
+                    )
                     val resolver = context.contentResolver
                     val mime = resolver.getType(uri) ?: "image/*"
                     val bytes = withContext(Dispatchers.IO) {
@@ -1412,10 +1433,18 @@ private fun NoteEditor(
                         ?: "图片"
                     insertBlock("![$alt](/file/$objectName)")
                 }
+                TransferNotifications.finish(context, "图片上传完成", "已上传 ${uris.size} 张图片")
             } catch (e: UnauthorizedException) {
+                TransferNotifications.finish(context, "图片上传已中止", "登录已失效", clear = true)
                 onUnauthorized()
             } catch (e: Throwable) {
                 error = e.message ?: "图片上传失败"
+                TransferNotifications.finish(
+                    context,
+                    "图片上传失败",
+                    e.message?.let { "：$it" } ?: "",
+                    error = true,
+                )
             } finally {
                 uploading = false
                 uploadProgress = null

@@ -80,6 +80,8 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import com.jt.workbench.TransferKind
+import com.jt.workbench.TransferNotifications
 import com.jt.workbench.data.ApiException
 import com.jt.workbench.data.CachedMusic
 import com.jt.workbench.data.JtApi
@@ -167,6 +169,7 @@ fun MusicScreen(
     var lyricUploading by remember { mutableStateOf(false) }
     var lyricStatus by remember { mutableStateOf<String?>(null) }
     val lyricListState = rememberLazyListState()
+    val requestTransferNotification = rememberTransferNotificationRequester()
 
     // 开源播放器：Media3 ExoPlayer，只读取已同步下载到本地的文件，不直接播放远端 URL。
     val player = remember { ExoPlayer.Builder(context).build() }
@@ -310,8 +313,21 @@ fun MusicScreen(
         error = "没有其他已同步下载的歌曲可播放"
     }
 
-    suspend fun downloadTrack(music: MusicItem): Boolean {
+    suspend fun downloadTrack(
+        music: MusicItem,
+        manageNotification: Boolean = true,
+        notificationTitle: String = "正在下载音乐",
+    ): Boolean {
         if (downloadingId != null || uploading) return false
+        if (manageNotification) {
+            requestTransferNotification()
+            TransferNotifications.start(
+                context,
+                TransferKind.DOWNLOAD,
+                notificationTitle,
+                "《${music.title}》准备下载…",
+            )
+        }
         downloadingId = music.id
         downloadPercent = null
         error = null
@@ -326,6 +342,14 @@ fun MusicScreen(
                 }
                 mainHandler.post {
                     if (downloadingId == music.id) downloadPercent = pct
+                    val suffix = pct?.let { "${it.roundToInt()}%" } ?: "下载中…"
+                    TransferNotifications.update(
+                        context,
+                        TransferKind.DOWNLOAD,
+                        notificationTitle,
+                        "《${music.title}》 $suffix",
+                        pct,
+                    )
                 }
             }
             val entry = withContext(Dispatchers.IO) { cache.commit(music.id, temp, result.version, ext) }
@@ -340,12 +364,26 @@ fun MusicScreen(
                     // 歌词下载失败不阻断音频同步，播放时会再次尝试
                 }
             }
+            if (manageNotification) {
+                TransferNotifications.finish(context, "音乐下载完成", "《${music.title}》已同步到本地")
+            }
             true
         } catch (e: UnauthorizedException) {
+            if (manageNotification) {
+                TransferNotifications.finish(context, "下载已中止", "《${music.title}》", clear = true)
+            }
             onUnauthorized()
             false
         } catch (e: Throwable) {
             error = e.message ?: "同步下载失败"
+            if (manageNotification) {
+                TransferNotifications.finish(
+                    context,
+                    "音乐下载失败",
+                    "《${music.title}》${e.message?.let { "：$it" } ?: ""}",
+                    error = true,
+                )
+            }
             false
         } finally {
             downloadingId = null
@@ -363,15 +401,32 @@ fun MusicScreen(
             syncStatus = "全部歌曲已同步到本地"
             return
         }
+        requestTransferNotification()
         syncingAll = true
         syncStatus = "准备同步 ${targets.size} 首歌曲…"
         scope.launch {
+            TransferNotifications.start(
+                context,
+                TransferKind.DOWNLOAD,
+                "正在同步音乐",
+                "准备同步 ${targets.size} 首歌曲…",
+            )
             var okCount = 0
             var failedCount = 0
             try {
                 for ((index, track) in targets.withIndex()) {
                     syncStatus = "正在同步 ${index + 1}/${targets.size}：${track.title}"
-                    if (downloadTrack(track)) okCount++ else failedCount++
+                    TransferNotifications.update(
+                        context,
+                        TransferKind.DOWNLOAD,
+                        "正在同步音乐",
+                        "${index + 1}/${targets.size} · ${track.title}",
+                    )
+                    if (downloadTrack(track, manageNotification = false, notificationTitle = "正在同步音乐")) {
+                        okCount++
+                    } else {
+                        failedCount++
+                    }
                 }
             } finally {
                 syncingAll = false
@@ -380,6 +435,12 @@ fun MusicScreen(
                 } else {
                     "同步完成：已下载 $okCount 首"
                 }
+                TransferNotifications.finish(
+                    context,
+                    if (okCount == 0 && failedCount > 0) "音乐同步失败" else "音乐同步完成",
+                    syncStatus.orEmpty(),
+                    error = okCount == 0 && failedCount > 0,
+                )
             }
         }
     }
@@ -406,11 +467,13 @@ fun MusicScreen(
 
     fun startUpload(uris: List<Uri>, treeUri: Uri? = null) {
         if (uploading) return
+        requestTransferNotification()
         uploading = true
         uploadPercent = null
         uploadStatus = null
         uploadStatusIsError = false
         scope.launch {
+            var finishedNotification = false
             var okCount = 0
             var skippedCount = 0
             var failedCount = 0
@@ -421,6 +484,12 @@ fun MusicScreen(
             val resolver = context.contentResolver
             val dir = File(context.cacheDir, "uploads").apply { mkdirs() }
             try {
+                TransferNotifications.start(
+                    context,
+                    TransferKind.UPLOAD,
+                    "正在上传音乐",
+                    "正在读取文件…",
+                )
                 val picked = withContext(Dispatchers.IO) {
                     if (treeUri != null) {
                         collectDocumentFilesFromTree(context, treeUri, ::isSupportedAudioName)
@@ -436,6 +505,8 @@ fun MusicScreen(
                 if (picked.isEmpty()) {
                     uploadStatus = "文件夹中没有可上传的音频文件"
                     uploadStatusIsError = true
+                    TransferNotifications.finish(context, "无可上传文件", uploadStatus.orEmpty(), error = true)
+                    finishedNotification = true
                     return@launch
                 }
                 for ((index, item) in picked.withIndex()) {
@@ -449,6 +520,13 @@ fun MusicScreen(
                     try {
                         uploadName = if (picked.size > 1) "${index + 1}/${picked.size} · $name" else name
                         uploadPercent = 0f
+                        TransferNotifications.update(
+                            context,
+                            TransferKind.UPLOAD,
+                            "正在上传音乐",
+                            "${index + 1}/${picked.size} · $name",
+                            0f,
+                        )
                         temp = File(dir, "${System.currentTimeMillis()}_${name.replace(Regex("[^A-Za-z0-9._-]"), "_")}")
                         val target = temp
                         withContext(Dispatchers.IO) {
@@ -459,12 +537,23 @@ fun MusicScreen(
                         api.uploadMusic(name, target) { received, total ->
                             if (total > 0L) {
                                 val pct = (received * 100f / total).coerceIn(0f, 100f)
-                                mainHandler.post { uploadPercent = pct }
+                                mainHandler.post {
+                                    uploadPercent = pct
+                                    TransferNotifications.update(
+                                        context,
+                                        TransferKind.UPLOAD,
+                                        "正在上传音乐",
+                                        "${index + 1}/${picked.size} · $name ${pct.roundToInt()}%",
+                                        pct,
+                                    )
+                                }
                             }
                         }
                         okCount++
                         if (normalizedName.isNotEmpty()) existingNames.add(normalizedName)
                     } catch (e: UnauthorizedException) {
+                        TransferNotifications.finish(context, "上传已中止", "登录已失效", clear = true)
+                        finishedNotification = true
                         onUnauthorized()
                         return@launch
                     } catch (e: Throwable) {
@@ -496,12 +585,27 @@ fun MusicScreen(
                     }
                 }
                 uploadStatusIsError = okCount == 0 && failedCount > 0
+                TransferNotifications.finish(
+                    context,
+                    if (okCount > 0) "音乐上传完成" else if (failedCount > 0) "音乐上传失败" else "音乐上传结束",
+                    uploadStatus.orEmpty(),
+                    error = okCount == 0 && failedCount > 0,
+                )
+                finishedNotification = true
                 if (okCount > 0) refreshKey++
             } catch (e: UnauthorizedException) {
+                if (!finishedNotification) {
+                    TransferNotifications.finish(context, "上传已中止", "登录已失效", clear = true)
+                    finishedNotification = true
+                }
                 onUnauthorized()
             } catch (e: Throwable) {
                 uploadStatus = "上传失败：${e.message ?: "未知错误"}"
                 uploadStatusIsError = true
+                if (!finishedNotification) {
+                    TransferNotifications.finish(context, "音乐上传失败", uploadStatus.orEmpty(), error = true)
+                    finishedNotification = true
+                }
             } finally {
                 uploading = false
                 uploadPercent = null
@@ -531,9 +635,11 @@ fun MusicScreen(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isEmpty() || lyricUploading) return@rememberLauncherForActivityResult
+        requestTransferNotification()
         scope.launch {
             lyricUploading = true
             lyricStatus = "正在上传歌词…"
+            TransferNotifications.start(context, TransferKind.UPLOAD, "正在上传歌词", "正在读取歌词文件…")
             try {
                 val items = withContext(Dispatchers.IO) {
                     val resolver = context.contentResolver
@@ -549,6 +655,12 @@ fun MusicScreen(
                         name to bytes
                     }
                 }
+                TransferNotifications.update(
+                    context,
+                    TransferKind.UPLOAD,
+                    "正在上传歌词",
+                    "正在上传 ${items.size} 个歌词文件…",
+                )
                 val result = api.uploadMusicLyricsBatch(items)
                 lyricStatus = if (result.failures.isEmpty()) {
                     "歌词上传完成：成功 ${result.success} 首"
@@ -556,11 +668,19 @@ fun MusicScreen(
                     val detail = result.failures.take(2).joinToString("；") { "${it.filename}：${it.message}" }
                     "歌词上传完成：成功 ${result.success} 首，失败 ${result.failures.size} 个（$detail）"
                 }
+                TransferNotifications.finish(
+                    context,
+                    if (result.success > 0) "歌词上传完成" else "歌词上传失败",
+                    lyricStatus.orEmpty(),
+                    error = result.success == 0 && result.failures.isNotEmpty(),
+                )
                 if (result.success > 0) refreshKey++
             } catch (e: UnauthorizedException) {
+                TransferNotifications.finish(context, "歌词上传已中止", "登录已失效", clear = true)
                 onUnauthorized()
             } catch (e: Throwable) {
                 lyricStatus = "歌词上传失败：${e.message ?: "未知错误"}"
+                TransferNotifications.finish(context, "歌词上传失败", lyricStatus.orEmpty(), error = true)
             } finally {
                 lyricUploading = false
             }

@@ -44,6 +44,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.jt.workbench.TransferKind
+import com.jt.workbench.TransferNotifications
 import com.jt.workbench.data.BookCache
 import com.jt.workbench.data.BookItem
 import com.jt.workbench.data.JtApi
@@ -100,6 +102,7 @@ fun PdfReaderScreen(
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
     val targetWidth = (screenWidthDp * density).toInt().coerceIn(360, 1600)
     val scrollState = rememberScrollState()
+    val requestTransferNotification = rememberTransferNotificationRequester()
 
     var holder by remember(book.id) { mutableStateOf<PdfDocumentHolder?>(null) }
     var pageCount by remember(book.id) { mutableIntStateOf(0) }
@@ -125,15 +128,42 @@ fun PdfReaderScreen(
         pageCount = 0
         try {
             if (!bookCache.isCached(book.id)) {
+                requestTransferNotification()
+                TransferNotifications.start(
+                    context,
+                    TransferKind.DOWNLOAD,
+                    "正在下载书籍",
+                    "《${book.title}》准备下载…",
+                )
                 val temp = bookCache.newTempFile(book.id)
                 try {
                     loadingText = "正在下载 PDF…"
-                    val downloaded = api.downloadBookToFile(book.id, temp)
+                    val downloaded = api.downloadBookToFile(book.id, temp) { received, total ->
+                        val pct = if (total != null && total > 0L) {
+                            (received * 100f / total).coerceIn(0f, 100f)
+                        } else {
+                            null
+                        }
+                        TransferNotifications.update(
+                            context,
+                            TransferKind.DOWNLOAD,
+                            "正在下载书籍",
+                            "《${book.title}》${pct?.let { " ${it.roundToInt()}%" } ?: " 下载中…"}",
+                            pct,
+                        )
+                    }
                     withContext(Dispatchers.IO) {
                         bookCache.commit(book.id, temp, downloaded.version, "pdf")
                     }
+                    TransferNotifications.finish(context, "书籍下载完成", "《${book.title}》已缓存到本地")
                 } catch (e: Throwable) {
                     runCatching { temp.delete() }
+                    TransferNotifications.finish(
+                        context,
+                        "书籍下载失败",
+                        "《${book.title}》${e.message?.let { "：$it" } ?: ""}",
+                        error = true,
+                    )
                     throw e
                 }
             }

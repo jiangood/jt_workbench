@@ -67,6 +67,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.jt.workbench.TransferKind
+import com.jt.workbench.TransferNotifications
 import com.jt.workbench.TtsService
 import com.jt.workbench.data.BookCache
 import com.jt.workbench.data.BookItem
@@ -113,6 +115,7 @@ fun ReaderScreen(
     val view = LocalView.current
     val activity = remember(context) { context.findActivity() }
     val scope = rememberCoroutineScope()
+    val requestTransferNotification = rememberTransferNotificationRequester()
     val prefs = remember(context) {
         context.getSharedPreferences(ReaderPrefsStore.PREFS_NAME, Context.MODE_PRIVATE)
     }
@@ -418,6 +421,13 @@ fun ReaderScreen(
             val bookFormat = book.format ?: "epub"
             val file = bookCache.bookFile(book.id, bookFormat)
             if (!bookCache.isCached(book.id)) {
+                requestTransferNotification()
+                TransferNotifications.start(
+                    context,
+                    TransferKind.DOWNLOAD,
+                    "正在下载书籍",
+                    "《${book.title}》准备下载…",
+                )
                 val temp = bookCache.newTempFile(book.id)
                 try {
                     loadingText = "正在下载全书…"
@@ -429,11 +439,25 @@ fun ReaderScreen(
                         }
                         mainHandler.post {
                             loadingText = if (pct != null) "正在下载全书… $pct%" else "正在下载全书…"
+                            TransferNotifications.update(
+                                context,
+                                TransferKind.DOWNLOAD,
+                                "正在下载书籍",
+                                "《${book.title}》${pct?.let { " $it%" } ?: " 下载中…"}",
+                                pct?.toFloat(),
+                            )
                         }
                     }
                     withContext(Dispatchers.IO) { bookCache.commit(book.id, temp, downloaded.version, bookFormat) }
+                    TransferNotifications.finish(context, "书籍下载完成", "《${book.title}》已缓存到本地")
                 } catch (e: Throwable) {
                     runCatching { temp.delete() }
+                    TransferNotifications.finish(
+                        context,
+                        "书籍下载失败",
+                        "《${book.title}》${e.message?.let { "：$it" } ?: ""}",
+                        error = true,
+                    )
                     throw e
                 }
             }
