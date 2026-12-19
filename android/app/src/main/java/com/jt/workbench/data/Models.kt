@@ -113,3 +113,18 @@ data class LyricUploadResult(
     val success: Int,
     val failures: List<LyricUploadFailure>,
 )
+
+data class MusicAutoFailure(
+    val id: String,
+    val title: String,
+    val message: String,
+)
+
+data class MusicAutoResult(
+    val total: Int,
+    val success: Int,
+    val skipped: Int,
+    val failed: Int,
+    val failures: List<MusicAutoFailure> = emptyList(),
+    val updatedItem: MusicItem? = null,
+)

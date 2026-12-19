@@ -4,10 +4,12 @@ import CustomerServiceOutlined from '@ant-design/icons/CustomerServiceOutlined'
 import DeleteOutlined from '@ant-design/icons/DeleteOutlined'
 import DownloadOutlined from '@ant-design/icons/DownloadOutlined'
 import EllipsisOutlined from '@ant-design/icons/EllipsisOutlined'
+import FileTextOutlined from '@ant-design/icons/FileTextOutlined'
 import HddOutlined from '@ant-design/icons/HddOutlined'
 import InboxOutlined from '@ant-design/icons/InboxOutlined'
 import ReloadOutlined from '@ant-design/icons/ReloadOutlined'
 import SearchOutlined from '@ant-design/icons/SearchOutlined'
+import TagsOutlined from '@ant-design/icons/TagsOutlined'
 import {
     Button,
     Dropdown,
@@ -82,6 +84,8 @@ export default class MusicPage extends React.Component {
         uploadTotal: 0,
         uploadDone: 0,
         uploadCurrent: '',
+        autoLrcRunning: false,
+        autoMetaRunning: false,
     }
 
     loadSeq = 0
@@ -260,12 +264,14 @@ export default class MusicPage extends React.Component {
         }
     }
 
-    buildRowMenu() {
+    buildRowMenu(record) {
         const canEdit = hasEditPerm()
         if (!canEdit) return []
         return [
             {key: 'replace', icon: <CloudUploadOutlined/>, label: '更换音频文件'},
             {key: 'lrc', icon: <FileTextOutlined/>, label: record.hasLrc ? '更换歌词' : '上传歌词'},
+            {key: 'lrc-auto', icon: <SearchOutlined/>, label: record.hasLrc ? '自动重新搜索歌词' : '自动搜索歌词'},
+            {key: 'meta-auto', icon: <TagsOutlined/>, label: '自动编辑元数据'},
             ...(record.hasLrc ? [{key: 'lrc-delete', icon: <DeleteOutlined/>, label: '删除歌词'}] : []),
             {type: 'divider'},
             {key: 'delete', icon: <DeleteOutlined/>, label: '删除', danger: true},
@@ -277,8 +283,87 @@ export default class MusicPage extends React.Component {
         else if (key === 'lrc') {
             this.lrcTarget = record
             this.lrcInputRef.current?.click()
-        } else if (key === 'lrc-delete') this.confirmDeleteLrc(record)
+        } else if (key === 'lrc-auto') this.runAutoLyrics(record)
+        else if (key === 'meta-auto') this.runAutoMetadata(record)
+        else if (key === 'lrc-delete') this.confirmDeleteLrc(record)
         else if (key === 'delete') this.confirmDelete(record)
+    }
+
+    showAutoFailures = (label, data) => {
+        const failed = (Array.isArray(data.results) ? data.results : []).filter(item => !item.ok)
+        if (!failed.length) return
+        Modal.warning({
+            title: `${label}完成：成功 ${data.success || 0} 首，失败 ${failed.length} 首`,
+            width: 560,
+            content: <div style={{maxHeight: 280, overflow: 'auto'}}>
+                {failed.slice(0, 100).map(item => <div key={item.id} style={{marginBottom: 4}}>
+                    {item.artist ? `${item.artist} - ` : ''}{item.title || item.id}：{item.message || '处理失败'}
+                </div>)}
+                {failed.length > 100 ? <div>……其余 {failed.length - 100} 首未列出</div> : null}
+            </div>,
+        })
+    }
+
+    runAutoLyrics = async (record) => {
+        if (this.state.autoLrcRunning || this.state.autoMetaRunning) return
+        const target = record || null
+        const payload = target ? {id: target.id, overwrite: true} : {overwrite: false}
+        this.setState({autoLrcRunning: true})
+        try {
+            const rs = await HttpClient.post('music/lrc/auto', payload, null, {autoShowErrorMessage: false})
+            const data = rs?.data || {}
+            const failed = (Array.isArray(data.results) ? data.results : []).filter(item => !item.ok)
+            if (failed.length) {
+                this.showAutoFailures('自动搜索歌词', data)
+            } else if (target) {
+                message.success(target.hasLrc ? '歌词已重新搜索并更新' : '已自动搜索并保存歌词')
+            } else if (data.skipped && !data.success) {
+                message.info(`全部 ${data.skipped} 首歌曲已有歌词，无需匹配`)
+            } else {
+                message.success(`自动匹配歌词完成：成功 ${data.success || 0} 首${data.skipped ? `，跳过已有歌词 ${data.skipped} 首` : ''}`)
+            }
+            this.reload()
+        } catch (err) {
+            message.error(err?.message || '自动搜索歌词失败')
+        } finally {
+            this.setState({autoLrcRunning: false})
+        }
+    }
+
+    runAutoMetadata = (record) => {
+        if (this.state.autoLrcRunning || this.state.autoMetaRunning) return
+        const target = record || null
+        getModalApi().confirm({
+            title: target ? '自动编辑元数据' : '批量自动编辑元数据',
+            content: target
+                ? `将在线匹配《${target.title || target.filename || '未命名'}》的歌名、歌手、专辑与歌词，并重写音频文件标签后上传回网盘，是否继续？`
+                : '将逐首在线匹配曲目信息并重写音频标签、上传回网盘，已有元数据的曲目会跳过；歌曲较多或文件较大时耗时较长，是否继续？',
+            okText: '开始',
+            cancelText: '取消',
+            onOk: async () => {
+                this.setState({autoMetaRunning: true})
+                try {
+                    const payload = target ? {id: target.id, overwrite: true} : {overwrite: false}
+                    const rs = await HttpClient.post('music/metadata/auto', payload, null, {autoShowErrorMessage: false})
+                    const data = rs?.data || {}
+                    const failed = (Array.isArray(data.results) ? data.results : []).filter(item => !item.ok)
+                    if (failed.length) {
+                        this.showAutoFailures('自动编辑元数据', data)
+                    } else if (target) {
+                        message.success('已自动编辑并写入音乐元数据')
+                    } else if (data.skipped && !data.success) {
+                        message.info(`全部 ${data.skipped} 首歌曲已有元数据，无需编辑`)
+                    } else {
+                        message.success(`自动编辑元数据完成：成功 ${data.success || 0} 首${data.skipped ? `，跳过已有元数据 ${data.skipped} 首` : ''}`)
+                    }
+                    this.reload()
+                } catch (err) {
+                    message.error(err?.message || '自动编辑元数据失败')
+                } finally {
+                    this.setState({autoMetaRunning: false})
+                }
+            },
+        })
     }
 
     confirmDeleteLrc = (record) => {
@@ -430,6 +515,7 @@ export default class MusicPage extends React.Component {
         const {
             tracks, total, page, loading, firstLoad, stats, keyword,
             uploadOpen, uploadTarget, uploading, uploadPct, uploadTotal, uploadDone, uploadCurrent,
+            autoLrcRunning, autoMetaRunning,
         } = this.state
         const canEdit = hasEditPerm()
         const columns = [
@@ -532,13 +618,33 @@ export default class MusicPage extends React.Component {
                 <header className='jt-music-head'>
                     <div className='jt-music-heading'>
                         <h1>音乐</h1>
-                        <div className='jt-music-desc'>曲库直接读取百度网盘「音乐」目录：可直接在网盘 App 增删文件；文件名建议「歌手 - 歌名.mp3」，同名 .lrc 自动配对歌词。</div>
+                        <div className='jt-music-desc'>曲库直接读取百度网盘「音乐」目录：可直接在网盘 App 增删文件；文件名建议「歌手 - 歌名.mp3」，同名 .lrc 自动配对歌词，也可自动搜索歌词并回写音频标签元数据。</div>
                     </div>
-                    {canEdit && <Space>
-                        <Button icon={<FileTextOutlined/>} onClick={() => this.batchLrcInputRef.current?.click()}>
+                    {canEdit && <Space wrap>
+                        <Button
+                            icon={<SearchOutlined/>}
+                            loading={autoLrcRunning}
+                            disabled={autoMetaRunning}
+                            onClick={() => this.runAutoLyrics()}
+                        >
+                            自动匹配歌词
+                        </Button>
+                        <Button
+                            icon={<TagsOutlined/>}
+                            loading={autoMetaRunning}
+                            disabled={autoLrcRunning}
+                            onClick={() => this.runAutoMetadata()}
+                        >
+                            自动编辑元数据
+                        </Button>
+                        <Button
+                            icon={<FileTextOutlined/>}
+                            disabled={autoLrcRunning || autoMetaRunning}
+                            onClick={() => this.batchLrcInputRef.current?.click()}
+                        >
                             批量上传歌词
                         </Button>
-                        <Button type='primary' icon={<CloudUploadOutlined/>} onClick={() => this.openUpload()}>
+                        <Button type='primary' icon={<CloudUploadOutlined/>} disabled={autoLrcRunning || autoMetaRunning} onClick={() => this.openUpload()}>
                             上传音乐
                         </Button>
                     </Space>}

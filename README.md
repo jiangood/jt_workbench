@@ -41,7 +41,7 @@ cd web && npm ci --registry=https://registry.npmmirror.com && npm run build
 ```
 
 - 原生客户端直连 `https://jt.soulsoup.cn`，登录后使用 remember-me 会话令牌（180 天滑动续期）：Windows 用 DPAPI 加密保存 `%LOCALAPPDATA%\JtWorkbench\session.dat`，Android 用 Android Keystore 加密保存；默认接口地址可用 `JT_API_BASE` / `-PjtApiBase` 覆盖。
-- 音乐：Web 端 `/music` 负责曲目管理、上传（S3 大文件走框架 SysFile 5MB 分片直传）和下载，不内嵌播放器；Windows / Android 客户端在「音乐」页支持上传（同样走分片直传/代理回退）、同步下载到本地后离线播放（Windows 使用开源 NAudio，Android 使用开源 Media3 ExoPlayer）。
+- 音乐：Web 端 `/music` 负责曲目管理、上传（S3 大文件走框架 SysFile 5MB 分片直传）和下载，不内嵌播放器；Windows / Android 客户端在「音乐」页支持上传（同样走分片直传/代理回退）、同步下载到本地后离线播放（Windows 使用开源 NAudio，Android 使用开源 Media3 ExoPlayer）。支持在线自动搜索并保存 LRC 歌词，以及自动匹配曲目信息并用 mutagen 回写音频标签元数据（同时生成 `.meta.json` 旁车供列表展示）。
 - 发布时 `.github/workflows/clients.yml` 在 `v*` tag 上构建 Windows 安装包（`jt-workbench-<version>-windows-x64-setup.exe`，Inno Setup，下载后按向导安装，支持开始菜单/桌面快捷方式与应用内更新）与 Android APK，并附加到同一 GitHub Release。
 
 - 配置：`resources/application.yml` / `resources/application-prod.yml` 只写需要覆盖框架默认值的项（未配置项沿用 open-admin-py 默认值），支持环境变量覆盖。默认 SQLite 文件为 `${sys.data-dir}/open-admin.db`（容器内 `/data/open-admin.db`）；MySQL 可通过 `DATABASE_URL` 或 `database.url` 配置（见 `deploy/README.md`）。

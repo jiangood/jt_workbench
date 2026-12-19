@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
@@ -168,6 +169,7 @@ fun MusicScreen(
     var currentLyricLines by remember { mutableStateOf<List<LrcLine>>(emptyList()) }
     var showLyrics by remember { mutableStateOf(false) }
     var lyricUploading by remember { mutableStateOf(false) }
+    var autoRunning by remember { mutableStateOf(false) }
     var lyricStatus by remember { mutableStateOf<String?>(null) }
     val lyricListState = rememberLazyListState()
     val requestTransferNotification = rememberTransferNotificationRequester()
@@ -632,10 +634,58 @@ fun MusicScreen(
         startUpload(emptyList(), treeUri = uri)
     }
 
+    fun runAutoTask(metadata: Boolean, target: MusicItem?) {
+        if (autoRunning || lyricUploading || uploading || syncingAll || downloadingId != null) return
+        val label = if (metadata) "自动编辑元数据" else "自动搜索歌词"
+        val subject = target?.let { "《${it.title}》" } ?: "正在处理音乐曲库…"
+        requestTransferNotification()
+        autoRunning = true
+        error = null
+        lyricStatus = "正在$label：$subject"
+        scope.launch {
+            TransferNotifications.start(context, TransferKind.UPLOAD, "正在$label", subject)
+            try {
+                val result = if (metadata) {
+                    api.autoMusicMetadata(target?.id, overwrite = target != null)
+                } else {
+                    api.autoMusicLyrics(target?.id, overwrite = target != null)
+                }
+                val summary = buildString {
+                    append("$label 完成：成功 ${result.success} 首")
+                    if (result.skipped > 0) append("，跳过 ${result.skipped} 首")
+                    if (result.failed > 0) append("，失败 ${result.failed} 首")
+                }
+                val detail = result.failures.take(2).joinToString("；") { "${it.title}：${it.message}" }
+                lyricStatus = if (detail.isNotBlank()) "$summary（$detail）" else summary
+                TransferNotifications.finish(
+                    context,
+                    if (result.success > 0) "$label 完成" else "$label 结束",
+                    lyricStatus.orEmpty(),
+                    error = result.success == 0 && result.failed > 0,
+                )
+                if (result.success > 0) {
+                    refreshKey++
+                    if (metadata && currentTrackId != null && target?.id == currentTrackId) {
+                        tracks.firstOrNull { it.id == currentTrackId }?.let { loadLyricFor(it) }
+                    }
+                }
+            } catch (e: UnauthorizedException) {
+                lyricStatus = null
+                TransferNotifications.finish(context, "$label 已中止", "登录已失效", clear = true)
+                onUnauthorized()
+            } catch (e: Throwable) {
+                lyricStatus = "$label 失败：${e.message ?: "未知错误"}"
+                TransferNotifications.finish(context, "$label 失败", lyricStatus.orEmpty(), error = true)
+            } finally {
+                autoRunning = false
+            }
+        }
+    }
+
     val lyricPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-        if (uris.isEmpty() || lyricUploading) return@rememberLauncherForActivityResult
+        if (uris.isEmpty() || lyricUploading || autoRunning) return@rememberLauncherForActivityResult
         requestTransferNotification()
         scope.launch {
             lyricUploading = true
@@ -698,7 +748,7 @@ fun MusicScreen(
                 Box {
                     FilledTonalButton(
                         onClick = { uploadMenuOpen = true },
-                        enabled = !uploading && !syncingAll && downloadingId == null,
+                        enabled = !uploading && !syncingAll && downloadingId == null && !autoRunning && !lyricUploading,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     ) {
                         Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -737,17 +787,35 @@ fun MusicScreen(
                         DropdownMenuItem(
                             text = { Text(if (lyricUploading) "歌词上传中…" else "上传歌词") },
                             leadingIcon = { Icon(Icons.Filled.MusicNote, contentDescription = null) },
-                            enabled = !lyricUploading && !uploading && !syncingAll && downloadingId == null,
+                            enabled = !lyricUploading && !uploading && !syncingAll && downloadingId == null && !autoRunning,
                             onClick = {
                                 headerMenuOpen = false
                                 lyricPicker.launch(arrayOf("*/*"))
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (autoRunning) "自动处理中…" else "自动匹配全部歌词") },
+                            leadingIcon = { Icon(Icons.Filled.MusicNote, contentDescription = null) },
+                            enabled = !lyricUploading && !uploading && !syncingAll && downloadingId == null && !autoRunning && tracks.isNotEmpty(),
+                            onClick = {
+                                headerMenuOpen = false
+                                runAutoTask(metadata = false, target = null)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (autoRunning) "自动处理中…" else "自动编辑全部元数据") },
+                            leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                            enabled = !lyricUploading && !uploading && !syncingAll && downloadingId == null && !autoRunning && tracks.isNotEmpty(),
+                            onClick = {
+                                headerMenuOpen = false
+                                runAutoTask(metadata = true, target = null)
                             },
                         )
                     }
                     DropdownMenuItem(
                         text = { Text(if (syncingAll) "同步中…" else "同步全部") },
                         leadingIcon = { Icon(Icons.Filled.Sync, contentDescription = null) },
-                        enabled = !syncingAll && !uploading && downloadingId == null && tracks.isNotEmpty(),
+                        enabled = !syncingAll && !uploading && downloadingId == null && !autoRunning && !lyricUploading && tracks.isNotEmpty(),
                         onClick = {
                             headerMenuOpen = false
                             syncAll()
@@ -790,6 +858,7 @@ fun MusicScreen(
                 if (pct != null) "正在上传《$name》 ${pct.roundToInt()}%" else "正在准备上传《$name》…"
             } ?: "正在上传音乐…"
             lyricUploading -> "正在上传歌词…"
+            autoRunning -> lyricStatus ?: "正在自动处理音乐…"
             else -> syncStatus ?: lyricStatus ?: uploadStatus
         }
         if (message != null) {
@@ -857,7 +926,7 @@ fun MusicScreen(
                         val cached = cacheInfo[music.id]
                         val stale = cached != null && MusicCache.isStale(cached.version, music.version)
                         val downloading = downloadingId == music.id
-                        val busy = syncingAll || uploading || downloadingId != null
+                        val busy = syncingAll || uploading || downloadingId != null || autoRunning || lyricUploading
                         val isCurrent = currentTrackId == music.id
                         var menuOpen by remember(music.id) { mutableStateOf(false) }
                         Card(
@@ -990,6 +1059,24 @@ fun MusicScreen(
                                                 Icon(Icons.Filled.MoreVert, contentDescription = "歌曲操作")
                                             }
                                             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                                if (canUpload) {
+                                                    DropdownMenuItem(
+                                                        text = { Text("自动搜索歌词") },
+                                                        leadingIcon = { Icon(Icons.Filled.MusicNote, contentDescription = null) },
+                                                        onClick = {
+                                                            menuOpen = false
+                                                            runAutoTask(metadata = false, target = music)
+                                                        },
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text("自动编辑元数据") },
+                                                        leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                                                        onClick = {
+                                                            menuOpen = false
+                                                            runAutoTask(metadata = true, target = music)
+                                                        },
+                                                    )
+                                                }
                                                 DropdownMenuItem(
                                                     text = { Text("删除本地缓存", color = MaterialTheme.colorScheme.error) },
                                                     leadingIcon = {

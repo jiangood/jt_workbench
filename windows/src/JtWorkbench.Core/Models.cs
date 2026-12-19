@@ -156,6 +156,23 @@ public sealed class LyricUploadResult
     public List<LyricUploadFailure> Failures { get; set; } = new();
 }
 
+public sealed class MusicAutoFailure
+{
+    public string Id { get; set; } = "";
+    public string Title { get; set; } = "";
+    public string Message { get; set; } = "";
+}
+
+public sealed class MusicAutoResult
+{
+    public int Total { get; set; }
+    public int Success { get; set; }
+    public int Skipped { get; set; }
+    public int Failed { get; set; }
+    public List<MusicAutoFailure> Failures { get; set; } = new();
+    public MusicItem? UpdatedItem { get; set; }
+}
+
 public sealed class DownloadedMusic
 {
     public string? Version { get; set; }

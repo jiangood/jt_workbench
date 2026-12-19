@@ -43,9 +43,14 @@
 - 任意音频文件（mp3/flac/wav/m4a/aac/ogg/opus/wma/ape/aif/aiff）直接放入或删除网盘目录，工作台与客户端刷新后立即反映。
 - 歌名/歌手从文件名解析：`歌手 - 歌名.mp3`（无 ` - ` 时整个文件名作为歌名）；专辑/时长不在数据库保存。
 - 同名 `.lrc`（与音频去掉扩展名一致，不区分大小写）自动配对为歌词；直接在网盘 App 放/改/删 `.lrc` 等价于页面操作，Android/Windows 播放页自动显示。
+- 自动搜索歌词：`POST /api/music/lrc/auto`（`{id?}` 单曲 / `{ids?}` 批量 / 不传处理全部，`overwrite` 默认 `false` 跳过已有歌词），按歌名/歌手（可选时长）在线匹配 LRCLIB，失败时回退网易云音乐；命中的时间轴歌词写回同名 `.lrc`。
+- 自动编辑音乐文件元数据：`POST /api/music/metadata/auto`（`{id?}`, `overwrite`, `writeLyrics` 默认 `true`），在线匹配歌名/歌手/专辑/时长/歌词后，使用 `mutagen` 将 `title/artist/album/lyrics` 写入音频文件自身标签（MP3 ID3、FLAC/OGG/Opus Vorbis Comment、M4A MP4、WAV/AIFF ID3、WMA ASF、APE），再上传回网盘原路径；同时写入同名 `.meta.json` 轻量旁车供曲库列表直接展示专辑/时长（无需下载音频），并可按需写入同名 `.lrc`。
+- 同名 `.meta.json` 由自动编辑元数据生成，曲库扫描时优先读取其中的 `title/artist/album/duration` 作为展示信息；删除或更换音频时与 `.lrc` 一并清理。
+- 元数据在线搜索与歌词共用匹配逻辑：规范化歌名/歌手并按时长接近度排序，避免翻唱/错配；纯文本歌词会按行估算时间轴转换为 LRC。
 - 音乐虚拟 id 由对象 key 哈希生成；列表接口 `POST /api/music/page`、`/api/music/stats`、`/api/music/info/{id}` 均实时扫描网盘。
 - 音频读取/下载：`GET /api/music/file/{id}`、`GET /api/music/download/{id}` 统一走通用对象存储（含百度缓存）；歌词 `GET /api/music/lrc/{id}` 读取同名 `.lrc`。
 - 上传/更换/删除接口仍保留：`POST /api/music/upload`、`/upload/prepare|chunk|complete`、`/upload/direct/prepare|complete`、`/music/delete`、`/lrc/upload`、`/lrc/batch-upload`、`/lrc/delete`，操作直接作用于网盘目录文件，不写音乐数据库；`/music/create`、`/music/update`、`/music/import` 会返回提示，不再维护元数据。
+- Web 音乐页支持单曲/批量「自动匹配歌词」与「自动编辑元数据」；Android / Windows 客户端音乐页的更多菜单与歌曲操作中也提供对应入口（自动操作需要 `music:edit` 权限）。
 - 批量上传歌词按 LRC 文件名匹配音乐文件名/歌名/“歌手 - 歌名”，返回成功与失败明细。
 - 同名文件拒绝规则继续生效；删除音乐时一并删除同名 `.lrc`。
 

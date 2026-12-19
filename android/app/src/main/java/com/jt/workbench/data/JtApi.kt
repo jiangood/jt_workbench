@@ -537,6 +537,48 @@ class JtApi(
             )
         }
 
+    private fun parseMusicAutoResult(root: JSONObject): MusicAutoResult {
+        val data = root.optJSONObject("data") ?: throw ApiException("自动处理音乐失败")
+        val failures = mutableListOf<MusicAutoFailure>()
+        data.optJSONArray("results")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                if (item.optBoolean("ok", false)) continue
+                val title = item.optString("title").ifBlank { item.optString("id") }
+                val artist = item.optString("artist").trim()
+                val message = item.optString("message").ifBlank { "处理失败" }
+                failures.add(
+                    MusicAutoFailure(
+                        id = item.optString("id"),
+                        title = if (artist.isNotBlank()) "$artist - $title" else title,
+                        message = message,
+                    )
+                )
+            }
+        }
+        val updated = data.optJSONObject("item")?.let { parseMusic(it) }
+        return MusicAutoResult(
+            total = data.optInt("total", 0),
+            success = data.optInt("success", 0),
+            skipped = data.optInt("skipped", 0),
+            failed = data.optInt("failed", failures.size),
+            failures = failures,
+            updatedItem = updated,
+        )
+    }
+
+    suspend fun autoMusicLyrics(musicId: String? = null, overwrite: Boolean = false): MusicAutoResult {
+        val body = JSONObject().put("overwrite", overwrite)
+        if (!musicId.isNullOrBlank()) body.put("id", musicId)
+        return parseMusicAutoResult(postJson("music/lrc/auto", body))
+    }
+
+    suspend fun autoMusicMetadata(musicId: String? = null, overwrite: Boolean = false): MusicAutoResult {
+        val body = JSONObject().put("overwrite", overwrite).put("writeLyrics", true)
+        if (!musicId.isNullOrBlank()) body.put("id", musicId)
+        return parseMusicAutoResult(postJson("music/metadata/auto", body))
+    }
+
     private fun musicTicketHeader(headers: JSONObject?, name: String): String? {
         if (headers == null) return null
         val keys = headers.keys()

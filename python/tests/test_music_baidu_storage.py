@@ -14,7 +14,7 @@ from open_admin import Settings
 from open_admin.core.utils import encode_web_password
 from open_admin.models import SysFile
 from jt_workbench.main import build_app
-from jt_workbench.services import baidu_pan
+from jt_workbench.services import baidu_pan, music_online
 
 
 class FakeBaidu:
@@ -797,6 +797,100 @@ def test_music_lrc_upload_batch_download_and_delete(fake_baidu, tmp_path):
         client.__exit__(None, None, None)
 
 
+
+
+def _mp3_with_empty_id3(tmp_path) -> bytes:
+    from mutagen.id3 import ID3
+
+    path = tmp_path / "empty-tag.mp3"
+    path.write_bytes(b"\xff\xfb\x90\x00" + b"\x00" * 256)
+    ID3().save(str(path), v2_version=3)
+    return path.read_bytes()
+
+
+def test_music_auto_lyrics_and_metadata(fake_baidu, monkeypatch, tmp_path):
+    from mutagen.id3 import ID3
+
+    def online_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "lrclib.net" and request.url.path == "/api/search":
+            track = request.url.params.get("track_name")
+            artist = request.url.params.get("artist_name")
+            if track == "晴天" and artist == "周杰伦":
+                return httpx.Response(
+                    200,
+                    json=[
+                        {
+                            "id": 1,
+                            "trackName": "晴天",
+                            "artistName": "周杰伦",
+                            "albumName": "叶惠美",
+                            "duration": 270.0,
+                            "syncedLyrics": "[00:01.00]故事的小黄花\n[00:05.00]从出生那年就飘着",
+                            "plainLyrics": "故事的小黄花\n从出生那年就飘着",
+                        }
+                    ],
+                )
+            return httpx.Response(200, json=[])
+        return httpx.Response(404, json={})
+
+    monkeypatch.setattr(music_online, "_HTTP_TRANSPORT", httpx.MockTransport(online_handler))
+    app, client = _build_client(tmp_path)
+    try:
+        _set_token(client)
+        audio = _mp3_with_empty_id3(tmp_path)
+        music = _upload_by_session(client, "周杰伦 - 晴天.mp3", audio)
+        assert music["hasLrc"] is False
+        assert music["metaVersion"] is None
+
+        auto_lrc = client.post("/api/music/lrc/auto", json={"id": music["id"]}).json()
+        assert auto_lrc["success"] is True, auto_lrc
+        assert auto_lrc["data"]["success"] == 1
+        assert auto_lrc["data"]["item"]["hasLrc"] is True
+        lrc_key = "/apps/music-test-app/音乐/周杰伦 - 晴天.lrc"
+        assert "故事的小黄花" in fake_baidu.files[lrc_key].decode("utf-8")
+        assert "故事的小黄花" in client.get(f"/api/music/lrc/{music['id']}").text
+
+        skipped = client.post("/api/music/lrc/auto", json={"id": music["id"]}).json()
+        assert skipped["data"]["skipped"] == 1
+        assert skipped["data"]["success"] == 0
+
+        meta = client.post(
+            "/api/music/metadata/auto",
+            json={"id": music["id"], "overwrite": True},
+        ).json()
+        assert meta["success"] is True, meta
+        assert meta["data"]["success"] == 1, meta
+        assert meta["data"]["results"][0]["album"] == "叶惠美"
+        assert meta["data"]["results"][0]["lyricsSaved"] is True
+        assert meta["data"]["item"]["album"] == "叶惠美"
+        assert meta["data"]["item"]["duration"] == 270
+        assert meta["data"]["item"]["metaVersion"].startswith("meta-")
+        meta_key = "/apps/music-test-app/音乐/周杰伦 - 晴天.meta.json"
+        assert meta_key in fake_baidu.files
+
+        audio_key = "/apps/music-test-app/音乐/周杰伦 - 晴天.mp3"
+        check_path = tmp_path / "check-tag.mp3"
+        check_path.write_bytes(fake_baidu.files[audio_key])
+        tags = ID3(str(check_path))
+        assert tags.getall("TIT2")[0].text == ["晴天"]
+        assert tags.getall("TPE1")[0].text == ["周杰伦"]
+        assert tags.getall("TALB")[0].text == ["叶惠美"]
+        assert "故事的小黄花" in tags.getall("USLT")[0].text
+
+        page = client.post("/api/music/page", params={"page": 1, "size": 20}, json={}).json()["data"]
+        item = page["content"][0]
+        assert item["title"] == "晴天"
+        assert item["artist"] == "周杰伦"
+        assert item["album"] == "叶惠美"
+        assert item["duration"] == 270
+        assert "metaKey" not in item
+
+        assert client.post("/api/music/delete", json={"id": music["id"]}).json()["success"] is True
+        assert audio_key not in fake_baidu.files
+        assert meta_key not in fake_baidu.files
+        assert lrc_key not in fake_baidu.files
+    finally:
+        client.__exit__(None, None, None)
 
 
 def test_music_directory_scan_direct_netdisk_files(fake_baidu, tmp_path):

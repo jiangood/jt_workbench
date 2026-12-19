@@ -20,6 +20,8 @@ internal sealed class MusicPage : UserControl
     private readonly Button _refreshButton;
     private readonly Button _uploadButton;
     private readonly Button _uploadLyricButton;
+    private readonly Button _autoLyricButton;
+    private readonly Button _autoMetadataButton;
     private readonly Button _playButton;
     private readonly Button _syncButton;
     private readonly Button _syncAllButton;
@@ -42,6 +44,8 @@ internal sealed class MusicPage : UserControl
     private readonly ToolStripMenuItem _menuPlay;
     private readonly ToolStripMenuItem _menuSync;
     private readonly ToolStripMenuItem _menuUpload;
+    private readonly ToolStripMenuItem _menuAutoLyric;
+    private readonly ToolStripMenuItem _menuAutoMetadata;
     private readonly ToolStripMenuItem _menuDeleteCache;
     private readonly System.Windows.Forms.Timer _timer;
     private readonly System.Windows.Forms.Timer _searchDebounce;
@@ -51,6 +55,7 @@ internal sealed class MusicPage : UserControl
     private bool _syncing;
     private bool _syncingAll;
     private bool _uploading;
+    private bool _autoRunning;
     private int _uploadSeq;
     private bool _seeking;
     private bool _loading;
@@ -107,7 +112,20 @@ internal sealed class MusicPage : UserControl
         _uploadLyricButton.Size = new Size(108, 36);
         _uploadLyricButton.Visible = _canUpload;
         _uploadLyricButton.Click += async (_, _) => await UploadLyricsAsync();
-        topBar.Controls.AddRange(new Control[] { _search, _refreshButton, _uploadLyricButton, _uploadButton });
+        _autoLyricButton = Theme.CreateButton("自动歌词", ButtonKind.Secondary);
+        _autoLyricButton.AutoSize = false;
+        _autoLyricButton.Size = new Size(98, 36);
+        _autoLyricButton.Visible = _canUpload;
+        _autoLyricButton.Click += async (_, _) => await AutoLyricsAsync(null);
+        _autoMetadataButton = Theme.CreateButton("自动元数据", ButtonKind.Secondary);
+        _autoMetadataButton.AutoSize = false;
+        _autoMetadataButton.Size = new Size(120, 36);
+        _autoMetadataButton.Visible = _canUpload;
+        _autoMetadataButton.Click += async (_, _) => await AutoMetadataAsync(null);
+        topBar.Controls.AddRange(new Control[]
+        {
+            _search, _refreshButton, _autoLyricButton, _autoMetadataButton, _uploadLyricButton, _uploadButton,
+        });
         topBar.Resize += (_, _) => LayoutTopBar(topBar);
         topBar.Layout += (_, _) => LayoutTopBar(topBar);
 
@@ -141,11 +159,15 @@ internal sealed class MusicPage : UserControl
         _menuSync = Theme.CreateMenuItem("同步下载", Icons.Download, async (_, _) => await SyncSelectedAsync());
         _menuUpload = Theme.CreateMenuItem("上传音乐", Icons.Upload, async (_, _) => await UploadAsync());
         _menuUpload.Visible = _canUpload;
+        _menuAutoLyric = Theme.CreateMenuItem("自动搜索歌词", Icons.Music, async (_, _) => await AutoLyricsAsync(SelectedMusic));
+        _menuAutoLyric.Visible = _canUpload;
+        _menuAutoMetadata = Theme.CreateMenuItem("自动编辑元数据", Icons.Music, async (_, _) => await AutoMetadataAsync(SelectedMusic));
+        _menuAutoMetadata.Visible = _canUpload;
         _menuDeleteCache = Theme.CreateMenuItem("删除本地缓存", Icons.Delete, (_, _) => DeleteLocalCache());
         _menuDeleteCache.ForeColor = Theme.Danger;
         _menu.Items.AddRange(new ToolStripItem[]
         {
-            _menuPlay, _menuSync, _menuUpload, new ToolStripSeparator(), _menuDeleteCache,
+            _menuPlay, _menuSync, _menuAutoLyric, _menuAutoMetadata, _menuUpload, new ToolStripSeparator(), _menuDeleteCache,
         });
         _menu.Opening += (_, e) =>
         {
@@ -334,12 +356,18 @@ internal sealed class MusicPage : UserControl
         const int y = 4;
         const int icon = 36;
         const int uploadW = 108;
+        const int autoLyricW = 98;
+        const int autoMetaW = 120;
         var right = topBar.Width;
         var uploadX = right - uploadW;
         var lyricX = uploadX - 8 - uploadW;
-        var refreshX = lyricX - 8 - icon;
+        var autoMetaX = lyricX - 8 - autoMetaW;
+        var autoLyricX = autoMetaX - 8 - autoLyricW;
+        var refreshX = autoLyricX - 8 - icon;
         _uploadButton.SetBounds(uploadX, y, uploadW, icon);
         _uploadLyricButton.SetBounds(lyricX, y, uploadW, icon);
+        _autoMetadataButton.SetBounds(autoMetaX, y, autoMetaW, icon);
+        _autoLyricButton.SetBounds(autoLyricX, y, autoLyricW, icon);
         _refreshButton.SetBounds(refreshX, y, icon, icon);
         _search.SetBounds(0, y, Math.Min(300, Math.Max(140, refreshX - 16)), icon);
     }
@@ -559,7 +587,7 @@ internal sealed class MusicPage : UserControl
         var cached = selected != null && _cache.IsCached(selected.Id);
         var entry = cached ? _cache.GetCached(selected!.Id) : null;
         var stale = MusicCacheStore.IsStale(entry, selected?.Version);
-        var busy = _syncing || _uploading;
+        var busy = _syncing || _uploading || _autoRunning;
         var currentPlaying = selected != null && _currentMusic?.Id == selected.Id && _player.IsPlaying;
 
         _playButton.Enabled = selected != null && cached && !busy;
@@ -573,11 +601,18 @@ internal sealed class MusicPage : UserControl
         _uploadButton.Text = _uploading ? "上传中…" : "上传音乐";
         _uploadLyricButton.Enabled = _canUpload && !busy;
         _uploadLyricButton.Text = _uploading ? "处理中…" : "上传歌词";
+        _autoLyricButton.Enabled = _canUpload && !busy && _tracks.Count > 0;
+        _autoLyricButton.Text = _autoRunning ? "处理中…" : "自动歌词";
+        _autoMetadataButton.Enabled = _canUpload && !busy && _tracks.Count > 0;
+        _autoMetadataButton.Text = _autoRunning ? "处理中…" : "自动元数据";
 
         _menuPlay.Enabled = selected != null && cached && !busy;
         _menuPlay.Text = currentPlaying ? "暂停" : "播放";
         _menuSync.Enabled = selected != null && !busy;
         _menuSync.Text = _syncing ? "同步中…" : (cached && stale ? "更新缓存" : "同步下载");
+        _menuUpload.Enabled = _canUpload && !busy;
+        _menuAutoLyric.Enabled = _canUpload && selected != null && !busy;
+        _menuAutoMetadata.Enabled = _canUpload && selected != null && !busy;
         _menuDeleteCache.Enabled = selected != null && cached && !busy;
 
         _playToggleButton.Enabled = _currentMusic != null;
@@ -836,6 +871,93 @@ internal sealed class MusicPage : UserControl
             _uploading = false;
             if (!IsDisposed) UpdateActionButtons();
         }
+    }
+
+    private async Task AutoLyricsAsync(MusicItem? music)
+    {
+        if (!_canUpload || _autoRunning || _uploading || _syncing) return;
+        _autoRunning = true;
+        UpdateActionButtons();
+        SetStatus(music == null ? "正在自动匹配全部歌词…" : $"正在自动搜索《{music.Title}》的歌词…");
+        try
+        {
+            var result = await _api.AutoMusicLyricsAsync(music?.Id, overwrite: music != null);
+            await LoadAsync();
+            var summary = FormatAutoSummary("自动搜索歌词", result);
+            SetStatus(summary);
+            if (result.Failures.Count > 0)
+            {
+                var detail = string.Join("\n", result.Failures.Take(8).Select(item => $"{item.Title}：{item.Message}"));
+                MessageBox.Show(this, summary + "\n" + detail, "个人工作台", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+        catch (UnauthorizedException)
+        {
+            _onUnauthorized();
+        }
+        catch (Exception ex)
+        {
+            HandleError(ex);
+        }
+        finally
+        {
+            _autoRunning = false;
+            if (!IsDisposed) UpdateActionButtons();
+        }
+    }
+
+    private async Task AutoMetadataAsync(MusicItem? music)
+    {
+        if (!_canUpload || _autoRunning || _uploading || _syncing) return;
+        var prompt = music == null
+            ? "将逐首在线匹配曲目信息并重写音频标签、上传回网盘，已有元数据的歌曲会跳过；歌曲较多或文件较大时耗时较长，是否继续？"
+            : $"将在线匹配《{music.Title}》的歌名、歌手、专辑与歌词，并重写音频标签后上传回网盘，是否继续？";
+        if (MessageBox.Show(this, prompt, "自动编辑元数据", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+        {
+            return;
+        }
+        _autoRunning = true;
+        UpdateActionButtons();
+        SetStatus(music == null ? "正在自动编辑全部曲目元数据…" : $"正在自动编辑《{music.Title}》的元数据…");
+        try
+        {
+            var result = await _api.AutoMusicMetadataAsync(music?.Id, overwrite: music != null);
+            await LoadAsync();
+            var summary = FormatAutoSummary("自动编辑元数据", result);
+            SetStatus(summary);
+            if (result.Failures.Count > 0)
+            {
+                var detail = string.Join("\n", result.Failures.Take(8).Select(item => $"{item.Title}：{item.Message}"));
+                MessageBox.Show(this, summary + "\n" + detail, "个人工作台", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            var refreshed = _currentMusic == null ? null : _tracks.FirstOrDefault(track => track.Id == _currentMusic.Id);
+            if (refreshed != null)
+            {
+                _currentMusic = refreshed;
+                await LoadLyricForAsync(refreshed);
+            }
+        }
+        catch (UnauthorizedException)
+        {
+            _onUnauthorized();
+        }
+        catch (Exception ex)
+        {
+            HandleError(ex);
+        }
+        finally
+        {
+            _autoRunning = false;
+            if (!IsDisposed) UpdateActionButtons();
+        }
+    }
+
+    private static string FormatAutoSummary(string label, MusicAutoResult result)
+    {
+        var parts = new List<string> { $"成功 {result.Success} 首" };
+        if (result.Skipped > 0) parts.Add($"跳过 {result.Skipped} 首");
+        if (result.Failed > 0) parts.Add($"失败 {result.Failed} 首");
+        return $"{label}完成（共 {result.Total} 首）：" + string.Join("，", parts);
     }
 
     private async Task LoadLyricForAsync(MusicItem music)

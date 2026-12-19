@@ -631,6 +631,47 @@ public class MusicApiAndCacheTests
         Assert.Equal(100, reports[^1].Percent);
     }
 
+    [Fact]
+    public async Task AutoMusicLyricsAndMetadataParseResultsAndRequestBody()
+    {
+        string? lrcBody = null;
+        string? metaBody = null;
+        var handler = new FakeHandler(request =>
+        {
+            var uri = request.RequestUri!;
+            if (uri.AbsolutePath.EndsWith("/api/music/lrc/auto"))
+            {
+                lrcBody = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                return JsonResponse("{\"success\":true,\"code\":200,\"data\":{\"total\":2,\"success\":1,\"skipped\":0,\"failed\":1,\"results\":[{\"id\":\"m1\",\"ok\":true},{\"id\":\"m2\",\"title\":\"七里香\",\"artist\":\"周杰伦\",\"ok\":false,\"message\":\"未找到匹配的歌词\"}],\"item\":{\"id\":\"m1\",\"title\":\"晴天\",\"hasLrc\":true}}}");
+            }
+            if (uri.AbsolutePath.EndsWith("/api/music/metadata/auto"))
+            {
+                metaBody = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                return JsonResponse("{\"success\":true,\"code\":200,\"data\":{\"total\":1,\"success\":1,\"skipped\":0,\"failed\":0,\"results\":[{\"id\":\"m1\",\"ok\":true}],\"item\":{\"id\":\"m1\",\"title\":\"晴天\",\"artist\":\"周杰伦\",\"album\":\"叶惠美\",\"duration\":270,\"hasLrc\":true,\"metaVersion\":\"meta-1\"}}}");
+            }
+            return JsonResponse("{\"success\":true,\"code\":200,\"data\":null}");
+        });
+        var api = new JtApiClient("https://example.test", handler) { SessionToken = "tok" };
+
+        var lrc = await api.AutoMusicLyricsAsync("m1", overwrite: true);
+        Assert.Equal(2, lrc.Total);
+        Assert.Equal(1, lrc.Success);
+        Assert.Equal(1, lrc.Failed);
+        Assert.Single(lrc.Failures);
+        Assert.Contains("七里香", lrc.Failures[0].Title);
+        Assert.Equal("未找到匹配的歌词", lrc.Failures[0].Message);
+        Assert.True(lrc.UpdatedItem?.HasLrc);
+        Assert.Contains("\"id\":\"m1\"", lrcBody);
+        Assert.Contains("\"overwrite\":true", lrcBody);
+
+        var meta = await api.AutoMusicMetadataAsync("m1", overwrite: true);
+        Assert.Equal(1, meta.Success);
+        Assert.Empty(meta.Failures);
+        Assert.Equal("叶惠美", meta.UpdatedItem?.Album);
+        Assert.Equal(270, meta.UpdatedItem?.Duration);
+        Assert.Contains("\"writeLyrics\":true", metaBody);
+    }
+
     private static HttpResponseMessage JsonResponse(string json) => new(HttpStatusCode.OK)
     {
         Content = new StringContent(json, Encoding.UTF8, "application/json"),

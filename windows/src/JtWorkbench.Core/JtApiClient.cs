@@ -752,6 +752,61 @@ public sealed class JtApiClient
         return result;
     }
 
+    private static MusicAutoResult ParseMusicAutoResult(JObject root)
+    {
+        var data = root["data"] as JObject ?? throw new ApiException("自动处理音乐失败");
+        var result = new MusicAutoResult
+        {
+            Total = data.Value<int?>("total") ?? 0,
+            Success = data.Value<int?>("success") ?? 0,
+            Skipped = data.Value<int?>("skipped") ?? 0,
+            Failed = data.Value<int?>("failed") ?? 0,
+        };
+        if (data["results"] is JArray results)
+        {
+            foreach (var token in results)
+            {
+                if (token is not JObject item) continue;
+                if (item.Value<bool?>("ok") == true) continue;
+                var title = item.Value<string>("title");
+                var artist = item.Value<string>("artist");
+                var label = !string.IsNullOrWhiteSpace(artist) ? artist + " - " + (title ?? "") : (title ?? item.Value<string>("id") ?? "");
+                result.Failures.Add(new MusicAutoFailure
+                {
+                    Id = item.Value<string>("id") ?? "",
+                    Title = label,
+                    Message = item.Value<string>("message") ?? "处理失败",
+                });
+            }
+            if (result.Failed == 0 && result.Failures.Count > 0) result.Failed = result.Failures.Count;
+        }
+        if (data["item"] is JObject updated)
+        {
+            result.UpdatedItem = ParseMusic(updated);
+        }
+        return result;
+    }
+
+    public async Task<MusicAutoResult> AutoMusicLyricsAsync(string? musicId = null, bool overwrite = false, CancellationToken ct = default)
+    {
+        var body = new JObject { ["overwrite"] = overwrite };
+        if (!string.IsNullOrWhiteSpace(musicId)) body["id"] = musicId;
+        var root = await PostJsonAsync("music/lrc/auto", body, null, ct).ConfigureAwait(false);
+        return ParseMusicAutoResult(root);
+    }
+
+    public async Task<MusicAutoResult> AutoMusicMetadataAsync(string? musicId = null, bool overwrite = false, CancellationToken ct = default)
+    {
+        var body = new JObject
+        {
+            ["overwrite"] = overwrite,
+            ["writeLyrics"] = true,
+        };
+        if (!string.IsNullOrWhiteSpace(musicId)) body["id"] = musicId;
+        var root = await PostJsonAsync("music/metadata/auto", body, null, ct).ConfigureAwait(false);
+        return ParseMusicAutoResult(root);
+    }
+
     private static readonly HashSet<string> AudioExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         "mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "wma", "ape", "aif", "aiff",

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
 
 from open_admin import BusinessException, get_current_user, ok, page_params, page_payload, require_perm
 from jt_workbench.services import music as music_service
-from jt_workbench.services import music_library, object_storage, upload_session
+from jt_workbench.services import music_library, music_metadata, object_storage, upload_session
 
 router = APIRouter(prefix="/music", dependencies=[Depends(get_current_user)])
 
@@ -26,10 +26,12 @@ def _delete_replacement(settings, old_key: str | None, new_key: str | None) -> N
         pass
     try:
         if old_key.startswith(music_library.MUSIC_KEY_PREFIX):
-            old_lrc = music_library.lrc_key_for_audio_key(old_key)
-            new_lrc = music_library.lrc_key_for_audio_key(new_key or "")
-            if old_lrc != new_lrc and object_storage.object_exists(settings, old_lrc):
-                object_storage.delete_object(settings, old_lrc)
+            new_sidecars = set()
+            if new_key and new_key.startswith(music_library.MUSIC_KEY_PREFIX):
+                new_sidecars = set(music_library.sidecar_keys_for_audio_key(new_key))
+            for old_sidecar in music_library.sidecar_keys_for_audio_key(old_key):
+                if old_sidecar not in new_sidecars and object_storage.object_exists(settings, old_sidecar):
+                    object_storage.delete_object(settings, old_sidecar)
     except Exception:
         pass
 
@@ -102,7 +104,10 @@ async def delete(request: Request, _perm=Depends(require_perm("music:edit"))):
     payload = payload if isinstance(payload, dict) else {}
     item = music_library.resolve_item(settings, payload.get("id"))
     if item is not None:
-        for key in (item.get("r2Key"), music_library.lrc_key_for_audio_key(item.get("r2Key") or "")):
+        keys = [item.get("r2Key")]
+        if item.get("r2Key") and str(item["r2Key"]).startswith(music_library.MUSIC_KEY_PREFIX):
+            keys.extend(music_library.sidecar_keys_for_audio_key(item["r2Key"]))
+        for key in keys:
             if key:
                 try:
                     if object_storage.object_exists(settings, key):
@@ -437,6 +442,139 @@ async def delete_lrc(request: Request, _perm=Depends(require_perm("music:edit"))
         pass
     refreshed = music_library.resolve_item(settings, item["id"]) or item
     return ok(music_library.public_item(refreshed), msg="歌词已删除")
+
+
+def _auto_target_items(settings, payload: dict) -> tuple[list[dict], bool]:
+    music_id = str(payload.get("id") or "").strip()
+    if music_id:
+        item = music_library.resolve_item(settings, music_id)
+        if item is None:
+            raise BusinessException("音乐不存在")
+        return [item], True
+    ids = payload.get("ids")
+    if isinstance(ids, list):
+        targets: list[dict] = []
+        seen: set[str] = set()
+        for raw in ids[:500]:
+            target = music_library.resolve_item(settings, raw)
+            if target is not None and target["id"] not in seen:
+                seen.add(target["id"])
+                targets.append(target)
+        if not targets:
+            raise BusinessException("未找到要处理的音乐")
+        return targets, False
+    return music_library.list_items(settings), False
+
+
+def _summary_message(label: str, total: int, success: int, skipped: int, failed: int) -> str:
+    parts = [f"成功 {success} 首"]
+    if skipped:
+        parts.append(f"跳过 {skipped} 首")
+    if failed:
+        parts.append(f"失败 {failed} 首")
+    return f"{label}完成（共 {total} 首）：" + "，".join(parts)
+
+
+@router.post("/lrc/auto")
+async def auto_lrc(request: Request, _perm=Depends(require_perm("music:edit"))):
+    settings = request.app.state.settings
+    music_library.require_supported(settings)
+    payload = await request.json() if request.headers.get("content-type") else {}
+    payload = payload if isinstance(payload, dict) else {}
+    overwrite = bool(payload.get("overwrite", False))
+    targets, single = _auto_target_items(settings, payload)
+    if len(targets) > 500:
+        raise BusinessException("一次最多处理 500 首音乐")
+    results: list[dict] = []
+    success = skipped = failed = 0
+    for item in targets:
+        base = {"id": item["id"], "title": item.get("title"), "artist": item.get("artist")}
+        if item.get("hasLrc") and not overwrite:
+            skipped += 1
+            results.append({**base, "ok": True, "skipped": True, "message": "已有歌词"})
+            continue
+        try:
+            detail = music_metadata.auto_download_lyric(settings, item, overwrite=overwrite)
+            if detail.get("skipped"):
+                skipped += 1
+                results.append({**base, "ok": True, "skipped": True, "message": detail.get("message") or "已有歌词"})
+            else:
+                success += 1
+                results.append(
+                    {
+                        **base,
+                        "ok": True,
+                        "skipped": False,
+                        "source": detail.get("source"),
+                        "synced": detail.get("synced", False),
+                        "matchedTitle": detail.get("matchedTitle"),
+                        "matchedArtist": detail.get("matchedArtist"),
+                    }
+                )
+        except Exception as exc:
+            failed += 1
+            results.append({**base, "ok": False, "skipped": False, "message": str(exc)})
+    data = {
+        "total": len(targets),
+        "success": success,
+        "skipped": skipped,
+        "failed": failed,
+        "results": results,
+    }
+    if single and results and results[0].get("ok"):
+        refreshed = music_library.resolve_item(settings, targets[0]["id"])
+        if refreshed is not None:
+            data["item"] = music_library.public_item(refreshed)
+    return ok(data, msg=_summary_message("自动搜索歌词", len(targets), success, skipped, failed))
+
+
+@router.post("/metadata/auto")
+async def auto_metadata(request: Request, _perm=Depends(require_perm("music:edit"))):
+    settings = request.app.state.settings
+    music_library.require_supported(settings)
+    payload = await request.json() if request.headers.get("content-type") else {}
+    payload = payload if isinstance(payload, dict) else {}
+    overwrite = bool(payload.get("overwrite", False))
+    write_lyrics = bool(payload.get("writeLyrics", True))
+    targets, single = _auto_target_items(settings, payload)
+    if len(targets) > 200:
+        raise BusinessException("一次最多处理 200 首音乐")
+    results: list[dict] = []
+    success = skipped = failed = 0
+    for item in targets:
+        base = {"id": item["id"], "title": item.get("title"), "artist": item.get("artist")}
+        if item.get("metaVersion") and not overwrite:
+            skipped += 1
+            results.append({**base, "ok": True, "skipped": True, "message": "已有元数据"})
+            continue
+        try:
+            detail = music_metadata.auto_edit_metadata(
+                settings,
+                item,
+                overwrite=overwrite,
+                write_lyrics=write_lyrics,
+            )
+            if detail.get("skipped"):
+                skipped += 1
+                results.append({**base, "ok": True, "skipped": True, "message": detail.get("message") or "已有元数据"})
+            else:
+                success += 1
+                results.append({**base, "ok": True, "skipped": False, **detail})
+        except Exception as exc:
+            failed += 1
+            results.append({**base, "ok": False, "skipped": False, "message": str(exc)})
+    data = {
+        "total": len(targets),
+        "success": success,
+        "skipped": skipped,
+        "failed": failed,
+        "results": results,
+    }
+    if single and results and results[0].get("ok"):
+        refreshed = music_library.resolve_item(settings, targets[0]["id"])
+        if refreshed is not None:
+            data["item"] = music_library.public_item(refreshed)
+    return ok(data, msg=_summary_message("自动编辑元数据", len(targets), success, skipped, failed))
 
 
 @router.get("/lrc/{music_id}")
