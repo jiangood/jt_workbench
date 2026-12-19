@@ -219,7 +219,7 @@ fun SettingsScreen(api: JtApi, user: UserInfo, onLogout: () -> Unit) {
                 Text(BuildConfig.API_BASE, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "客户端版本 ${BuildConfig.VERSION_NAME}",
+                    "当前版本：${BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

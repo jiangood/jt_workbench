@@ -1170,7 +1170,8 @@ private fun NoteEditor(
     var openingAttachment by remember { mutableStateOf<String?>(null) }
     var attachmentsOpen by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
-    var preview by remember { mutableStateOf(false) }
+    // 打开已有笔记时默认进入预览，需要编辑再切换到编辑模式
+    var preview by remember(existingId) { mutableStateOf(seed.note != null) }
     var saving by remember { mutableStateOf(false) }
     var uploading by remember { mutableStateOf(false) }
     var uploadProgress by remember { mutableStateOf<String?>(null) }
