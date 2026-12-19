@@ -8,8 +8,8 @@ plugins {
 
 val webPkg = rootProject.file("../web/package.json")
 val versionFromFile = Regex("\"version\"\\s*:\\s*\"([^\"]+)\"").find(webPkg.readText())?.groupValues?.get(1) ?: "2.2.7"
-val versionName = (project.findProperty("versionName") as String?)?.takeIf { it.isNotBlank() } ?: versionFromFile
-val versionParts = versionName.substringBefore('-').split('.').mapNotNull { it.toIntOrNull() }
+val resolvedVersionName = (project.findProperty("versionName") as String?)?.takeIf { it.isNotBlank() } ?: versionFromFile
+val versionParts = resolvedVersionName.substringBefore('-').split('.').mapNotNull { it.toIntOrNull() }
 val computedVersionCode = versionParts.getOrElse(0) { 2 } * 1000000 +
     versionParts.getOrElse(1) { 0 } * 1000 + versionParts.getOrElse(2) { 0 }
 
@@ -31,7 +31,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = computedVersionCode
-        versionName = versionName
+        versionName = resolvedVersionName
         buildConfigField("String", "API_BASE", "\"$apiBase\"")
     }
 
