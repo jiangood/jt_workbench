@@ -1,5 +1,6 @@
 package com.jt.workbench.ui
 
+import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material3.AlertDialog
@@ -94,6 +96,16 @@ import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 
+private val SUPPORTED_AUDIO_EXTS = setOf(
+    "mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "wma", "ape", "aif", "aiff",
+)
+
+private fun isSupportedAudioName(name: String): Boolean {
+    if (name.startsWith(".")) return false
+    val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    return ext in SUPPORTED_AUDIO_EXTS
+}
+
 private fun formatClock(ms: Long): String {
     val total = (ms.coerceAtLeast(0L) / 1000L)
     val h = total / 3600
@@ -141,6 +153,7 @@ fun MusicScreen(
     var uploadName by remember { mutableStateOf<String?>(null) }
     var uploadStatus by remember { mutableStateOf<String?>(null) }
     var uploadStatusIsError by remember { mutableStateOf(false) }
+    var uploadMenuOpen by remember { mutableStateOf(false) }
     var pendingRemoval by remember { mutableStateOf<MusicItem?>(null) }
     var currentLyricLines by remember { mutableStateOf<List<LrcLine>>(emptyList()) }
     var showLyrics by remember { mutableStateOf(false) }
@@ -384,67 +397,101 @@ fun MusicScreen(
         load()
     }
 
-    val uploadPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        if (uris.isEmpty() || uploading) return@rememberLauncherForActivityResult
+    fun startUpload(uris: List<Uri>, treeUri: Uri? = null) {
+        if (uploading) return
+        uploading = true
+        uploadPercent = null
+        uploadStatus = null
+        uploadStatusIsError = false
         scope.launch {
-            uploading = true
-            uploadPercent = null
-            uploadStatus = null
-            uploadStatusIsError = false
             var okCount = 0
             var failedCount = 0
             var firstError: String? = null
             val resolver = context.contentResolver
             val dir = File(context.cacheDir, "uploads").apply { mkdirs() }
-            for (uri in uris) {
-                var temp: File? = null
-                try {
-                    var name = "audio.mp3"
-                    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                        if (cursor.moveToFirst()) {
-                            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                            if (idx >= 0) name = cursor.getString(idx) ?: name
+            try {
+                val picked = withContext(Dispatchers.IO) {
+                    if (treeUri != null) {
+                        collectDocumentFilesFromTree(context, treeUri, ::isSupportedAudioName)
+                    } else {
+                        uris.map { uri ->
+                            val name = queryDisplayName(resolver, uri)
+                                ?: uri.lastPathSegment?.substringAfterLast('/')
+                                ?: "audio.mp3"
+                            uri to name
                         }
                     }
-                    uploadName = name
-                    uploadPercent = 0f
-                    temp = File(dir, "${System.currentTimeMillis()}_${name.replace(Regex("[^A-Za-z0-9._-]"), "_")}")
-                    val target = temp
-                    withContext(Dispatchers.IO) {
-                        resolver.openInputStream(uri)?.use { input ->
-                            target.outputStream().use { output -> input.copyTo(output) }
-                        } ?: throw ApiException("读取音频文件失败")
-                    }
-                    api.uploadMusic(name, target) { received, total ->
-                        if (total > 0L) {
-                            val pct = (received * 100f / total).coerceIn(0f, 100f)
-                            mainHandler.post { uploadPercent = pct }
-                        }
-                    }
-                    okCount++
-                } catch (e: UnauthorizedException) {
-                    onUnauthorized()
-                    break
-                } catch (e: Throwable) {
-                    failedCount++
-                    if (firstError == null) firstError = e.message ?: "上传失败"
-                } finally {
-                    runCatching { temp?.delete() }
                 }
+                if (picked.isEmpty()) {
+                    uploadStatus = "文件夹中没有可上传的音频文件"
+                    uploadStatusIsError = true
+                    return@launch
+                }
+                for ((index, item) in picked.withIndex()) {
+                    val (uri, name) = item
+                    var temp: File? = null
+                    try {
+                        uploadName = if (picked.size > 1) "${index + 1}/${picked.size} · $name" else name
+                        uploadPercent = 0f
+                        temp = File(dir, "${System.currentTimeMillis()}_${name.replace(Regex("[^A-Za-z0-9._-]"), "_")}")
+                        val target = temp
+                        withContext(Dispatchers.IO) {
+                            resolver.openInputStream(uri)?.use { input ->
+                                target.outputStream().use { output -> input.copyTo(output) }
+                            } ?: throw ApiException("读取音频文件失败")
+                        }
+                        api.uploadMusic(name, target) { received, total ->
+                            if (total > 0L) {
+                                val pct = (received * 100f / total).coerceIn(0f, 100f)
+                                mainHandler.post { uploadPercent = pct }
+                            }
+                        }
+                        okCount++
+                    } catch (e: UnauthorizedException) {
+                        onUnauthorized()
+                        return@launch
+                    } catch (e: Throwable) {
+                        failedCount++
+                        if (firstError == null) firstError = e.message ?: "上传失败"
+                    } finally {
+                        runCatching { temp?.delete() }
+                    }
+                }
+                uploadStatus = when {
+                    okCount > 0 && failedCount > 0 -> "上传完成：成功 $okCount 首，失败 $failedCount 首${firstError?.let { "（$it）" } ?: ""}"
+                    okCount > 0 -> "已上传 $okCount 首音乐"
+                    else -> "上传失败：${firstError ?: "未知错误"}"
+                }
+                uploadStatusIsError = okCount == 0
+                if (okCount > 0) refreshKey++
+            } catch (e: UnauthorizedException) {
+                onUnauthorized()
+            } catch (e: Throwable) {
+                uploadStatus = "上传失败：${e.message ?: "未知错误"}"
+                uploadStatusIsError = true
+            } finally {
+                uploading = false
+                uploadPercent = null
+                uploadName = null
             }
-            uploading = false
-            uploadPercent = null
-            uploadName = null
-            uploadStatus = when {
-                okCount > 0 && failedCount > 0 -> "上传完成：成功 $okCount 首，失败 $failedCount 首"
-                okCount > 0 -> "已上传 $okCount 首音乐"
-                else -> "上传失败：${firstError ?: "未知错误"}"
-            }
-            uploadStatusIsError = okCount == 0
-            if (okCount > 0) refreshKey++
         }
+    }
+
+    val uploadPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isEmpty() || uploading) return@rememberLauncherForActivityResult
+        startUpload(uris)
+    }
+
+    val folderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri == null || uploading) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startUpload(emptyList(), treeUri = uri)
     }
 
     val lyricPicker = rememberLauncherForActivityResult(
@@ -506,18 +553,37 @@ fun MusicScreen(
                     Spacer(Modifier.width(4.dp))
                     Text(if (lyricUploading) "歌词中" else "歌词")
                 }
-                FilledTonalButton(
-                    onClick = {
-                        if (!uploading && !syncingAll && downloadingId == null) {
-                            uploadPicker.launch(arrayOf("audio/*", "*/*"))
-                        }
-                    },
-                    enabled = !uploading && !syncingAll && downloadingId == null,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                ) {
-                    Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (uploading) "上传中" else "上传")
+                Box {
+                    FilledTonalButton(
+                        onClick = { uploadMenuOpen = true },
+                        enabled = !uploading && !syncingAll && downloadingId == null,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (uploading) "上传中" else "上传")
+                    }
+                    DropdownMenu(
+                        expanded = uploadMenuOpen,
+                        onDismissRequest = { uploadMenuOpen = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("选择文件（可多选）") },
+                            leadingIcon = { Icon(Icons.Filled.UploadFile, contentDescription = null) },
+                            onClick = {
+                                uploadMenuOpen = false
+                                uploadPicker.launch(arrayOf("audio/*", "*/*"))
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("选择文件夹（全选上传）") },
+                            leadingIcon = { Icon(Icons.Outlined.Folder, contentDescription = null) },
+                            onClick = {
+                                uploadMenuOpen = false
+                                folderPicker.launch(null)
+                            },
+                        )
+                    }
                 }
             }
             FilledTonalButton(
@@ -595,7 +661,7 @@ fun MusicScreen(
                             icon = Icons.Outlined.LibraryMusic,
                             title = "音乐库为空",
                             description = if (canUpload) {
-                                "点击右上角「上传」添加音频，同步下载到本地后离线播放"
+                                "点击右上角「上传」选择多个音频或整个文件夹，同步下载到本地后离线播放"
                             } else {
                                 "请在 Web 管理页上传音乐，再回到这里同步下载后离线播放"
                             },
@@ -603,7 +669,7 @@ fun MusicScreen(
                             onAction = if (canUpload) {
                                 {
                                     if (!uploading && !syncingAll && downloadingId == null) {
-                                        uploadPicker.launch(arrayOf("audio/*", "*/*"))
+                                        uploadMenuOpen = true
                                     }
                                 }
                             } else {
