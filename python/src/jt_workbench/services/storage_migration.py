@@ -156,12 +156,12 @@ def next_tasks(
     settings,
     db,
     *,
-    limit: int = 20,
+    limit: int = 100,
     exclude_targets: list[str] | None = None,
 ) -> dict[str, Any]:
     if object_storage.backend_type(settings) != "BAIDU":
         return {"tasks": [], "done": True, "message": "当前存储后端不是百度网盘", "totalTasks": 0, "totalBytes": 0}
-    limit = max(1, min(int(limit or 20), 50))
+    limit = max(1, min(int(limit or 100), 200))
     excluded = {str(item) for item in (exclude_targets or []) if str(item).strip()}
     all_candidates = _collect_candidates(settings, db)
     total_tasks = len(all_candidates)

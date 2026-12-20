@@ -102,6 +102,7 @@ private fun migrationTaskFraction(stage: String, bytes: Long, total: Long?): Flo
  */
 object StorageMigrationRunner {
     const val CONCURRENCY = 3
+    private const val BATCH_LIMIT = 100
     val state = MutableStateFlow(StorageMigrationState())
 
     fun start(context: Context) {
@@ -274,7 +275,7 @@ object StorageMigrationRunner {
                 synchronized(lock) { statusMessage = "获取迁移任务中…" }
                 publish(forceNotify = true)
                 val exclude = synchronized(lock) { failedTargets.toList() }
-                val batch = api.migrationNext(exclude, limit = 20)
+                val batch = api.migrationNext(exclude, limit = BATCH_LIMIT)
                 if (batch.totalTasks != null) {
                     synchronized(lock) {
                         if (totalTasks == null) {

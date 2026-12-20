@@ -1528,7 +1528,7 @@ class JtApi(
 
     suspend fun migrationNext(
         excludeTargets: List<String> = emptyList(),
-        limit: Int = 20,
+        limit: Int = 100,
     ): StorageMigrationBatch = withContext(Dispatchers.IO) {
         val exclude = JSONArray()
         excludeTargets.takeLast(500).forEach { exclude.put(it) }

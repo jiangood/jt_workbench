@@ -72,9 +72,9 @@ async def migration_next(request: Request, db: DbSession, _perm=Depends(require_
     payload = await request.json() if request.headers.get("content-type") else {}
     payload = payload if isinstance(payload, dict) else {}
     try:
-        limit = max(1, min(int(payload.get("limit") or 20), 50))
+        limit = max(1, min(int(payload.get("limit") or 100), 200))
     except (TypeError, ValueError):
-        limit = 20
+        limit = 100
     exclude = payload.get("exclude") if isinstance(payload.get("exclude"), list) else []
     return ok(storage_migration.next_tasks(settings, db, limit=limit, exclude_targets=exclude))
 
