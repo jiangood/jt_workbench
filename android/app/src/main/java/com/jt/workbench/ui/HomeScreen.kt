@@ -1,6 +1,7 @@
 package com.jt.workbench.ui
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -81,20 +82,25 @@ fun HomeScreen(
         modifier = Modifier.fillMaxSize(),
         bottomBar = {
             if (!notesEditing) {
-                NavigationBar(tonalElevation = 2.dp) {
-                    tabs.forEachIndexed { index, item ->
-                        val selected = tab == index
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = { tab = index },
-                            icon = {
-                                Icon(
-                                    imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                    contentDescription = item.label,
-                                )
-                            },
-                            label = { Text(item.label) },
-                        )
+                Column {
+                    if (tab != 2) {
+                        MusicMiniPlayerBar(onOpen = { tab = 2 })
+                    }
+                    NavigationBar(tonalElevation = 2.dp) {
+                        tabs.forEachIndexed { index, item ->
+                            val selected = tab == index
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { tab = index },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                                        contentDescription = item.label,
+                                    )
+                                },
+                                label = { Text(item.label) },
+                            )
+                        }
                     }
                 }
             }

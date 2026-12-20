@@ -38,6 +38,10 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
         <service
+            android:name=".MusicPlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+        <service
             android:name=".UpdateDownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />

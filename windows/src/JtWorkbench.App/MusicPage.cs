@@ -13,9 +13,10 @@ internal sealed class MusicPage : UserControl
 {
     private readonly JtApiClient _api;
     private readonly Action _onUnauthorized;
+    private readonly MusicPlayback _playback;
     private readonly MusicCacheStore _cache;
-    private readonly MusicPlayer _player = new();
     private readonly bool _canUpload;
+    private MusicPlayer _player => _playback.Player;
     private readonly SearchBox _search;
     private readonly Button _refreshButton;
     private readonly Button _uploadButton;
@@ -66,11 +67,12 @@ internal sealed class MusicPage : UserControl
     private List<LrcLine> _lyricLines = new();
     private string? _lyricMusicId;
 
-    public MusicPage(JtApiClient api, Action onUnauthorized, MusicCacheStore? cache = null, bool canUpload = true)
+    public MusicPage(JtApiClient api, Action onUnauthorized, MusicPlayback playback, bool canUpload = true)
     {
         _api = api;
         _onUnauthorized = onUnauthorized;
-        _cache = cache ?? MusicCacheStore.CreateDefault();
+        _playback = playback;
+        _cache = playback.Cache;
         _canUpload = canUpload;
         BackColor = Theme.Background;
 
@@ -334,7 +336,7 @@ internal sealed class MusicPage : UserControl
 
         _timer = new System.Windows.Forms.Timer { Interval = 500 };
         _timer.Tick += (_, _) => UpdatePlayerView();
-        _player.PlaybackEnded += OnPlaybackEnded;
+        _playback.PlaybackEnded += OnPlaybackEnded;
 
         Controls.Add(card);
         Controls.Add(statusBar);
@@ -498,6 +500,7 @@ internal sealed class MusicPage : UserControl
         {
             var keyword = string.IsNullOrWhiteSpace(_search.Text) ? null : _search.Text.Trim();
             _tracks = await _api.GetMusicAsync(keyword);
+            _playback.SetQueue(_tracks);
             var selectedId = SelectedMusic?.Id;
             _list.BeginUpdate();
             _list.Items.Clear();
@@ -540,6 +543,7 @@ internal sealed class MusicPage : UserControl
             {
                 _overlay.HideState();
             }
+            SyncFromPlayback();
             UpdateActionButtons();
         }
         catch (UnauthorizedException)
@@ -1060,7 +1064,7 @@ internal sealed class MusicPage : UserControl
         {
             return;
         }
-        if (_currentMusic?.Id == music.Id)
+        if (_playback.Current?.Id == music.Id)
         {
             StopPlayback();
         }
@@ -1075,9 +1079,9 @@ internal sealed class MusicPage : UserControl
         var music = SelectedMusic;
         if (music == null)
         {
-            if (_currentMusic != null)
+            if (_playback.Current != null)
             {
-                _player.TogglePause();
+                _playback.TogglePause();
                 UpdatePlayerView();
             }
             return;
@@ -1087,9 +1091,9 @@ internal sealed class MusicPage : UserControl
             SetStatus("请先点击「同步下载」把音乐缓存到本地后再播放", true, true);
             return;
         }
-        if (_currentMusic?.Id == music.Id)
+        if (_playback.Current?.Id == music.Id)
         {
-            _player.TogglePause();
+            _playback.TogglePause();
             UpdatePlayerView();
             return;
         }
@@ -1098,8 +1102,9 @@ internal sealed class MusicPage : UserControl
 
     private void PlayRelative(int offset)
     {
-        if (_currentMusic == null || _tracks.Count == 0) return;
-        var index = _tracks.FindIndex(t => t.Id == _currentMusic.Id);
+        var current = _playback.Current;
+        if (current == null || _tracks.Count == 0) return;
+        var index = _tracks.FindIndex(t => t.Id == current.Id);
         if (index < 0) return;
         for (var step = 1; step <= _tracks.Count; step++)
         {
@@ -1113,29 +1118,18 @@ internal sealed class MusicPage : UserControl
 
     private void PlayTrack(MusicItem music)
     {
-        var path = _cache.GetAudioPath(music.Id);
-        if (string.IsNullOrWhiteSpace(path))
+        if (!_cache.IsCached(music.Id))
         {
             SetStatus("请先同步下载到本地后再播放", true, true);
             return;
         }
         try
         {
-            _player.Play(path!);
-            _currentMusic = music;
-            _lyricLines = new List<LrcLine>();
-            _lyricLine.Text = "";
-            _ = LoadLyricForAsync(music);
-            _nowPlaying.Text = music.Title;
-            _nowSubtitle.Text = Subtitle(music);
-            _position.Text = "0:00";
-            _duration.Text = FormatClock(_player.Duration);
-            _seekBar.Value = 0;
-            _timer.Start();
+            _playback.SetQueue(_tracks);
+            _playback.Play(music);
+            SyncFromPlayback();
             _defaultStatus = $"正在播放《{music.Title}》";
             SetStatus($"正在播放《{music.Title}》");
-            UpdatePlayerView();
-            UpdateActionButtons();
             _list.Invalidate();
         }
         catch (Exception ex)
@@ -1146,9 +1140,44 @@ internal sealed class MusicPage : UserControl
 
     private void StopPlayback()
     {
+        _playback.Stop();
+        ResetPlayerView();
+        UpdatePlayerView();
+        UpdateActionButtons();
+    }
+
+    private void SyncFromPlayback()
+    {
+        if (IsDisposed) return;
+        var current = _playback.Current;
+        if (current == null)
+        {
+            if (_currentMusic != null) ResetPlayerView();
+            return;
+        }
+        var same = _currentMusic?.Id == current.Id;
+        _currentMusic = current;
+        _nowPlaying.Text = string.IsNullOrWhiteSpace(current.Title) ? "无标题音乐" : current.Title;
+        _nowSubtitle.Text = Subtitle(current);
+        if (!same || _lyricMusicId != current.Id)
+        {
+            _lyricLines = new List<LrcLine>();
+            _lyricLine.Text = "";
+            _position.Text = "0:00";
+            _duration.Text = FormatClock(_player.Duration);
+            _seekBar.Value = 0;
+            _ = LoadLyricForAsync(current);
+        }
+        _timer.Start();
+        UpdatePlayerView();
+        UpdateActionButtons();
+    }
+
+    private void ResetPlayerView()
+    {
         _timer.Stop();
-        _player.Stop();
         _currentMusic = null;
+        _lyricMusicId = null;
         _lyricLines = new List<LrcLine>();
         _lyricLine.Text = "";
         _nowPlaying.Text = "未在播放";
@@ -1156,45 +1185,22 @@ internal sealed class MusicPage : UserControl
         _position.Text = "0:00";
         _duration.Text = "0:00";
         _seekBar.Value = 0;
-        UpdatePlayerView();
-        UpdateActionButtons();
     }
 
-    private void OnPlaybackEnded(Exception? error)
+    private void OnPlaybackEnded(string? title, Exception? error)
     {
         if (IsDisposed) return;
-        try
+        ResetPlayerView();
+        if (error != null)
         {
-            BeginInvoke((Action)(() =>
-            {
-                if (IsDisposed) return;
-                var title = _currentMusic?.Title;
-                _timer.Stop();
-                _currentMusic = null;
-                _lyricLines = new List<LrcLine>();
-                _lyricLine.Text = "";
-                _nowPlaying.Text = "未在播放";
-                _nowSubtitle.Text = "先同步下载歌曲到本地，再选择曲目播放";
-                _position.Text = "0:00";
-                _duration.Text = "0:00";
-                _seekBar.Value = 0;
-                if (error != null)
-                {
-                    SetStatus("播放失败：" + error.Message, true);
-                    MessageBox.Show(this, "播放失败：" + error.Message, "个人工作台", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                }
-                else if (!string.IsNullOrWhiteSpace(title))
-                {
-                    SetStatus($"播放结束：《{title}》");
-                }
-                UpdatePlayerView();
-                UpdateActionButtons();
-            }));
+            SetStatus("播放失败：" + error.Message, true);
         }
-        catch
+        else if (!string.IsNullOrWhiteSpace(title))
         {
-            /* 窗体已销毁时忽略 */
+            SetStatus($"播放结束：《{title}》");
         }
+        UpdatePlayerView();
+        UpdateActionButtons();
     }
 
     private void UpdatePlayerView()
@@ -1306,8 +1312,7 @@ internal sealed class MusicPage : UserControl
             _searchDebounce.Dispose();
             _statusTimer.Dispose();
             _menu.Dispose();
-            _player.PlaybackEnded -= OnPlaybackEnded;
-            _player.Dispose();
+            _playback.PlaybackEnded -= OnPlaybackEnded;
         }
         base.Dispose(disposing);
     }

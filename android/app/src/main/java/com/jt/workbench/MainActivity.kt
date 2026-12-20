@@ -73,6 +73,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val tokenStore = TokenStore(applicationContext)
         val api = JtApi(tokenStore)
+        MusicPlayback.initialize(applicationContext, api)
         setContent {
             JtTheme {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -126,6 +127,7 @@ private fun AppRoot(api: JtApi, tokenStore: TokenStore) {
             api = api,
             user = current.user,
             onLogout = {
+                MusicPlayback.release()
                 state = AuthState.LoggedOut
             },
         )

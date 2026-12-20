@@ -20,6 +20,8 @@ internal sealed class MainForm : Form
     private readonly NavItem _navMusic;
     private readonly NavItem _navReminders;
     private readonly NavItem _navSettings;
+    private readonly MusicPlayback _playback;
+    private readonly MusicMiniPlayerBar _miniPlayer;
     private UserControl? _currentPage;
 
     public bool LogoutRequested { get; private set; }
@@ -29,6 +31,10 @@ internal sealed class MainForm : Form
         _api = api;
         _store = store;
         _user = user;
+        _playback = new MusicPlayback(this, MusicCacheStore.CreateDefault());
+        _miniPlayer = new MusicMiniPlayerBar(_playback) { Dock = DockStyle.Bottom, Visible = false };
+        _playback.StateChanged += HandlePlaybackStateChanged;
+        _playback.PlaybackEnded += HandlePlaybackEnded;
         Theme.ApplyForm(this);
         Text = "个人工作台";
         StartPosition = FormStartPosition.CenterScreen;
@@ -78,7 +84,8 @@ internal sealed class MainForm : Form
         _navSettings = new NavItem("设置", Icons.Settings);
         _navNotes.Click += (_, _) => ShowPage(new NotesPage(_api, HandleUnauthorized));
         _navBooks.Click += (_, _) => ShowPage(new BooksPage(_api, HandleUnauthorized));
-        _navMusic.Click += (_, _) => ShowPage(new MusicPage(_api, HandleUnauthorized, canUpload: _user.HasPermission("music:edit")));
+        _navMusic.Click += (_, _) => ShowPage(new MusicPage(_api, HandleUnauthorized, _playback, canUpload: _user.HasPermission("music:edit")));
+        _miniPlayer.OpenMusicRequested += (_, _) => _navMusic.PerformClick();
         _navReminders.Click += (_, _) => ShowPage(new RemindersPage(_api, HandleUnauthorized));
         _navSettings.Click += (_, _) => ShowPage(new SettingsPage(_api, _user, DoLogout));
 
@@ -194,6 +201,7 @@ internal sealed class MainForm : Form
         };
         _content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Background };
         contentHost.Controls.Add(_content);
+        contentHost.Controls.Add(_miniPlayer);
 
         Controls.Add(contentHost);
         Controls.Add(header);
@@ -249,6 +257,31 @@ internal sealed class MainForm : Form
             _headerSubtitle.Text = "";
         }
         HighlightNav(page);
+        UpdateMiniPlayerVisibility();
+    }
+
+    private void HandlePlaybackStateChanged()
+    {
+        if (IsDisposed) return;
+        UpdateMiniPlayerVisibility();
+    }
+
+    private void HandlePlaybackEnded(string? title, Exception? error)
+    {
+        if (IsDisposed) return;
+        UpdateMiniPlayerVisibility();
+        if (error != null)
+        {
+            MessageBox.Show(this, "播放失败：" + error.Message, "个人工作台", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void UpdateMiniPlayerVisibility()
+    {
+        if (IsDisposed) return;
+        var show = _playback.Current != null && !(_currentPage is MusicPage);
+        if (_miniPlayer.Visible != show) _miniPlayer.Visible = show;
+        if (show) _miniPlayer.RefreshState();
     }
 
     internal UserControl? CurrentPageForSmoke => _currentPage;
@@ -301,9 +334,21 @@ internal sealed class MainForm : Form
         if (MessageBox.Show(this, "确定退出登录？", "个人工作台", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             return;
         try { Task.Run(() => _api.LogoutAsync()).Wait(TimeSpan.FromSeconds(3)); } catch { }
+        _playback.Stop();
         apiClear();
         LogoutRequested = true;
         Close();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _playback.StateChanged -= HandlePlaybackStateChanged;
+            _playback.PlaybackEnded -= HandlePlaybackEnded;
+            _playback.Dispose();
+        }
+        base.Dispose(disposing);
     }
 
     private sealed class AvatarBadge : Control

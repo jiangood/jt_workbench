@@ -60,10 +60,10 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -76,17 +76,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
+import com.jt.workbench.MusicPlayback
 import com.jt.workbench.TransferKind
 import com.jt.workbench.TransferNotifications
 import com.jt.workbench.data.ApiException
 import com.jt.workbench.data.CachedMusic
 import com.jt.workbench.data.JtApi
-import com.jt.workbench.data.LrcLine
 import com.jt.workbench.data.LrcParser
 import com.jt.workbench.data.MusicCache
 import com.jt.workbench.data.MusicItem
@@ -144,7 +139,7 @@ fun MusicScreen(
     canUpload: Boolean = false,
 ) {
     val context = LocalContext.current
-    val cache = remember(context) { MusicCache(File(context.filesDir, "music")) }
+    val cache = remember { MusicPlayback.cache }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val scope = rememberCoroutineScope()
 
@@ -166,7 +161,6 @@ fun MusicScreen(
     var uploadMenuOpen by remember { mutableStateOf(false) }
     var headerMenuOpen by remember { mutableStateOf(false) }
     var pendingRemoval by remember { mutableStateOf<MusicItem?>(null) }
-    var currentLyricLines by remember { mutableStateOf<List<LrcLine>>(emptyList()) }
     var showLyrics by remember { mutableStateOf(false) }
     var lyricUploading by remember { mutableStateOf(false) }
     var autoRunning by remember { mutableStateOf(false) }
@@ -174,49 +168,14 @@ fun MusicScreen(
     val lyricListState = rememberLazyListState()
     val requestTransferNotification = rememberTransferNotificationRequester()
 
-    // 开源播放器：Media3 ExoPlayer，只读取已同步下载到本地的文件，不直接播放远端 URL。
-    val player = remember { ExoPlayer.Builder(context).build() }
-    var currentTrackId by remember { mutableStateOf<String?>(null) }
-    var isPlaying by remember { mutableStateOf(false) }
-    var positionMs by remember { mutableStateOf(0L) }
-    var durationMs by remember { mutableStateOf(0L) }
+    val currentTrackId = MusicPlayback.currentTrack?.id
+    val isPlaying = MusicPlayback.isPlaying
+    val positionMs = MusicPlayback.positionMs
+    val durationMs = MusicPlayback.durationMs
+    val currentLyricLines = MusicPlayback.lyricLines
+    val playerError = MusicPlayback.playerError
     var dragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableStateOf(0f) }
-    var playerError by remember { mutableStateOf<String?>(null) }
-
-    DisposableEffect(player) {
-        val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(playing: Boolean) {
-                isPlaying = playing
-            }
-
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED) {
-                    isPlaying = false
-                    positionMs = durationMs
-                }
-            }
-
-            override fun onPlayerError(playbackException: PlaybackException) {
-                playerError = playbackException.message ?: "播放失败"
-                isPlaying = false
-            }
-        }
-        player.addListener(listener)
-        onDispose {
-            player.removeListener(listener)
-            player.release()
-        }
-    }
-
-    LaunchedEffect(currentTrackId) {
-        while (currentTrackId != null) {
-            val d = player.duration
-            if (d != C.LENGTH_UNSET.toLong() && d > 0L) durationMs = d
-            if (!dragging) positionMs = player.currentPosition.coerceAtLeast(0L)
-            delay(500)
-        }
-    }
 
     fun load() {
         scope.launch {
@@ -225,6 +184,7 @@ fun MusicScreen(
             try {
                 val loaded = api.musicPage(keyword.takeIf { it.isNotBlank() })
                 tracks = loaded
+                MusicPlayback.updateQueue(loaded)
                 cacheInfo = withContext(Dispatchers.IO) {
                     loaded.associate { it.id to cache.info(it.id) }
                 }
@@ -238,36 +198,6 @@ fun MusicScreen(
         }
     }
 
-    fun loadLyricFor(music: MusicItem) {
-        currentLyricLines = emptyList()
-        if (!music.hasLrc) return
-        scope.launch {
-            try {
-                val parsed = withContext(Dispatchers.IO) {
-                    val version = music.lrcVersion
-                    val cachedFile = cache.lyricFile(music.id)
-                    val cachedVersion = cache.lyricVersion(music.id)
-                    if (cachedFile != null && (version.isNullOrBlank() || cachedVersion == version)) {
-                        LrcParser.parse(cachedFile.readText())
-                    } else {
-                        val text = api.downloadMusicLrc(music.id)
-                        if (text != null) {
-                            cache.commitLyric(music.id, text, version)
-                            LrcParser.parse(text)
-                        } else {
-                            emptyList()
-                        }
-                    }
-                }
-                if (currentTrackId == music.id) currentLyricLines = parsed
-            } catch (e: UnauthorizedException) {
-                onUnauthorized()
-            } catch (_: Throwable) {
-                if (currentTrackId == music.id) currentLyricLines = emptyList()
-            }
-        }
-    }
-
     fun playTrack(music: MusicItem) {
         val cached = cacheInfo[music.id] ?: cache.info(music.id)
         val file = cache.audioFile(music.id)
@@ -276,44 +206,24 @@ fun MusicScreen(
             return
         }
         error = null
-        playerError = null
-        currentTrackId = music.id
-        loadLyricFor(music)
-        positionMs = 0L
+        MusicPlayback.clearNotice()
         dragging = false
-        durationMs = (music.duration ?: 0).toLong() * 1000L
-        player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
-        player.prepare()
-        player.playWhenReady = true
+        requestTransferNotification()
+        if (!MusicPlayback.play(music, tracks)) {
+            error = MusicPlayback.notice ?: "播放失败"
+        }
     }
 
     fun togglePlayPause() {
         if (currentTrackId == null) return
-        if (isPlaying) {
-            player.pause()
-        } else {
-            if (player.playbackState == Player.STATE_ENDED) {
-                player.seekTo(0L)
-                positionMs = 0L
-            }
-            player.play()
-        }
+        MusicPlayback.togglePlayPause()
     }
 
     fun playSibling(offset: Int) {
-        val id = currentTrackId ?: return
-        val index = tracks.indexOfFirst { it.id == id }
-        if (index < 0 || tracks.isEmpty()) return
-        var step = 1
-        while (step <= tracks.size) {
-            val candidate = tracks[(index + offset * step).mod(tracks.size)]
-            step++
-            if (cache.audioFile(candidate.id) != null) {
-                playTrack(candidate)
-                return
-            }
+        MusicPlayback.updateQueue(tracks)
+        if (!MusicPlayback.playSibling(offset)) {
+            error = MusicPlayback.notice ?: "没有其他已同步下载的歌曲可播放"
         }
-        error = "没有其他已同步下载的歌曲可播放"
     }
 
     suspend fun downloadTrack(
@@ -449,14 +359,7 @@ fun MusicScreen(
     }
 
     fun removeCache(music: MusicItem) {
-        if (currentTrackId == music.id) {
-            player.stop()
-            currentTrackId = null
-            isPlaying = false
-            positionMs = 0L
-            durationMs = 0L
-            currentLyricLines = emptyList()
-        }
+        MusicPlayback.stopIfCurrent(music.id)
         scope.launch {
             withContext(Dispatchers.IO) { cache.remove(music.id) }
             cacheInfo = cacheInfo + (music.id to null)
@@ -666,7 +569,7 @@ fun MusicScreen(
                 if (result.success > 0) {
                     refreshKey++
                     if (metadata && currentTrackId != null && target?.id == currentTrackId) {
-                        tracks.firstOrNull { it.id == currentTrackId }?.let { loadLyricFor(it) }
+                        tracks.firstOrNull { it.id == currentTrackId }?.let { MusicPlayback.refreshLyric(it) }
                     }
                 }
             } catch (e: UnauthorizedException) {
@@ -738,7 +641,7 @@ fun MusicScreen(
         }
     }
 
-    val currentTrack = tracks.firstOrNull { it.id == currentTrackId }
+    val currentTrack = MusicPlayback.currentTrack
     val currentLyricIndex = if (currentLyricLines.isEmpty()) -1 else LrcParser.currentIndex(currentLyricLines, positionMs)
     val currentLyricText = currentLyricLines.getOrNull(currentLyricIndex)?.text
 
@@ -850,7 +753,7 @@ fun MusicScreen(
             },
         )
 
-        val bannerError = error ?: playerError ?: uploadStatus?.takeIf { uploadStatusIsError }
+        val bannerError = error ?: playerError ?: MusicPlayback.notice ?: uploadStatus?.takeIf { uploadStatusIsError }
         val message = when {
             bannerError != null -> bannerError
             uploading -> uploadName?.let { name ->
@@ -1116,8 +1019,7 @@ fun MusicScreen(
                 onSeekFinished = {
                     val target = dragValue.coerceIn(0f, durationMs.coerceAtLeast(1L).toFloat())
                     dragging = false
-                    positionMs = target.toLong()
-                    player.seekTo(positionMs)
+                    MusicPlayback.seekTo(target.toLong())
                 },
                 onPrev = { playSibling(-1) },
                 onToggle = { togglePlayPause() },
@@ -1177,6 +1079,76 @@ fun MusicScreen(
                 TextButton(onClick = { pendingRemoval = null }) { Text("取消") }
             },
         )
+    }
+}
+
+/** 常驻在各主页面底部的迷你播放条：切换 Tab 后仍可看到当前歌曲并控制播放/暂停/下一首。 */
+@Composable
+internal fun MusicMiniPlayerBar(
+    onOpen: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val track = MusicPlayback.currentTrack ?: return
+    val isPlaying = MusicPlayback.isPlaying
+    val duration = MusicPlayback.durationMs
+    val position = MusicPlayback.positionMs
+    Surface(
+        modifier = modifier.fillMaxWidth().clickable(onClick = onOpen),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 3.dp,
+        shadowElevation = 4.dp,
+    ) {
+        Column {
+            if (duration > 0L) {
+                LinearProgressIndicator(
+                    progress = { (position.toFloat() / duration).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(2.dp),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Filled.MusicNote,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        track.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        trackSubtitle(track),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(onClick = { MusicPlayback.togglePlayPause() }) {
+                    Icon(
+                        if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = if (isPlaying) "暂停" else "播放",
+                    )
+                }
+                IconButton(onClick = { MusicPlayback.playSibling(1) }) {
+                    Icon(Icons.Filled.SkipNext, contentDescription = "下一首")
+                }
+            }
+        }
     }
 }
 
