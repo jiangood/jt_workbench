@@ -270,7 +270,7 @@ class MusicPlaybackService : Service() {
                 .setState(
                     state,
                     MusicPlayback.positionMs,
-                    if (MusicPlayback.isPlaying) 1f else 0f,
+                    if (MusicPlayback.isPlaying) MusicPlayback.playbackSpeed else 0f,
                 )
                 .build(),
         )

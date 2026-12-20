@@ -1,7 +1,9 @@
 package com.jt.workbench
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.Uri
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -16,6 +18,8 @@ import com.jt.workbench.data.LrcLine
 import com.jt.workbench.data.LrcParser
 import com.jt.workbench.data.MusicCache
 import com.jt.workbench.data.MusicItem
+import com.jt.workbench.data.MusicPlaybackRules
+import com.jt.workbench.data.RepeatMode
 import com.jt.workbench.data.UnauthorizedException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,8 +36,15 @@ import java.io.File
  * 切换底部 Tab、打开阅读器等页面时播放不中断；前台服务负责通知栏和后台保活。
  */
 object MusicPlayback {
+    private const val PREFS_NAME = "music_player_prefs"
+    private const val KEY_LIKED = "liked_ids"
+    private const val KEY_REPEAT = "repeat_mode"
+    private const val KEY_SHUFFLE = "shuffle"
+    private const val KEY_SPEED = "playback_speed"
+
     private lateinit var appContext: Context
     private lateinit var api: JtApi
+    private var prefs: SharedPreferences? = null
     lateinit var cache: MusicCache
         private set
 
@@ -41,6 +52,9 @@ object MusicPlayback {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var tickerJob: Job? = null
     private var lyricJob: Job? = null
+    private var sleepJob: Job? = null
+    private var shuffleIds: List<String> = emptyList()
+    private var sleepAfterCurrent = false
 
     var currentTrack by mutableStateOf<MusicItem?>(null)
         private set
@@ -59,16 +73,51 @@ object MusicPlayback {
     var notice by mutableStateOf<String?>(null)
         private set
 
+    var repeatMode by mutableStateOf(RepeatMode.OFF)
+        private set
+    var shuffleEnabled by mutableStateOf(false)
+        private set
+    var playbackSpeed by mutableStateOf(1f)
+        private set
+    var likedIds by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var sleepTimerRemainingMs by mutableStateOf<Long?>(null)
+        private set
+    var sleepTimerAfterCurrent by mutableStateOf(false)
+        private set
+
+    val sleepTimerActive: Boolean
+        get() = sleepTimerRemainingMs != null || sleepTimerAfterCurrent
+
     fun initialize(context: Context, api: JtApi) {
         if (!::appContext.isInitialized) {
             appContext = context.applicationContext
             cache = MusicCache(File(appContext.filesDir, "music"))
+            loadPreferences()
         }
         this.api = api
     }
 
+    private fun loadPreferences() {
+        val store = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs = store
+        likedIds = store.getStringSet(KEY_LIKED, emptySet()).orEmpty().toSet()
+        repeatMode = runCatching {
+            RepeatMode.valueOf(store.getString(KEY_REPEAT, RepeatMode.OFF.name).orEmpty())
+        }.getOrDefault(RepeatMode.OFF)
+        shuffleEnabled = store.getBoolean(KEY_SHUFFLE, false)
+        playbackSpeed = store.getFloat(KEY_SPEED, 1f).coerceIn(0.5f, 2.5f)
+    }
+
+    private fun persist(block: SharedPreferences.Editor.() -> Unit) {
+        val editor = prefs?.edit() ?: return
+        editor.block()
+        editor.apply()
+    }
+
     fun updateQueue(tracks: List<MusicItem>) {
         queue = tracks
+        if (shuffleEnabled) syncShuffleOrder()
     }
 
     fun clearNotice() {
@@ -76,7 +125,43 @@ object MusicPlayback {
         playerError = null
     }
 
+    private fun isPlayable(music: MusicItem): Boolean = cache.audioFile(music.id) != null
+
+    private fun resetShuffleOrder(currentId: String) {
+        val playableIds = queue.filter(::isPlayable).map { it.id }
+        if (currentId !in playableIds) {
+            shuffleIds = playableIds.shuffled()
+            return
+        }
+        shuffleIds = listOf(currentId) + playableIds.filter { it != currentId }.shuffled()
+    }
+
+    /** 曲库或下载状态变化时同步随机序列：保留当前顺序，并把新可播放曲目追加到随机末尾。 */
+    private fun syncShuffleOrder() {
+        val playableIds = queue.filter(::isPlayable).map { it.id }
+        if (playableIds.isEmpty()) {
+            shuffleIds = emptyList()
+            return
+        }
+        val existing = shuffleIds.filter { it in playableIds }.distinct()
+        val missing = playableIds.filter { it !in existing }.shuffled()
+        val currentId = currentTrack?.id
+        shuffleIds = when {
+            currentId == null || currentId !in playableIds -> existing + missing
+            currentId in existing -> existing + missing
+            else -> listOf(currentId) + existing + missing
+        }
+    }
+
     fun play(music: MusicItem, tracks: List<MusicItem>? = null): Boolean {
+        return playInternal(music, tracks, restartShuffle = true)
+    }
+
+    private fun playInternal(
+        music: MusicItem,
+        tracks: List<MusicItem>? = null,
+        restartShuffle: Boolean = false,
+    ): Boolean {
         if (tracks != null) queue = tracks
         val file = cache.audioFile(music.id)
         if (file == null) {
@@ -89,6 +174,9 @@ object MusicPlayback {
         positionMs = 0L
         durationMs = (music.duration ?: 0).toLong() * 1000L
         loadLyricFor(music)
+        if (shuffleEnabled) {
+            if (restartShuffle) resetShuffleOrder(music.id) else syncShuffleOrder()
+        }
         val p = ensurePlayer()
         p.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
         p.prepare()
@@ -101,6 +189,7 @@ object MusicPlayback {
     fun togglePlayPause() {
         val p = player ?: return
         if (currentTrack == null) return
+        clearNotice()
         if (p.isPlaying) {
             p.pause()
         } else {
@@ -114,26 +203,153 @@ object MusicPlayback {
 
     fun seekTo(ms: Long) {
         val p = player ?: return
-        val target = ms.coerceAtLeast(0L)
+        val upper = if (durationMs > 0L) durationMs else Long.MAX_VALUE
+        val target = ms.coerceIn(0L, upper)
         p.seekTo(target)
         positionMs = target
     }
 
+    /** 手动切歌（上一首/下一首），到列表边界时循环。 */
     fun playSibling(offset: Int): Boolean {
-        val id = currentTrack?.id ?: return false
+        if (offset == 0) return false
+        val direction = if (offset > 0) 1 else -1
+        val played = navigate(direction, auto = false)
+        if (!played) notice = "没有其他已同步下载的歌曲可播放"
+        return played
+    }
+
+    private fun navigate(direction: Int, auto: Boolean): Boolean {
+        val current = currentTrack ?: return false
+        if (direction > 0 && auto && repeatMode == RepeatMode.ONE) {
+            seekTo(0L)
+            player?.play()
+            return true
+        }
+        val candidate = if (shuffleEnabled) {
+            navigateShuffle(current.id, direction, auto)
+        } else {
+            navigateSequential(current.id, direction, auto)
+        } ?: return false
+        return playInternal(candidate)
+    }
+
+    private fun navigateSequential(currentId: String, direction: Int, auto: Boolean): MusicItem? {
         val tracks = queue
-        val index = tracks.indexOfFirst { it.id == id }
-        if (index < 0 || tracks.isEmpty()) return false
-        var step = 1
-        while (step <= tracks.size) {
-            val candidate = tracks[(index + offset * step).mod(tracks.size)]
-            step++
-            if (cache.audioFile(candidate.id) != null) {
-                return play(candidate)
+        if (tracks.isEmpty()) return null
+        val index = tracks.indexOfFirst { it.id == currentId }
+        if (index < 0) return null
+        val n = tracks.size
+        var cursor = index
+        repeat(n) {
+            cursor = if (direction > 0) {
+                val next = MusicPlaybackRules.nextIndex(cursor, n, repeatMode, auto) ?: return null
+                next
+            } else {
+                MusicPlaybackRules.previousIndex(cursor, n) ?: return null
+            }
+            val candidate = tracks[cursor]
+            if (isPlayable(candidate)) return candidate
+        }
+        return null
+    }
+
+    private fun navigateShuffle(currentId: String, direction: Int, auto: Boolean): MusicItem? {
+        syncShuffleOrder()
+        val ids = shuffleIds
+        if (ids.isEmpty()) return null
+        val index = ids.indexOf(currentId)
+        if (index < 0) {
+            val first = queue.firstOrNull { it.id == ids.first() && isPlayable(it) }
+            return first
+        }
+        val n = ids.size
+        var cursor = index
+        repeat(n) {
+            cursor = if (direction > 0) {
+                val next = cursor + 1
+                if (next >= n) {
+                    if (auto && repeatMode != RepeatMode.ALL) return null
+                    0
+                } else {
+                    next
+                }
+            } else {
+                (cursor - 1 + n) % n
+            }
+            val candidate = queue.firstOrNull { it.id == ids[cursor] }
+            if (candidate != null && isPlayable(candidate)) return candidate
+        }
+        return null
+    }
+
+    fun toggleShuffle() {
+        shuffleEnabled = !shuffleEnabled
+        if (shuffleEnabled) {
+            currentTrack?.id?.let(::resetShuffleOrder)
+        } else {
+            shuffleIds = emptyList()
+        }
+        persist { putBoolean(KEY_SHUFFLE, shuffleEnabled) }
+    }
+
+    fun cycleRepeatMode() {
+        repeatMode = repeatMode.next()
+        persist { putString(KEY_REPEAT, repeatMode.name) }
+    }
+
+    fun updatePlaybackSpeed(speed: Float) {
+        val next = speed.coerceIn(0.5f, 2.5f)
+        playbackSpeed = next
+        player?.setPlaybackSpeed(next)
+        persist { putFloat(KEY_SPEED, next) }
+        if (::appContext.isInitialized) MusicPlaybackService.sync(appContext)
+    }
+
+    fun toggleLiked(musicId: String) {
+        val next = if (musicId in likedIds) likedIds - musicId else likedIds + musicId
+        likedIds = next
+        persist { putStringSet(KEY_LIKED, next) }
+    }
+
+    fun isLiked(musicId: String): Boolean = musicId in likedIds
+
+    fun setSleepTimer(minutes: Int) {
+        clearSleepTimer()
+        if (minutes <= 0) return
+        val totalMs = minutes * 60_000L
+        val deadline = SystemClock.elapsedRealtime() + totalMs
+        sleepTimerRemainingMs = totalMs
+        sleepJob = scope.launch {
+            while (isActive) {
+                val left = deadline - SystemClock.elapsedRealtime()
+                if (left <= 0L) {
+                    sleepTimerRemainingMs = null
+                    pauseBySleepTimer()
+                    break
+                }
+                sleepTimerRemainingMs = left
+                delay(1000L)
             }
         }
-        notice = "没有其他已同步下载的歌曲可播放"
-        return false
+    }
+
+    fun stopAfterCurrentTrack() {
+        clearSleepTimer()
+        sleepTimerAfterCurrent = true
+    }
+
+    fun clearSleepTimer() {
+        sleepJob?.cancel()
+        sleepJob = null
+        sleepTimerRemainingMs = null
+        sleepTimerAfterCurrent = false
+    }
+
+    private fun pauseBySleepTimer() {
+        player?.pause()
+        isPlaying = false
+        notice = "睡眠定时结束，已暂停播放"
+        if (::appContext.isInitialized) MusicPlaybackService.sync(appContext)
     }
 
     fun refreshLyric(music: MusicItem) {
@@ -153,6 +369,7 @@ object MusicPlayback {
         tickerJob = null
         lyricJob?.cancel()
         lyricJob = null
+        clearSleepTimer()
         player?.let {
             it.stop()
             it.clearMediaItems()
@@ -164,6 +381,7 @@ object MusicPlayback {
         lyricLines = emptyList()
         notice = null
         playerError = null
+        shuffleIds = emptyList()
         if (::appContext.isInitialized) {
             MusicPlaybackService.stop(appContext)
         }
@@ -194,6 +412,7 @@ object MusicPlayback {
             true,
         )
         p.setHandleAudioBecomingNoisy(true)
+        p.setPlaybackSpeed(playbackSpeed)
         p.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
@@ -201,7 +420,24 @@ object MusicPlayback {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED) {
+                if (playbackState != Player.STATE_ENDED) return
+                if (sleepTimerAfterCurrent) {
+                    sleepTimerAfterCurrent = false
+                    isPlaying = false
+                    positionMs = durationMs
+                    notice = "本曲播放结束，睡眠定时已停止"
+                    MusicPlaybackService.sync(appContext)
+                    return
+                }
+                if (currentTrack == null) return
+                val advanced = if (repeatMode == RepeatMode.ONE) {
+                    seekTo(0L)
+                    player?.play()
+                    true
+                } else {
+                    navigate(direction = 1, auto = true)
+                }
+                if (!advanced) {
                     isPlaying = false
                     positionMs = durationMs
                     MusicPlaybackService.sync(appContext)
