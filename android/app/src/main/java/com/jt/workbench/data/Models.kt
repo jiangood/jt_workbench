@@ -191,4 +191,6 @@ data class StorageMigrationTask(
 data class StorageMigrationBatch(
     val tasks: List<StorageMigrationTask>,
     val done: Boolean,
+    val totalTasks: Int? = null,
+    val totalBytes: Long? = null,
 )

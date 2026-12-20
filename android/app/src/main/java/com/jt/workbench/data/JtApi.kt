@@ -1503,7 +1503,14 @@ class JtApi(
         val data = postJson("storage/migration/next", body).optJSONObject("data")
         val arr = data?.optJSONArray("tasks") ?: JSONArray()
         val tasks = (0 until arr.length()).mapNotNull { index -> arr.optJSONObject(index)?.let(::parseMigrationTask) }
-        StorageMigrationBatch(tasks = tasks, done = data?.optBoolean("done", tasks.isEmpty()) ?: true)
+        val totalTasks = data?.optInt("totalTasks", -1)?.takeIf { it >= 0 }
+        val totalBytes = data?.optLong("totalBytes", -1L)?.takeIf { it >= 0L }
+        StorageMigrationBatch(
+            tasks = tasks,
+            done = data?.optBoolean("done", tasks.isEmpty()) ?: true,
+            totalTasks = totalTasks,
+            totalBytes = totalBytes,
+        )
     }
 
     suspend fun migrationToken(): String = withContext(Dispatchers.IO) {

@@ -86,6 +86,72 @@ def _target_remote_path(backend, target_key: str) -> str:
     return f"{backend.cfg.root_path}/{key}"
 
 
+def _collect_candidates(settings, db) -> list[tuple[str, str, str, str, int | None]]:
+    """收集全部待迁移历史对象（顺序：备份、笔记附件、星球附件、星球图片）。"""
+    candidates: list[tuple[str, str, str, str, int | None]] = []
+    seen_targets: set[str] = set()
+
+    def add(kind: str, old_key: str, target_key: str, filename: str, size: int | None) -> None:
+        if not old_key or not target_key or target_key in seen_targets:
+            return
+        seen_targets.add(target_key)
+        candidates.append((kind, old_key, target_key, filename, size))
+
+    for old_key, target, filename in _backup_tasks(settings):
+        add("backup", old_key, target, filename, None)
+
+    rows = db.execute(select(SysFile).where(SysFile.join_table == "note")).scalars().all()
+    for row in rows:
+        old_key = note_files.storage_key(row)
+        if not old_key or object_storage.is_baidu_key(old_key):
+            continue
+        target = note_files.target_key(
+            settings,
+            row.object_name,
+            row.origin_name,
+            is_image=(str(row.type or "").lower() == "image" or str(row.suffix or "").lower() in {"jpg", "jpeg", "png", "gif", "webp", "bmp", "svg"}),
+        )
+        add("note-file", old_key, target, row.origin_name or note_files.source_path_hint(old_key), int(row.size) if row.size else None)
+
+    file_rows = db.execute(
+        select(ZsxqFile).where(ZsxqFile.s3_key.is_not(None), ZsxqFile.s3_key != "")
+    ).scalars().all()
+    for row in file_rows:
+        old_key = str(row.s3_key or "")
+        if not old_key or object_storage.is_baidu_key(old_key):
+            continue
+        target = zsxq_migration._file_target_key(old_key, row.file_id)
+        add("zsxq-file", old_key, target, row.name or row.file_id or old_key.rsplit("/", 1)[-1], int(row.file_size) if row.file_size else None)
+
+    pattern = f"%{zsxq_service.LEGACY_IMAGE_PREFIX}%"
+    topics = db.execute(
+        select(ZsxqTopic).where(or_(ZsxqTopic.images.like(pattern), ZsxqTopic.cover.like(pattern)))
+    ).scalars().all()
+    comment_rows = db.execute(
+        select(ZsxqComment).where(ZsxqComment.images.like(pattern))
+    ).scalars().all()
+    image_keys: list[str] = []
+    seen_old: set[str] = set()
+    for topic in topics:
+        for key in zsxq_service.parse_keys(topic.images):
+            if key and key.startswith(zsxq_service.LEGACY_IMAGE_PREFIX) and key not in seen_old:
+                seen_old.add(key)
+                image_keys.append(key)
+        cover = str(topic.cover or "")
+        if cover.startswith(zsxq_service.LEGACY_IMAGE_PREFIX) and cover not in seen_old:
+            seen_old.add(cover)
+            image_keys.append(cover)
+    for comment in comment_rows:
+        for key in zsxq_service.parse_keys(comment.images):
+            if key and key.startswith(zsxq_service.LEGACY_IMAGE_PREFIX) and key not in seen_old:
+                seen_old.add(key)
+                image_keys.append(key)
+    for old_key in image_keys:
+        target = zsxq_migration._image_target_key(old_key)
+        add("zsxq-image", old_key, target, old_key.rsplit("/", 1)[-1], None)
+    return candidates
+
+
 def next_tasks(
     settings,
     db,
@@ -94,92 +160,22 @@ def next_tasks(
     exclude_targets: list[str] | None = None,
 ) -> dict[str, Any]:
     if object_storage.backend_type(settings) != "BAIDU":
-        return {"tasks": [], "done": True, "message": "当前存储后端不是百度网盘"}
+        return {"tasks": [], "done": True, "message": "当前存储后端不是百度网盘", "totalTasks": 0, "totalBytes": 0}
     limit = max(1, min(int(limit or 20), 50))
     excluded = {str(item) for item in (exclude_targets or []) if str(item).strip()}
-    candidates: list[tuple[str, str, str, str, int | None]] = []
-    seen_targets: set[str] = set()
-
-    def add(kind: str, old_key: str, target_key: str, filename: str, size: int | None) -> None:
-        if not old_key or not target_key or target_key in seen_targets or target_key in excluded:
-            return
-        seen_targets.add(target_key)
-        candidates.append((kind, old_key, target_key, filename, size))
-
-    for old_key, target, filename in _backup_tasks(settings):
-        add("backup", old_key, target, filename, None)
-        if len(candidates) >= limit:
-            break
-
-    if len(candidates) < limit:
-        rows = db.execute(
-            select(SysFile).where(SysFile.join_table == "note")
-        ).scalars().all()
-        for row in rows:
-            if len(candidates) >= limit:
-                break
-            old_key = note_files.storage_key(row)
-            if not old_key or object_storage.is_baidu_key(old_key):
-                continue
-            target = note_files.target_key(
-                settings,
-                row.object_name,
-                row.origin_name,
-                is_image=(str(row.type or "").lower() == "image" or str(row.suffix or "").lower() in {"jpg", "jpeg", "png", "gif", "webp", "bmp", "svg"}),
-            )
-            add("note-file", old_key, target, row.origin_name or note_files.source_path_hint(old_key), int(row.size) if row.size else None)
-
-    if len(candidates) < limit:
-        file_rows = db.execute(
-            select(ZsxqFile).where(ZsxqFile.s3_key.is_not(None), ZsxqFile.s3_key != "")
-        ).scalars().all()
-        for row in file_rows:
-            if len(candidates) >= limit:
-                break
-            old_key = str(row.s3_key or "")
-            if not old_key or object_storage.is_baidu_key(old_key):
-                continue
-            target = zsxq_migration._file_target_key(old_key, row.file_id)
-            add("zsxq-file", old_key, target, row.name or row.file_id or old_key.rsplit("/", 1)[-1], int(row.file_size) if row.file_size else None)
-
-    if len(candidates) < limit:
-        pattern = f"%{zsxq_service.LEGACY_IMAGE_PREFIX}%"
-        topics = db.execute(
-            select(ZsxqTopic).where(or_(ZsxqTopic.images.like(pattern), ZsxqTopic.cover.like(pattern)))
-        ).scalars().all()
-        comment_rows = db.execute(
-            select(ZsxqComment).where(ZsxqComment.images.like(pattern))
-        ).scalars().all()
-        image_keys: list[str] = []
-        seen_old: set[str] = set()
-        for topic in topics:
-            for key in zsxq_service.parse_keys(topic.images):
-                if key and key.startswith(zsxq_service.LEGACY_IMAGE_PREFIX) and key not in seen_old:
-                    seen_old.add(key)
-                    image_keys.append(key)
-            cover = str(topic.cover or "")
-            if cover.startswith(zsxq_service.LEGACY_IMAGE_PREFIX) and cover not in seen_old:
-                seen_old.add(cover)
-                image_keys.append(cover)
-        for comment in comment_rows:
-            for key in zsxq_service.parse_keys(comment.images):
-                if key and key.startswith(zsxq_service.LEGACY_IMAGE_PREFIX) and key not in seen_old:
-                    seen_old.add(key)
-                    image_keys.append(key)
-        for old_key in image_keys:
-            if len(candidates) >= limit:
-                break
-            target = zsxq_migration._image_target_key(old_key)
-            add("zsxq-image", old_key, target, old_key.rsplit("/", 1)[-1], None)
+    all_candidates = _collect_candidates(settings, db)
+    total_tasks = len(all_candidates)
+    total_bytes = sum(int(size) for *_rest, size in all_candidates if size and int(size) > 0)
+    candidates = [item for item in all_candidates if item[2] not in excluded]
 
     if not candidates:
-        return {"tasks": [], "done": True}
+        return {"tasks": [], "done": True, "totalTasks": total_tasks, "totalBytes": total_bytes}
 
     backend = object_storage.baidu_client(settings)
     token_info = backend.token_info()
     access_token = str(token_info.get("accessToken") or "")
     tasks: list[dict[str, Any]] = []
-    for kind, old_key, target, filename, size in candidates:
+    for kind, old_key, target, filename, size in candidates[:limit]:
         meta = object_storage.remote_meta(settings, target)
         skip_upload = meta is not None and (size is None or int(meta.get("size") or 0) == size)
         task: dict[str, Any] = {
@@ -196,7 +192,12 @@ def next_tasks(
         if not skip_upload:
             task["downloadUrl"] = _legacy_download_url(settings, old_key)
         tasks.append(task)
-    return {"tasks": tasks, "done": len(tasks) == 0}
+    return {
+        "tasks": tasks,
+        "done": len(tasks) == 0,
+        "totalTasks": total_tasks,
+        "totalBytes": total_bytes,
+    }
 
 
 def _replace_image_key_in_rows(db, old_key: str, target_key: str) -> int:

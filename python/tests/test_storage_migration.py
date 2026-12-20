@@ -82,6 +82,8 @@ def test_client_migration_next_download_range_and_complete(fake_baidu, tmp_path)
         next_resp = client.post("/api/storage/migration/next", json={"limit": 10}).json()
         assert next_resp["success"] is True, next_resp
         tasks = next_resp["data"]["tasks"]
+        assert next_resp["data"]["totalTasks"] == 2
+        assert next_resp["data"]["totalBytes"] == len(file_data)
         assert {task["kind"] for task in tasks} == {"zsxq-file", "zsxq-image"}
         image_task = next(task for task in tasks if task["kind"] == "zsxq-image")
         file_task = next(task for task in tasks if task["kind"] == "zsxq-file")

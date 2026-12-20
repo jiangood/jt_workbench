@@ -4,33 +4,60 @@ import android.content.Context
 import com.jt.workbench.data.ApiException
 import com.jt.workbench.data.JtApi
 import com.jt.workbench.data.StorageMigrationTask
+import com.jt.workbench.data.TokenStore
 import com.jt.workbench.data.UnauthorizedException
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
 
+data class StorageMigrationActiveTask(
+    val targetKey: String,
+    val filename: String,
+    val stage: String,
+    val bytes: Long = 0L,
+    val totalBytes: Long? = null,
+    val fraction: Float = 0f,
+) {
+    val percent: Int?
+        get() = totalBytes
+            ?.takeIf { it > 0L }
+            ?.let { ((bytes * 100L) / it).toInt().coerceIn(0, 100) }
+}
+
 data class StorageMigrationState(
     val running: Boolean = false,
+    val totalTasks: Int? = null,
     val processed: Int = 0,
     val failed: Int = 0,
     val skipped: Int = 0,
-    val current: String = "",
-    val stage: String = "",
-    val progressBytes: Long = 0L,
+    val activeTasks: List<StorageMigrationActiveTask> = emptyList(),
+    val overallProgress: Float? = null,
+    val completedBytes: Long = 0L,
     val totalBytes: Long? = null,
     val message: String? = null,
     val error: String? = null,
     val done: Boolean = false,
-)
+) {
+    val attempted: Int
+        get() = processed + failed
+    val activeCount: Int
+        get() = activeTasks.size
+}
+
+internal sealed interface StorageMigrationOutcome {
+    data class Completed(val message: String, val hasFailed: Boolean) : StorageMigrationOutcome
+    data class Stopped(val message: String) : StorageMigrationOutcome
+    data class Unauthorized(val message: String) : StorageMigrationOutcome
+    data class Interrupted(val message: String) : StorageMigrationOutcome
+}
 
 private fun migrationFileToken(targetKey: String): String =
     MessageDigest.getInstance("SHA-256")
@@ -38,7 +65,7 @@ private fun migrationFileToken(targetKey: String): String =
         .joinToString("") { "%02x".format(it) }
         .take(32)
 
-private fun migrationFormatBytes(bytes: Long): String {
+internal fun migrationFormatBytes(bytes: Long): String {
     if (bytes < 1024) return "$bytes B"
     val kb = bytes / 1024.0
     if (kb < 1024) return String.format(Locale.US, "%.1f KB", kb)
@@ -47,245 +74,259 @@ private fun migrationFormatBytes(bytes: Long): String {
     return String.format(Locale.US, "%.2f GB", mb / 1024.0)
 }
 
+private const val STAGE_DOWNLOAD = "下载中"
+private const val STAGE_UPLOAD = "上传到百度网盘"
+private const val STAGE_REGISTER = "登记中"
+
+private fun migrationTaskFraction(stage: String, bytes: Long, total: Long?): Float {
+    val ratio = if (total != null && total > 0L) {
+        (bytes.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+    } else {
+        null
+    }
+    return when (stage) {
+        STAGE_DOWNLOAD -> when {
+            ratio != null -> 0.5f * ratio
+            bytes > 0L -> 0.25f
+            else -> 0f
+        }
+        STAGE_UPLOAD -> if (ratio != null) 0.5f + 0.5f * ratio else 0.5f
+        STAGE_REGISTER -> 0.95f
+        else -> 0f
+    }
+}
+
 /**
- * 临时客户端迁移任务：在手机上直接从旧存储下载并直传百度网盘，绕过服务端带宽。
- * 本地保留 .part 与上传会话状态，网络中断/应用被杀后可断点续传。
+ * 历史存储迁移执行器：在 [StorageMigrationService] 前台服务中并发执行下载旧对象并直传百度网盘。
+ * 本地保留 .part 与上传会话状态，网络中断/应用被杀后可断点续传；任务失败不会阻塞其他并发任务。
  */
 object StorageMigrationRunner {
+    const val CONCURRENCY = 3
     val state = MutableStateFlow(StorageMigrationState())
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var job: Job? = null
 
-    private fun migrationDir(context: Context): File =
-        File(context.applicationContext.filesDir, "storage-migration").apply { mkdirs() }
+    fun start(context: Context) {
+        StorageMigrationService.start(context)
+    }
 
-    fun start(context: Context, api: JtApi) {
-        if (job?.isActive == true) return
+    fun stop(context: Context) {
+        StorageMigrationService.stop(context)
+    }
+
+    internal suspend fun run(
+        context: Context,
+        onUpdate: (StorageMigrationState) -> Unit,
+    ): StorageMigrationOutcome {
         val appContext = context.applicationContext
-        val dir = migrationDir(appContext)
-        state.value = StorageMigrationState(running = true, message = "准备开始迁移…")
-        TransferNotifications.start(appContext, TransferKind.UPLOAD, "历史存储迁移", "准备开始迁移…")
-        job = scope.launch {
-            val failedTargets = LinkedHashSet<String>()
-            var processed = 0
-            var failed = 0
-            var skipped = 0
-            var lastNotify = 0L
+        val dir = File(appContext.filesDir, "storage-migration").apply { mkdirs() }
+        val api = JtApi(TokenStore(appContext))
+        val lock = Any()
+        val active = LinkedHashMap<String, StorageMigrationActiveTask>()
+        val failedTargets = LinkedHashSet<String>()
+        var processed = 0
+        var failed = 0
+        var skipped = 0
+        var totalTasks: Int? = null
+        var totalBytes: Long? = null
+        var completedBytes = 0L
+        var statusMessage = "准备开始迁移…"
+        var lastNotifyAt = 0L
 
-            fun updateNotification(text: String, percent: Float? = null) {
-                TransferNotifications.update(appContext, TransferKind.UPLOAD, "历史存储迁移", text, percent)
+        fun snapshot(
+            running: Boolean,
+            done: Boolean = false,
+            error: String? = null,
+            message: String? = null,
+        ): StorageMigrationState = synchronized(lock) {
+            val activeList = active.values.toList()
+            val inFlight = activeList.sumOf { it.fraction.toDouble() }.toFloat()
+            val total = totalTasks
+            val overall = if (total != null && total > 0) {
+                ((processed + failed + inFlight) / total.toFloat()).coerceIn(0f, 1f)
+            } else {
+                null
             }
+            StorageMigrationState(
+                running = running,
+                totalTasks = total,
+                processed = processed,
+                failed = failed,
+                skipped = skipped,
+                activeTasks = activeList,
+                overallProgress = overall,
+                completedBytes = completedBytes,
+                totalBytes = totalBytes,
+                message = message ?: statusMessage,
+                error = error,
+                done = done,
+            )
+        }
 
-            fun publish(
-                stage: String,
-                current: String = state.value.current,
-                bytes: Long = state.value.progressBytes,
-                total: Long? = state.value.totalBytes,
-                forceNotify: Boolean = false,
-            ) {
-                state.value = state.value.copy(
-                    running = true,
-                    processed = processed,
-                    failed = failed,
-                    skipped = skipped,
-                    current = current,
-                    stage = stage,
-                    progressBytes = bytes,
-                    totalBytes = total,
-                    message = stage,
-                    done = false,
-                    error = null,
-                )
+        fun publish(
+            forceNotify: Boolean = false,
+            running: Boolean = true,
+            done: Boolean = false,
+            error: String? = null,
+            message: String? = null,
+        ) {
+            val next: StorageMigrationState
+            val emit: Boolean
+            synchronized(lock) {
+                next = snapshot(running = running, done = done, error = error, message = message)
+                state.value = next
                 val now = System.currentTimeMillis()
-                if (forceNotify || now - lastNotify >= 500L) {
-                    lastNotify = now
-                    val percent = if (total != null && total > 0L) (bytes * 100 / total).toFloat() else null
-                    val title = if (current.isNotBlank()) "$current · $stage" else stage
-                    val text = if (total != null && total > 0L) {
-                        "${migrationFormatBytes(bytes)} / ${migrationFormatBytes(total)}"
-                    } else {
-                        "已处理 $processed，失败 $failed"
-                    }
-                    updateNotification("$title（$text）", percent)
+                if (forceNotify || now - lastNotifyAt >= 500L) {
+                    lastNotifyAt = now
+                    emit = true
+                } else {
+                    emit = false
                 }
             }
+            if (emit) onUpdate(next)
+        }
 
+        fun setActive(
+            task: StorageMigrationTask,
+            stage: String,
+            bytes: Long = 0L,
+            total: Long? = task.size,
+        ) {
+            synchronized(lock) {
+                active[task.targetKey] = StorageMigrationActiveTask(
+                    targetKey = task.targetKey,
+                    filename = task.filename,
+                    stage = stage,
+                    bytes = bytes,
+                    totalBytes = total,
+                    fraction = migrationTaskFraction(stage, bytes, total),
+                )
+            }
+            publish()
+        }
+
+        suspend fun processTask(task: StorageMigrationTask) {
+            val token = migrationFileToken(task.targetKey)
+            val dataFile = File(dir, "$token.part")
+            val uploadStateFile = File(dir, "$token.upload.json")
             try {
-                while (currentCoroutineContext().isActive) {
-                    publish("获取任务中…","")
-                    val batch = api.migrationNext(failedTargets.toList())
-                    if (batch.tasks.isEmpty()) {
-                        val message = if (failed > 0) {
+                if (task.skipUpload) {
+                    setActive(task, STAGE_REGISTER, task.size ?: 0L, task.size ?: 0L)
+                    api.migrationComplete(task, null)
+                    runCatching { dataFile.delete() }
+                    runCatching { uploadStateFile.delete() }
+                    synchronized(lock) {
+                        skipped += 1
+                        processed += 1
+                        active.remove(task.targetKey)
+                        completedBytes += (task.size ?: 0L).coerceAtLeast(0L)
+                        statusMessage = "已登记 ${task.filename}（服务端已有文件）"
+                    }
+                    publish(forceNotify = true)
+                    return
+                }
+                val downloadUrl = task.downloadUrl
+                if (downloadUrl.isNullOrBlank()) throw ApiException("缺少旧文件下载地址")
+                setActive(task, STAGE_DOWNLOAD, 0L, task.size)
+                api.downloadMigrationUrl(downloadUrl, dataFile, task.size) { received, total ->
+                    setActive(task, STAGE_DOWNLOAD, received, total ?: task.size)
+                }
+                val downloadedSize = dataFile.length()
+                if (task.size != null && task.size > 0L && downloadedSize != task.size) {
+                    throw ApiException("下载文件大小不一致，稍后将续传")
+                }
+                setActive(task, STAGE_UPLOAD, 0L, downloadedSize)
+                api.uploadStorageMigrationFile(task, dataFile, uploadStateFile) { sent, total ->
+                    setActive(task, STAGE_UPLOAD, sent, total)
+                }
+                setActive(task, STAGE_REGISTER, downloadedSize, downloadedSize)
+                api.migrationComplete(task, downloadedSize)
+                runCatching { dataFile.delete() }
+                runCatching { uploadStateFile.delete() }
+                synchronized(lock) {
+                    processed += 1
+                    active.remove(task.targetKey)
+                    completedBytes += downloadedSize
+                    statusMessage = "已完成 ${task.filename}"
+                }
+                publish(forceNotify = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: UnauthorizedException) {
+                throw e
+            } catch (e: Throwable) {
+                val msg = e.message ?: "未知错误"
+                synchronized(lock) {
+                    failed += 1
+                    active.remove(task.targetKey)
+                    if (failedTargets.add(task.targetKey)) {
+                        while (failedTargets.size > 500) {
+                            val first = failedTargets.first()
+                            failedTargets.remove(first)
+                        }
+                    }
+                    statusMessage = "失败：${task.filename}：$msg（已继续其他任务）"
+                }
+                publish(forceNotify = true)
+            }
+        }
+
+        try {
+            while (currentCoroutineContext().isActive) {
+                synchronized(lock) { statusMessage = "获取迁移任务中…" }
+                publish(forceNotify = true)
+                val exclude = synchronized(lock) { failedTargets.toList() }
+                val batch = api.migrationNext(exclude, limit = 20)
+                if (batch.totalTasks != null) {
+                    synchronized(lock) {
+                        if (totalTasks == null) {
+                            totalTasks = batch.totalTasks
+                            totalBytes = batch.totalBytes
+                        }
+                    }
+                }
+                if (batch.tasks.isEmpty()) {
+                    val hasFailed: Boolean
+                    val finalMessage: String
+                    synchronized(lock) {
+                        hasFailed = failed > 0
+                        finalMessage = if (failed > 0) {
                             "迁移结束：已处理 $processed，失败 $failed，跳过 $skipped"
                         } else {
                             "迁移完成：已处理 $processed，跳过 $skipped"
                         }
-                        state.value = state.value.copy(
-                            running = false,
-                            processed = processed,
-                            failed = failed,
-                            skipped = skipped,
-                            current = "",
-                            stage = "",
-                            progressBytes = 0L,
-                            totalBytes = null,
-                            message = message,
-                            error = null,
-                            done = true,
-                        )
-                        TransferNotifications.finish(
-                            appContext,
-                            if (failed > 0) "历史存储迁移完成（有失败）" else "历史存储迁移完成",
-                            message,
-                            error = failed > 0,
-                        )
-                        return@launch
+                        statusMessage = finalMessage
                     }
-                    for (task in batch.tasks) {
-                        if (!currentCoroutineContext().isActive) break
-                        try {
-                            val dataFile = File(dir, "${migrationFileToken(task.targetKey)}.part")
-                            val uploadStateFile = File(dir, "${migrationFileToken(task.targetKey)}.upload.json")
-                            if (task.skipUpload) {
-                                skipped += 1
-                                publish("服务端已有文件，登记中…", task.filename)
-                                api.migrationComplete(task, null)
-                                runCatching { dataFile.delete() }
-                                runCatching { uploadStateFile.delete() }
-                            } else {
-                                val downloadUrl = task.downloadUrl
-                                if (downloadUrl.isNullOrBlank()) throw ApiException("缺少旧文件下载地址")
-                                publish("下载旧文件", task.filename, 0L, task.size)
-                                api.downloadMigrationUrl(downloadUrl, dataFile, task.size) { received, total ->
-                                    val current = state.value
-                                    state.value = current.copy(
-                                        stage = "下载旧文件",
-                                        current = task.filename,
-                                        progressBytes = received,
-                                        totalBytes = total ?: task.size,
-                                        message = "下载 ${task.filename} ${migrationFormatBytes(received)}",
-                                    )
-                                    val now = System.currentTimeMillis()
-                                    if (now - lastNotify >= 500L) {
-                                        lastNotify = now
-                                        val percent = if (total != null && total > 0L) (received * 100 / total).toFloat() else null
-                                        updateNotification(
-                                            "下载 ${task.filename} ${migrationFormatBytes(received)}",
-                                            percent,
-                                        )
-                                    }
-                                }
-                                val downloadedSize = dataFile.length()
-                                if (task.size != null && task.size > 0L && downloadedSize != task.size) {
-                                    throw ApiException("下载文件大小不一致，稍后将续传")
-                                }
-                                publish("上传到百度网盘", task.filename, 0L, downloadedSize, forceNotify = true)
-                                api.uploadStorageMigrationFile(task, dataFile, uploadStateFile) { sent, total ->
-                                    val current = state.value
-                                    state.value = current.copy(
-                                        stage = "上传到百度网盘",
-                                        current = task.filename,
-                                        progressBytes = sent,
-                                        totalBytes = total,
-                                        message = "上传 ${task.filename} ${migrationFormatBytes(sent)}",
-                                    )
-                                    val now = System.currentTimeMillis()
-                                    if (now - lastNotify >= 500L) {
-                                        lastNotify = now
-                                        val percent = if (total > 0L) (sent * 100 / total).toFloat() else null
-                                        updateNotification(
-                                            "上传 ${task.filename} ${migrationFormatBytes(sent)}",
-                                            percent,
-                                        )
-                                    }
-                                }
-                                publish("登记完成", task.filename, downloadedSize, downloadedSize, forceNotify = true)
-                                api.migrationComplete(task, downloadedSize)
-                                runCatching { dataFile.delete() }
-                                runCatching { uploadStateFile.delete() }
-                            }
-                            processed += 1
-                            state.value = state.value.copy(
-                                processed = processed,
-                                failed = failed,
-                                skipped = skipped,
-                                current = "",
-                                stage = "已完成 ${task.filename}",
-                                message = "已处理 $processed，失败 $failed，跳过 $skipped",
-                            )
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: UnauthorizedException) {
-                            throw e
-                        } catch (e: Throwable) {
-                            failed += 1
-                            failedTargets.add(task.targetKey)
-                            if (failedTargets.size > 500) {
-                                val first = failedTargets.first()
-                                failedTargets.remove(first)
-                            }
-                            val msg = e.message ?: "未知错误"
-                            state.value = state.value.copy(
-                                failed = failed,
-                                current = "",
-                                message = "失败：${task.filename}：$msg；已继续下一个任务",
-                                error = msg,
-                            )
-                            updateNotification("${task.filename} 失败，继续下一个任务")
+                    publish(forceNotify = true, running = false, done = true, message = finalMessage)
+                    return StorageMigrationOutcome.Completed(finalMessage, hasFailed)
+                }
+                coroutineScope {
+                    val semaphore = Semaphore(CONCURRENCY)
+                    batch.tasks.forEach { task ->
+                        launch {
+                            semaphore.withPermit { processTask(task) }
                         }
                     }
                 }
-            } catch (e: CancellationException) {
-                state.value = state.value.copy(
-                    running = false,
-                    current = "",
-                    stage = "",
-                    message = "已停止；再次开始会从断点继续（已处理 $processed，失败 $failed）",
-                )
-                TransferNotifications.finish(
-                    appContext,
-                    "历史存储迁移已停止",
-                    "再次开始会从断点继续；已处理 $processed 个",
-                    clear = true,
-                )
-                throw e
-            } catch (e: UnauthorizedException) {
-                state.value = state.value.copy(
-                    running = false,
-                    current = "",
-                    stage = "",
-                    message = "登录已失效，请重新登录后继续",
-                    error = "登录已失效",
-                )
-                TransferNotifications.finish(
-                    appContext,
-                    "历史存储迁移已停止",
-                    "登录已失效",
-                    error = true,
-                    clear = true,
-                )
-            } catch (e: Throwable) {
-                val msg = e.message ?: "迁移失败"
-                state.value = state.value.copy(
-                    running = false,
-                    current = "",
-                    stage = "",
-                    message = "迁移中断：$msg；再次开始会从断点继续",
-                    error = msg,
-                )
-                TransferNotifications.finish(
-                    appContext,
-                    "历史存储迁移已中断",
-                    "$msg；再次开始会从断点继续",
-                    error = true,
-                )
-            } finally {
-                job = null
             }
+            val stoppedMessage = synchronized(lock) {
+                "已停止；再次开始会从断点继续（已处理 $processed，失败 $failed）"
+            }
+            publish(forceNotify = true, running = false, message = stoppedMessage)
+            return StorageMigrationOutcome.Stopped(stoppedMessage)
+        } catch (e: CancellationException) {
+            val stoppedMessage = synchronized(lock) {
+                "已停止；再次开始会从断点继续（已处理 $processed，失败 $failed）"
+            }
+            state.value = snapshot(running = false, message = stoppedMessage)
+            throw e
+        } catch (e: UnauthorizedException) {
+            val message = "登录已失效，请重新登录后继续"
+            state.value = snapshot(running = false, error = "登录已失效", message = message)
+            return StorageMigrationOutcome.Unauthorized(message)
+        } catch (e: Throwable) {
+            val msg = e.message ?: "迁移失败"
+            val message = "迁移中断：$msg；再次开始会从断点继续"
+            state.value = snapshot(running = false, error = msg, message = message)
+            return StorageMigrationOutcome.Interrupted(message)
         }
-    }
-
-    fun stop() {
-        job?.cancel()
     }
 }
