@@ -45,6 +45,49 @@ class _TokenRefreshNeeded(Exception):
     pass
 
 
+class DownloadStream:
+    """百度网盘 dlink 的流式响应句柄，供范围读取/在线播放使用，不落本地缓存。"""
+
+    def __init__(
+        self,
+        *,
+        client: httpx.Client,
+        context: object,
+        response: httpx.Response,
+        start_offset: int = 0,
+    ):
+        self._client = client
+        self._context = context
+        self._response = response
+        self._closed = False
+        self.status_code = response.status_code
+        self.start_offset = max(0, int(start_offset or 0))
+
+    def iter_chunks(self, chunk_size: int = 64 * 1024):
+        try:
+            for chunk in self._response.iter_bytes(chunk_size=chunk_size):
+                if chunk:
+                    yield chunk
+        finally:
+            self.close()
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._context.__exit__(None, None, None)
+        except Exception:
+            try:
+                self._response.close()
+            except Exception:
+                pass
+        try:
+            self._client.close()
+        except Exception:
+            pass
+
+
 @dataclass(frozen=True)
 class BaiduConfig:
     app_key: str
@@ -502,14 +545,29 @@ class BaiduBackend:
         }
 
     # ------------------------------------------------------------------ upload
+    def _forget_ensured(self, remote_path: str) -> None:
+        path = str(remote_path or "").rstrip("/")
+        if not path:
+            return
+        prefix = path + "/"
+        key_prefix = f"{self.cfg.app_key}:"
+        with _dir_lock:
+            for key in [k for k in _ensured_dirs if k.startswith(key_prefix)]:
+                ensured_path = key[len(key_prefix):]
+                if ensured_path == path or ensured_path.startswith(prefix):
+                    _ensured_dirs.discard(key)
+
     def _ensure_parent_dirs(self, remote_path: str) -> None:
         parent = remote_path.rsplit("/", 1)[0]
         prefix = self.cfg.root_path + "/"
-        if not parent.startswith(prefix):
+        if parent == self.cfg.root_path:
+            relative = ""
+        elif parent.startswith(prefix):
+            relative = parent[len(prefix):]
+        else:
             return
-        relative = parent[len(prefix):]
         current = self.cfg.root_path
-        for segment in relative.split("/"):
+        for segment in ([] if not relative else relative.split("/")):
             current = f"{current}/{segment}"
             key = f"{self.cfg.app_key}:{current}"
             with _dir_lock:
@@ -530,6 +588,15 @@ class BaiduBackend:
                 self._raise_api_error("创建目录", payload)
             with _dir_lock:
                 _ensured_dirs.add(key)
+
+    def create_directory(self, object_name: str) -> None:
+        """在应用目录下创建（含补齐父级）目录；目录已存在时不报错。"""
+        self.cfg.require()
+        remote = self._remote_path(object_name)
+        if remote == self.cfg.root_path:
+            self._ensure_parent_dirs(remote + "/_")
+            return
+        self._ensure_parent_dirs(remote + "/_")
 
     def _locate_upload(self, remote_path: str, upload_id: str) -> str:
         payload = self._api_call(
@@ -817,6 +884,58 @@ class BaiduBackend:
         except OSError as exc:
             raise BusinessException("读取文件失败") from exc
 
+    def _open_download_stream(
+        self,
+        dlink: str,
+        token: str,
+        byte_range: tuple[int, int | None] | None = None,
+    ) -> DownloadStream:
+        url = _append_query_param(dlink, "access_token", token)
+        headers = {"User-Agent": USER_AGENT}
+        if byte_range is not None:
+            start, end = byte_range
+            headers["Range"] = f"bytes={start}-{'' if end is None else end}"
+        client = self._client(httpx.Timeout(30.0, read=300.0))
+        context = client.stream("GET", url, headers=headers)
+        try:
+            response = context.__enter__()
+        except httpx.HTTPError as exc:
+            client.close()
+            raise BusinessException("百度网盘下载失败：网络错误") from exc
+        except Exception:
+            client.close()
+            raise
+        if response.status_code in (401, 403):
+            context.__exit__(None, None, None)
+            client.close()
+            raise _TokenRefreshNeeded()
+        if response.status_code >= 400:
+            status = response.status_code
+            context.__exit__(None, None, None)
+            client.close()
+            raise BusinessException(f"百度网盘下载失败（HTTP {status}）")
+        start_offset = 0
+        if byte_range is not None and response.status_code == 206:
+            start_offset = int(byte_range[0])
+        return DownloadStream(client=client, context=context, response=response, start_offset=start_offset)
+
+    def open_download_stream(
+        self,
+        object_name: str,
+        byte_range: tuple[int, int | None] | None = None,
+    ) -> DownloadStream:
+        self.cfg.require()
+        meta = self.stat(object_name, dlink=True)
+        if meta is None:
+            raise BusinessException("文件不存在:" + object_name)
+        dlink = str(meta.get("dlink") or "").strip()
+        if not dlink:
+            raise BusinessException("百度网盘未返回下载地址")
+        try:
+            return self._open_download_stream(dlink, self.access_token(), byte_range)
+        except _TokenRefreshNeeded:
+            return self._open_download_stream(dlink, self.access_token(force_refresh=True), byte_range)
+
     def _delete_remote_paths(self, remote_paths: list[str], what: str = "删除文件") -> None:
         payload = self._api_call(
             what,
@@ -831,6 +950,15 @@ class BaiduBackend:
         errno = _errno_of(payload)
         if errno not in (0, None) and errno not in NOT_FOUND_ERROR_CODES:
             self._raise_api_error(what, payload)
+        info = payload.get("info")
+        if isinstance(info, list):
+            for item in info:
+                if isinstance(item, dict):
+                    item_errno = _errno_of(item)
+                    if item_errno not in (0, None) and item_errno not in NOT_FOUND_ERROR_CODES:
+                        self._raise_api_error(what, item)
+        for path in remote_paths:
+            self._forget_ensured(path)
 
     def delete(self, object_name: str) -> None:
         self.cfg.require()
@@ -872,6 +1000,7 @@ class BaiduBackend:
                 item_errno = _errno_of(first)
                 if item_errno not in (0, None):
                     self._raise_api_error("移动文件", first)
+        self._forget_ensured(old_remote)
 
     def list_dir(self, remote_dir: str) -> list[dict[str, Any]] | None:
         self.cfg.require()

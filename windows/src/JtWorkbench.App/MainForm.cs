@@ -31,7 +31,7 @@ internal sealed class MainForm : Form
         _api = api;
         _store = store;
         _user = user;
-        _playback = new MusicPlayback(this, MusicCacheStore.CreateDefault());
+        _playback = new MusicPlayback(this, _api, MusicCacheStore.CreateDefault());
         _miniPlayer = new MusicMiniPlayerBar(_playback) { Dock = DockStyle.Bottom, Visible = false };
         _playback.StateChanged += HandlePlaybackStateChanged;
         _playback.PlaybackEnded += HandlePlaybackEnded;
@@ -239,7 +239,7 @@ internal sealed class MainForm : Form
         else if (page is MusicPage)
         {
             _headerTitle.Text = "音乐";
-            _headerSubtitle.Text = "同步到本地，随时播放";
+            _headerSubtitle.Text = "在线流媒体播放，也可下载离线收听";
         }
         else if (page is RemindersPage)
         {

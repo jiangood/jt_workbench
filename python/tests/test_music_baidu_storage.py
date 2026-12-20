@@ -222,7 +222,32 @@ class FakeBaidu:
         path = request.url.params.get("file", "")
         if path not in self.files:
             return httpx.Response(404)
-        return httpx.Response(200, content=self.files[path])
+        data = self.files[path]
+        range_header = request.headers.get("range")
+        if range_header and range_header.startswith("bytes="):
+            spec = range_header[len("bytes="):].split(",", 1)[0]
+            start_part, _, end_part = spec.partition("-")
+            if not start_part:
+                suffix = int(end_part or "0")
+                start = max(0, len(data) - suffix)
+                end = len(data) - 1
+            else:
+                start = int(start_part)
+                end = int(end_part) if end_part else len(data) - 1
+            if start >= len(data):
+                return httpx.Response(416, headers={"Content-Range": f"bytes */{len(data)}"})
+            end = min(end, len(data) - 1)
+            body = data[start:end + 1]
+            return httpx.Response(
+                206,
+                content=body,
+                headers={
+                    "Content-Range": f"bytes {start}-{end}/{len(data)}",
+                    "Content-Length": str(len(body)),
+                    "Accept-Ranges": "bytes",
+                },
+            )
+        return httpx.Response(200, content=data, headers={"Accept-Ranges": "bytes"})
 
 
 def _multipart_file_bytes(request: httpx.Request) -> bytes:
@@ -369,6 +394,61 @@ def test_music_baidu_chunked_upload_download_replace_delete(fake_baidu, tmp_path
         assert deleted["success"] is True
         assert fake_baidu.files == {}
         assert not (tmp_path / "baidu-cache" / "音乐" / "live.flac").exists()
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_music_baidu_stream_ranges_without_cache(fake_baidu, tmp_path):
+    app, client = _build_client(tmp_path)
+    try:
+        _set_token(client)
+        data = bytes(range(64)) * 4
+        music = _upload_by_session(client, "流媒体测试.mp3", data)
+        music_id = music["id"]
+        cache_file = tmp_path / "baidu-cache" / "音乐" / "流媒体测试.mp3"
+        assert cache_file.exists()
+        cache_file.unlink()
+
+        # HEAD 只返回元数据，不触发百度回源下载
+        head = client.head(f"/api/music/stream/{music_id}")
+        assert head.status_code == 200
+        assert head.headers["accept-ranges"] == "bytes"
+        assert int(head.headers["content-length"]) == len(data)
+        assert head.headers["content-type"].startswith("audio/mpeg")
+        assert fake_baidu.download_requests == []
+
+        # 完整 GET 流式转发，不写本地缓存
+        full = client.get(f"/api/music/stream/{music_id}")
+        assert full.status_code == 200
+        assert full.headers["accept-ranges"] == "bytes"
+        assert int(full.headers["content-length"]) == len(data)
+        assert full.content == data
+        assert not cache_file.exists()
+        assert len(fake_baidu.download_requests) == 1
+
+        # 闭区间、开放区间与后缀 Range
+        part = client.get(f"/api/music/stream/{music_id}", headers={"Range": "bytes=10-25"})
+        assert part.status_code == 206
+        assert part.headers["content-range"] == f"bytes 10-25/{len(data)}"
+        assert int(part.headers["content-length"]) == 16
+        assert part.content == data[10:26]
+
+        open_end = client.get(f"/api/music/stream/{music_id}", headers={"Range": "bytes=100-"})
+        assert open_end.status_code == 206
+        assert open_end.content == data[100:]
+
+        suffix = client.get(f"/api/music/stream/{music_id}", headers={"Range": "bytes=-12"})
+        assert suffix.status_code == 206
+        assert suffix.headers["content-range"] == f"bytes {len(data) - 12}-{len(data) - 1}/{len(data)}"
+        assert suffix.content == data[-12:]
+
+        # 越界/非法 Range 返回 416
+        bad = client.get(f"/api/music/stream/{music_id}", headers={"Range": f"bytes={len(data)}-"})
+        assert bad.status_code == 416
+        assert bad.headers["content-range"] == f"bytes */{len(data)}"
+        multi = client.get(f"/api/music/stream/{music_id}", headers={"Range": "bytes=0-1,4-5"})
+        assert multi.status_code == 416
+        assert not cache_file.exists()
     finally:
         client.__exit__(None, None, None)
 

@@ -203,6 +203,8 @@ internal fun NowPlayingScreen(onBack: () -> Unit) {
     val speed = MusicPlayback.playbackSpeed
     val sleepRemaining = MusicPlayback.sleepTimerRemainingMs
     val sleepAfterCurrent = MusicPlayback.sleepTimerAfterCurrent
+    val isStreaming = MusicPlayback.isStreaming
+    val isBuffering = MusicPlayback.isBuffering
 
     var dragging by remember(track.id) { mutableStateOf(false) }
     var dragValue by remember(track.id) { mutableStateOf(0f) }
@@ -307,7 +309,11 @@ internal fun NowPlayingScreen(onBack: () -> Unit) {
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = trackSubtitle(track),
+                            text = "${trackSubtitle(track)} · ${when {
+                                isBuffering -> "缓冲中…"
+                                isStreaming -> "在线播放"
+                                else -> "本地播放"
+                            }}",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -549,7 +555,7 @@ private fun PlaybackQueueSheet(onDismiss: () -> Unit) {
                 )
             }
             Text(
-                text = "仅已同步到本地的歌曲可直接播放",
+                text = "已下载歌曲离线播放，未下载歌曲在线播放",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
@@ -569,7 +575,7 @@ private fun PlaybackQueueSheet(onDismiss: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     itemsIndexed(queue, key = { _, item -> item.id }) { _, item ->
-                        val playable = cached[item.id] == true
+                        val downloaded = cached[item.id] == true
                         val current = item.id == currentId
                         val scheme = MaterialTheme.colorScheme
                         Row(
@@ -577,7 +583,7 @@ private fun PlaybackQueueSheet(onDismiss: () -> Unit) {
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(if (current) scheme.primaryContainer else Color.Transparent)
-                                .clickable(enabled = playable) {
+                                .clickable {
                                     if (current) {
                                         onDismiss()
                                     } else {
@@ -600,11 +606,7 @@ private fun PlaybackQueueSheet(onDismiss: () -> Unit) {
                                     text = item.title,
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = when {
-                                        current -> scheme.onPrimaryContainer
-                                        playable -> scheme.onSurface
-                                        else -> scheme.onSurfaceVariant
-                                    },
+                                    color = if (current) scheme.onPrimaryContainer else scheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -622,8 +624,8 @@ private fun PlaybackQueueSheet(onDismiss: () -> Unit) {
                                     contentDescription = if (isPlaying) "正在播放" else "已暂停",
                                     tint = scheme.onPrimaryContainer,
                                 )
-                                !playable -> Text(
-                                    text = "未同步",
+                                !downloaded -> Text(
+                                    text = "在线",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = scheme.onSurfaceVariant,
                                 )

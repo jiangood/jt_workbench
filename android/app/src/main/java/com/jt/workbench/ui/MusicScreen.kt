@@ -206,15 +206,8 @@ fun MusicScreen(
     }
 
     fun playTrack(music: MusicItem) {
-        val cached = cacheInfo[music.id] ?: cache.info(music.id)
-        val file = cache.audioFile(music.id)
-        if (cached == null || file == null) {
-            error = "请先同步下载《${music.title}》到本地后再播放"
-            return
-        }
         error = null
         MusicPlayback.clearNotice()
-        requestTransferNotification()
         if (MusicPlayback.play(music, libraryTracks)) {
             onOpenPlayer()
         } else {
@@ -821,7 +814,7 @@ fun MusicScreen(
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "本地可播放 $cachedCount / ${libraryTracks.size} 首",
+                            text = "已下载 $cachedCount / ${libraryTracks.size} 首",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -829,7 +822,7 @@ fun MusicScreen(
                         )
                         Text(
                             text = if (missingCount > 0) {
-                                "已占用 ${formatMusicSize(cachedBytes)} · 待同步 $missingCount 首"
+                                "已占用 ${formatMusicSize(cachedBytes)} · 其余 $missingCount 首可在线播放"
                             } else {
                                 "已占用 ${formatMusicSize(cachedBytes)} · 全部可离线播放"
                             },
@@ -898,9 +891,9 @@ fun MusicScreen(
                             icon = Icons.Outlined.LibraryMusic,
                             title = "音乐库为空",
                             description = if (canUpload) {
-                                "点击右上角「上传」选择多个音频或整个文件夹，同步下载到本地后离线播放"
+                                "点击右上角「上传」选择多个音频或整个文件夹，点击歌曲即可在线播放，也可下载到本地离线收听"
                             } else {
-                                "请在 Web 管理页上传音乐，再回到这里同步下载后离线播放"
+                                "请在 Web 管理页上传音乐，再回到这里在线播放或下载离线收听"
                             },
                             actionLabel = if (canUpload) (if (uploading) "上传中…" else "上传音乐") else null,
                             onAction = if (canUpload) {
@@ -923,8 +916,8 @@ fun MusicScreen(
                         MusicFilter.ALL -> "没有可显示的音乐"
                     }
                     val description = when (filter) {
-                        MusicFilter.OFFLINE -> "点击歌曲右侧的下载按钮，同步后即可离线播放"
-                        MusicFilter.ONLINE -> "当前曲库中的歌曲都已同步到本地"
+                        MusicFilter.OFFLINE -> "在歌曲「更多」菜单中选择「下载到本地」，下载后可离线收听"
+                        MusicFilter.ONLINE -> "当前曲库中的歌曲都已下载到本地"
                         MusicFilter.LIKED -> "在歌曲菜单或播放页点击爱心即可收藏到这里"
                         MusicFilter.ALL -> null
                     }
@@ -963,11 +956,7 @@ fun MusicScreen(
                                     }
                                 )
                                 .clickable(enabled = !downloading) {
-                                    if (cached != null) {
-                                        if (isCurrent) onOpenPlayer() else playTrack(music)
-                                    } else if (!busy) {
-                                        scope.launch { downloadTrack(music) }
-                                    }
+                                    if (isCurrent) onOpenPlayer() else playTrack(music)
                                 },
                             colors = CardDefaults.cardColors(
                                 containerColor = if (isCurrent) {
@@ -1025,7 +1014,7 @@ fun MusicScreen(
                                     )
                                     Spacer(Modifier.height(3.dp))
                                     val statusText = when {
-                                        cached == null -> "未同步"
+                                        cached == null -> "在线可播"
                                         stale -> "有新版本"
                                         else -> "已下载 ${formatMusicSize(cached.size)}"
                                     }
@@ -1085,28 +1074,13 @@ fun MusicScreen(
                                 } else {
                                     IconButton(
                                         onClick = {
-                                            when {
-                                                cached == null -> scope.launch { downloadTrack(music) }
-                                                stale -> scope.launch { downloadTrack(music) }
-                                                isCurrent -> MusicPlayback.togglePlayPause()
-                                                else -> playTrack(music)
-                                            }
+                                            if (isCurrent) MusicPlayback.togglePlayPause() else playTrack(music)
                                         },
-                                        enabled = if (cached == null || stale) !busy else true,
+                                        enabled = !busy,
                                     ) {
                                         Icon(
-                                            imageVector = when {
-                                                cached == null -> Icons.Filled.Download
-                                                stale -> Icons.Filled.Refresh
-                                                isCurrent && isPlaying -> Icons.Filled.Pause
-                                                else -> Icons.Filled.PlayArrow
-                                            },
-                                            contentDescription = when {
-                                                cached == null -> "同步下载到本地"
-                                                stale -> "更新本地音乐"
-                                                isCurrent && isPlaying -> "暂停"
-                                                else -> "播放"
-                                            },
+                                            imageVector = if (isCurrent && isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                            contentDescription = if (isCurrent && isPlaying) "暂停" else "播放",
                                         )
                                     }
                                     Box {
@@ -1147,7 +1121,17 @@ fun MusicScreen(
                                                     },
                                                 )
                                             }
-                                            if (cached != null) {
+                                            if (cached == null) {
+                                                DropdownMenuItem(
+                                                    text = { Text("下载到本地") },
+                                                    leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null) },
+                                                    enabled = !busy,
+                                                    onClick = {
+                                                        menuOpen = false
+                                                        scope.launch { downloadTrack(music) }
+                                                    },
+                                                )
+                                            } else {
                                                 if (stale) {
                                                     DropdownMenuItem(
                                                         text = { Text("更新本地缓存") },
@@ -1190,7 +1174,7 @@ fun MusicScreen(
         AlertDialog(
             onDismissRequest = { pendingRemoval = null },
             title = { Text("删除本地缓存") },
-            text = { Text("确定删除《${removing.title}》的本地缓存吗？删除后需要重新同步下载才能播放。") },
+            text = { Text("确定删除《${removing.title}》的本地缓存吗？删除后仍可在线播放，仅无法离线收听。") },
             confirmButton = {
                 TextButton(onClick = {
                     pendingRemoval = null

@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using JtWorkbench.Core;
 
@@ -68,19 +69,13 @@ internal sealed class MusicMiniPlayerBar : UserControl
         };
         _prevButton = Theme.CreateIconButton(Icons.Previous, "上一首", "上一首", ButtonKind.Secondary);
         _prevButton.Size = new Size(34, 34);
-        _prevButton.Click += (_, _) =>
-        {
-            if (!_playback.PlayRelative(-1)) RefreshState();
-        };
+        _prevButton.Click += async (_, _) => await PlayRelativeAsync(-1);
         _toggleButton = Theme.CreateIconButton(Icons.Play, "播放或暂停", "播放 / 暂停", ButtonKind.Primary);
         _toggleButton.Size = new Size(42, 34);
         _toggleButton.Click += (_, _) => _playback.TogglePause();
         _nextButton = Theme.CreateIconButton(Icons.Next, "下一首", "下一首", ButtonKind.Secondary);
         _nextButton.Size = new Size(34, 34);
-        _nextButton.Click += (_, _) =>
-        {
-            if (!_playback.PlayRelative(1)) RefreshState();
-        };
+        _nextButton.Click += async (_, _) => await PlayRelativeAsync(1);
 
         _title.Click += (_, _) => OpenMusicRequested?.Invoke(this, EventArgs.Empty);
         _subtitle.Click += (_, _) => OpenMusicRequested?.Invoke(this, EventArgs.Empty);
@@ -96,6 +91,19 @@ internal sealed class MusicMiniPlayerBar : UserControl
         _playback.StateChanged += OnPlaybackChanged;
         _playback.Tick += OnPlaybackChanged;
         RefreshState();
+    }
+
+    private async Task PlayRelativeAsync(int offset)
+    {
+        try
+        {
+            if (!await _playback.PlayRelativeAsync(offset)) RefreshState();
+        }
+        catch (Exception ex)
+        {
+            if (IsDisposed) return;
+            MessageBox.Show(FindForm(), "播放失败：" + ex.Message, "个人工作台", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     public void RefreshState()

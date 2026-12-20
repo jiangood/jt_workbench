@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 
 from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
+from fastapi.responses import StreamingResponse
 
 from open_admin import BusinessException, get_current_user, ok, page_params, page_payload, require_perm
 from jt_workbench.services import music as music_service
@@ -600,6 +601,129 @@ def get_lrc(music_id: str, request: Request, _perm=Depends(require_perm("music:r
         "ETag": f'"{version}"',
     }
     return Response(content=text.encode("utf-8"), media_type="text/plain; charset=utf-8", headers=headers)
+
+
+def _parse_byte_range(header: str | None, size: int) -> tuple[int, int] | None:
+    """解析单段 HTTP Range（bytes=start-end / start- / -suffix），不合法时抛 ValueError。"""
+    if not header:
+        return None
+    text = header.strip()
+    if not text:
+        return None
+    if not text.lower().startswith("bytes="):
+        raise ValueError("unsupported range unit")
+    spec = text[6:].strip()
+    if not spec or "," in spec or "-" not in spec or size <= 0:
+        raise ValueError("invalid range")
+    start_part, end_part = spec.split("-", 1)
+    start_part = start_part.strip()
+    end_part = end_part.strip()
+    if not start_part:
+        if not end_part.isdigit():
+            raise ValueError("invalid suffix range")
+        suffix = int(end_part)
+        if suffix <= 0:
+            raise ValueError("invalid suffix range")
+        start = max(0, size - suffix)
+        end = size - 1
+    else:
+        if not start_part.isdigit() or (end_part and not end_part.isdigit()):
+            raise ValueError("invalid range bounds")
+        start = int(start_part)
+        if start >= size:
+            raise ValueError("range not satisfiable")
+        end = int(end_part) if end_part else size - 1
+        if end < start:
+            raise ValueError("invalid range bounds")
+        end = min(end, size - 1)
+    return start, end
+
+
+def _stream_headers(item: dict, filename: str, version: str) -> dict[str, str]:
+    return {
+        "Content-Disposition": music_service.content_disposition("inline", filename),
+        "Cache-Control": "private, max-age=86400",
+        "Accept-Ranges": "bytes",
+        "X-Music-Version": version,
+        "ETag": f'"{version}"',
+    }
+
+
+def _iter_object_chunks(stream, *, skip: int = 0, limit: int | None = None):
+    remaining_skip = max(0, int(skip or 0))
+    remaining = limit
+    try:
+        for chunk in stream.iter_chunks():
+            if not chunk:
+                continue
+            if remaining_skip:
+                if len(chunk) <= remaining_skip:
+                    remaining_skip -= len(chunk)
+                    continue
+                chunk = chunk[remaining_skip:]
+                remaining_skip = 0
+            if remaining is not None:
+                if remaining <= 0:
+                    break
+                if len(chunk) > remaining:
+                    chunk = chunk[:remaining]
+                remaining -= len(chunk)
+            if chunk:
+                yield chunk
+            if remaining == 0:
+                break
+    finally:
+        stream.close()
+
+
+@router.head("/stream/{music_id}", include_in_schema=False)
+@router.get("/stream/{music_id}")
+def stream_music(music_id: str, request: Request, _perm=Depends(require_perm("music:read"))):
+    """支持 HTTP Range 的在线播放流：直接从对象存储按需转发，不落百度本地缓存。"""
+    settings = request.app.state.settings
+    item = music_library.resolve_item(settings, music_id)
+    if item is None or not item.get("r2Key"):
+        return Response(status_code=404)
+    filename = item.get("filename") or f"{music_id}.mp3"
+    version = item.get("version") or ""
+    size = int(item.get("size") or 0)
+    headers = _stream_headers(item, filename, version)
+    if size > 0:
+        headers["Content-Length"] = str(size)
+    if request.method == "HEAD":
+        return Response(status_code=200, media_type=_media_type(item), headers=headers)
+
+    requested: tuple[int, int] | None = None
+    range_header = request.headers.get("range")
+    if range_header:
+        try:
+            requested = _parse_byte_range(range_header, size)
+        except ValueError:
+            bad_headers = _stream_headers(item, filename, version)
+            bad_headers["Content-Range"] = f"bytes */{size}" if size > 0 else "bytes */*"
+            return Response(status_code=416, headers=bad_headers)
+
+    start = requested[0] if requested else None
+    end = requested[1] if requested else None
+    stream = object_storage.open_object_stream(settings, item["r2Key"], start, end)
+    skip = 0
+    limit = None
+    if requested and start is not None and end is not None:
+        length = end - start + 1
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+        headers["Content-Length"] = str(length)
+        upstream_start = int(getattr(stream, "start_offset", start) or 0)
+        skip = max(0, start - upstream_start)
+        limit = length
+        status_code = 206
+    else:
+        status_code = 200
+    return StreamingResponse(
+        _iter_object_chunks(stream, skip=skip, limit=limit),
+        status_code=status_code,
+        media_type=_media_type(item),
+        headers=headers,
+    )
 
 
 @router.get("/file/{music_id}")

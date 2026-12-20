@@ -123,6 +123,42 @@ def read_object(settings, object_key: str) -> bytes:
     return read_physical(settings, object_key)
 
 
+class BytesObjectStream:
+    """旧存储对象的范围流包装，保持与百度 DownloadStream 一致的读取接口。"""
+
+    def __init__(self, data: bytes, start_offset: int = 0):
+        self._data = data
+        self.start_offset = max(0, int(start_offset or 0))
+
+    def iter_chunks(self, chunk_size: int = 64 * 1024):
+        for index in range(0, len(self._data), chunk_size):
+            chunk = self._data[index:index + chunk_size]
+            if chunk:
+                yield chunk
+
+    def close(self) -> None:
+        return None
+
+
+def open_object_stream(
+    settings,
+    object_key: str,
+    start: int | None = None,
+    end: int | None = None,
+):
+    """打开对象的流式读取句柄；start/end 为闭区间字节范围，不写入百度本地缓存。"""
+    if is_baidu_key(object_key):
+        byte_range = (int(start), None if end is None else int(end)) if start is not None else None
+        return _baidu(settings).open_download_stream(object_key, byte_range)
+    data = read_physical(settings, object_key)
+    if start is not None:
+        offset = max(0, int(start))
+        stop = len(data) - 1 if end is None else min(int(end), len(data) - 1)
+        sliced = data[offset:stop + 1] if stop >= offset else b""
+        return BytesObjectStream(sliced, start_offset=offset)
+    return BytesObjectStream(data, start_offset=0)
+
+
 def ensure_object_cached(settings, object_key: str) -> Path:
     """返回对象在本地的可读文件路径（百度对象走本地缓存，旧存储复制到临时文件）。"""
     if is_baidu_key(object_key):

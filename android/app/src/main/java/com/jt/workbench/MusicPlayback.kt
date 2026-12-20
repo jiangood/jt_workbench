@@ -12,7 +12,9 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import com.jt.workbench.data.JtApi
 import com.jt.workbench.data.LrcLine
 import com.jt.workbench.data.LrcParser
@@ -61,6 +63,10 @@ object MusicPlayback {
     var queue by mutableStateOf<List<MusicItem>>(emptyList())
         private set
     var isPlaying by mutableStateOf(false)
+        private set
+    var isBuffering by mutableStateOf(false)
+        private set
+    var isStreaming by mutableStateOf(false)
         private set
     var positionMs by mutableStateOf(0L)
         private set
@@ -125,7 +131,8 @@ object MusicPlayback {
         playerError = null
     }
 
-    private fun isPlayable(music: MusicItem): Boolean = cache.audioFile(music.id) != null
+    /** 本地已下载优先离线播放，未下载的歌曲可直接在线流媒体播放。 */
+    private fun isPlayable(music: MusicItem): Boolean = music.id.isNotBlank()
 
     private fun resetShuffleOrder(currentId: String) {
         val playableIds = queue.filter(::isPlayable).map { it.id }
@@ -163,14 +170,16 @@ object MusicPlayback {
         restartShuffle: Boolean = false,
     ): Boolean {
         if (tracks != null) queue = tracks
-        val file = cache.audioFile(music.id)
-        if (file == null) {
-            notice = "请先同步下载《${music.title}》到本地后再播放"
+        if (!isPlayable(music)) {
+            notice = "歌曲信息不完整，无法播放"
             return false
         }
         notice = null
         playerError = null
+        val file = cache.audioFile(music.id)
         currentTrack = music
+        isStreaming = file == null
+        isBuffering = true
         positionMs = 0L
         durationMs = (music.duration ?: 0).toLong() * 1000L
         loadLyricFor(music)
@@ -178,7 +187,17 @@ object MusicPlayback {
             if (restartShuffle) resetShuffleOrder(music.id) else syncShuffleOrder()
         }
         val p = ensurePlayer()
-        p.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+        if (file != null) {
+            p.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+        } else {
+            val source = ProgressiveMediaSource.Factory(
+                DefaultHttpDataSource.Factory()
+                    .setDefaultRequestProperties(api.musicStreamHeaders())
+                    .setConnectTimeoutMs(15_000)
+                    .setReadTimeoutMs(60_000),
+            ).createMediaSource(MediaItem.fromUri(api.musicStreamUrl(music.id)))
+            p.setMediaSource(source)
+        }
         p.prepare()
         p.playWhenReady = true
         startTicker()
@@ -214,7 +233,7 @@ object MusicPlayback {
         if (offset == 0) return false
         val direction = if (offset > 0) 1 else -1
         val played = navigate(direction, auto = false)
-        if (!played) notice = "没有其他已同步下载的歌曲可播放"
+        if (!played) notice = "没有其他可播放的歌曲"
         return played
     }
 
@@ -376,6 +395,8 @@ object MusicPlayback {
         }
         currentTrack = null
         isPlaying = false
+        isBuffering = false
+        isStreaming = false
         positionMs = 0L
         durationMs = 0L
         lyricLines = emptyList()
@@ -420,6 +441,7 @@ object MusicPlayback {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState != Player.STATE_ENDED) return
                 if (sleepTimerAfterCurrent) {
                     sleepTimerAfterCurrent = false
@@ -447,6 +469,7 @@ object MusicPlayback {
             override fun onPlayerError(playbackException: PlaybackException) {
                 playerError = playbackException.message ?: "播放失败"
                 isPlaying = false
+                isBuffering = false
                 MusicPlaybackService.sync(appContext)
             }
         })

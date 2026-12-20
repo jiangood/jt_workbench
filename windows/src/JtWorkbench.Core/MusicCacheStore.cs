@@ -16,8 +16,8 @@ public sealed class MusicCacheEntry
 }
 
 /// <summary>
-/// 音乐离线缓存：存放在 %LOCALAPPDATA%\JtWorkbench\music，
-/// 播放前必须先同步下载到本地；支持更新检测和删除本地缓存。
+/// 音乐离线缓存：存放在 %LOCALAPPDATA%\JtWorkbench\music。
+/// 未下载的歌曲可在线流媒体播放；缓存用于离线收听，支持更新检测和删除本地缓存。
 /// </summary>
 public sealed class MusicCacheStore
 {

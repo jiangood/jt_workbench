@@ -360,6 +360,71 @@ public class MusicApiAndCacheTests
     }
 
     [Fact]
+    public async Task OpenMusicStreamReadsRangesWithAuthAndSeek()
+    {
+        var full = new byte[5000];
+        for (var i = 0; i < full.Length; i++) full[i] = (byte)(i % 251);
+        var calls = new List<(string Method, long From, string? Cookie)>();
+        var handler = new FakeHandler(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path != "/api/music/stream/m1") return new HttpResponseMessage(HttpStatusCode.NotFound);
+            var cookie = request.Headers.TryGetValues("Cookie", out var values) ? string.Join(";", values) : null;
+            if (request.Method == HttpMethod.Head)
+            {
+                calls.Add(("HEAD", 0, cookie));
+                var response = new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(Array.Empty<byte>()),
+                };
+                response.Content.Headers.ContentLength = full.Length;
+                response.Headers.TryAddWithoutValidation("Accept-Ranges", "bytes");
+                return response;
+            }
+            if (request.Method == HttpMethod.Get)
+            {
+                var range = request.Headers.Range?.Ranges.FirstOrDefault();
+                var from = range?.From ?? 0;
+                calls.Add(("GET", from, cookie));
+                var to = range?.To ?? (full.Length - 1);
+                var end = (int)Math.Min(to, full.Length - 1);
+                var body = full.Skip((int)from).Take(end - (int)from + 1).ToArray();
+                var response = new HttpResponseMessage(HttpStatusCode.PartialContent)
+                {
+                    Content = new ByteArrayContent(body),
+                };
+                response.Content.Headers.ContentRange = new System.Net.Http.Headers.ContentRangeHeaderValue(from, end, full.Length);
+                return response;
+            }
+            return new HttpResponseMessage(HttpStatusCode.MethodNotAllowed);
+        });
+        var api = new JtApiClient("https://example.test", handler) { SessionToken = "tok" };
+        using var stream = await api.OpenMusicStreamAsync("m1");
+        Assert.Equal(full.Length, stream.Length);
+        var first = new byte[100];
+        Assert.Equal(100, stream.Read(first, 0, first.Length));
+        Assert.Equal(full.Take(100), first);
+        Assert.Equal("HEAD", calls[0].Method);
+        Assert.Equal("GET", calls[1].Method);
+        Assert.Equal("JSESSIONID=tok", calls[1].Cookie);
+        Assert.Equal(0, calls[1].From);
+
+        stream.Seek(1000, SeekOrigin.Begin);
+        var middle = new byte[80];
+        Assert.Equal(80, stream.Read(middle, 0, middle.Length));
+        Assert.Equal(full.Skip(1000).Take(80), middle);
+        Assert.Equal("GET", calls[^1].Method);
+        Assert.Equal(1000, calls[^1].From);
+
+        stream.Position = 0;
+        var reset = new byte[32];
+        Assert.Equal(32, stream.Read(reset, 0, reset.Length));
+        Assert.Equal(full.Take(32), reset);
+        Assert.Equal(0, calls[^1].From);
+        Assert.Equal("JSESSIONID=tok", calls[^1].Cookie);
+    }
+
+    [Fact]
     public async Task DownloadMusicFailureDeletesPartialFile()
     {
         var handler = new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.NotFound)

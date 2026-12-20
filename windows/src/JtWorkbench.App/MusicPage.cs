@@ -137,7 +137,7 @@ internal sealed class MusicPage : UserControl
         _playButton.AutoSize = false;
         _playButton.Size = new Size(92, 34);
         _playButton.Location = new Point(0, 5);
-        _playButton.Click += (_, _) => TogglePlaySelected();
+        _playButton.Click += async (_, _) => await TogglePlaySelectedAsync();
         _syncButton = Theme.CreateButton("同步下载", ButtonKind.Secondary);
         _syncButton.AutoSize = false;
         _syncButton.Size = new Size(108, 34);
@@ -157,7 +157,7 @@ internal sealed class MusicPage : UserControl
 
         // ---- 右键菜单 ----
         _menu = Theme.CreateContextMenu();
-        _menuPlay = Theme.CreateMenuItem("播放", Icons.Play, (_, _) => TogglePlaySelected());
+        _menuPlay = Theme.CreateMenuItem("播放", Icons.Play, async (_, _) => await TogglePlaySelectedAsync());
         _menuSync = Theme.CreateMenuItem("同步下载", Icons.Download, async (_, _) => await SyncSelectedAsync());
         _menuUpload = Theme.CreateMenuItem("上传音乐", Icons.Upload, async (_, _) => await UploadAsync());
         _menuUpload.Visible = _canUpload;
@@ -187,7 +187,7 @@ internal sealed class MusicPage : UserControl
             AccessibleName = "音乐列表",
         };
         _list.PaintRow += PaintMusicRow;
-        _list.DoubleClick += (_, _) => TogglePlaySelected();
+        _list.DoubleClick += async (_, _) => await TogglePlaySelectedAsync();
         _list.SelectedIndexChanged += (_, _) => UpdateActionButtons();
         _list.MouseDown += (_, e) =>
         {
@@ -233,7 +233,7 @@ internal sealed class MusicPage : UserControl
         };
         _nowSubtitle = new Label
         {
-            Text = "先同步下载歌曲到本地，再选择曲目播放",
+            Text = "选择曲目即可在线播放，也可下载到本地离线收听",
             ForeColor = Theme.Muted,
             Font = Theme.SmallFont,
             AutoSize = false,
@@ -289,13 +289,13 @@ internal sealed class MusicPage : UserControl
         };
         _prevButton = Theme.CreateIconButton(Icons.Previous, "上一首", "上一首", ButtonKind.Secondary);
         _prevButton.Size = new Size(38, 36);
-        _prevButton.Click += (_, _) => PlayRelative(-1);
+        _prevButton.Click += async (_, _) => await PlayRelativeAsync(-1);
         _playToggleButton = Theme.CreateIconButton(Icons.Play, "播放或暂停", "播放 / 暂停", ButtonKind.Primary);
         _playToggleButton.Size = new Size(46, 36);
-        _playToggleButton.Click += (_, _) => TogglePlaySelected();
+        _playToggleButton.Click += async (_, _) => await TogglePlaySelectedAsync();
         _nextButton = Theme.CreateIconButton(Icons.Next, "下一首", "下一首", ButtonKind.Secondary);
         _nextButton.Size = new Size(38, 36);
-        _nextButton.Click += (_, _) => PlayRelative(1);
+        _nextButton.Click += async (_, _) => await PlayRelativeAsync(1);
         _playerPanel.Controls.AddRange(new Control[]
         {
             _nowPlaying, _nowSubtitle, _lyricLine, _seekBar, _position, _duration, _prevButton, _playToggleButton, _nextButton,
@@ -430,9 +430,9 @@ internal sealed class MusicPage : UserControl
         }
         else if (cached == null)
         {
-            badgeText = "未同步";
-            badgeBack = Theme.SurfaceAlt;
-            badgeColor = Theme.Muted;
+            badgeText = "在线";
+            badgeBack = Theme.InfoSoft;
+            badgeColor = Theme.Primary;
         }
         else if (stale)
         {
@@ -526,7 +526,7 @@ internal sealed class MusicPage : UserControl
                 }
             }
             var cachedCount = _tracks.Count(t => _cache.IsCached(t.Id));
-            _defaultStatus = $"共 {_tracks.Count} 首 · 已同步 {cachedCount} 首（下载到本地后可离线播放）";
+            _defaultStatus = $"共 {_tracks.Count} 首 · 已下载 {cachedCount} 首（其余可在线播放，已下载可离线收听）";
             _status.ForeColor = Theme.Muted;
             _status.Text = _defaultStatus;
             if (_tracks.Count == 0)
@@ -534,9 +534,9 @@ internal sealed class MusicPage : UserControl
                 if (!string.IsNullOrWhiteSpace(_search.Text))
                     _overlay.ShowEmpty(Icons.Search, "没有找到匹配的音乐", "换个关键词试试，或清空搜索条件", "清空搜索");
                 else if (_canUpload)
-                    _overlay.ShowEmpty(Icons.Music, "音乐库还是空的", "上传音频文件（支持批量选择），同步到本地后即可离线播放", "上传音乐");
+                    _overlay.ShowEmpty(Icons.Music, "音乐库还是空的", "上传音频文件（支持批量选择），点击即可在线播放，也可下载到本地离线收听", "上传音乐");
                 else
-                    _overlay.ShowEmpty(Icons.Music, "音乐库还是空的", "请在 Web 管理页上传音乐，再回到这里同步下载");
+                    _overlay.ShowEmpty(Icons.Music, "音乐库还是空的", "请在 Web 管理页上传音乐，再回到这里在线播放或下载离线收听");
                 _overlay.BringToFront();
             }
             else
@@ -582,7 +582,7 @@ internal sealed class MusicPage : UserControl
         _list.Invalidate();
         UpdateActionButtons();
         var cachedCount = _tracks.Count(t => _cache.IsCached(t.Id));
-        _defaultStatus = $"共 {_tracks.Count} 首 · 已同步 {cachedCount} 首（下载到本地后可离线播放）";
+        _defaultStatus = $"共 {_tracks.Count} 首 · 已下载 {cachedCount} 首（其余可在线播放，已下载可离线收听）";
     }
 
     private void UpdateActionButtons()
@@ -594,7 +594,7 @@ internal sealed class MusicPage : UserControl
         var busy = _syncing || _uploading || _autoRunning;
         var currentPlaying = selected != null && _currentMusic?.Id == selected.Id && _player.IsPlaying;
 
-        _playButton.Enabled = selected != null && cached && !busy;
+        _playButton.Enabled = selected != null && !busy;
         _playButton.Text = currentPlaying ? "暂停" : "播放";
         _syncButton.Enabled = selected != null && !busy;
         _syncButton.Text = _syncing ? "同步中…" : (cached && stale ? "更新缓存" : "同步下载");
@@ -610,7 +610,7 @@ internal sealed class MusicPage : UserControl
         _autoMetadataButton.Enabled = _canUpload && !busy && _tracks.Count > 0;
         _autoMetadataButton.Text = _autoRunning ? "处理中…" : "自动元数据";
 
-        _menuPlay.Enabled = selected != null && cached && !busy;
+        _menuPlay.Enabled = selected != null && !busy;
         _menuPlay.Text = currentPlaying ? "暂停" : "播放";
         _menuSync.Enabled = selected != null && !busy;
         _menuSync.Text = _syncing ? "同步中…" : (cached && stale ? "更新缓存" : "同步下载");
@@ -1059,7 +1059,7 @@ internal sealed class MusicPage : UserControl
     {
         var music = SelectedMusic;
         if (music == null || _syncing || _uploading || !_cache.IsCached(music.Id)) return;
-        if (MessageBox.Show(this, $"确定删除《{music.Title}》的本地缓存吗？删除后需要重新同步下载才能播放。",
+        if (MessageBox.Show(this, $"确定删除《{music.Title}》的本地缓存吗？删除后仍可在线播放，仅无法离线收听。",
                 "个人工作台", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
         {
             return;
@@ -1074,7 +1074,7 @@ internal sealed class MusicPage : UserControl
         _list.Invalidate();
     }
 
-    private void TogglePlaySelected()
+    private async Task TogglePlaySelectedAsync()
     {
         var music = SelectedMusic;
         if (music == null)
@@ -1086,50 +1086,36 @@ internal sealed class MusicPage : UserControl
             }
             return;
         }
-        if (!_cache.IsCached(music.Id))
-        {
-            SetStatus("请先点击「同步下载」把音乐缓存到本地后再播放", true, true);
-            return;
-        }
         if (_playback.Current?.Id == music.Id)
         {
             _playback.TogglePause();
             UpdatePlayerView();
             return;
         }
-        PlayTrack(music);
+        await PlayTrackAsync(music);
     }
 
-    private void PlayRelative(int offset)
+    private async Task PlayRelativeAsync(int offset)
     {
         var current = _playback.Current;
         if (current == null || _tracks.Count == 0) return;
         var index = _tracks.FindIndex(t => t.Id == current.Id);
         if (index < 0) return;
-        for (var step = 1; step <= _tracks.Count; step++)
-        {
-            var candidate = _tracks[((index + offset * step) % _tracks.Count + _tracks.Count) % _tracks.Count];
-            if (!_cache.IsCached(candidate.Id)) continue;
-            PlayTrack(candidate);
-            return;
-        }
-        SetStatus("没有其他已同步的歌曲可播放", false, true);
+        var next = ((index + offset) % _tracks.Count + _tracks.Count) % _tracks.Count;
+        await PlayTrackAsync(_tracks[next]);
     }
 
-    private void PlayTrack(MusicItem music)
+    private async Task PlayTrackAsync(MusicItem music)
     {
-        if (!_cache.IsCached(music.Id))
-        {
-            SetStatus("请先同步下载到本地后再播放", true, true);
-            return;
-        }
         try
         {
             _playback.SetQueue(_tracks);
-            _playback.Play(music);
+            var cached = _cache.IsCached(music.Id);
+            await _playback.PlayAsync(music);
             SyncFromPlayback();
-            _defaultStatus = $"正在播放《{music.Title}》";
-            SetStatus($"正在播放《{music.Title}》");
+            var mode = cached ? "本地播放" : "在线播放";
+            _defaultStatus = $"正在{mode}《{music.Title}》";
+            SetStatus($"正在{mode}《{music.Title}》");
             _list.Invalidate();
         }
         catch (Exception ex)
@@ -1181,7 +1167,7 @@ internal sealed class MusicPage : UserControl
         _lyricLines = new List<LrcLine>();
         _lyricLine.Text = "";
         _nowPlaying.Text = "未在播放";
-        _nowSubtitle.Text = "先同步下载歌曲到本地，再选择曲目播放";
+        _nowSubtitle.Text = "选择曲目即可在线播放，也可下载到本地离线收听";
         _position.Text = "0:00";
         _duration.Text = "0:00";
         _seekBar.Value = 0;
@@ -1266,7 +1252,7 @@ internal sealed class MusicPage : UserControl
         {
             if (keyData == Keys.Enter && _list.Focused)
             {
-                TogglePlaySelected();
+                _ = TogglePlaySelectedAsync();
                 return true;
             }
             if (keyData == Keys.Delete)

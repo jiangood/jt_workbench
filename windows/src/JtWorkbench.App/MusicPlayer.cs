@@ -1,17 +1,19 @@
 using System;
+using System.IO;
 using NAudio.Wave;
 
 namespace JtWorkbench.App;
 
 /// <summary>
-/// 基于 NAudio 的本地音频播放器：MediaFoundationReader 解码 + WaveOutEvent 输出。
-/// 只接受本地文件路径，不直接播放远端 URL。
+/// 基于 NAudio 的音频播放器：MediaFoundationReader / StreamMediaFoundationReader 解码 + WaveOutEvent 输出。
+/// 支持本地缓存文件与可定位的在线流（HTTP Range 流）。
 /// </summary>
 internal sealed class MusicPlayer : IDisposable
 {
     private readonly object _sync = new();
     private WaveOutEvent? _output;
     private MediaFoundationReader? _reader;
+    private Stream? _stream;
     private string? _currentPath;
 
     public event Action<Exception?>? PlaybackEnded;
@@ -83,23 +85,50 @@ internal sealed class MusicPlayer : IDisposable
         {
             StopInternal();
             var reader = new MediaFoundationReader(path);
-            var output = new WaveOutEvent();
+            StartReader(reader, path, null);
+        }
+    }
+
+    public void Play(Stream stream)
+    {
+        if (stream == null) throw new ArgumentNullException(nameof(stream));
+        lock (_sync)
+        {
+            StopInternal();
+            StreamMediaFoundationReader reader;
             try
             {
-                output.Init(reader);
+                reader = new StreamMediaFoundationReader(stream, new MediaFoundationReader.MediaFoundationReaderSettings());
             }
             catch
             {
-                output.Dispose();
-                reader.Dispose();
+                try { stream.Dispose(); } catch { /* 忽略释放异常 */ }
                 throw;
             }
-            _reader = reader;
-            _output = output;
-            _currentPath = path;
-            output.PlaybackStopped += OnPlaybackStopped;
-            output.Play();
+            StartReader(reader, null, stream);
         }
+    }
+
+    private void StartReader(MediaFoundationReader reader, string? path, Stream? stream)
+    {
+        var output = new WaveOutEvent();
+        try
+        {
+            output.Init(reader);
+        }
+        catch
+        {
+            output.Dispose();
+            reader.Dispose();
+            stream?.Dispose();
+            throw;
+        }
+        _reader = reader;
+        _output = output;
+        _stream = stream;
+        _currentPath = path;
+        output.PlaybackStopped += OnPlaybackStopped;
+        output.Play();
     }
 
     public void TogglePause()
@@ -130,8 +159,10 @@ internal sealed class MusicPlayer : IDisposable
     {
         var output = _output;
         var reader = _reader;
+        var stream = _stream;
         _output = null;
         _reader = null;
+        _stream = null;
         _currentPath = null;
         if (output != null)
         {
@@ -140,6 +171,7 @@ internal sealed class MusicPlayer : IDisposable
             output.Dispose();
         }
         reader?.Dispose();
+        try { stream?.Dispose(); } catch { /* 忽略释放异常 */ }
     }
 
     private void OnPlaybackStopped(object? sender, StoppedEventArgs e)
@@ -151,8 +183,10 @@ internal sealed class MusicPlayer : IDisposable
             // 主动 Stop 时字段已置空，这里仅处理自然播放结束或错误
             if (!ReferenceEquals(sender, _output)) return;
             var reader = _reader;
+            var stream = _stream;
             _output = null;
             _reader = null;
+            _stream = null;
             _currentPath = null;
             if (finishedOutput != null)
             {
@@ -160,6 +194,7 @@ internal sealed class MusicPlayer : IDisposable
             }
             try { finishedOutput?.Dispose(); } catch { /* 忽略释放异常 */ }
             reader?.Dispose();
+            try { stream?.Dispose(); } catch { /* 忽略释放异常 */ }
         }
         PlaybackEnded?.Invoke(error);
     }

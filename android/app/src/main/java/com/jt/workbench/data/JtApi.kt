@@ -472,6 +472,19 @@ class JtApi(
         return (0 until arr.length()).map { i -> parseMusic(arr.getJSONObject(i)) }
     }
 
+    /** 在线播放流地址（服务端支持 HTTP Range，无需先下载完整音频）。 */
+    fun musicStreamUrl(musicId: String): String = url("music/stream/$musicId").toString()
+
+    /** ExoPlayer 请求在线音频流时附带的登录态与请求头（仅用于工作台 API 主机）。 */
+    fun musicStreamHeaders(): Map<String, String> {
+        val headers = linkedMapOf(
+            "User-Agent" to "JtWorkbench-Android/${BuildConfig.VERSION_NAME}",
+            "Accept-Encoding" to "identity",
+        )
+        tokenStore.get()?.takeIf { it.isNotBlank() }?.let { headers["Cookie"] = "JSESSIONID=$it" }
+        return headers
+    }
+
     private fun parseMusic(o: JSONObject): MusicItem = MusicItem(
         id = o.optString("id"),
         title = o.optString("title").ifBlank { "未命名音乐" },

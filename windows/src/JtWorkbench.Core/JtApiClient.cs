@@ -593,6 +593,27 @@ public sealed class JtApiClient
         return list;
     }
 
+    /// <summary>
+    /// 打开在线播放流：HEAD 获取长度后返回按 HTTP Range 按需读取的只读流，不下载完整音频到本地。
+    /// </summary>
+    public async Task<Stream> OpenMusicStreamAsync(string musicId, CancellationToken ct = default)
+    {
+        var path = "music/stream/" + Uri.EscapeDataString(musicId);
+        using var request = NewRequest(HttpMethod.Head, path);
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.Unauthorized) throw new UnauthorizedException();
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new ApiException($"加载音乐流失败（HTTP {(int)response.StatusCode}）");
+        }
+        var length = response.Content.Headers.ContentLength ?? 0;
+        if (length <= 0)
+        {
+            throw new ApiException("加载音乐流失败：响应缺少文件大小");
+        }
+        return new HttpRangeStream(length, () => NewRequest(HttpMethod.Get, path), _downloadHttp);
+    }
+
     public async Task<DownloadedMusic> DownloadMusicToFileAsync(
         string musicId,
         string targetPath,

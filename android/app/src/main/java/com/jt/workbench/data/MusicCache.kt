@@ -17,8 +17,8 @@ data class CachedMusic(
 )
 
 /**
- * 音乐离线缓存：保存在应用私有 files/music 目录，必须先同步下载到本地才能播放。
- * 每首歌一个音频文件与 `.meta` 元数据，写入时先落临时文件，成功后再原子替换。
+ * 音乐离线缓存：保存在应用私有 files/music 目录；未下载歌曲可在线流媒体播放，
+ * 缓存用于离线收听。每首歌一个音频文件与 `.meta` 元数据，写入时先落临时文件，成功后再原子替换。
  */
 class MusicCache(private val rootDir: File) {
     fun audioFile(musicId: String): File? {
