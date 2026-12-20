@@ -88,6 +88,13 @@ def _start_note_storage_migration(app) -> None:
         except Exception:
             logger.exception("自动迁移笔记文件到百度网盘失败")
         try:
+            from jt_workbench.services import backup as backup_service
+
+            message = backup_service.migrate_legacy_backups(settings, logger)
+            logger.info(message)
+        except Exception:
+            logger.exception("自动迁移数据库备份到百度网盘失败")
+        try:
             with session_factory() as db:
                 message = zsxq_migration.migrate_legacy_zsxq_storage(settings, db, logger)
                 logger.info(message)

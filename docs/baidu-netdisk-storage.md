@@ -50,6 +50,11 @@
 - `GET /api/zsxq/image`、`GET /api/zsxq/file` 及 EPUB 生成统一通过 `services/object_storage.py` 读取，不再直接依赖框架 S3 物理存储。
 - 历史数据迁移：启动时若百度网盘已配置并授权会自动后台迁移；也可调用 `POST /api/zsxq/storage/migrate`（`{limit?, deleteSource?}`，权限 `zsxq:manage`），复制旧图片/附件到网盘并更新话题/评论图片与附件引用，可重复执行/断点续跑，默认保留旧文件。
 
+## 数据库备份（通用对象存储，不依赖 S3）
+
+- `jt.dbBackup` 定时备份在新存储后端 `BAIDU` 下写入网盘 `数据库备份/jt-workbench-YYYYMMDD-HHMMSS.zip`，清理旧备份时直接列出该网盘目录，不再依赖 S3 列表接口。
+- 启动时若百度网盘已配置并授权会自动后台把旧存储（R2/本地）中 `private/db-backup/` 的历史备份复制到网盘；默认保留旧文件，可重复执行。
+
 ## 音乐：网盘目录即曲库（无数据库）
 
 音乐不依赖 `music` / `music_lyric` 数据库表，曲库直接扫描百度网盘 `/apps/<产品名称>/音乐` 目录（`services/music_library.py`）：

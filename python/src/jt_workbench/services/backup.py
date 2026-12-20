@@ -6,17 +6,22 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import threading
 import zipfile
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
-from open_admin import JobResult
+from open_admin import BusinessException, JobResult
 from open_admin.core.config_specs import ConfigService
-from open_admin.core.files import save_physical
+from jt_workbench.services import object_storage
 
 BACKUP_PREFIX = "private/db-backup/"
 BACKUP_DIR = "private/db-backup"
+BACKUP_FOLDER = object_storage.NAMESPACE_FOLDERS["backup"]
+BACKUP_KEY_PREFIX = object_storage.namespace_prefix("backup")
+BACKUP_MIGRATE_LOCK = threading.Lock()
+BACKUP_MIGRATING = False
 
 
 def _db_path_from_url(url: str) -> Path | None:
@@ -34,6 +39,12 @@ def _zip_bytes(file_path: Path, arcname: str) -> bytes:
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.write(file_path, arcname=arcname)
     return buffer.getvalue()
+
+
+def _backup_key_prefix(settings) -> str:
+    if object_storage.backend_type(settings) == "BAIDU":
+        return BACKUP_KEY_PREFIX
+    return BACKUP_PREFIX
 
 
 def _list_local_keys(settings) -> list[str]:
@@ -74,22 +85,50 @@ def _list_s3_keys(settings) -> list[str]:
         return []
 
 
+def _list_baidu_keys(settings) -> list[str]:
+    try:
+        backend = object_storage.baidu_client(settings)
+        remote_dir = f"{backend.cfg.root_path}/{BACKUP_FOLDER}"
+        items = backend.list_dir(remote_dir) or []
+        keys: list[str] = []
+        for item in items:
+            if not isinstance(item, dict) or int(item.get("isdir") or 0) != 0:
+                continue
+            name = str(item.get("server_filename") or "").strip()
+            if name.startswith("jt-workbench-") and name.endswith(".zip"):
+                keys.append(BACKUP_KEY_PREFIX + name)
+        return keys
+    except Exception:
+        return []
+
+
+def _list_legacy_keys(settings) -> list[str]:
+    storage = (getattr(settings, "file_store_type", "LOCAL") or "LOCAL").upper()
+    return _list_s3_keys(settings) if storage == "S3" else _list_local_keys(settings)
+
+
+def _current_backup_keys(settings) -> list[str]:
+    if object_storage.backend_type(settings) == "BAIDU":
+        return _list_baidu_keys(settings)
+    return _list_legacy_keys(settings)
+
+
 def _cleanup(settings, config: ConfigService, logger) -> int:
     keep = max(0, int(config.get("backup.keep-count") or 14))
     if keep <= 0:
         return 0
     try:
-        storage = (settings.file_store_type or "LOCAL").upper()
-        keys = _list_s3_keys(settings) if storage == "S3" else _list_local_keys(settings)
+        keys = _current_backup_keys(settings)
         if len(keys) <= keep:
             return 0
         keys.sort(reverse=True)
         removed = 0
-        from open_admin.core.files import delete_physical
-
         for key in keys[keep:]:
-            delete_physical(settings, key)
-            removed += 1
+            try:
+                object_storage.delete_object(settings, key)
+                removed += 1
+            except Exception:
+                pass
         return removed
     except Exception as exc:
         try:
@@ -99,12 +138,84 @@ def _cleanup(settings, config: ConfigService, logger) -> int:
         return 0
 
 
+def is_migrating() -> bool:
+    with BACKUP_MIGRATE_LOCK:
+        return BACKUP_MIGRATING
+
+
+def migrate_legacy_backups(
+    settings,
+    logger,
+    *,
+    delete_source: bool = False,
+) -> str:
+    """把旧存储中的数据库备份复制到百度网盘；可重复执行。"""
+    global BACKUP_MIGRATING
+    with BACKUP_MIGRATE_LOCK:
+        if BACKUP_MIGRATING:
+            raise BusinessException("已有备份迁移任务在执行")
+        BACKUP_MIGRATING = True
+    try:
+        if object_storage.backend_type(settings) != "BAIDU":
+            raise BusinessException("请先将「系统参数 → 存储设置 → 默认存储后端」切换为 BAIDU")
+        legacy_keys = _list_legacy_keys(settings)
+        if not legacy_keys:
+            message = "没有需要迁移的旧数据库备份"
+            try:
+                logger.info(message)
+            except Exception:
+                pass
+            return message
+        migrated = already = failed = 0
+        for index, old_key in enumerate(sorted(legacy_keys), 1):
+            filename = old_key.rsplit("/", 1)[-1]
+            target = BACKUP_KEY_PREFIX + filename
+            try:
+                meta = object_storage.remote_meta(settings, target)
+                if meta is not None:
+                    already += 1
+                else:
+                    data = object_storage.read_object(settings, old_key)
+                    object_storage.save_object(settings, target, data)
+                    remote = object_storage.remote_meta(settings, target)
+                    if remote is None or int(remote.get("size") or 0) != len(data):
+                        raise BusinessException("迁移校验失败：远端文件大小不一致")
+                    migrated += 1
+                if delete_source:
+                    try:
+                        object_storage.delete_object(settings, old_key)
+                    except Exception as exc:
+                        try:
+                            logger.warn(f"迁移成功但删除旧备份失败（{old_key}）：{exc}")
+                        except Exception:
+                            pass
+                try:
+                    logger.info(f"[{index}/{len(legacy_keys)}] 已迁移数据库备份 {filename}")
+                except Exception:
+                    pass
+            except Exception as exc:
+                failed += 1
+                try:
+                    logger.warn(f"[{index}/{len(legacy_keys)}] 迁移备份失败 {filename}：{exc}")
+                except Exception:
+                    pass
+        summary = f"数据库备份迁移完成：成功 {migrated}，续跑跳过 {already}，失败 {failed}"
+        try:
+            logger.info(summary)
+        except Exception:
+            pass
+        return summary
+    finally:
+        with BACKUP_MIGRATE_LOCK:
+            BACKUP_MIGRATING = False
+
+
 def backup_database(settings, db, logger) -> JobResult:
     url = db.get_bind().url.render_as_string(hide_password=False)
     config = ConfigService(db, settings)
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     filename = f"jt-workbench-{ts}.zip"
-    key = BACKUP_PREFIX + filename
+    key = _backup_key_prefix(settings) + filename
     try:
         if url.startswith("sqlite"):
             path = _db_path_from_url(url)
@@ -164,7 +275,7 @@ def backup_database(settings, db, logger) -> JobResult:
                 pass
             return JobResult.skip(msg)
 
-        save_physical(settings, key, data)
+        object_storage.save_object(settings, key, data)
         removed = _cleanup(settings, config, logger)
         size = len(data)
         size_text = f"{size} B" if size < 1024 else (f"{size / 1024:.1f} KB" if size < 1024 * 1024 else f"{size / 1024 / 1024:.1f} MB")
