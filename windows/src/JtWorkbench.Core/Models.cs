@@ -125,61 +125,6 @@ public sealed class DownloadedBook
     public long Size { get; set; }
 }
 
-public sealed class MusicItem
-{
-    public string Id { get; set; } = "";
-    public string Title { get; set; } = "";
-    public string? Artist { get; set; }
-    public string? Album { get; set; }
-    public int? Duration { get; set; }
-    public string? Format { get; set; }
-    public string? Filename { get; set; }
-    public long? Size { get; set; }
-    public string? UpdateTime { get; set; }
-    public string? Version { get; set; }
-    public bool HasLrc { get; set; }
-    public string? LrcFilename { get; set; }
-    public long? LrcSize { get; set; }
-    public string? LrcVersion { get; set; }
-}
-
-public sealed class LyricUploadFailure
-{
-    public string Filename { get; set; } = "";
-    public string Message { get; set; } = "";
-}
-
-public sealed class LyricUploadResult
-{
-    public int Total { get; set; }
-    public int Success { get; set; }
-    public List<LyricUploadFailure> Failures { get; set; } = new();
-}
-
-public sealed class MusicAutoFailure
-{
-    public string Id { get; set; } = "";
-    public string Title { get; set; } = "";
-    public string Message { get; set; } = "";
-}
-
-public sealed class MusicAutoResult
-{
-    public int Total { get; set; }
-    public int Success { get; set; }
-    public int Skipped { get; set; }
-    public int Failed { get; set; }
-    public List<MusicAutoFailure> Failures { get; set; } = new();
-    public MusicItem? UpdatedItem { get; set; }
-}
-
-public sealed class DownloadedMusic
-{
-    public string? Version { get; set; }
-    public long Size { get; set; }
-}
-
-
 public sealed class NetdiskItem
 {
     public string Path { get; set; } = "";

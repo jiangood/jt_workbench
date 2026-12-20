@@ -14,7 +14,6 @@ namespace JtWorkbench.App;
 internal enum NetdiskSpecialKind
 {
     None,
-    Music,
     Books,
 }
 
@@ -23,10 +22,7 @@ internal sealed class NetdiskPage : UserControl
     private readonly JtApiClient _api;
     private readonly Action _onUnauthorized;
     private readonly NetdiskMountManager _mounts;
-    private readonly MusicPlayback _playback;
     private readonly bool _canEdit;
-    private readonly bool _canEditMusic;
-    private readonly Action? _onViewModeChanged;
     private readonly Panel _topBar;
     private readonly Panel _fileBody;
     private readonly Panel _specialHost;
@@ -50,6 +46,7 @@ internal sealed class NetdiskPage : UserControl
     private readonly ToolStripMenuItem _moreDelete;
     private readonly ToolStripMenuItem _moreNewFolder;
     private readonly ToolStripMenuItem _moreMount;
+    private readonly ToolStripMenuItem _moreSync;
     private readonly ToolStripMenuItem _moreRefresh;
     private readonly ToolStripSeparator _moreSelectionSep;
     private readonly System.Windows.Forms.Timer _statusTimer;
@@ -69,19 +66,13 @@ internal sealed class NetdiskPage : UserControl
         JtApiClient api,
         Action onUnauthorized,
         NetdiskMountManager mounts,
-        MusicPlayback playback,
         bool canEdit = true,
-        bool canEditMusic = true,
-        string initialDir = "",
-        Action? onViewModeChanged = null)
+        string initialDir = "")
     {
         _api = api;
         _onUnauthorized = onUnauthorized;
         _mounts = mounts;
-        _playback = playback;
         _canEdit = canEdit;
-        _canEditMusic = canEditMusic;
-        _onViewModeChanged = onViewModeChanged;
         _currentDir = (initialDir ?? "").Trim('/');
         BackColor = Theme.Background;
 
@@ -109,7 +100,7 @@ internal sealed class NetdiskPage : UserControl
         _uploadButton.Size = new Size(98, 36);
         _uploadButton.Visible = _canEdit;
         _uploadButton.Click += async (_, _) => await UploadAsync();
-        _moreButton = Theme.CreateIconButton(Icons.More, "更多操作", "更多操作：新建文件夹、挂载盘符、刷新");
+        _moreButton = Theme.CreateIconButton(Icons.More, "更多操作", "更多操作：新建文件夹、挂载盘符、文件夹同步、刷新");
         _moreButton.Size = new Size(36, 36);
         _moreMenu = Theme.CreateContextMenu();
         _moreDownload = Theme.CreateMenuItem("下载所选", Icons.Download, async (_, _) => await DownloadSelectedAsync());
@@ -119,12 +110,13 @@ internal sealed class NetdiskPage : UserControl
         _moreSelectionSep = new ToolStripSeparator();
         _moreNewFolder = Theme.CreateMenuItem("新建文件夹", Icons.Add, async (_, _) => await CreateFolderAsync());
         _moreMount = Theme.CreateMenuItem("挂载到盘符", Icons.Cloud, (_, _) => ShowMountDialog());
+        _moreSync = Theme.CreateMenuItem("文件夹同步…", Icons.Sync, (_, _) => ShowFolderSyncDialog());
         _moreRefresh = Theme.CreateMenuItem("刷新", Icons.Refresh, async (_, _) => await LoadAsync());
         _moreRefresh.ShortcutKeyDisplayString = "F5";
         _moreMenu.Items.AddRange(new ToolStripItem[]
         {
             _moreDownload, _moreRename, _moreDelete, _moreSelectionSep,
-            _moreNewFolder, _moreMount, _moreRefresh,
+            _moreNewFolder, _moreMount, _moreSync, _moreRefresh,
         });
         _moreMenu.Opening += (_, _) => UpdateMoreMenuVisibility();
         _moreButton.Click += (_, _) =>
@@ -257,28 +249,20 @@ internal sealed class NetdiskPage : UserControl
 
     internal int ItemCountForSmoke => _entries.Count;
 
-    internal bool IsMusicSpecialViewForSmoke =>
-        SpecialViewActive && _specialKind == NetdiskSpecialKind.Music && _specialControl is MusicPage;
-
     internal bool IsBooksSpecialViewForSmoke =>
         SpecialViewActive && _specialKind == NetdiskSpecialKind.Books && _specialControl is BooksPage;
 
     internal bool IsFileViewForSpecialForSmoke =>
         _specialKind != NetdiskSpecialKind.None && !SpecialViewActive;
 
-    internal int EmbeddedMusicItemCountForSmoke => (_specialControl as MusicPage)?.ItemCountForSmoke ?? 0;
-
     internal int EmbeddedBooksItemCountForSmoke => (_specialControl as BooksPage)?.ItemCountForSmoke ?? 0;
 
     internal int EmbeddedBooksCoverCountForSmoke => (_specialControl as BooksPage)?.CoverCountForSmoke ?? 0;
-
-    internal bool IsMusicViewVisible => SpecialViewActive && _specialKind == NetdiskSpecialKind.Music;
 
     private bool SpecialViewActive => _specialKind != NetdiskSpecialKind.None && !_fileViewForSpecial;
 
     private static NetdiskSpecialKind SpecialKindOf(string dir) => dir switch
     {
-        "音乐" => NetdiskSpecialKind.Music,
         "书籍" => NetdiskSpecialKind.Books,
         _ => NetdiskSpecialKind.None,
     };
@@ -380,8 +364,7 @@ internal sealed class NetdiskPage : UserControl
         _pathLabel.Text = PathDisplay();
         _backButton.Enabled = _currentDir.Length > 0;
         _toggleButton.Visible = kind != NetdiskSpecialKind.None;
-        if (kind == NetdiskSpecialKind.Music) _toggleButton.Text = active ? "网盘视图" : "音乐视图";
-        else if (kind == NetdiskSpecialKind.Books) _toggleButton.Text = active ? "网盘视图" : "书籍视图";
+        if (kind == NetdiskSpecialKind.Books) _toggleButton.Text = active ? "网盘视图" : "书籍视图";
         _uploadButton.Visible = _canEdit && !active;
         _moreButton.Visible = !active;
         if (active && kind != NetdiskSpecialKind.None)
@@ -398,7 +381,6 @@ internal sealed class NetdiskPage : UserControl
             _fileBody.BringToFront();
         }
         LayoutTopBar(_topBar);
-        _onViewModeChanged?.Invoke();
     }
 
     private void EnsureSpecialControl(NetdiskSpecialKind kind)
@@ -406,9 +388,7 @@ internal sealed class NetdiskPage : UserControl
         if (kind == NetdiskSpecialKind.None) return;
         if (_specialControl != null && _specialControlKind == kind) return;
         DisposeSpecialControl();
-        UserControl control = kind == NetdiskSpecialKind.Music
-            ? new MusicPage(_api, _onUnauthorized, _playback, canEdit: _canEditMusic)
-            : new BooksPage(_api, _onUnauthorized);
+        UserControl control = new BooksPage(_api, _onUnauthorized);
         control.Dock = DockStyle.Fill;
         _specialControl = control;
         _specialControlKind = kind;
@@ -529,6 +509,7 @@ internal sealed class NetdiskPage : UserControl
         _moreDelete.Enabled = hasSelection && _canEdit && !busy;
         _moreNewFolder.Enabled = _canEdit && !busy;
         _moreMount.Enabled = !busy;
+        _moreSync.Enabled = !busy;
         _moreRefresh.Enabled = !_loading;
         _buttonBusyState();
     }
@@ -544,6 +525,7 @@ internal sealed class NetdiskPage : UserControl
         _moreSelectionSep.Visible = showFile || showEdit;
         _moreNewFolder.Visible = _canEdit;
         _moreMount.Visible = _canEdit;
+        _moreSync.Visible = true;
     }
 
     private void _buttonBusyState()
@@ -725,6 +707,13 @@ internal sealed class NetdiskPage : UserControl
             _downloading = false;
             if (!IsDisposed) UpdateActions();
         }
+    }
+
+    private void ShowFolderSyncDialog()
+    {
+        if (_uploading || _downloading) return;
+        using var dialog = new FolderSyncDialog(_api, _onUnauthorized, _currentDir);
+        dialog.ShowDialog(this);
     }
 
     private void ShowMountDialog()

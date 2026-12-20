@@ -67,20 +67,16 @@ internal static class SmokeRunner
                 var netdisk = form.CurrentPageForSmoke as NetdiskPage;
                 Assert(netdisk != null && netdisk.ItemCountForSmoke > 0, report, "NETDISK_PAGE", $"count={netdisk?.ItemCountForSmoke}");
 
-                netdisk!.OpenFolderForSmoke("音乐");
-                await Task.Delay(1500);
-                Assert(netdisk.IsMusicSpecialViewForSmoke && netdisk.EmbeddedMusicItemCountForSmoke > 0, report, "NETDISK_MUSIC_VIEW", $"special={netdisk.IsMusicSpecialViewForSmoke}, count={netdisk.EmbeddedMusicItemCountForSmoke}");
-                netdisk.ToggleSpecialViewForSmoke();
-                await Task.Delay(400);
-                Assert(netdisk.IsFileViewForSpecialForSmoke, report, "NETDISK_MUSIC_FILE_VIEW", $"fileView={netdisk.IsFileViewForSpecialForSmoke}");
-                netdisk.ToggleSpecialViewForSmoke();
-                await Task.Delay(300);
-                Assert(netdisk.IsMusicSpecialViewForSmoke, report, "NETDISK_MUSIC_TOGGLE_BACK", $"special={netdisk.IsMusicSpecialViewForSmoke}");
-
-                netdisk.OpenFolderForSmoke("书籍");
+                netdisk!.OpenFolderForSmoke("书籍");
                 await Task.Delay(1800);
                 Assert(netdisk.IsBooksSpecialViewForSmoke && netdisk.EmbeddedBooksItemCountForSmoke > 0, report, "NETDISK_BOOKS_VIEW", $"special={netdisk.IsBooksSpecialViewForSmoke}, count={netdisk.EmbeddedBooksItemCountForSmoke}");
                 Assert(netdisk.EmbeddedBooksCoverCountForSmoke > 0, report, "NETDISK_BOOK_COVER_LOADED", $"covers={netdisk.EmbeddedBooksCoverCountForSmoke}");
+                netdisk.ToggleSpecialViewForSmoke();
+                await Task.Delay(400);
+                Assert(netdisk.IsFileViewForSpecialForSmoke, report, "NETDISK_BOOKS_FILE_VIEW", $"fileView={netdisk.IsFileViewForSpecialForSmoke}");
+                netdisk.ToggleSpecialViewForSmoke();
+                await Task.Delay(300);
+                Assert(netdisk.IsBooksSpecialViewForSmoke, report, "NETDISK_BOOKS_TOGGLE_BACK", $"special={netdisk.IsBooksSpecialViewForSmoke}");
                 SaveShot(form, shotPath);
                 netdisk.OpenFolderForSmoke("");
                 await Task.Delay(600);
@@ -168,17 +164,9 @@ internal static class SmokeRunner
             {
                 return Json("{\"success\":true,\"code\":200,\"data\":{\"content\":[{\"id\":\"b1\",\"title\":\"冒烟书籍\",\"author\":\"测试作者\",\"status\":\"reading\",\"progress\":30,\"coverUrl\":\"/api/book/cover/proxy?url=https%3A%2F%2Fimg1.doubanio.com%2Fcover.jpg\"}]}}");
             }
-            if (path.EndsWith("/api/music/page"))
-            {
-                return Json("{\"success\":true,\"code\":200,\"data\":{\"content\":[{\"id\":\"m1\",\"title\":\"冒烟音乐\",\"artist\":\"测试歌手\",\"album\":\"测试专辑\",\"duration\":180,\"format\":\"mp3\",\"filename\":\"测试歌手 - 冒烟音乐.mp3\",\"size\":2048,\"version\":\"mv1\"}]}}");
-            }
             if (path.EndsWith("/api/netdisk/list"))
             {
                 return Json("{\"success\":true,\"code\":200,\"data\":[{\"path\":\"音乐\",\"name\":\"音乐\",\"isDir\":true,\"size\":0},{\"path\":\"文档\",\"name\":\"文档\",\"isDir\":true,\"size\":0},{\"path\":\"说明.txt\",\"name\":\"说明.txt\",\"isDir\":false,\"size\":12,\"mtime\":1700000000000,\"updateTime\":\"2026-12-18 10:00:00\"}]}");
-            }
-            if (path.Contains("/api/music/file/"))
-            {
-                return Bytes(BuildSmokeWav(), "audio/wav");
             }
             if (path.EndsWith("/api/public/login-info"))
             {
@@ -210,29 +198,6 @@ internal static class SmokeRunner
             }
             using var ms = new MemoryStream();
             bmp.Save(ms, ImageFormat.Png);
-            return ms.ToArray();
-        }
-
-        private static byte[] BuildSmokeWav()
-        {
-            const int sampleRate = 8000;
-            const int samples = 800;
-            using var ms = new MemoryStream();
-            using var writer = new BinaryWriter(ms, Encoding.ASCII, true);
-            writer.Write(Encoding.ASCII.GetBytes("RIFF"));
-            writer.Write(36 + samples * 2);
-            writer.Write(Encoding.ASCII.GetBytes("WAVE"));
-            writer.Write(Encoding.ASCII.GetBytes("fmt "));
-            writer.Write(16);
-            writer.Write((short)1);
-            writer.Write((short)1);
-            writer.Write(sampleRate);
-            writer.Write(sampleRate * 2);
-            writer.Write((short)2);
-            writer.Write((short)16);
-            writer.Write(Encoding.ASCII.GetBytes("data"));
-            writer.Write(samples * 2);
-            for (var i = 0; i < samples; i++) writer.Write((short)0);
             return ms.ToArray();
         }
 

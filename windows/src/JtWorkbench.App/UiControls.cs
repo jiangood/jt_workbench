@@ -16,6 +16,7 @@ internal static class Icons
     public const string More = "\uE712";
     public const string Settings = "\uE713";
     public const string Refresh = "\uE72C";
+    public const string Sync = "\uE895";
     public const string Save = "\uE74E";
     public const string Lock = "\uE72E";
     public const string Unlock = "\uE785";
@@ -25,13 +26,9 @@ internal static class Icons
     public const string Cloud = "\uE753";
     public const string Note = "\uE7C3";
     public const string Library = "\uE8F1";
-    public const string Music = "\uE768";
     public const string Reminder = "\uE787";
     public const string Restore = "\uE7A7";
     public const string Play = "\uE768";
-    public const string Pause = "\uE769";
-    public const string Previous = "\uE892";
-    public const string Next = "\uE893";
     public const string Download = "\uE896";
     public const string Upload = "\uE898";
     public const string Image = "\uE8B9";

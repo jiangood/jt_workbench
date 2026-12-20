@@ -19,9 +19,7 @@ internal sealed class MainForm : Form
     private readonly NavItem _navNotes;
     private readonly NavItem _navReminders;
     private readonly NavItem _navSettings;
-    private readonly MusicPlayback _playback;
     private readonly NetdiskMountManager _mounts;
-    private readonly MusicMiniPlayerBar _miniPlayer;
     private UserControl? _currentPage;
 
     public bool LogoutRequested { get; private set; }
@@ -31,11 +29,7 @@ internal sealed class MainForm : Form
         _api = api;
         _store = store;
         _user = user;
-        _playback = new MusicPlayback(this, _api, MusicCacheStore.CreateDefault());
         _mounts = new NetdiskMountManager(_api);
-        _miniPlayer = new MusicMiniPlayerBar(_playback) { Dock = DockStyle.Bottom, Visible = false };
-        _playback.StateChanged += HandlePlaybackStateChanged;
-        _playback.PlaybackEnded += HandlePlaybackEnded;
         Theme.ApplyForm(this);
         Text = "个人工作台";
         StartPosition = FormStartPosition.CenterScreen;
@@ -84,7 +78,6 @@ internal sealed class MainForm : Form
         _navSettings = new NavItem("设置", Icons.Settings);
         _navNetdisk.Click += (_, _) => ShowNetdiskPage();
         _navNotes.Click += (_, _) => ShowPage(new NotesPage(_api, HandleUnauthorized));
-        _miniPlayer.OpenMusicRequested += (_, _) => OpenMusicFolder();
         _navReminders.Click += (_, _) => ShowPage(new RemindersPage(_api, HandleUnauthorized));
         _navSettings.Click += (_, _) => ShowPage(new SettingsPage(_api, _user, DoLogout));
 
@@ -200,7 +193,6 @@ internal sealed class MainForm : Form
         };
         _content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Background };
         contentHost.Controls.Add(_content);
-        contentHost.Controls.Add(_miniPlayer);
 
         Controls.Add(contentHost);
         Controls.Add(header);
@@ -215,23 +207,8 @@ internal sealed class MainForm : Form
             _api,
             HandleUnauthorized,
             _mounts,
-            _playback,
             canEdit: _user.HasPermission("netdisk:edit"),
-            canEditMusic: _user.HasPermission("music:edit"),
-            initialDir: initialDir,
-            onViewModeChanged: UpdateMiniPlayerVisibility));
-    }
-
-    private void OpenMusicFolder()
-    {
-        if (_currentPage is NetdiskPage netdisk)
-        {
-            netdisk.OpenFolder("音乐");
-        }
-        else
-        {
-            ShowNetdiskPage("音乐");
-        }
+            initialDir: initialDir));
     }
 
     private static string InitialOf(string? value)
@@ -260,15 +237,10 @@ internal sealed class MainForm : Form
             _headerTitle.Text = "书籍";
             _headerSubtitle.Text = "书架与离线阅读";
         }
-        else if (page is MusicPage)
-        {
-            _headerTitle.Text = "音乐";
-            _headerSubtitle.Text = "在线流媒体播放";
-        }
         else if (page is NetdiskPage)
         {
             _headerTitle.Text = "网盘";
-            _headerSubtitle.Text = "网盘文件与内置音乐/书籍视图 · 本地盘符挂载";
+            _headerSubtitle.Text = "网盘文件与内置书籍视图 · 本地盘符挂载";
         }
         else if (page is RemindersPage)
         {
@@ -286,32 +258,6 @@ internal sealed class MainForm : Form
             _headerSubtitle.Text = "";
         }
         HighlightNav(page);
-        UpdateMiniPlayerVisibility();
-    }
-
-    private void HandlePlaybackStateChanged()
-    {
-        if (IsDisposed) return;
-        UpdateMiniPlayerVisibility();
-    }
-
-    private void HandlePlaybackEnded(string? title, Exception? error)
-    {
-        if (IsDisposed) return;
-        UpdateMiniPlayerVisibility();
-        if (error != null)
-        {
-            MessageBox.Show(this, "播放失败：" + error.Message, "个人工作台", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
-    }
-
-    private void UpdateMiniPlayerVisibility()
-    {
-        if (IsDisposed) return;
-        var hideForPage = _currentPage is MusicPage || (_currentPage is NetdiskPage netdisk && netdisk.IsMusicViewVisible);
-        var show = _playback.Current != null && !hideForPage;
-        if (_miniPlayer.Visible != show) _miniPlayer.Visible = show;
-        if (show) _miniPlayer.RefreshState();
     }
 
     internal UserControl? CurrentPageForSmoke => _currentPage;
@@ -323,7 +269,6 @@ internal sealed class MainForm : Form
         else if (page == "reminders") _navReminders.PerformClick();
         else if (page == "settings") _navSettings.PerformClick();
         else if (page == "books") ShowNetdiskPage("书籍");
-        else if (page == "music") ShowNetdiskPage("音乐");
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -365,7 +310,6 @@ internal sealed class MainForm : Form
             return;
         try { _mounts.UnmountAll(); } catch { }
         try { Task.Run(() => _api.LogoutAsync()).Wait(TimeSpan.FromSeconds(3)); } catch { }
-        _playback.Stop();
         apiClear();
         LogoutRequested = true;
         Close();
@@ -376,9 +320,6 @@ internal sealed class MainForm : Form
         if (disposing)
         {
             try { _mounts.Dispose(); } catch { }
-            _playback.StateChanged -= HandlePlaybackStateChanged;
-            _playback.PlaybackEnded -= HandlePlaybackEnded;
-            _playback.Dispose();
         }
         base.Dispose(disposing);
     }
