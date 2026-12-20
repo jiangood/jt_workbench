@@ -99,7 +99,12 @@ private fun downloadStatus(received: Long, total: Long): String =
     }
 
 @Composable
-fun SettingsScreen(api: JtApi, user: UserInfo, onLogout: () -> Unit) {
+fun SettingsScreen(
+    api: JtApi,
+    user: UserInfo,
+    onLogout: () -> Unit,
+    onBack: (() -> Unit)? = null,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var updateMessage by remember { mutableStateOf<String?>(null) }
@@ -151,7 +156,7 @@ fun SettingsScreen(api: JtApi, user: UserInfo, onLogout: () -> Unit) {
         ?: if (downloadState.completed) downloadState.apkPath?.let { File(it) } else null
 
     Column(modifier = Modifier.fillMaxSize()) {
-        ScreenHeader(title = "设置")
+        ScreenHeader(title = "设置", onBack = onBack)
         Column(
             modifier = Modifier
                 .fillMaxSize()

@@ -84,7 +84,11 @@ private val typeLabels = mapOf(
 )
 
 @Composable
-fun RemindersScreen(api: JtApi, onUnauthorized: () -> Unit) {
+fun RemindersScreen(
+    api: JtApi,
+    onUnauthorized: () -> Unit,
+    onBack: (() -> Unit)? = null,
+) {
     var items by remember { mutableStateOf<List<ReminderItem>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -123,7 +127,7 @@ fun RemindersScreen(api: JtApi, onUnauthorized: () -> Unit) {
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        ScreenHeader(title = "提醒") {
+        ScreenHeader(title = "提醒", onBack = onBack) {
             FilledTonalButton(
                 onClick = { creating = true },
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),

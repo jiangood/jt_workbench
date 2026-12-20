@@ -60,7 +60,6 @@ import androidx.compose.ui.unit.dp
 import com.jt.workbench.TransferKind
 import com.jt.workbench.TransferNotifications
 import com.jt.workbench.data.ApiException
-import com.jt.workbench.data.BookItem
 import com.jt.workbench.data.JtApi
 import com.jt.workbench.data.NetdiskItem
 import com.jt.workbench.data.UnauthorizedException
@@ -85,14 +84,6 @@ private fun formatNetdiskSize(bytes: Long): String = when {
     else -> String.format(Locale.ROOT, "%.2f GB", bytes / 1024.0 / 1024.0 / 1024.0)
 }
 
-private enum class NetdiskSpecialKind(val folder: String, val viewLabel: String) {
-    MUSIC("音乐", "音乐视图"),
-    BOOKS("书籍", "书籍视图"),
-}
-
-private fun netdiskSpecialKind(dir: String): NetdiskSpecialKind? =
-    NetdiskSpecialKind.entries.firstOrNull { it.folder == dir }
-
 private fun formatNetdiskTime(item: NetdiskItem): String {
     if (!item.updateTime.isNullOrBlank()) return item.updateTime
     val mtime = item.mtime ?: return ""
@@ -105,18 +96,13 @@ private fun formatNetdiskTime(item: NetdiskItem): String {
 fun NetdiskScreen(
     api: JtApi,
     canEdit: Boolean,
-    canEditMusic: Boolean,
     currentDir: String,
     onCurrentDirChange: (String) -> Unit,
-    onOpenBook: (BookItem) -> Unit,
-    onOpenPlayer: () -> Unit,
     onUnauthorized: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    val specialKind = netdiskSpecialKind(currentDir)
-    var fileViewForSpecial by remember(currentDir) { mutableStateOf(false) }
     var entries by remember { mutableStateOf<List<NetdiskItem>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -316,35 +302,6 @@ fun NetdiskScreen(
     uploadUrisHandler = { uris -> startUpload(uris) }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        if (specialKind != null && !fileViewForSpecial) {
-            NetdiskPathRow(
-                currentDir = currentDir,
-                onNavigate = onCurrentDirChange,
-                trailing = {
-                    TextButton(
-                        onClick = { fileViewForSpecial = true },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    ) {
-                        Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("网盘视图")
-                    }
-                },
-            )
-            when (specialKind) {
-                NetdiskSpecialKind.MUSIC -> MusicScreen(
-                    api = api,
-                    onUnauthorized = onUnauthorized,
-                    canEdit = canEditMusic,
-                    onOpenPlayer = onOpenPlayer,
-                )
-                NetdiskSpecialKind.BOOKS -> BooksScreen(
-                    api = api,
-                    onOpenBook = onOpenBook,
-                    onUnauthorized = onUnauthorized,
-                )
-            }
-        } else {
         ScreenHeader(title = "网盘") {
             if (canEdit) {
                 FilledTonalButton(
@@ -383,16 +340,6 @@ fun NetdiskScreen(
                             refreshKey++
                         },
                     )
-                    if (specialKind != null) {
-                        DropdownMenuItem(
-                            text = { Text(specialKind.viewLabel) },
-                            leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
-                            onClick = {
-                                headerMenuOpen = false
-                                fileViewForSpecial = false
-                            },
-                        )
-                    }
                 }
             }
         }
@@ -513,7 +460,6 @@ fun NetdiskScreen(
                     }
                 }
             }
-        }
         }
     }
 

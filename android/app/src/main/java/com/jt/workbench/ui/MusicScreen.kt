@@ -110,6 +110,7 @@ fun MusicScreen(
     onUnauthorized: () -> Unit,
     canEdit: Boolean = false,
     onOpenPlayer: () -> Unit = {},
+    onBack: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val cache = remember { MusicPlayback.cache }
@@ -241,7 +242,7 @@ fun MusicScreen(
     val busy = autoRunning
 
     Column(modifier = Modifier.fillMaxSize()) {
-        ScreenHeader(title = "音乐") {
+        ScreenHeader(title = "音乐", onBack = onBack) {
             Box {
                 IconButton(onClick = { headerMenuOpen = true }) {
                     Icon(Icons.Filled.MoreVert, contentDescription = "更多操作")

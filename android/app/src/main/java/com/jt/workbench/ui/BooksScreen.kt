@@ -89,6 +89,7 @@ fun BooksScreen(
     api: JtApi,
     onOpenBook: (BookItem) -> Unit,
     onUnauthorized: () -> Unit,
+    onBack: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val bookCache = remember(context) { BookCache(File(context.filesDir, "books")) }
@@ -320,7 +321,7 @@ fun BooksScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        ScreenHeader(title = "书籍") {
+        ScreenHeader(title = "书籍", onBack = onBack) {
             FilledTonalButton(
                 onClick = { picker.launch(arrayOf("application/epub+zip", "application/pdf", "application/octet-stream", "*/*")) },
                 enabled = !uploading,

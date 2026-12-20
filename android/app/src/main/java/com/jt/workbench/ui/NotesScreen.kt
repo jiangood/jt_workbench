@@ -206,6 +206,7 @@ fun NotesScreen(
     api: JtApi,
     onUnauthorized: () -> Unit,
     onEditorOpenChange: (Boolean) -> Unit = {},
+    onBack: (() -> Unit)? = null,
 ) {
     val palette = notePalette()
     var view by remember { mutableStateOf(NoteView.ALL) }
@@ -325,9 +326,18 @@ fun NotesScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 4.dp, top = 4.dp),
+                .padding(start = if (onBack != null) 4.dp else 16.dp, end = 4.dp, top = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (onBack != null) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "返回首页",
+                        tint = palette.text,
+                    )
+                }
+            }
             Spacer(Modifier.weight(1f))
             IconButton(
                 onClick = {
