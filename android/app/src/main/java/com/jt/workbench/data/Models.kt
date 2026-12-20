@@ -55,6 +55,16 @@ data class ReminderItem(
     val lastError: String?,
 )
 
+
+data class NetdiskItem(
+    val path: String,
+    val name: String,
+    val isDir: Boolean,
+    val size: Long,
+    val mtime: Long?,
+    val updateTime: String?,
+)
+
 data class BookItem(
     val id: String,
     val title: String,

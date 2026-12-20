@@ -18,9 +18,11 @@ internal sealed class MainForm : Form
     private readonly NavItem _navNotes;
     private readonly NavItem _navBooks;
     private readonly NavItem _navMusic;
+    private readonly NavItem _navNetdisk;
     private readonly NavItem _navReminders;
     private readonly NavItem _navSettings;
     private readonly MusicPlayback _playback;
+    private readonly NetdiskMountManager _mounts;
     private readonly MusicMiniPlayerBar _miniPlayer;
     private UserControl? _currentPage;
 
@@ -32,6 +34,7 @@ internal sealed class MainForm : Form
         _store = store;
         _user = user;
         _playback = new MusicPlayback(this, _api, MusicCacheStore.CreateDefault());
+        _mounts = new NetdiskMountManager(_api);
         _miniPlayer = new MusicMiniPlayerBar(_playback) { Dock = DockStyle.Bottom, Visible = false };
         _playback.StateChanged += HandlePlaybackStateChanged;
         _playback.PlaybackEnded += HandlePlaybackEnded;
@@ -80,11 +83,13 @@ internal sealed class MainForm : Form
         _navNotes = new NavItem("笔记", Icons.Note);
         _navBooks = new NavItem("书籍", Icons.Library);
         _navMusic = new NavItem("音乐", Icons.Music);
+        _navNetdisk = new NavItem("网盘", Icons.Cloud);
         _navReminders = new NavItem("提醒", Icons.Reminder);
         _navSettings = new NavItem("设置", Icons.Settings);
         _navNotes.Click += (_, _) => ShowPage(new NotesPage(_api, HandleUnauthorized));
         _navBooks.Click += (_, _) => ShowPage(new BooksPage(_api, HandleUnauthorized));
         _navMusic.Click += (_, _) => ShowPage(new MusicPage(_api, HandleUnauthorized, _playback, canEdit: _user.HasPermission("music:edit")));
+        _navNetdisk.Click += (_, _) => ShowPage(new NetdiskPage(_api, HandleUnauthorized, _mounts, canEdit: _user.HasPermission("netdisk:edit")));
         _miniPlayer.OpenMusicRequested += (_, _) => _navMusic.PerformClick();
         _navReminders.Click += (_, _) => ShowPage(new RemindersPage(_api, HandleUnauthorized));
         _navSettings.Click += (_, _) => ShowPage(new SettingsPage(_api, _user, DoLogout));
@@ -95,13 +100,13 @@ internal sealed class MainForm : Form
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 1,
-            RowCount = 5,
+            RowCount = 6,
             Margin = Padding.Empty,
             Padding = new Padding(0, 2, 0, 0),
             BackColor = Theme.PrimaryDark,
         };
         navPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        var navItems = new[] { _navNotes, _navBooks, _navMusic, _navReminders, _navSettings };
+        var navItems = new[] { _navNotes, _navBooks, _navMusic, _navNetdisk, _navReminders, _navSettings };
         for (var i = 0; i < navItems.Length; i++)
         {
             navPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 46f));
@@ -241,6 +246,11 @@ internal sealed class MainForm : Form
             _headerTitle.Text = "音乐";
             _headerSubtitle.Text = "在线流媒体播放";
         }
+        else if (page is NetdiskPage)
+        {
+            _headerTitle.Text = "网盘";
+            _headerSubtitle.Text = "百度网盘文件管理与本地盘符挂载";
+        }
         else if (page is RemindersPage)
         {
             _headerTitle.Text = "提醒";
@@ -291,6 +301,7 @@ internal sealed class MainForm : Form
         if (page == "notes") _navNotes.PerformClick();
         else if (page == "books") _navBooks.PerformClick();
         else if (page == "music") _navMusic.PerformClick();
+        else if (page == "netdisk") _navNetdisk.PerformClick();
         else if (page == "reminders") _navReminders.PerformClick();
         else if (page == "settings") _navSettings.PerformClick();
     }
@@ -302,6 +313,7 @@ internal sealed class MainForm : Form
         if (keyData == (Keys.Control | Keys.D3)) { _navMusic.PerformClick(); return true; }
         if (keyData == (Keys.Control | Keys.D4)) { _navReminders.PerformClick(); return true; }
         if (keyData == (Keys.Control | Keys.D5)) { _navSettings.PerformClick(); return true; }
+        if (keyData == (Keys.Control | Keys.D6)) { _navNetdisk.PerformClick(); return true; }
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
@@ -310,12 +322,14 @@ internal sealed class MainForm : Form
         _navNotes.Active = page is NotesPage;
         _navBooks.Active = page is BooksPage;
         _navMusic.Active = page is MusicPage;
+        _navNetdisk.Active = page is NetdiskPage;
         _navReminders.Active = page is RemindersPage;
         _navSettings.Active = page is SettingsPage;
     }
 
     private void HandleUnauthorized()
     {
+        try { _mounts.UnmountAll(); } catch { }
         apiClear();
         if (IsDisposed) return;
         MessageBox.Show(this, "登录已过期，请重新登录。", "个人工作台", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -333,6 +347,7 @@ internal sealed class MainForm : Form
     {
         if (MessageBox.Show(this, "确定退出登录？", "个人工作台", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             return;
+        try { _mounts.UnmountAll(); } catch { }
         try { Task.Run(() => _api.LogoutAsync()).Wait(TimeSpan.FromSeconds(3)); } catch { }
         _playback.Stop();
         apiClear();
@@ -344,6 +359,7 @@ internal sealed class MainForm : Form
     {
         if (disposing)
         {
+            try { _mounts.Dispose(); } catch { }
             _playback.StateChanged -= HandlePlaybackStateChanged;
             _playback.PlaybackEnded -= HandlePlaybackEnded;
             _playback.Dispose();

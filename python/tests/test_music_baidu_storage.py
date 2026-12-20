@@ -62,6 +62,20 @@ class FakeBaidu:
                 remote_dir = (url.params.get("dir") or "").rstrip("/") + "/"
                 items = []
                 seen_dirs: set[str] = set()
+                for path in self.dirs:
+                    if not path.startswith(remote_dir):
+                        continue
+                    rest = path[len(remote_dir):]
+                    if not rest or "/" in rest:
+                        continue
+                    seen_dirs.add(rest)
+                    items.append({
+                        "isdir": 1,
+                        "path": path,
+                        "server_filename": rest,
+                        "server_mtime": 1700000000,
+                        "server_ctime": 1700000000,
+                    })
                 for path in self.files:
                     if not path.startswith(remote_dir):
                         continue
@@ -70,11 +84,18 @@ class FakeBaidu:
                         first = rest.split("/", 1)[0]
                         if first not in seen_dirs:
                             seen_dirs.add(first)
-                            items.append({"isdir": 1, "path": remote_dir + first})
+                            items.append({
+                                "isdir": 1,
+                                "path": remote_dir + first,
+                                "server_filename": first,
+                                "server_mtime": 1700000000,
+                                "server_ctime": 1700000000,
+                            })
                     else:
                         items.append({
                             "isdir": 0,
                             "path": path,
+                            "server_filename": rest,
                             "size": len(self.files[path]),
                             "server_mtime": 1700000000,
                             "server_ctime": 1700000000,
@@ -188,16 +209,34 @@ class FakeBaidu:
         if opera == "move":
             info = []
             for item in json.loads(form.get("filelist", "[]")):
-                old_path = str(item.get("path") or "")
+                old_path = str(item.get("path") or "").rstrip("/")
                 dest = str(item.get("dest") or "").rstrip("/")
                 new_name = str(item.get("newname") or "")
                 new_path = f"{dest}/{new_name}" if dest else new_name
-                data = self.files.pop(old_path, None)
-                if data is None:
-                    info.append({"errno": -9, "path": old_path})
+                if old_path in self.files:
+                    data = self.files.pop(old_path)
+                    self.files[new_path] = data
+                    info.append({"errno": 0, "path": old_path})
                     continue
-                self.files[new_path] = data
-                info.append({"errno": 0, "path": old_path})
+                if old_path in self.dirs or any(d.startswith(old_path + "/") for d in self.dirs):
+                    old_prefix = old_path + "/"
+                    new_dirs = set()
+                    for d in self.dirs:
+                        if d == old_path:
+                            new_dirs.add(new_path)
+                        elif d.startswith(old_prefix):
+                            new_dirs.add(new_path + d[len(old_path):])
+                        else:
+                            new_dirs.add(d)
+                    self.dirs = new_dirs
+                    moved_files = {}
+                    for path, data in list(self.files.items()):
+                        if path.startswith(old_prefix):
+                            moved_files[new_path + path[len(old_path):]] = self.files.pop(path)
+                    self.files.update(moved_files)
+                    info.append({"errno": 0, "path": old_path})
+                    continue
+                info.append({"errno": -9, "path": old_path})
             return httpx.Response(200, json={"errno": 0, "info": info})
         if opera != "delete":
             return httpx.Response(200, json={"errno": 0, "info": []})
@@ -206,9 +245,15 @@ class FakeBaidu:
             if target.endswith("/"):
                 target = target.rstrip("/")
             existed = self.files.pop(target, None) is not None
+            if target in self.dirs:
+                self.dirs.discard(target)
+                existed = True
             prefix = target + "/"
             for path in [p for p in self.files if p.startswith(prefix)]:
                 self.files.pop(path, None)
+                existed = True
+            for path in [p for p in self.dirs if p.startswith(prefix)]:
+                self.dirs.discard(path)
                 existed = True
             info.append({"errno": 0 if existed else -9, "path": target})
         return httpx.Response(200, json={"errno": 0, "info": info})

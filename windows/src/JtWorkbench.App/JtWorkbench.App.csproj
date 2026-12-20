@@ -21,6 +21,8 @@
     <!-- 开源音频播放库（MIT）：MediaFoundationReader + WaveOutEvent，仅播放本地已同步文件 -->
     <PackageReference Include="NAudio" Version="2.2.1" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <!-- WinFsp .NET 文件系统库：网盘挂载为本地盘符（需安装 WinFsp 驱动） -->
+    <PackageReference Include="winfsp.net" Version="2.2.26323" />
     <Compile Include="..\JtWorkbench.Core\*.cs" Link="Core\%(Filename)%(Extension)" Exclude="..\JtWorkbench.Core\obj\**" />
     <Reference Include="System.Net.Http" />
     <Reference Include="System.Security" />

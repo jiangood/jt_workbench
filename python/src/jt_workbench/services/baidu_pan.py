@@ -936,7 +936,7 @@ class BaiduBackend:
         except _TokenRefreshNeeded:
             return self._open_download_stream(dlink, self.access_token(force_refresh=True), byte_range)
 
-    def _delete_remote_paths(self, remote_paths: list[str], what: str = "删除文件") -> None:
+    def _delete_remote_paths(self, remote_paths: list[str], what: str = "删除文件", *, adaptive: bool = False) -> None:
         payload = self._api_call(
             what,
             lambda token: self._send(
@@ -944,7 +944,7 @@ class BaiduBackend:
                 f"{API_BASE}/rest/2.0/xpan/file",
                 token,
                 params={"method": "filemanager", "opera": "delete"},
-                data={"async": "0", "filelist": json.dumps(remote_paths, ensure_ascii=False)},
+                data={"async": "1" if adaptive else "0", "filelist": json.dumps(remote_paths, ensure_ascii=False)},
             ),
         )
         errno = _errno_of(payload)
@@ -960,11 +960,11 @@ class BaiduBackend:
         for path in remote_paths:
             self._forget_ensured(path)
 
-    def delete(self, object_name: str) -> None:
+    def delete(self, object_name: str, *, adaptive: bool = False) -> None:
         self.cfg.require()
         try:
             remote = self._remote_path(object_name)
-            self._delete_remote_paths([remote])
+            self._delete_remote_paths([remote], adaptive=adaptive)
         finally:
             self.remove_cached(object_name)
 

@@ -22,6 +22,7 @@ internal static class Icons
     public const string Star = "\uE734";
     public const string StarFilled = "\uE735";
     public const string Folder = "\uE8B7";
+    public const string Cloud = "\uE753";
     public const string Note = "\uE7C3";
     public const string Library = "\uE8F1";
     public const string Music = "\uE768";

@@ -6,10 +6,12 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.CloudQueue
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.MusicNote
@@ -46,6 +48,7 @@ private val tabs = listOf(
     TabItem("笔记", Icons.Filled.Edit, Icons.Outlined.Edit),
     TabItem("书籍", Icons.Filled.MenuBook, Icons.Outlined.MenuBook),
     TabItem("音乐", Icons.Filled.MusicNote, Icons.Outlined.MusicNote),
+    TabItem("网盘", Icons.Filled.CloudQueue, Icons.Outlined.CloudQueue),
     TabItem("提醒", Icons.Filled.Notifications, Icons.Outlined.Notifications),
     TabItem("设置", Icons.Filled.Settings, Icons.Outlined.Settings),
 )
@@ -136,7 +139,12 @@ fun HomeScreen(
                         onUnauthorized = onLogout,
                         onOpenPlayer = { nowPlayingOpen = true },
                     )
-                    3 -> RemindersScreen(api = api, onUnauthorized = onLogout)
+                    3 -> NetdiskScreen(
+                        api = api,
+                        canEdit = user.hasPermission("netdisk:edit"),
+                        onUnauthorized = onLogout,
+                    )
+                    4 -> RemindersScreen(api = api, onUnauthorized = onLogout)
                     else -> SettingsScreen(api = api, user = user, onLogout = onLogout)
                 }
             }

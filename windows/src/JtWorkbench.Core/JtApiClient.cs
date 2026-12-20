@@ -1782,6 +1782,194 @@ public sealed class JtApiClient
         catch (HttpRequestException ex) { throw new ApiException("下载失败：" + ex.Message); }
     }
 
+    // ---------------- Netdisk ----------------
+
+    private static NetdiskItem ParseNetdiskItem(JObject o) => new()
+    {
+        Path = o.Value<string>("path") ?? "",
+        Name = o.Value<string>("name") ?? "",
+        IsDir = o.Value<bool?>("isDir") ?? false,
+        Size = o.Value<long?>("size") ?? 0,
+        MTime = o.Value<long?>("mtime"),
+        UpdateTime = o.Value<string>("updateTime"),
+    };
+
+    public async Task<List<NetdiskItem>> GetNetdiskListAsync(string? dir = null, CancellationToken ct = default)
+    {
+        var query = "dir=" + Uri.EscapeDataString(dir ?? "");
+        var root = await GetJsonAsync("netdisk/list", query, ct).ConfigureAwait(false);
+        var result = new List<NetdiskItem>();
+        foreach (var token in root["data"] as JArray ?? new JArray())
+        {
+            if (token is JObject o) result.Add(ParseNetdiskItem(o));
+        }
+        return result;
+    }
+
+    public async Task<NetdiskItem?> GetNetdiskStatAsync(string path, CancellationToken ct = default)
+    {
+        var query = "path=" + Uri.EscapeDataString(path ?? "");
+        var root = await GetJsonAsync("netdisk/stat", query, ct).ConfigureAwait(false);
+        return root["data"] is JObject o ? ParseNetdiskItem(o) : null;
+    }
+
+    public async Task<NetdiskItem> CreateNetdiskFolderAsync(string? dir, string name, CancellationToken ct = default)
+    {
+        var root = await PostJsonAsync("netdisk/mkdir", new JObject
+        {
+            ["dir"] = dir ?? "",
+            ["name"] = name ?? "",
+        }, null, ct).ConfigureAwait(false);
+        return ParseNetdiskItem(root["data"] as JObject ?? new JObject());
+    }
+
+    public async Task<NetdiskItem> RenameNetdiskAsync(string path, string newName, CancellationToken ct = default)
+    {
+        var root = await PostJsonAsync("netdisk/rename", new JObject
+        {
+            ["path"] = path ?? "",
+            ["name"] = newName ?? "",
+        }, null, ct).ConfigureAwait(false);
+        return ParseNetdiskItem(root["data"] as JObject ?? new JObject());
+    }
+
+    public async Task<int> DeleteNetdiskAsync(IEnumerable<string> paths, CancellationToken ct = default)
+    {
+        var array = new JArray();
+        foreach (var path in paths) array.Add(path);
+        var root = await PostJsonAsync("netdisk/delete", new JObject { ["paths"] = array }, null, ct).ConfigureAwait(false);
+        return (root["data"] as JObject)?.Value<int?>("deleted") ?? 0;
+    }
+
+    public async Task<NetdiskItem> UploadNetdiskFileAsync(
+        string? dir,
+        string filePath,
+        IProgress<UploadProgress>? progress = null,
+        CancellationToken ct = default,
+        bool overwrite = false,
+        string? uploadName = null)
+    {
+        var fileName = string.IsNullOrWhiteSpace(uploadName) ? Path.GetFileName(filePath) : uploadName!.Trim();
+        var info = new FileInfo(filePath);
+        if (!info.Exists) throw new ApiException("待上传文件不存在");
+        if (info.Length <= 0) throw new ApiException("不能上传空文件");
+        var size = info.Length;
+        var prepareRoot = await PostJsonAsync("netdisk/upload/prepare", new JObject
+        {
+            ["dir"] = dir ?? "",
+            ["filename"] = fileName,
+            ["size"] = size,
+            ["overwrite"] = overwrite,
+        }, null, ct).ConfigureAwait(false);
+        var prepared = prepareRoot["data"] as JObject ?? throw new ApiException("创建上传会话失败");
+        var uploadId = prepared.Value<string>("uploadId") ?? "";
+        if (string.IsNullOrWhiteSpace(uploadId)) throw new ApiException("上传会话标识为空");
+        var chunkSize = prepared.Value<long?>("chunkSize") is > 0 ? prepared.Value<long>("chunkSize") : 4L * 1024 * 1024;
+        var totalChunks = (int)Math.Max(1, Math.Ceiling(size / (double)chunkSize));
+        long uploaded = 0;
+        try
+        {
+            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            for (var index = 0; index < totalChunks; index++)
+            {
+                var start = index * chunkSize;
+                var length = (int)Math.Min(chunkSize, size - start);
+                stream.Seek(start, SeekOrigin.Begin);
+                var bytes = new byte[length];
+                await ReadExactAsync(stream, bytes, ct).ConfigureAwait(false);
+                using var request = NewRequest(
+                    HttpMethod.Post,
+                    "netdisk/upload/chunk",
+                    "uploadId=" + Uri.EscapeDataString(uploadId) + "&index=" + index);
+                var content = new ByteArrayContent(bytes);
+                content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+                request.Content = content;
+                await SendForJsonAsync(request, ct, _uploadHttp).ConfigureAwait(false);
+                uploaded += length;
+                progress?.Report(new UploadProgress(uploaded, size));
+            }
+        }
+        catch
+        {
+            try
+            {
+                await PostJsonAsync("netdisk/upload/abort", new JObject { ["uploadId"] = uploadId }, null, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch
+            {
+                /* 忽略清理失败 */
+            }
+            throw;
+        }
+        var completeRoot = await PostJsonAsync("netdisk/upload/complete", new JObject { ["uploadId"] = uploadId }, null, ct).ConfigureAwait(false);
+        progress?.Report(new UploadProgress(size, size));
+        return ParseNetdiskItem(completeRoot["data"] as JObject ?? new JObject());
+    }
+
+    public async Task<long> DownloadNetdiskToFileAsync(
+        string path,
+        string targetPath,
+        IProgress<DownloadProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        var query = "path=" + Uri.EscapeDataString(path ?? "");
+        using var request = NewRequest(HttpMethod.Get, "netdisk/download", query);
+        var dir = Path.GetDirectoryName(targetPath);
+        if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir!);
+        try
+        {
+            using var response = await _downloadHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (response.StatusCode == HttpStatusCode.Unauthorized) throw new UnauthorizedException();
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new ApiException($"下载失败（HTTP {(int)response.StatusCode}）");
+            }
+            var total = response.Content.Headers.ContentLength is > 0 ? response.Content.Headers.ContentLength : null;
+            using var input = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+            using var output = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None);
+            var buffer = new byte[64 * 1024];
+            long received = 0;
+            long lastReport = 0;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            progress?.Report(new DownloadProgress(0, total));
+            while (true)
+            {
+                var read = await input.ReadAsync(buffer, 0, buffer.Length, ct).ConfigureAwait(false);
+                if (read <= 0) break;
+                await output.WriteAsync(buffer, 0, read, ct).ConfigureAwait(false);
+                received += read;
+                if (watch.ElapsedMilliseconds - lastReport >= 100)
+                {
+                    lastReport = watch.ElapsedMilliseconds;
+                    progress?.Report(new DownloadProgress(received, total));
+                }
+            }
+            await output.FlushAsync(ct).ConfigureAwait(false);
+            progress?.Report(new DownloadProgress(received, total));
+            return received;
+        }
+        catch (UnauthorizedException)
+        {
+            TryDelete(targetPath);
+            throw;
+        }
+        catch (ApiException)
+        {
+            TryDelete(targetPath);
+            throw;
+        }
+        catch (TaskCanceledException)
+        {
+            TryDelete(targetPath);
+            throw new ApiException("下载失败：请求超时");
+        }
+        catch (HttpRequestException ex)
+        {
+            TryDelete(targetPath);
+            throw new ApiException("下载失败：" + ex.Message);
+        }
+    }
+
     private static string BlankTo(string? value, string fallback) =>
         string.IsNullOrWhiteSpace(value) ? fallback : value!;
 }

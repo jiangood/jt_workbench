@@ -16,6 +16,14 @@ menus:
     perms:
       - {name: 读取, code: music:read}
       - {name: 编辑, code: music:edit}
+  jt-netdisk:
+    name: 网盘
+    seq: 12
+    icon: CloudOutlined
+    path: /netdisk
+    perms:
+      - {name: 读取, code: netdisk:read}
+      - {name: 编辑, code: netdisk:edit}
   jt-note:
     name: 笔记
     seq: 20

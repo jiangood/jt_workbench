@@ -1,0 +1,33 @@
+# 网盘管理（多端）与 Windows 盘符挂载
+
+网盘管理基于现有百度网盘存储后端（`storage.store-type: BAIDU` + 已完成授权），操作范围为 `/apps/<产品名称>` 应用目录下的全部文件与文件夹。
+
+## 后端接口
+
+权限码定义在 `resources/menu-jt.yml`（菜单「网盘」，`netdisk:read` / `netdisk:edit`）：
+
+| 接口 | 权限 | 说明 |
+| --- | --- | --- |
+| `GET /api/netdisk/list?dir=` | `netdisk:read` | 列出目录（`dir` 为相对应用根目录的路径，空为根） |
+| `GET /api/netdisk/stat?path=` | `netdisk:read` | 查询文件/目录信息，不存在返回 `data: null` |
+| `POST /api/netdisk/mkdir` `{dir, name}` | `netdisk:edit` | 新建文件夹（同名拒绝） |
+| `POST /api/netdisk/rename` `{path, name}` | `netdisk:edit` | 重命名（同目录，同名拒绝） |
+| `POST /api/netdisk/delete` `{paths: [...]}` | `netdisk:edit` | 删除文件/文件夹（自适应同步/异步删除） |
+| `POST /api/netdisk/upload/prepare` `{dir, filename, size, overwrite?}` | `netdisk:edit` | 创建分片上传会话（默认同名拒绝，`overwrite` 仅供挂载写回等覆盖场景） |
+| `POST /api/netdisk/upload/chunk?uploadId=&index=` | `netdisk:edit` | 上传 4MB 分片（原始二进制 body） |
+| `POST /api/netdisk/upload/complete` `{uploadId}` | `netdisk:edit` | 合并并写回百度网盘 |
+| `POST /api/netdisk/upload/abort` `{uploadId}` | `netdisk:edit` | 放弃上传并清理会话 |
+| `GET/HEAD /api/netdisk/download?path=&inline=` | `netdisk:read` | 流式下载/在线读取，支持 `Range` |
+
+## 客户端
+
+- **Web**：`/netdisk` 页面支持目录浏览、新建文件夹、多文件分片上传、下载、重命名、删除。
+- **Android**：底部「网盘」页，支持面包屑/返回上级、上传（SAF 多选，前台服务 `TransferService` 通知保活，服务端分片上传）、下载到系统选择位置、新建文件夹、重命名、删除。
+- **Windows**：侧栏「网盘」页，支持上传（分片、进度显示）、下载、新建文件夹、重命名、删除，以及「挂载到盘符」。
+
+## Windows 盘符挂载（WinFsp）
+
+- 使用开源 [WinFsp](https://winfsp.dev/) 的用户态文件系统（NuGet `winfsp.net`）将百度网盘应用目录映射为本地盘符（如 `X:`），无需 WebView/rclone。
+- 首次使用前需安装 WinFsp 驱动（挂载对话框提供下载页链接；检测 `%SystemRoot%\System32\winfsp-x64.dll`）。
+- 读写行为：目录/文件信息实时调用 `/api/netdisk/*`；读取首次下载到 `%LOCALAPPDATA%\JtWorkbench\netdisk-mount` 缓存；写入先落本地临时文件，Flush/Cleanup 时通过 4MB 分片上传覆盖回网盘。新建文件重命名在未上传时仅更新本地路径，关闭时按新文件名上传。
+- 退出登录、会话失效或关闭应用时自动卸载全部盘符。

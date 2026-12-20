@@ -1388,4 +1388,143 @@ class JtApi(
             bytes
         }
     }
+    // ---------------- Netdisk ----------------
+
+    private fun parseNetdiskItem(o: JSONObject): NetdiskItem = NetdiskItem(
+        path = o.optString("path"),
+        name = o.optString("name"),
+        isDir = o.optBoolean("isDir", false),
+        size = o.optLong("size", 0L),
+        mtime = if (o.isNull("mtime")) null else o.optLong("mtime"),
+        updateTime = if (o.isNull("updateTime")) null else o.optString("updateTime"),
+    )
+
+    suspend fun netdiskList(dir: String = ""): List<NetdiskItem> {
+        val arr = getJson("netdisk/list", mapOf("dir" to dir)).optJSONArray("data") ?: JSONArray()
+        return (0 until arr.length()).mapNotNull { index ->
+            arr.optJSONObject(index)?.let(::parseNetdiskItem)
+        }
+    }
+
+    suspend fun netdiskStat(path: String): NetdiskItem? =
+        getJson("netdisk/stat", mapOf("path" to path)).optJSONObject("data")?.let(::parseNetdiskItem)
+
+    suspend fun netdiskMkdir(dir: String, name: String): NetdiskItem =
+        postJson("netdisk/mkdir", JSONObject().put("dir", dir).put("name", name))
+            .optJSONObject("data")?.let(::parseNetdiskItem)
+            ?: throw ApiException("创建文件夹失败")
+
+    suspend fun netdiskRename(path: String, name: String): NetdiskItem =
+        postJson("netdisk/rename", JSONObject().put("path", path).put("name", name))
+            .optJSONObject("data")?.let(::parseNetdiskItem)
+            ?: throw ApiException("重命名失败")
+
+    suspend fun netdiskDelete(paths: List<String>) {
+        val arr = JSONArray()
+        paths.forEach { arr.put(it) }
+        postJson("netdisk/delete", JSONObject().put("paths", arr))
+    }
+
+    suspend fun uploadNetdiskFile(
+        dir: String,
+        fileName: String,
+        file: File,
+        overwrite: Boolean = false,
+        onProgress: ((Long, Long) -> Unit)? = null,
+    ): NetdiskItem = withContext(Dispatchers.IO) {
+        val size = file.length()
+        if (size <= 0L) throw ApiException("不能上传空文件")
+        val prepared = postJson(
+            "netdisk/upload/prepare",
+            JSONObject()
+                .put("dir", dir)
+                .put("filename", fileName)
+                .put("size", size)
+                .put("overwrite", overwrite),
+        ).optJSONObject("data") ?: throw ApiException("创建上传会话失败")
+        val uploadId = prepared.optString("uploadId")
+        if (uploadId.isBlank()) throw ApiException("上传会话标识为空")
+        val chunkSize = prepared.optLong("chunkSize", 4L * 1024 * 1024).takeIf { it > 0L } ?: (4L * 1024 * 1024)
+        val totalChunks = ((size + chunkSize - 1) / chunkSize).toInt().coerceAtLeast(1)
+        var uploaded = 0L
+        try {
+            RandomAccessFile(file, "r").use { raf ->
+                for (index in 0 until totalChunks) {
+                    currentCoroutineContext().ensureActive()
+                    val start = index * chunkSize
+                    val length = min(chunkSize, size - start).toInt()
+                    val bytes = ByteArray(length)
+                    raf.seek(start)
+                    raf.readFully(bytes)
+                    val request = Request.Builder()
+                        .url(url("netdisk/upload/chunk", mapOf("uploadId" to uploadId, "index" to index.toString())))
+                        .post(bytes.toRequestBody("application/octet-stream".toMediaType()))
+                        .build()
+                    execute(request, uploadClient)
+                    uploaded += length
+                    onProgress?.invoke(min(uploaded, size), size)
+                }
+            }
+        } catch (e: Throwable) {
+            runCatching { postJson("netdisk/upload/abort", JSONObject().put("uploadId", uploadId)) }
+            throw e
+        }
+        val completed = postJson("netdisk/upload/complete", JSONObject().put("uploadId", uploadId))
+            .optJSONObject("data") ?: throw ApiException("上传完成失败")
+        onProgress?.invoke(size, size)
+        parseNetdiskItem(completed)
+    }
+
+    suspend fun downloadNetdiskToFile(
+        path: String,
+        target: File,
+        onProgress: ((Long, Long?) -> Unit)? = null,
+    ): Long = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url(url("netdisk/download", mapOf("path" to path))).get().build()
+        try {
+            client.newCall(request).execute().use { response ->
+                if (response.code == 401) throw UnauthorizedException()
+                if (!response.isSuccessful) throw ApiException("下载失败（HTTP ${response.code}）")
+                val body = response.body ?: throw ApiException("下载失败")
+                val total = body.contentLength().takeIf { it > 0 }
+                target.parentFile?.mkdirs()
+                var received = 0L
+                var lastReport = 0L
+                fun report(force: Boolean) {
+                    val now = System.currentTimeMillis()
+                    if (!force && now - lastReport < 100) return
+                    lastReport = now
+                    onProgress?.invoke(received, total)
+                }
+                report(true)
+                body.byteStream().use { input ->
+                    target.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            received += read
+                            report(false)
+                        }
+                    }
+                }
+                report(true)
+                received
+            }
+        } catch (e: CancellationException) {
+            runCatching { target.delete() }
+            throw e
+        } catch (e: UnauthorizedException) {
+            runCatching { target.delete() }
+            throw e
+        } catch (e: ApiException) {
+            runCatching { target.delete() }
+            throw e
+        } catch (e: Throwable) {
+            runCatching { target.delete() }
+            throw ApiException(e.message ?: "下载失败")
+        }
+    }
 }

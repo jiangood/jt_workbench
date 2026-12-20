@@ -179,6 +179,17 @@ public sealed class DownloadedMusic
     public long Size { get; set; }
 }
 
+
+public sealed class NetdiskItem
+{
+    public string Path { get; set; } = "";
+    public string Name { get; set; } = "";
+    public bool IsDir { get; set; }
+    public long Size { get; set; }
+    public long? MTime { get; set; }
+    public string? UpdateTime { get; set; }
+}
+
 public sealed class ReleaseInfo
 {
     public string Version { get; set; } = "";

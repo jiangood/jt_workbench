@@ -81,6 +81,11 @@ internal static class SmokeRunner
                 var music = form.CurrentPageForSmoke as MusicPage;
                 Assert(music != null && music.ItemCountForSmoke > 0, report, "MUSIC_PAGE", $"count={music?.ItemCountForSmoke}");
 
+                form.NavigateForSmoke("netdisk");
+                await Task.Delay(1000);
+                var netdisk = form.CurrentPageForSmoke as NetdiskPage;
+                Assert(netdisk != null && netdisk.ItemCountForSmoke > 0, report, "NETDISK_PAGE", $"count={netdisk?.ItemCountForSmoke}");
+
                 form.NavigateForSmoke("reminders");
                 await Task.Delay(1000);
                 var reminders = form.CurrentPageForSmoke as RemindersPage;
@@ -162,6 +167,10 @@ internal static class SmokeRunner
             if (path.EndsWith("/api/music/page"))
             {
                 return Json("{\"success\":true,\"code\":200,\"data\":{\"content\":[{\"id\":\"m1\",\"title\":\"冒烟音乐\",\"artist\":\"测试歌手\",\"album\":\"测试专辑\",\"duration\":180,\"format\":\"mp3\",\"filename\":\"测试歌手 - 冒烟音乐.mp3\",\"size\":2048,\"version\":\"mv1\"}]}}");
+            }
+            if (path.EndsWith("/api/netdisk/list"))
+            {
+                return Json("{\"success\":true,\"code\":200,\"data\":[{\"path\":\"音乐\",\"name\":\"音乐\",\"isDir\":true,\"size\":0},{\"path\":\"文档\",\"name\":\"文档\",\"isDir\":true,\"size\":0},{\"path\":\"说明.txt\",\"name\":\"说明.txt\",\"isDir\":false,\"size\":12,\"mtime\":1700000000000,\"updateTime\":\"2026-12-18 10:00:00\"}]}");
             }
             if (path.Contains("/api/music/file/"))
             {
