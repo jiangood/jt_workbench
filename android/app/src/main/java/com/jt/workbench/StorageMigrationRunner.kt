@@ -7,16 +7,18 @@ import com.jt.workbench.data.StorageMigrationTask
 import com.jt.workbench.data.TokenStore
 import com.jt.workbench.data.UnauthorizedException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.Executors
 
 data class StorageMigrationActiveTask(
     val targetKey: String,
@@ -101,7 +103,7 @@ private fun migrationTaskFraction(stage: String, bytes: Long, total: Long?): Flo
  * 本地保留 .part 与上传会话状态，网络中断/应用被杀后可断点续传；任务失败不会阻塞其他并发任务。
  */
 object StorageMigrationRunner {
-    const val CONCURRENCY = 3
+    const val CONCURRENCY = 6
     private const val BATCH_LIMIT = 100
     val state = MutableStateFlow(StorageMigrationState())
 
@@ -122,7 +124,9 @@ object StorageMigrationRunner {
         val api = JtApi(TokenStore(appContext))
         val lock = Any()
         val active = LinkedHashMap<String, StorageMigrationActiveTask>()
+        val pendingTargets = LinkedHashSet<String>()
         val failedTargets = LinkedHashSet<String>()
+        val wake = Channel<Unit>(Channel.CONFLATED)
         var processed = 0
         var failed = 0
         var skipped = 0
@@ -218,9 +222,11 @@ object StorageMigrationRunner {
                         skipped += 1
                         processed += 1
                         active.remove(task.targetKey)
+                        pendingTargets.remove(task.targetKey)
                         completedBytes += (task.size ?: 0L).coerceAtLeast(0L)
                         statusMessage = "已登记 ${task.filename}（服务端已有文件）"
                     }
+                    wake.trySend(Unit)
                     publish(forceNotify = true)
                     return
                 }
@@ -245,9 +251,11 @@ object StorageMigrationRunner {
                 synchronized(lock) {
                     processed += 1
                     active.remove(task.targetKey)
+                    pendingTargets.remove(task.targetKey)
                     completedBytes += downloadedSize
                     statusMessage = "已完成 ${task.filename}"
                 }
+                wake.trySend(Unit)
                 publish(forceNotify = true)
             } catch (e: CancellationException) {
                 throw e
@@ -258,6 +266,7 @@ object StorageMigrationRunner {
                 synchronized(lock) {
                     failed += 1
                     active.remove(task.targetKey)
+                    pendingTargets.remove(task.targetKey)
                     if (failedTargets.add(task.targetKey)) {
                         while (failedTargets.size > 500) {
                             val first = failedTargets.first()
@@ -266,53 +275,92 @@ object StorageMigrationRunner {
                     }
                     statusMessage = "失败：${task.filename}：$msg（已继续其他任务）"
                 }
+                wake.trySend(Unit)
                 publish(forceNotify = true)
             }
         }
 
         try {
-            while (currentCoroutineContext().isActive) {
-                synchronized(lock) { statusMessage = "获取迁移任务中…" }
-                publish(forceNotify = true)
-                val exclude = synchronized(lock) { failedTargets.toList() }
-                val batch = api.migrationNext(exclude, limit = BATCH_LIMIT)
-                if (batch.totalTasks != null) {
-                    synchronized(lock) {
-                        if (totalTasks == null) {
-                            totalTasks = batch.totalTasks
-                            totalBytes = batch.totalBytes
-                        }
-                    }
-                }
-                if (batch.tasks.isEmpty()) {
-                    val hasFailed: Boolean
-                    val finalMessage: String
-                    synchronized(lock) {
-                        hasFailed = failed > 0
-                        finalMessage = if (failed > 0) {
-                            "迁移结束：已处理 $processed，失败 $failed，跳过 $skipped"
-                        } else {
-                            "迁移完成：已处理 $processed，跳过 $skipped"
-                        }
-                        statusMessage = finalMessage
-                    }
-                    publish(forceNotify = true, running = false, done = true, message = finalMessage)
-                    return StorageMigrationOutcome.Completed(finalMessage, hasFailed)
-                }
+            val taskChannel = Channel<StorageMigrationTask>(capacity = BATCH_LIMIT * 2)
+            val fetchDispatcher = Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "storage-migration-fetch").apply { isDaemon = true }
+            }.asCoroutineDispatcher()
+            try {
                 coroutineScope {
-                    val semaphore = Semaphore(CONCURRENCY)
-                    batch.tasks.forEach { task ->
+                    // 独立单线程预取任务队列，不占用迁移工作协程，避免批次切换时工作线程空等。
+                    launch(fetchDispatcher) {
+                        while (currentCoroutineContext().isActive) {
+                            var closeNow = false
+                            var exclude: List<String> = emptyList()
+                            var markFetching = false
+                            synchronized(lock) {
+                                val total = totalTasks
+                                closeNow = total != null && total > 0 &&
+                                    pendingTargets.size + processed + failed >= total
+                                if (!closeNow) {
+                                    exclude = failedTargets.toList() + pendingTargets.toList()
+                                    if (pendingTargets.isEmpty()) {
+                                        statusMessage = "获取迁移任务中…"
+                                        markFetching = true
+                                    }
+                                }
+                            }
+                            if (closeNow) {
+                                taskChannel.close()
+                                return@launch
+                            }
+                            if (markFetching) publish(forceNotify = true)
+                            val batch = api.migrationNext(exclude, limit = BATCH_LIMIT)
+                            if (batch.totalTasks != null) {
+                                synchronized(lock) {
+                                    if (totalTasks == null) {
+                                        totalTasks = batch.totalTasks
+                                        totalBytes = batch.totalBytes
+                                    }
+                                }
+                            }
+                            if (batch.tasks.isEmpty()) {
+                                val pendingCount = synchronized(lock) { pendingTargets.size }
+                                if (pendingCount == 0) {
+                                    taskChannel.close()
+                                    return@launch
+                                }
+                                withTimeoutOrNull(1000L) { wake.receive() }
+                                continue
+                            }
+                            synchronized(lock) {
+                                batch.tasks.forEach { pendingTargets.add(it.targetKey) }
+                            }
+                            for (task in batch.tasks) {
+                                taskChannel.send(task)
+                            }
+                        }
+                        taskChannel.close()
+                    }
+                    repeat(CONCURRENCY) {
                         launch {
-                            semaphore.withPermit { processTask(task) }
+                            for (task in taskChannel) {
+                                processTask(task)
+                            }
                         }
                     }
                 }
+            } finally {
+                fetchDispatcher.close()
             }
-            val stoppedMessage = synchronized(lock) {
-                "已停止；再次开始会从断点继续（已处理 $processed，失败 $failed）"
+            val hasFailed: Boolean
+            val finalMessage: String
+            synchronized(lock) {
+                hasFailed = failed > 0
+                finalMessage = if (failed > 0) {
+                    "迁移结束：已处理 $processed，失败 $failed，跳过 $skipped"
+                } else {
+                    "迁移完成：已处理 $processed，跳过 $skipped"
+                }
+                statusMessage = finalMessage
             }
-            publish(forceNotify = true, running = false, message = stoppedMessage)
-            return StorageMigrationOutcome.Stopped(stoppedMessage)
+            publish(forceNotify = true, running = false, done = true, message = finalMessage)
+            return StorageMigrationOutcome.Completed(finalMessage, hasFailed)
         } catch (e: CancellationException) {
             val stoppedMessage = synchronized(lock) {
                 "已停止；再次开始会从断点继续（已处理 $processed，失败 $failed）"

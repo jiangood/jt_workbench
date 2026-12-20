@@ -43,7 +43,7 @@
   - `CLIENT`（默认）：服务端启动时不自动迁移，由 Android 客户端执行临时迁移任务
   - `AUTO`：服务端启动后后台自动迁移笔记、知识星球、备份
   - `OFF`：关闭自动迁移（仍可手动调用各模块 `/storage/migrate` 接口）
-- Android 客户端在「设置 → 历史存储迁移（临时）」：手机直接从旧存储下载（S3 预签名 URL，短请求占用服务端流量）并直连百度网盘上传，不经过服务端转发大文件。由独立前台服务在后台并发执行（默认 3 个任务），通知栏与设置页显示总体进度（已完成/总数、总体百分比与当前并发任务），支持通知栏停止。
+- Android 客户端在「设置 → 历史存储迁移（临时）」：手机直接从旧存储下载（S3 预签名 URL，短请求占用服务端流量）并直连百度网盘上传，不经过服务端转发大文件。由独立前台服务在后台并发执行（默认 6 个任务，并由独立单线程协程持续预取后续任务队列），通知栏与设置页显示总体进度（已完成/总数、总体百分比与当前并发任务），支持通知栏停止。
 - 接口（需要 `sys-config:update` 权限）：
   - `POST /api/storage/migration/next`：批量获取待迁移任务（`limit` 默认 100、最大 200，`exclude`），返回 `kind`、`oldKey`、`targetKey`、`remotePath`、`downloadUrl`、`accessToken`、`size`、`skipUpload` 等；同时返回 `totalTasks` 与 `totalBytes`（剩余待迁移任务总数及已知大小合计）用于显示总体进度；目标网盘已存在时返回 `skipUpload=true`
   - `POST /api/storage/migration/complete`：客户端上传完成后由服务端校验网盘文件并更新数据库引用/记录

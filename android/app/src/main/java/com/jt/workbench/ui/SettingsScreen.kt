@@ -243,7 +243,7 @@ fun SettingsScreen(
             if (canMigrate) {
                 SettingsCard(title = "历史存储迁移（临时）") {
                     Text(
-                        "使用手机网络在后台并发（${StorageMigrationRunner.CONCURRENCY} 个任务）把旧存储文件下载并直传百度网盘，不占用服务器带宽；支持断线续传，切到后台或锁屏后继续运行。",
+                        "使用手机网络在后台并发（${StorageMigrationRunner.CONCURRENCY} 个任务，独立线程预取任务队列）把旧存储文件下载并直传百度网盘，不占用服务器带宽；支持断线续传，切到后台或锁屏后继续运行。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -281,7 +281,7 @@ fun SettingsScreen(
                     val activeTasks = migrationState.activeTasks
                     if (activeTasks.isNotEmpty()) {
                         Spacer(Modifier.height(6.dp))
-                        activeTasks.take(5).forEach { task ->
+                        activeTasks.take(StorageMigrationRunner.CONCURRENCY).forEach { task ->
                             val detail = buildString {
                                 append(task.filename.take(28))
                                 append(" · ")
