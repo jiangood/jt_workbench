@@ -1,7 +1,7 @@
 {
   "name": "jt-workbench-client",
   "private": true,
-  "version": "2.3.28",
+  "version": "2.3.29",
   "scripts": {
     "tauri": "tauri"
   },
