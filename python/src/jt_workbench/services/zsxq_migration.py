@@ -57,6 +57,7 @@ def migrate_legacy_zsxq_storage(
     *,
     limit: int = 0,
     delete_source: bool = False,
+    progress=None,
 ) -> str:
     """把知识星球图片/附件从旧存储迁移到百度网盘，并更新数据库引用；可重复执行。"""
     global _RUNNING
@@ -111,11 +112,22 @@ def migrate_legacy_zsxq_storage(
                 logger.info(message)
             except Exception:
                 pass
+            if progress:
+                try:
+                    progress({"phase": "zsxq", "status": "done", "total": 0, "processed": 0, "migrated": 0, "skipped": 0, "failed": 0, "message": message})
+                except Exception:
+                    pass
             return message
 
         migrated_files = already_files = failed_files = 0
         image_map: dict[str, str] = {}
         migrated_images = already_images = failed_images = 0
+        total = len(items)
+        if progress:
+            try:
+                progress({"phase": "zsxq", "status": "running", "total": total, "processed": 0, "migrated": 0, "skipped": 0, "failed": 0, "message": f"待迁移知识星球文件 {total} 个"})
+            except Exception:
+                pass
         for index, (kind, item) in enumerate(items, 1):
             try:
                 if kind == "file":
@@ -170,6 +182,11 @@ def migrate_legacy_zsxq_storage(
                     pass
                 try:
                     logger.warn(f"[{index}/{len(items)}] 迁移失败 {item!r}：{exc}")
+                except Exception:
+                    pass
+            if progress:
+                try:
+                    progress({"phase": "zsxq", "status": "running", "total": total, "processed": index, "migrated": migrated_files + migrated_images, "skipped": already_files + already_images, "failed": failed_files + failed_images, "message": f"知识星球文件 {index}/{total}"})
                 except Exception:
                     pass
 
@@ -234,6 +251,11 @@ def migrate_legacy_zsxq_storage(
             logger.info(summary)
         except Exception:
             pass
+        if progress:
+            try:
+                progress({"phase": "zsxq", "status": "done", "total": total, "processed": total, "migrated": migrated_files + migrated_images, "skipped": already_files + already_images, "failed": failed_files + failed_images, "message": summary})
+            except Exception:
+                pass
         return summary
     finally:
         with _LOCK:

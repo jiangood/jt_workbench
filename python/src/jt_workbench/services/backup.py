@@ -148,6 +148,7 @@ def migrate_legacy_backups(
     logger,
     *,
     delete_source: bool = False,
+    progress=None,
 ) -> str:
     """把旧存储中的数据库备份复制到百度网盘；可重复执行。"""
     global BACKUP_MIGRATING
@@ -165,8 +166,19 @@ def migrate_legacy_backups(
                 logger.info(message)
             except Exception:
                 pass
+            if progress:
+                try:
+                    progress({"phase": "backup", "status": "done", "total": 0, "processed": 0, "migrated": 0, "skipped": 0, "failed": 0, "message": message})
+                except Exception:
+                    pass
             return message
         migrated = already = failed = 0
+        total = len(legacy_keys)
+        if progress:
+            try:
+                progress({"phase": "backup", "status": "running", "total": total, "processed": 0, "migrated": 0, "skipped": 0, "failed": 0, "message": f"待迁移数据库备份 {total} 个"})
+            except Exception:
+                pass
         for index, old_key in enumerate(sorted(legacy_keys), 1):
             filename = old_key.rsplit("/", 1)[-1]
             target = BACKUP_KEY_PREFIX + filename
@@ -199,11 +211,21 @@ def migrate_legacy_backups(
                     logger.warn(f"[{index}/{len(legacy_keys)}] 迁移备份失败 {filename}：{exc}")
                 except Exception:
                     pass
+            if progress:
+                try:
+                    progress({"phase": "backup", "status": "running", "total": total, "processed": index, "migrated": migrated, "skipped": already, "failed": failed, "message": f"数据库备份 {index}/{total}：{filename}"})
+                except Exception:
+                    pass
         summary = f"数据库备份迁移完成：成功 {migrated}，续跑跳过 {already}，失败 {failed}"
         try:
             logger.info(summary)
         except Exception:
             pass
+        if progress:
+            try:
+                progress({"phase": "backup", "status": "done", "total": total, "processed": total, "migrated": migrated, "skipped": already, "failed": failed, "message": summary})
+            except Exception:
+                pass
         return summary
     finally:
         with BACKUP_MIGRATE_LOCK:

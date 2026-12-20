@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import RedirectResponse
 
 from open_admin import BusinessException, get_current_user, ok, require_perm
-from jt_workbench.services import storage_config
+from jt_workbench.services import object_storage, storage_config, storage_migration
 from jt_workbench.services.baidu_pan import BaiduBackend
 
 router = APIRouter(prefix="/storage", dependencies=[Depends(get_current_user)])
@@ -64,6 +64,18 @@ def baidu_authorize(request: Request, _perm=Depends(require_perm("sys-config:upd
 def baidu_clear(request: Request, _perm=Depends(require_perm("sys-config:update"))):
     storage_config.clear_baidu_token(request.app.state.settings, None)
     return ok(msg="已清除百度网盘授权令牌")
+
+@router.get("/migration/status")
+def migration_status(request: Request, _perm=Depends(require_perm("sys-config:read"))):
+    settings = request.app.state.settings
+    mode = storage_config.load_runtime_storage_config(settings).migration_mode
+    baidu = BaiduBackend(settings).status()
+    snap = storage_migration.snapshot()
+    snap["migrationMode"] = mode
+    snap["backendType"] = object_storage.backend_type(settings)
+    snap["baiduAuthorized"] = bool(baidu.get("authorized"))
+    return ok(snap)
+
 
 
 @public_router.get("/baidu/oauth/callback")

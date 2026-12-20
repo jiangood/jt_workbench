@@ -45,6 +45,7 @@
   - 历史配置 `CLIENT`（已下线的客户端直连迁移）自动按 `AUTO` 处理
 - 服务端迁移直接读取旧存储对象并写入百度网盘，写入前校验远端大小，成功后更新数据库引用/记录；默认保留旧文件。服务重启后若仍有未迁移对象会继续迁移。
 - Android 客户端已移除临时客户端直连迁移入口，历史数据统一由服务端后台迁移；客户端只负责常规业务读写（后续新数据直接写入百度网盘）。
+- 迁移进度接口（只读，`sys-config:read`）：`GET /api/storage/migration/status`，返回 `migrationMode`、`backendType`、`baiduAuthorized`、`running/phase/message/startedAt/finishedAt` 及各阶段（`note`/`backup`/`zsxq`）的 `total/processed/migrated/skipped/failed`。
 
 ## 笔记：图片与附件（通用对象存储，不依赖 S3）
 

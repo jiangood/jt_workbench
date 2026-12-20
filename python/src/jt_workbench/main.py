@@ -66,14 +66,21 @@ def _start_note_storage_migration(app) -> None:
     """百度网盘已配置并授权时，后台自动把历史笔记/知识星球文件从旧存储迁移到网盘（幂等）。"""
     settings = app.state.settings
     try:
-        from jt_workbench.services import note_migration, object_storage, storage_config, zsxq_migration
+        from jt_workbench.services import note_migration, object_storage, storage_config, storage_migration, zsxq_migration
         from jt_workbench.services.baidu_pan import BaiduBackend
 
         if object_storage.backend_type(settings) != "BAIDU":
+            storage_migration.reset()
+            storage_migration.update_phase("note", status="skipped", message="当前存储后端不是百度网盘")
             return
-        if storage_config.load_runtime_storage_config(settings).migration_mode != "AUTO":
+        cfg = storage_config.load_runtime_storage_config(settings)
+        if cfg.migration_mode != "AUTO":
+            storage_migration.reset()
+            storage_migration.update_phase("note", status="skipped", message=f"迁移模式为 {cfg.migration_mode}，未启动自动迁移")
             return
         if not BaiduBackend(settings).status().get("authorized"):
+            storage_migration.reset()
+            storage_migration.update_phase("note", status="skipped", message="百度网盘未授权，等待授权后重启或手动迁移")
             return
         if note_migration.is_migrating() or zsxq_migration.is_migrating():
             return
@@ -81,27 +88,50 @@ def _start_note_storage_migration(app) -> None:
         return
     session_factory = app.state.session_factory
     logger = logging.getLogger(__name__)
+    storage_migration.start(cfg.migration_mode)
+
+    def _progress(payload):
+        phase = str((payload or {}).get("phase") or "unknown")
+        storage_migration.set_phase(phase, status=str((payload or {}).get("status") or "running"))
+        storage_migration.update_phase(phase, **{k: v for k, v in (payload or {}).items() if k != "phase"})
 
     def worker():
+        last_error = None
         try:
             with session_factory() as db:
-                message = note_migration.migrate_legacy_note_files(settings, db, logger)
+                storage_migration.set_phase("note", status="running", message="正在扫描/迁移笔记文件")
+                message = note_migration.migrate_legacy_note_files(settings, db, logger, progress=_progress)
                 logger.info(message)
-        except Exception:
+        except Exception as exc:
+            last_error = str(exc)
+            storage_migration.update_phase("note", status="error", message=f"自动迁移笔记失败：{exc}")
             logger.exception("自动迁移笔记文件到百度网盘失败")
         try:
             from jt_workbench.services import backup as backup_service
 
-            message = backup_service.migrate_legacy_backups(settings, logger)
+            storage_migration.set_phase("backup", status="running", message="正在扫描/迁移数据库备份")
+            message = backup_service.migrate_legacy_backups(settings, logger, progress=_progress)
             logger.info(message)
-        except Exception:
+        except Exception as exc:
+            last_error = str(exc)
+            storage_migration.update_phase("backup", status="error", message=f"自动迁移数据库备份失败：{exc}")
             logger.exception("自动迁移数据库备份到百度网盘失败")
         try:
             with session_factory() as db:
-                message = zsxq_migration.migrate_legacy_zsxq_storage(settings, db, logger)
+                storage_migration.set_phase("zsxq", status="running", message="正在扫描/迁移知识星球文件")
+                message = zsxq_migration.migrate_legacy_zsxq_storage(settings, db, logger, progress=_progress)
                 logger.info(message)
-        except Exception:
+        except Exception as exc:
+            last_error = str(exc)
+            storage_migration.update_phase("zsxq", status="error", message=f"自动迁移知识星球失败：{exc}")
             logger.exception("自动迁移知识星球文件到百度网盘失败")
+        snap = storage_migration.snapshot()
+        phases = snap.get("phases") or {}
+        failed = sum(int((phases.get(k) or {}).get("failed") or 0) for k in ("note", "backup", "zsxq"))
+        migrated = sum(int((phases.get(k) or {}).get("migrated") or 0) for k in ("note", "backup", "zsxq"))
+        skipped = sum(int((phases.get(k) or {}).get("skipped") or 0) for k in ("note", "backup", "zsxq"))
+        summary = f"自动迁移结束：迁移 {migrated}，跳过 {skipped}，失败 {failed}"
+        storage_migration.finish(summary, error=last_error)
 
     threading.Thread(target=worker, name="storage-migrate", daemon=True).start()
 
