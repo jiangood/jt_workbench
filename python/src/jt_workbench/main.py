@@ -63,17 +63,17 @@ def _cleanup_legacy_jobs(app) -> None:
 
 
 def _start_note_storage_migration(app) -> None:
-    """百度网盘已配置并授权时，后台自动把历史笔记文件从旧存储迁移到网盘（幂等）。"""
+    """百度网盘已配置并授权时，后台自动把历史笔记/知识星球文件从旧存储迁移到网盘（幂等）。"""
     settings = app.state.settings
     try:
-        from jt_workbench.services import note_migration, object_storage
+        from jt_workbench.services import note_migration, object_storage, zsxq_migration
         from jt_workbench.services.baidu_pan import BaiduBackend
 
         if object_storage.backend_type(settings) != "BAIDU":
             return
         if not BaiduBackend(settings).status().get("authorized"):
             return
-        if note_migration.is_migrating():
+        if note_migration.is_migrating() or zsxq_migration.is_migrating():
             return
     except Exception:
         return
@@ -87,8 +87,14 @@ def _start_note_storage_migration(app) -> None:
                 logger.info(message)
         except Exception:
             logger.exception("自动迁移笔记文件到百度网盘失败")
+        try:
+            with session_factory() as db:
+                message = zsxq_migration.migrate_legacy_zsxq_storage(settings, db, logger)
+                logger.info(message)
+        except Exception:
+            logger.exception("自动迁移知识星球文件到百度网盘失败")
 
-    threading.Thread(target=worker, name="note-storage-migrate", daemon=True).start()
+    threading.Thread(target=worker, name="storage-migrate", daemon=True).start()
 
 
 def _mount_spa(app) -> None:

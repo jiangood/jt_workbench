@@ -11,7 +11,6 @@ from io import BytesIO
 from bs4 import BeautifulSoup, NavigableString, Tag
 from sqlalchemy import or_, select
 
-from open_admin.core.files import exists_physical, read_physical
 from jt_workbench.models import (
     ZsxqComment,
     ZsxqEpubState,
@@ -191,14 +190,15 @@ class _ImageCollector:
 
     def add(self, key: str | None) -> str | None:
         value = str(key or "").strip()
-        if not value or not value.startswith("zsxq-img/"):
+        image_prefix = object_storage.namespace_prefix("zsxq-image")
+        if not value or not (value.startswith("zsxq-img/") or value.startswith(image_prefix)):
             return None
         if value in self.files:
             return self.files[value][0]
         try:
-            if not exists_physical(self.settings, value):
+            if not object_storage.object_exists(self.settings, value):
                 return None
-            data = read_physical(self.settings, value)
+            data = object_storage.read_object(self.settings, value)
         except Exception:
             return None
         if not data:
@@ -211,7 +211,7 @@ class _ImageCollector:
         return name
 
     def data(self, key: str) -> bytes:
-        return read_physical(self.settings, key)
+        return object_storage.read_object(self.settings, key)
 
     def ordered(self) -> list[tuple[str, str, str]]:
         return [(self.files[key][0], self.files[key][1], key) for key in self._keys]

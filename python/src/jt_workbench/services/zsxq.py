@@ -16,7 +16,6 @@ from sqlalchemy import select
 
 from open_admin import BusinessException
 from open_admin.core.config_specs import ConfigService
-from open_admin.core.files import delete_physical, exists_physical, save_physical
 from open_admin.core.utils import now
 from open_admin.models import uuid7
 from jt_workbench.models import (
@@ -28,14 +27,30 @@ from jt_workbench.models import (
     ZsxqSyncState,
     ZsxqTopic,
 )
+from jt_workbench.services import object_storage
 from jt_workbench.services import zsxq_epub
 
 BASE_URL = "https://api.zsxq.com"
 WEB_ORIGIN = "https://wx.zsxq.com"
 APP_VERSION = "2.83.0"
 APP_UA = f"xiaomiquan/{APP_VERSION} SDK/1.0.0"
-IMAGE_PREFIX = "zsxq-img/"
-FILE_PREFIX = "zsxq-file/"
+LEGACY_IMAGE_PREFIX = "zsxq-img/"
+LEGACY_FILE_PREFIX = "zsxq-file/"
+IMAGE_PREFIX = object_storage.namespace_prefix("zsxq-image")
+FILE_PREFIX = object_storage.namespace_prefix("zsxq-file")
+
+
+def image_prefix(settings) -> str:
+    return IMAGE_PREFIX if object_storage.backend_type(settings) == "BAIDU" else LEGACY_IMAGE_PREFIX
+
+
+def file_prefix(settings) -> str:
+    return FILE_PREFIX if object_storage.backend_type(settings) == "BAIDU" else LEGACY_FILE_PREFIX
+
+
+def is_managed_image_key(key: str | None) -> bool:
+    value = str(key or "").strip()
+    return value.startswith(IMAGE_PREFIX) or value.startswith(LEGACY_IMAGE_PREFIX)
 TOPICS_PER_PAGE = 20
 RUN_LOCK = threading.Lock()
 DOWNLOAD_LOCKS: dict[str, threading.Lock] = {}
@@ -372,9 +387,10 @@ def store_image(settings, url: str) -> str | None:
     if not url or not url.startswith("https://images.zsxq.com/"):
         return None
     digest = hashlib.sha1(url.encode("utf-8")).hexdigest()
+    prefix = image_prefix(settings)
     for ext in ("jpg", "png", "webp", "gif"):
-        key = f"{IMAGE_PREFIX}{digest}.{ext}"
-        if exists_physical(settings, key):
+        key = f"{prefix}{digest}.{ext}"
+        if object_storage.object_exists(settings, key):
             return key
     try:
         with httpx.Client(follow_redirects=True, timeout=httpx.Timeout(30.0, connect=10.0)) as client:
@@ -394,8 +410,8 @@ def store_image(settings, url: str) -> str | None:
         if not content_type:
             return None
         ext = {"image/png": "png", "image/webp": "webp", "image/gif": "gif"}.get(content_type, "jpg")
-        key = f"{IMAGE_PREFIX}{digest}.{ext}"
-        save_physical(settings, key, data)
+        key = f"{prefix}{digest}.{ext}"
+        object_storage.save_object(settings, key, data)
         return key
     except Exception:
         return None
@@ -521,12 +537,12 @@ def sync_files_from_talk(db, topic_id: str, group_id: str, talk: dict | None) ->
 def ensure_file_stored(db, settings, config: ConfigService, file: ZsxqFile) -> ZsxqFile:
     if file is None:
         raise BusinessException("附件不存在")
-    if file.s3_key and exists_physical(settings, file.s3_key):
+    if file.s3_key and object_storage.object_exists(settings, file.s3_key):
         return file
     with DOWNLOAD_LOCKS_LOCK:
         lock = DOWNLOAD_LOCKS.setdefault(file.file_id or "", threading.Lock())
     with lock:
-        if file.s3_key and exists_physical(settings, file.s3_key):
+        if file.s3_key and object_storage.object_exists(settings, file.s3_key):
             return file
         cookie = (config.get_string("zsxq.cookie") or "").strip()
         if not cookie:
@@ -551,8 +567,8 @@ def ensure_file_stored(db, settings, config: ConfigService, file: ZsxqFile) -> Z
             data = resp.content
             if not data:
                 raise BusinessException("知识星球附件内容为空")
-            object_key = FILE_PREFIX + (file.file_id or "") + "_" + _truncate_name(safe_file_name(file.name, file.file_id))
-            save_physical(settings, object_key, data)
+            object_key = file_prefix(settings) + (file.file_id or "") + "_" + _truncate_name(safe_file_name(file.name, file.file_id))
+            object_storage.save_object(settings, object_key, data)
             file.s3_key = object_key
             file.content_type = guess_content_type(file.name)
             file.file_size = len(data)
@@ -1416,7 +1432,7 @@ def clear_scraped_data(db, settings, group_id: str | None) -> dict:
     image_keys: set[str] = set()
     for topic in topics:
         image_keys.update(parse_keys(topic.images))
-        if topic.cover and topic.cover.startswith(IMAGE_PREFIX):
+        if topic.cover and is_managed_image_key(topic.cover):
             image_keys.add(topic.cover)
     file_keys = [f.s3_key for f in files if f.s3_key]
     for row in comments:
@@ -1442,15 +1458,21 @@ def clear_scraped_data(db, settings, group_id: str | None) -> dict:
     retained: set[str] = set()
     for topic in db.execute(select(ZsxqTopic)).scalars().all():
         retained.update(parse_keys(topic.images))
-        if topic.cover and topic.cover.startswith(IMAGE_PREFIX):
+        if topic.cover and is_managed_image_key(topic.cover):
             retained.add(topic.cover)
     deleted_images = 0
     for key in image_keys:
         if key not in retained:
-            delete_physical(settings, key)
+            try:
+                object_storage.delete_object(settings, key)
+            except Exception:
+                pass
             deleted_images += 1
     for key in file_keys:
-        delete_physical(settings, key)
+        try:
+            object_storage.delete_object(settings, key)
+        except Exception:
+            pass
     zsxq_epub.remove_group_epubs(db, settings, gid)
     return {
         "topics": len(topics),

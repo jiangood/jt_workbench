@@ -8,7 +8,6 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import aliased
 
 from open_admin import BusinessException, DbSession, get_current_user, ok, page_params, page_payload, require_perm
-from open_admin.core.files import read_physical
 from open_admin.core.logs import FileLogger
 from open_admin.core.tasklog import TaskLogContext, finish_task, start_task
 from open_admin.models import uuid7
@@ -20,8 +19,10 @@ from jt_workbench.models import (
     ZsxqGroup,
     ZsxqTopic,
 )
+from jt_workbench.services import object_storage
 from jt_workbench.services import zsxq as service
 from jt_workbench.services import zsxq_epub
+from jt_workbench.services import zsxq_migration
 from jt_workbench.util import audit_fields, dt
 
 router = APIRouter(prefix="/zsxq", dependencies=[Depends(get_current_user)])
@@ -340,7 +341,7 @@ def download_file(
         from open_admin.core.config_specs import ConfigService
 
         stored = service.ensure_file_stored(db, settings, ConfigService(db, settings), row)
-        data = read_physical(settings, stored.s3_key)
+        data = object_storage.read_object(settings, stored.s3_key)
         filename = service.safe_file_name(stored.name, stored.file_id)
         headers = {
             "Content-Disposition": f"attachment; filename*=UTF-8''{urllib.parse.quote(filename)}",
@@ -416,6 +417,54 @@ async def clear(request: Request, db: DbSession, _perm=Depends(require_perm("zsx
         return ok()
     result = service.clear_scraped_data(db, request.app.state.settings, group_id)
     return ok(result)
+
+
+@router.post("/storage/migrate")
+async def migrate_storage(request: Request, db: DbSession, _perm=Depends(require_perm("zsxq:manage"))):
+    """把知识星球历史图片/附件复制到百度网盘并更新引用；默认保留旧文件。"""
+    settings = request.app.state.settings
+    if object_storage.backend_type(settings) != "BAIDU":
+        raise BusinessException("请先将「系统参数 → 存储设置 → 默认存储后端」切换为 BAIDU")
+    if zsxq_migration.is_migrating():
+        raise BusinessException("已有知识星球存储迁移任务在执行")
+    payload = await request.json() if request.headers.get("content-type") else {}
+    payload = payload if isinstance(payload, dict) else {}
+    try:
+        limit = max(0, int(payload.get("limit") or 0))
+    except (TypeError, ValueError) as exc:
+        raise BusinessException("limit 参数无效") from exc
+    delete_source = bool(payload.get("deleteSource"))
+    log_id = uuid7()
+    start_task(db, log_id, "zsxq-storage-migrate", "知识星球图片/附件迁移到百度网盘", "zsxq:manage")
+    db.commit()
+    session_factory = request.app.state.session_factory
+
+    def worker():
+        with session_factory() as worker_db:
+            logger = TaskLogContext(settings, worker_db, log_id)
+            try:
+                zsxq_migration.migrate_legacy_zsxq_storage(
+                    settings,
+                    worker_db,
+                    logger,
+                    limit=limit,
+                    delete_source=delete_source,
+                )
+                finish_task(worker_db, log_id, True)
+                worker_db.commit()
+            except Exception as exc:
+                try:
+                    worker_db.rollback()
+                except Exception:
+                    pass
+                try:
+                    finish_task(worker_db, log_id, False, str(exc))
+                    worker_db.commit()
+                except Exception:
+                    pass
+
+    threading.Thread(target=worker, name=f"zsxq-migrate-{log_id[:6]}", daemon=True).start()
+    return ok({"logId": log_id}, msg="已开始知识星球存储迁移，可在后台任务中查看进度")
 
 
 def _submit_task(app, db, task_type: str, title: str, func) -> str:
@@ -511,10 +560,10 @@ def image(
         if not source_url.startswith("https://images.zsxq.com/"):
             return Response(status_code=400)
         object_key = service.store_image(settings, source_url)
-    if not object_key or not object_key.startswith(service.IMAGE_PREFIX) or ".." in object_key:
+    if not object_key or not service.is_managed_image_key(object_key) or ".." in object_key:
         return Response(status_code=404)
     try:
-        data = read_physical(settings, object_key)
+        data = object_storage.read_object(settings, object_key)
     except Exception:
         return Response(status_code=404)
     return Response(

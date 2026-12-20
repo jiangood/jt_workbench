@@ -47,6 +47,10 @@ def namespace_folder(namespace: str) -> str:
     return NAMESPACE_FOLDERS.get(ns, ns)
 
 
+def namespace_prefix(namespace: str) -> str:
+    return f"{KEY_PREFIX}{namespace_folder(namespace)}/"
+
+
 def sanitize_object_filename(filename: str | None) -> str:
     name = str(filename or "file").strip()
     name = _BAD_FILENAME_RE.sub("_", name).strip().strip(".") or "file"

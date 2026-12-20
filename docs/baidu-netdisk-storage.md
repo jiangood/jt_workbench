@@ -44,6 +44,12 @@
 - 历史笔记文件迁移：启动时若已配置并授权百度网盘会自动后台迁移；也可调用 `POST /api/note/storage/migrate`（`{limit?, deleteSource?}`，权限 `note:edit`），可重复执行/断点续跑，默认保留旧文件。
 - 笔记文件读取/下载接口：`GET /api/note/file/{objectName}`、`GET /api/note/download/{objectName}`，由后端按 `extra3` 从百度网盘或旧存储读取。
 
+## 知识星球：图片与附件（通用对象存储，不依赖 S3）
+
+- 新同步/回填的图片写入网盘 `知识星球图片/<url哈希>.<ext>`，附件写入 `知识星球附件/<fileId>_<文件名>`；旧 key（`zsxq-img/`、`zsxq-file/`）仍兼容读取。
+- `GET /api/zsxq/image`、`GET /api/zsxq/file` 及 EPUB 生成统一通过 `services/object_storage.py` 读取，不再直接依赖框架 S3 物理存储。
+- 历史数据迁移：启动时若百度网盘已配置并授权会自动后台迁移；也可调用 `POST /api/zsxq/storage/migrate`（`{limit?, deleteSource?}`，权限 `zsxq:manage`），复制旧图片/附件到网盘并更新话题/评论图片与附件引用，可重复执行/断点续跑，默认保留旧文件。
+
 ## 音乐：网盘目录即曲库（无数据库）
 
 音乐不依赖 `music` / `music_lyric` 数据库表，曲库直接扫描百度网盘 `/apps/<产品名称>/音乐` 目录（`services/music_library.py`）：
