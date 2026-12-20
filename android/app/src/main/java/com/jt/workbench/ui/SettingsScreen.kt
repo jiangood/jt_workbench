@@ -51,10 +51,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.jt.workbench.BuildConfig
-import com.jt.workbench.StorageMigrationRunner
 import com.jt.workbench.UpdateDownloadService
 import com.jt.workbench.UpdateDownloadTracker
-import com.jt.workbench.migrationFormatBytes
 import com.jt.workbench.data.JtApi
 import com.jt.workbench.data.UserInfo
 import kotlinx.coroutines.Dispatchers
@@ -120,9 +118,6 @@ fun SettingsScreen(
     var installIsError by remember { mutableStateOf(false) }
     var confirmLogout by remember { mutableStateOf(false) }
     val downloadState by UpdateDownloadTracker.state.collectAsState()
-    val migrationState by StorageMigrationRunner.state.collectAsState()
-    val requestTransferNotifications = rememberTransferNotificationRequester()
-    val canMigrate = user.hasPermission("sys-config:update")
     val downloading = downloadState.active || preparingDownload
     val downloadPercent = if (downloadState.active) downloadState.percent else null
     val notifyPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -238,100 +233,6 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            }
-
-            if (canMigrate) {
-                SettingsCard(title = "历史存储迁移（临时）") {
-                    Text(
-                        "使用手机网络在后台并发（${StorageMigrationRunner.CONCURRENCY} 个任务，独立线程预取任务队列）把旧存储文件下载并直传百度网盘，不占用服务器带宽；支持断线续传，切到后台或锁屏后继续运行。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    val totalTasks = migrationState.totalTasks
-                    val overall = migrationState.overallProgress
-                    if (migrationState.running || overall != null) {
-                        if (overall != null) {
-                            LinearProgressIndicator(
-                                progress = { overall.coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        } else {
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        }
-                        Spacer(Modifier.height(6.dp))
-                    }
-                    if (totalTasks != null && totalTasks > 0) {
-                        val percent = overall?.let { (it * 100f).toInt().coerceIn(0, 100) }
-                            ?: ((migrationState.attempted * 100) / totalTasks).coerceIn(0, 100)
-                        Text(
-                            "总体进度：${migrationState.attempted} / $totalTasks（$percent%）",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                    if (!migrationState.message.isNullOrBlank()) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            migrationState.message ?: "",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (migrationState.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    val activeTasks = migrationState.activeTasks
-                    if (activeTasks.isNotEmpty()) {
-                        Spacer(Modifier.height(6.dp))
-                        activeTasks.take(StorageMigrationRunner.CONCURRENCY).forEach { task ->
-                            val detail = buildString {
-                                append(task.filename.take(28))
-                                append(" · ")
-                                append(task.stage)
-                                val percent = task.percent
-                                if (percent != null) {
-                                    append(" $percent%")
-                                } else if (task.bytes > 0L) {
-                                    append(" ${migrationFormatBytes(task.bytes)}")
-                                }
-                            }
-                            Text(
-                                detail,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                    if (migrationState.processed > 0 || migrationState.failed > 0 || migrationState.skipped > 0) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            buildString {
-                                append("已完成 ${migrationState.processed} · 跳过 ${migrationState.skipped} · 失败 ${migrationState.failed}")
-                                if (migrationState.completedBytes > 0L) {
-                                    append(" · 已传输 ${migrationFormatBytes(migrationState.completedBytes)}")
-                                }
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            enabled = !migrationState.running,
-                            onClick = {
-                                requestTransferNotifications()
-                                StorageMigrationRunner.start(context)
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) { Text(if (migrationState.done) "重新检查迁移" else "开始迁移") }
-                        if (migrationState.running) {
-                            OutlinedButton(
-                                onClick = { StorageMigrationRunner.stop(context) },
-                                modifier = Modifier.weight(1f),
-                            ) { Text("停止") }
-                        }
-                    }
-                }
             }
 
             SettingsCard(title = "应用更新") {

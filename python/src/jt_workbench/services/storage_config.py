@@ -43,7 +43,7 @@ _LEGACY_ENV_NAMES = {
 
 _DEFAULTS: dict[str, Any] = {
     "storage.store-type": "LEGACY",
-    "storage.migration-mode": "CLIENT",
+    "storage.migration-mode": "AUTO",
     "storage.baidu.app-key": "",
     "storage.baidu.secret-key": "",
     "storage.baidu.app-name": "",
@@ -111,9 +111,12 @@ def load_runtime_storage_config(settings) -> RuntimeStorageConfig:
     store_type = str(resolved["storage.store-type"] or "LEGACY").strip().upper()
     if store_type != "BAIDU":
         store_type = "LEGACY"
-    migration_mode = str(resolved.get("storage.migration-mode") or "CLIENT").strip().upper()
-    if migration_mode not in {"CLIENT", "AUTO", "OFF"}:
-        migration_mode = "CLIENT"
+    migration_mode = str(resolved.get("storage.migration-mode") or "AUTO").strip().upper()
+    # 已下线客户端直连迁移：历史配置 CLIENT 统一按服务端自动迁移处理
+    if migration_mode == "CLIENT":
+        migration_mode = "AUTO"
+    if migration_mode not in {"AUTO", "OFF"}:
+        migration_mode = "AUTO"
     try:
         cache_max_mb = max(0, int(resolved["storage.baidu.cache-max-mb"]))
     except (TypeError, ValueError):

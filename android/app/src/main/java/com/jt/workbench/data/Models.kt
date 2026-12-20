@@ -172,23 +172,3 @@ data class MusicAutoResult(
     val failures: List<MusicAutoFailure> = emptyList(),
     val updatedItem: MusicItem? = null,
 )
-
-data class StorageMigrationTask(
-    val kind: String,
-    val oldKey: String,
-    val targetKey: String,
-    val remotePath: String,
-    val filename: String,
-    val size: Long?,
-    val downloadUrl: String?,
-    val accessToken: String,
-    val skipUpload: Boolean,
-    val chunkSize: Long,
-)
-
-data class StorageMigrationBatch(
-    val tasks: List<StorageMigrationTask>,
-    val done: Boolean,
-    val totalTasks: Int? = null,
-    val totalBytes: Long? = null,
-)

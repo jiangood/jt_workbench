@@ -5,12 +5,12 @@ import threading
 import time
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Request
 
 from fastapi.responses import RedirectResponse
 
-from open_admin import BusinessException, DbSession, get_current_user, ok, require_perm
-from jt_workbench.services import object_storage, storage_config, storage_migration
+from open_admin import BusinessException, get_current_user, ok, require_perm
+from jt_workbench.services import storage_config
 from jt_workbench.services.baidu_pan import BaiduBackend
 
 router = APIRouter(prefix="/storage", dependencies=[Depends(get_current_user)])
@@ -64,70 +64,6 @@ def baidu_authorize(request: Request, _perm=Depends(require_perm("sys-config:upd
 def baidu_clear(request: Request, _perm=Depends(require_perm("sys-config:update"))):
     storage_config.clear_baidu_token(request.app.state.settings, None)
     return ok(msg="已清除百度网盘授权令牌")
-
-
-@router.post("/migration/next")
-async def migration_next(request: Request, db: DbSession, _perm=Depends(require_perm("sys-config:update"))):
-    settings = request.app.state.settings
-    payload = await request.json() if request.headers.get("content-type") else {}
-    payload = payload if isinstance(payload, dict) else {}
-    try:
-        limit = max(1, min(int(payload.get("limit") or 100), 200))
-    except (TypeError, ValueError):
-        limit = 100
-    exclude = payload.get("exclude") if isinstance(payload.get("exclude"), list) else []
-    return ok(storage_migration.next_tasks(settings, db, limit=limit, exclude_targets=exclude))
-
-
-@router.post("/migration/complete")
-async def migration_complete(request: Request, db: DbSession, _perm=Depends(require_perm("sys-config:update"))):
-    settings = request.app.state.settings
-    payload = await request.json() if request.headers.get("content-type") else {}
-    payload = payload if isinstance(payload, dict) else {}
-    return ok(storage_migration.complete_task(settings, db, payload))
-
-
-@router.post("/migration/token")
-def migration_token(request: Request, _perm=Depends(require_perm("sys-config:update"))):
-    settings = request.app.state.settings
-    return ok(storage_migration.token_info(settings))
-
-
-@router.get("/migration/download")
-def migration_download(request: Request, key: str = "", _perm=Depends(require_perm("sys-config:update"))):
-    settings = request.app.state.settings
-    object_key = str(key or "").strip()
-    if not object_key or object_storage.is_baidu_key(object_key):
-        return Response(status_code=404)
-    try:
-        data = object_storage.read_object(settings, object_key)
-    except Exception:
-        return Response(status_code=404)
-    total = len(data)
-    headers = {"Accept-Ranges": "bytes"}
-    range_header = (request.headers.get("range") or "").strip()
-    if range_header.lower().startswith("bytes="):
-        spec = range_header[6:].split(",", 1)[0].strip()
-        start_text, _, end_text = spec.partition("-")
-        try:
-            if start_text:
-                start = max(0, int(start_text))
-                end = int(end_text) if end_text else total - 1
-            else:
-                suffix = int(end_text)
-                start = max(0, total - suffix)
-                end = total - 1
-        except (TypeError, ValueError):
-            return Response(status_code=416, headers={"Content-Range": f"bytes */{total}"})
-        if start >= total or end < start:
-            return Response(status_code=416, headers={"Content-Range": f"bytes */{total}"})
-        end = min(end, total - 1)
-        payload = data[start:end + 1]
-        headers["Content-Range"] = f"bytes {start}-{end}/{total}"
-        headers["Content-Length"] = str(len(payload))
-        return Response(content=payload, status_code=206, media_type="application/octet-stream", headers=headers)
-    headers["Content-Length"] = str(total)
-    return Response(content=data, media_type="application/octet-stream", headers=headers)
 
 
 @public_router.get("/baidu/oauth/callback")

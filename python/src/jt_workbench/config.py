@@ -186,13 +186,12 @@ def register_business_config() -> None:
                     key="storage.migration-mode",
                     label="历史数据迁移方式",
                     type="select",
-                    default="CLIENT",
+                    default="AUTO",
                     options=[
-                        {"value": "CLIENT", "label": "客户端迁移（不占用服务端带宽）"},
-                        {"value": "AUTO", "label": "服务端后台自动迁移"},
+                        {"value": "AUTO", "label": "服务端后台自动迁移（逐个文件，稳定优先）"},
                         {"value": "OFF", "label": "关闭自动迁移"},
                     ],
-                    hint="CLIENT 由 Android 客户端直接下载旧对象并上传百度网盘（启动时不自动迁移）；AUTO 在服务端后台自动迁移；OFF 全部手动",
+                    hint="AUTO（默认）在服务端启动后由后台线程逐个迁移笔记、知识星球与数据库备份到百度网盘（幂等可续跑，不占用手机流量）；OFF 仅手动调用各模块迁移接口",
                 ),
                 ConfigSpec(
                     key="storage.baidu.app-key",
