@@ -132,7 +132,7 @@ fun HomeScreen(
                     )
                     2 -> MusicScreen(
                         api = api,
-                        canUpload = user.hasPermission("music:edit"),
+                        canEdit = user.hasPermission("music:edit"),
                         onUnauthorized = onLogout,
                         onOpenPlayer = { nowPlayingOpen = true },
                     )

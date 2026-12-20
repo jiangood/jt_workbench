@@ -51,8 +51,8 @@
 - 音频读取/下载：`GET /api/music/file/{id}`、`GET /api/music/download/{id}` 统一走通用对象存储（含百度缓存）；歌词 `GET /api/music/lrc/{id}` 读取同名 `.lrc`。
 - 在线流媒体播放：`GET/HEAD /api/music/stream/{id}` 支持单段 HTTP `Range`（200/206/416、`Accept-Ranges: bytes`、`Content-Range`），直接按范围流式透传百度网盘 `dlink`（或旧对象存储），不下载完整文件、不写入百度本地缓存，供客户端未下载歌曲直接在线播放与拖动进度；`HEAD` 只返回文件长度和版本。
 - 上传/更换/删除接口仍保留：`POST /api/music/upload`、`/upload/prepare|chunk|complete`、`/upload/direct/prepare|complete`、`/music/delete`、`/lrc/upload`、`/lrc/batch-upload`、`/lrc/delete`，操作直接作用于网盘目录文件，不写音乐数据库；`/music/create`、`/music/update`、`/music/import` 会返回提示，不再维护元数据。
-- Web 音乐页支持单曲/批量「自动匹配歌词」与「自动编辑元数据」；Android / Windows 客户端音乐页的更多菜单与歌曲操作中也提供对应入口（自动操作需要 `music:edit` 权限）。
-- 批量上传歌词按 LRC 文件名匹配音乐文件名/歌名/“歌手 - 歌名”，返回成功与失败明细。
+- Web 音乐页支持单曲/批量「自动匹配歌词」与「自动编辑元数据」；Android / Windows 客户端音乐页的更多菜单与歌曲操作中也提供对应入口（自动操作需要 `music:edit` 权限）。音乐页不再提供音频/歌词文件上传、下载或同步入口，文件上传/下载统一由网盘管理完成。
+- 批量上传歌词接口仍保留（按 LRC 文件名匹配音乐文件名/歌名/“歌手 - 歌名”），但音乐界面已移除上传入口，统一通过网盘管理上传文件。
 - 同名文件拒绝规则继续生效；删除音乐时一并删除同名 `.lrc`。
 
 ## 书籍：网盘目录即书库（仅保留阅读进度）
@@ -79,10 +79,10 @@
 | `POST /api/music/baidu/token` | 登录态取票接口，服务端刷新令牌后返回最新 `accessToken` 与过期时间（客户端仅在内存中使用） |
 | `POST /api/music/download/ticket` | 百度曲目返回 `dlink`（带 `access_token`）、`headers`（`User-Agent: pan.baidu.com`）、`version`、`size`；未启用或对象不存在返回 `{supported: false}` 或错误，客户端继续走 `/api/music/file/{id}` |
 
-- **Android**（`JtApi.kt`）：优先直连 prepare → 客户端 4MB 分片上传 → direct/complete；令牌错误自动取票重试一次，直连失败回退服务端分片上传；下载优先 `music/download/ticket`，独立 OkHttp 客户端支持 `Range` 断点续传；`MusicCache` 按版本区分 `.part`，同步下载缓存音频与同名 LRC。播放时优先本地已下载文件，未下载歌曲直接由 ExoPlayer（`ProgressiveMediaSource` + `DefaultHttpDataSource`，携带会话 Cookie）请求 `music/stream/{id}` 在线播放，点击即播无需先下载；仍可在歌曲菜单中下载到本地离线收听。
-- **Windows**（`JtApiClient.cs`）：同样支持直连上传/下载票据与回退；`MusicCacheStore` 按版本保存 `.part` 续传临时文件，下载中断后下次同步按已有长度发送 `Range`。播放时优先本地缓存，未下载歌曲通过 `HttpRangeStream`（按需发送带 Cookie 的 `Range` 请求）交给 NAudio `StreamMediaFoundationReader` 在线播放，不落地完整文件。
+- **Android**（`JtApi.kt`）：优先直连 prepare → 客户端 4MB 分片上传 → direct/complete；令牌错误自动取票重试一次，直连失败回退服务端分片上传；下载优先 `music/download/ticket`，独立 OkHttp 客户端支持 `Range` 断点续传；`MusicCache` 按版本区分 `.part`，同步下载缓存音频与同名 LRC。播放时优先本地已缓存文件，未缓存歌曲直接由 ExoPlayer（`ProgressiveMediaSource` + `DefaultHttpDataSource`，携带会话 Cookie）请求 `music/stream/{id}` 在线播放；音乐页不提供上传/下载/同步入口。
+- **Windows**（`JtApiClient.cs`）：同样支持直连上传/下载票据与回退；`MusicCacheStore` 按版本保存 `.part` 续传临时文件，下载中断后下次同步按已有长度发送 `Range`。播放时优先本地缓存，未缓存歌曲通过 `HttpRangeStream`（按需发送带 Cookie 的 `Range` 请求）交给 NAudio `StreamMediaFoundationReader` 在线播放，不落地完整文件；音乐页不提供上传/下载/同步入口。
 - 客户端不会持久化 `access_token`，也不会接触 `SecretKey` / `refresh_token`。
-- Android 书籍上传支持一次多选多个 EPUB/PDF，也支持选择文件夹后递归扫描子目录批量上传（自动跳过非 EPUB/PDF 与隐藏文件）；音乐上传支持多选音频与选择文件夹。
+- Android 书籍上传支持一次多选多个 EPUB/PDF，也支持选择文件夹后递归扫描子目录批量上传（自动跳过非 EPUB/PDF 与隐藏文件）；音乐界面已移除上传/下载/同步入口，文件传输由网盘管理统一提供。
 - Android 所有上传/下载（书籍、音乐、歌词、笔记图片与附件；应用更新已有独立服务）统一使用前台服务 `TransferService`（`dataSync` 类型 + Ongoing 进度通知 + 短时 WakeLock），首次传输时请求通知权限（Android 13+），切后台/锁屏时尽量保活并在通知栏展示进度与完成/失败结果。
 
 ## 测试

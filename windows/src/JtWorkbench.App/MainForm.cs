@@ -84,7 +84,7 @@ internal sealed class MainForm : Form
         _navSettings = new NavItem("设置", Icons.Settings);
         _navNotes.Click += (_, _) => ShowPage(new NotesPage(_api, HandleUnauthorized));
         _navBooks.Click += (_, _) => ShowPage(new BooksPage(_api, HandleUnauthorized));
-        _navMusic.Click += (_, _) => ShowPage(new MusicPage(_api, HandleUnauthorized, _playback, canUpload: _user.HasPermission("music:edit")));
+        _navMusic.Click += (_, _) => ShowPage(new MusicPage(_api, HandleUnauthorized, _playback, canEdit: _user.HasPermission("music:edit")));
         _miniPlayer.OpenMusicRequested += (_, _) => _navMusic.PerformClick();
         _navReminders.Click += (_, _) => ShowPage(new RemindersPage(_api, HandleUnauthorized));
         _navSettings.Click += (_, _) => ShowPage(new SettingsPage(_api, _user, DoLogout));
@@ -239,7 +239,7 @@ internal sealed class MainForm : Form
         else if (page is MusicPage)
         {
             _headerTitle.Text = "音乐";
-            _headerSubtitle.Text = "在线流媒体播放，也可下载离线收听";
+            _headerSubtitle.Text = "在线流媒体播放";
         }
         else if (page is RemindersPage)
         {

@@ -555,7 +555,7 @@ private fun PlaybackQueueSheet(onDismiss: () -> Unit) {
                 )
             }
             Text(
-                text = "已下载歌曲离线播放，未下载歌曲在线播放",
+                text = "本地缓存歌曲离线播放，其余歌曲在线播放",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),

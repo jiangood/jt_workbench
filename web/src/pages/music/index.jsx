@@ -1,12 +1,8 @@
 import ClearOutlined from '@ant-design/icons/ClearOutlined'
-import CloudUploadOutlined from '@ant-design/icons/CloudUploadOutlined'
 import CustomerServiceOutlined from '@ant-design/icons/CustomerServiceOutlined'
 import DeleteOutlined from '@ant-design/icons/DeleteOutlined'
-import DownloadOutlined from '@ant-design/icons/DownloadOutlined'
 import EllipsisOutlined from '@ant-design/icons/EllipsisOutlined'
-import FileTextOutlined from '@ant-design/icons/FileTextOutlined'
 import HddOutlined from '@ant-design/icons/HddOutlined'
-import InboxOutlined from '@ant-design/icons/InboxOutlined'
 import ReloadOutlined from '@ant-design/icons/ReloadOutlined'
 import SearchOutlined from '@ant-design/icons/SearchOutlined'
 import TagsOutlined from '@ant-design/icons/TagsOutlined'
@@ -16,28 +12,21 @@ import {
     Empty,
     Input,
     Modal,
-    Progress,
     Select,
     Space,
     Table,
     Tag,
     Tooltip,
     Typography,
-    Upload,
     message,
 } from 'antd'
 import React from 'react'
 import {HttpClient, Page, PermUtils, getModalApi} from '@jiangood/open-admin'
-import {downloadMusic} from './download'
-import {uploadAudioFile} from './upload'
 import './music.css'
 
 export const pageMeta = {title: '音乐'}
 
 const PAGE_SIZE = 50
-const ACCEPT = '.mp3,.flac,.wav,.m4a,.aac,.ogg,.opus,.wma,.ape,.aif,.aiff,audio/*'
-const AUDIO_EXT_RE = /\.(mp3|flac|wav|m4a|aac|ogg|opus|wma|ape|aif|aiff)$/i
-const SUPPORTED_FORMATS = ['MP3', 'FLAC', 'WAV', 'M4A', 'AAC', 'OGG', 'OPUS', 'WMA', 'APE', 'AIFF']
 
 const ORDER_OPTIONS = [
     {value: 'recent', label: '最近更新'},
@@ -66,7 +55,7 @@ function formatSize(bytes) {
     return `${(value / 1024 / 1024).toFixed(1)} MB`
 }
 
-/** 音乐管理：Web 端负责管理、上传（大文件分片直传）和下载，播放仅在原生客户端同步下载后进行。 */
+/** 音乐管理：Web 端负责曲库展示、歌词与元数据维护；文件上传和下载统一在网盘管理中进行。 */
 export default class MusicPage extends React.Component {
     state = {
         tracks: [],
@@ -77,24 +66,12 @@ export default class MusicPage extends React.Component {
         keyword: '',
         order: 'recent',
         stats: {total: 0, size: 0},
-        uploadOpen: false,
-        uploadTarget: null,
-        uploading: false,
-        uploadPct: 0,
-        uploadTotal: 0,
-        uploadDone: 0,
-        uploadCurrent: '',
         autoLrcRunning: false,
         autoMetaRunning: false,
     }
 
     loadSeq = 0
     searchTimer = null
-    uploadQueue = []
-    queueRunning = false
-    lrcInputRef = React.createRef()
-    batchLrcInputRef = React.createRef()
-    lrcTarget = null
 
     componentDidMount() {
         this.loadStats()
@@ -164,7 +141,7 @@ export default class MusicPage extends React.Component {
     confirmDelete = (record) => {
         getModalApi().confirm({
             title: '删除音乐',
-            content: `确定删除《${record.title || record.filename || '未命名'}》？音频文件也会一并删除，客户端已同步的本地缓存需重新同步。操作不可恢复。`,
+            content: `确定删除《${record.title || record.filename || '未命名'}》？音频文件也会一并删除，操作不可恢复。`,
             okText: '删除',
             okButtonProps: {danger: true},
             cancelText: '取消',
@@ -178,98 +155,10 @@ export default class MusicPage extends React.Component {
         })
     }
 
-    openUpload = (record) => {
-        this.setState({
-            uploadTarget: record || null,
-            uploadOpen: true,
-            uploading: false,
-            uploadPct: 0,
-            uploadTotal: 0,
-            uploadDone: 0,
-            uploadCurrent: '',
-        })
-    }
-
-    closeUpload = () => {
-        if (this.state.uploading) return
-        this.setState({
-            uploadOpen: false,
-            uploadTarget: null,
-            uploadPct: 0,
-            uploadTotal: 0,
-            uploadDone: 0,
-            uploadCurrent: '',
-        })
-    }
-
-    uploadAudio = ({file, onSuccess, onError}) => {
-        const name = String(file?.name || '')
-        if (!AUDIO_EXT_RE.test(name)) {
-            message.error('仅支持常见音频格式（MP3/FLAC/WAV/M4A/AAC/OGG/OPUS/WMA/APE/AIFF）')
-            onError?.(new Error('不支持的音频格式'))
-            return
-        }
-        this.uploadQueue.push({file, onSuccess, onError, targetId: this.state.uploadTarget?.id})
-        this.setState(prev => ({uploadTotal: prev.uploadTotal + 1}))
-        this.drainUploadQueue()
-    }
-
-    drainUploadQueue = async () => {
-        if (this.queueRunning) return
-        this.queueRunning = true
-        this.setState({uploading: true})
-        let ok = 0
-        let failed = 0
-        let firstError = ''
-        while (this.uploadQueue.length) {
-            const item = this.uploadQueue.shift()
-            this.setState({uploadPct: 0, uploadCurrent: item.file.name})
-            try {
-                const uploadResult = await uploadAudioFile(
-                    item.file,
-                    pct => this.setState({uploadPct: pct}),
-                    item.targetId,
-                )
-                const imported = uploadResult && typeof uploadResult === 'object' && uploadResult.imported
-                if (!imported) {
-                    const objectName = typeof uploadResult === 'string'
-                        ? uploadResult
-                        : uploadResult?.objectName
-                    const payload = {objectName, filename: item.file.name}
-                    if (item.targetId) payload.id = item.targetId
-                    await HttpClient.post('music/import', payload, null)
-                }
-                ok++
-                item.onSuccess?.({})
-            } catch (e) {
-                failed++
-                if (!firstError) firstError = e?.message || '上传失败'
-                item.onError?.(e)
-            }
-            this.setState(prev => ({uploadDone: prev.uploadDone + 1}))
-        }
-        this.queueRunning = false
-        const target = this.state.uploadTarget
-        this.setState({uploading: false, uploadPct: 0, uploadCurrent: ''})
-        if (ok) {
-            message.success(target
-                ? '音频已更换'
-                : (ok === 1 ? '已上传 1 首音乐' : `已上传 ${ok} 首音乐`))
-            this.setState({uploadOpen: false, uploadTarget: null, uploadTotal: 0, uploadDone: 0})
-            this.reload()
-        }
-        if (failed) {
-            message.error(failed === 1 ? `上传失败：${firstError}` : `${failed} 个文件上传失败：${firstError}`)
-            if (!ok) this.setState({uploadTotal: 0, uploadDone: 0, uploadPct: 0})
-        }
-    }
-
     buildRowMenu(record) {
         const canEdit = hasEditPerm()
         if (!canEdit) return []
         return [
-            {key: 'replace', icon: <CloudUploadOutlined/>, label: '更换音频文件'},
-            {key: 'lrc', icon: <FileTextOutlined/>, label: record.hasLrc ? '更换歌词' : '上传歌词'},
             {key: 'lrc-auto', icon: <SearchOutlined/>, label: record.hasLrc ? '自动重新搜索歌词' : '自动搜索歌词'},
             {key: 'meta-auto', icon: <TagsOutlined/>, label: '自动编辑元数据'},
             ...(record.hasLrc ? [{key: 'lrc-delete', icon: <DeleteOutlined/>, label: '删除歌词'}] : []),
@@ -279,11 +168,7 @@ export default class MusicPage extends React.Component {
     }
 
     onRowMenu = (record, key) => {
-        if (key === 'replace') this.openUpload(record)
-        else if (key === 'lrc') {
-            this.lrcTarget = record
-            this.lrcInputRef.current?.click()
-        } else if (key === 'lrc-auto') this.runAutoLyrics(record)
+        if (key === 'lrc-auto') this.runAutoLyrics(record)
         else if (key === 'meta-auto') this.runAutoMetadata(record)
         else if (key === 'lrc-delete') this.confirmDeleteLrc(record)
         else if (key === 'delete') this.confirmDelete(record)
@@ -381,60 +266,8 @@ export default class MusicPage extends React.Component {
         })
     }
 
-    handleLrcSelected = async (e) => {
-        const file = e.target.files?.[0]
-        const target = this.lrcTarget
-        this.lrcTarget = null
-        e.target.value = ''
-        if (!file || !target) return
-        if (!/\.lrc$/i.test(file.name)) {
-            message.error('仅支持 .lrc 歌词文件')
-            return
-        }
-        const form = new FormData()
-        form.append('id', target.id)
-        form.append('file', file)
-        try {
-            await HttpClient.post('music/lrc/upload', form, null, {autoShowErrorMessage: false})
-            message.success('歌词已上传')
-            this.reload()
-        } catch (err) {
-            message.error(err?.message || '歌词上传失败')
-        }
-    }
-
-    handleBatchLrcSelected = async (e) => {
-        const files = Array.from(e.target.files || [])
-        e.target.value = ''
-        if (!files.length) return
-        const form = new FormData()
-        files.forEach(file => form.append('files', file))
-        try {
-            const rs = await HttpClient.post('music/lrc/batch-upload', form, null, {autoShowErrorMessage: false})
-            const data = rs?.data || {}
-            const failed = Array.isArray(data.failed) ? data.failed : []
-            if (failed.length) {
-                Modal.warning({
-                    title: `部分歌词未上传（成功 ${data.success || 0} 个，失败 ${failed.length} 个）`,
-                    width: 520,
-                    content: <div style={{maxHeight: 280, overflow: 'auto'}}>
-                        {failed.map((item, index) => <div key={index} style={{marginBottom: 4}}>
-                            {item.filename}：{item.message}
-                        </div>)}
-                    </div>,
-                })
-            } else {
-                message.success(`已上传 ${data.success || files.length} 个歌词`)
-            }
-            this.reload()
-        } catch (err) {
-            message.error(err?.message || '批量上传歌词失败')
-        }
-    }
-
     renderEmpty() {
         const {keyword, loading} = this.state
-        const canEdit = hasEditPerm()
         const kw = keyword.trim()
         if (kw) {
             return <Empty
@@ -455,15 +288,9 @@ export default class MusicPage extends React.Component {
             image={Empty.PRESENTED_IMAGE_SIMPLE}
             description={<div>
                 <div className='jt-music-empty-title'>音乐库还是空的</div>
-                <div className='jt-music-empty-hint'>
-                    {canEdit ? '上传音频文件后，即可在 Windows / Android 客户端同步下载播放' : '暂无音乐，请等待管理员上传音频文件'}
-                </div>
+                <div className='jt-music-empty-hint'>请在「网盘管理」中上传音频文件到「音乐」目录，或直接在网盘 App 增删文件</div>
             </div>}
-        >
-            {canEdit ? <Button type='primary' icon={<CloudUploadOutlined/>} onClick={() => this.openUpload()}>
-                上传音乐
-            </Button> : null}
-        </Empty>
+        />
     }
 
     renderSkeleton() {
@@ -514,7 +341,6 @@ export default class MusicPage extends React.Component {
     render() {
         const {
             tracks, total, page, loading, firstLoad, stats, keyword,
-            uploadOpen, uploadTarget, uploading, uploadPct, uploadTotal, uploadDone, uploadCurrent,
             autoLrcRunning, autoMetaRunning,
         } = this.state
         const canEdit = hasEditPerm()
@@ -578,25 +404,15 @@ export default class MusicPage extends React.Component {
                 key: 'status',
                 width: 92,
                 render: (_, record) => <span className={`jt-music-status ${record.r2Key ? 'is-ready' : 'is-missing'}`}>
-                    {record.r2Key ? '可下载' : '待上传'}
+                    {record.r2Key ? '可播放' : '文件缺失'}
                 </span>,
             },
             {
                 title: '操作',
                 key: 'actions',
-                width: 140,
+                width: 72,
                 fixed: 'right',
                 render: (_, record) => <div className='jt-music-actions'>
-                    <Button
-                        size='small'
-                        type='link'
-                        className='jt-music-download'
-                        icon={<DownloadOutlined/>}
-                        disabled={!record.r2Key}
-                        onClick={() => downloadMusic(record)}
-                    >
-                        下载
-                    </Button>
                     {canEdit ? <Dropdown
                         trigger={['click']}
                         menu={{items: this.buildRowMenu(record), onClick: ({key}) => this.onRowMenu(record, key)}}
@@ -606,19 +422,12 @@ export default class MusicPage extends React.Component {
                 </div>,
             },
         ]
-        const overallPct = uploadTotal > 0
-            ? Math.min(100, Math.round(((uploadDone + uploadPct / 100) / uploadTotal) * 100))
-            : uploadPct
-        const uploadTitle = uploadTarget
-            ? `更换音频文件 · ${uploadTarget.title || '未命名音乐'}`
-            : '上传音乐'
-
         return <Page>
             <div className='jt-music-page'>
                 <header className='jt-music-head'>
                     <div className='jt-music-heading'>
                         <h1>音乐</h1>
-                        <div className='jt-music-desc'>曲库直接读取百度网盘「音乐」目录：可直接在网盘 App 增删文件；文件名建议「歌手 - 歌名.mp3」，同名 .lrc 自动配对歌词，也可自动搜索歌词并回写音频标签元数据。</div>
+                        <div className='jt-music-desc'>曲库直接读取百度网盘「音乐」目录：音频文件的上传、下载与移动请使用「网盘管理」或网盘 App；文件名建议「歌手 - 歌名.mp3」，同名 .lrc 自动配对歌词，也可自动搜索歌词并回写音频标签元数据。</div>
                     </div>
                     {canEdit && <Space wrap>
                         <Button
@@ -636,16 +445,6 @@ export default class MusicPage extends React.Component {
                             onClick={() => this.runAutoMetadata()}
                         >
                             自动编辑元数据
-                        </Button>
-                        <Button
-                            icon={<FileTextOutlined/>}
-                            disabled={autoLrcRunning || autoMetaRunning}
-                            onClick={() => this.batchLrcInputRef.current?.click()}
-                        >
-                            批量上传歌词
-                        </Button>
-                        <Button type='primary' icon={<CloudUploadOutlined/>} disabled={autoLrcRunning || autoMetaRunning} onClick={() => this.openUpload()}>
-                            上传音乐
                         </Button>
                     </Space>}
                 </header>
@@ -691,62 +490,6 @@ export default class MusicPage extends React.Component {
                 )}
             </div>
 
-            <Modal
-                open={uploadOpen}
-                title={uploadTitle}
-                footer={null}
-                mask={{closable: !uploading}}
-                closable={!uploading}
-                onCancel={this.closeUpload}
-                destroyOnHidden
-            >
-                <Upload.Dragger
-                    className='jt-music-dragger'
-                    accept={ACCEPT}
-                    multiple={!uploadTarget}
-                    showUploadList={false}
-                    disabled={uploading}
-                    customRequest={this.uploadAudio}
-                >
-                    <p className='ant-upload-drag-icon jt-music-drag-icon' aria-hidden='true'><InboxOutlined/></p>
-                    <p className='ant-upload-text'>
-                        {uploadTarget ? '点击或拖拽音频文件到此处' : '点击或拖拽音频文件到此处，可一次选择多个'}
-                    </p>
-                    <p className='ant-upload-hint'>
-                        {uploadTarget ? '新文件会替换当前音频，歌名与歌手等信息保持不变' : '大文件自动走对象存储分片直传，上传后由客户端同步下载播放'}
-                    </p>
-                </Upload.Dragger>
-                <div className='jt-music-format-hints' aria-label='支持的音频格式'>
-                    {SUPPORTED_FORMATS.map(fmt => <span className='jt-music-format-chip' key={fmt}>{fmt}</span>)}
-                </div>
-                {uploading && <div className='jt-music-upload-panel' role='status' aria-live='polite'>
-                    <div className='jt-music-upload-line'>
-                        <span className='jt-music-upload-name' title={uploadCurrent}>{uploadCurrent}</span>
-                        <span className='jt-music-upload-count'>
-                            {uploadTotal > 1
-                                ? `${Math.min(uploadDone + 1, uploadTotal)}/${uploadTotal} · ${overallPct}%`
-                                : `${overallPct}%`}
-                        </span>
-                    </div>
-                    <Progress percent={overallPct} size='small' showInfo={false}/>
-                </div>}
-            </Modal>
-
-            <input
-                ref={this.lrcInputRef}
-                type='file'
-                accept='.lrc,text/plain'
-                style={{display: 'none'}}
-                onChange={this.handleLrcSelected}
-            />
-            <input
-                ref={this.batchLrcInputRef}
-                type='file'
-                accept='.lrc,text/plain'
-                multiple
-                style={{display: 'none'}}
-                onChange={this.handleBatchLrcSelected}
-            />
         </Page>
     }
 }

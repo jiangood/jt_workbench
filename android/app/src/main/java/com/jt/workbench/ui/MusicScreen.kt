@@ -1,12 +1,5 @@
 package com.jt.workbench.ui
 
-import android.content.Intent
-import android.net.Uri
-import android.os.Handler
-import android.os.Looper
-import android.provider.OpenableColumns
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,7 +24,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -43,18 +35,13 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material.icons.filled.UploadFile
-import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -80,37 +67,16 @@ import androidx.compose.ui.unit.dp
 import com.jt.workbench.MusicPlayback
 import com.jt.workbench.TransferKind
 import com.jt.workbench.TransferNotifications
-import com.jt.workbench.data.ApiException
 import com.jt.workbench.data.CachedMusic
 import com.jt.workbench.data.JtApi
 import com.jt.workbench.data.LrcParser
-import com.jt.workbench.data.MusicCache
 import com.jt.workbench.data.MusicItem
 import com.jt.workbench.data.UnauthorizedException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.util.Locale
-import kotlin.math.roundToInt
-
-private val SUPPORTED_AUDIO_EXTS = setOf(
-    "mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "wma", "ape", "aif", "aiff",
-)
-
-private fun isSupportedAudioName(name: String): Boolean {
-    if (name.startsWith(".")) return false
-    val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-    return ext in SUPPORTED_AUDIO_EXTS
-}
-
-private fun normalizeAudioFilename(name: String): String = name.trim().lowercase(Locale.ROOT)
-
-private fun isDuplicateAudioError(error: Throwable): Boolean {
-    val message = error.message.orEmpty()
-    return message.contains("同名") && (message.contains("已存在") || message.contains("重复"))
-}
 
 internal fun formatClock(ms: Long): String {
     val total = (ms.coerceAtLeast(0L) / 1000L)
@@ -135,8 +101,8 @@ internal fun trackSubtitle(music: MusicItem): String =
 
 private enum class MusicFilter(val label: String) {
     ALL("全部"),
-    OFFLINE("已下载"),
-    ONLINE("未下载"),
+    OFFLINE("本地缓存"),
+    ONLINE("未缓存"),
     LIKED("喜欢"),
 }
 
@@ -144,12 +110,11 @@ private enum class MusicFilter(val label: String) {
 fun MusicScreen(
     api: JtApi,
     onUnauthorized: () -> Unit,
-    canUpload: Boolean = false,
+    canEdit: Boolean = false,
     onOpenPlayer: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val cache = remember { MusicPlayback.cache }
-    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val scope = rememberCoroutineScope()
 
     var tracks by remember { mutableStateOf<List<MusicItem>>(emptyList()) }
@@ -160,19 +125,8 @@ fun MusicScreen(
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var refreshKey by remember { mutableStateOf(0) }
-    var downloadingId by remember { mutableStateOf<String?>(null) }
-    var downloadPercent by remember { mutableStateOf<Float?>(null) }
-    var syncingAll by remember { mutableStateOf(false) }
-    var syncStatus by remember { mutableStateOf<String?>(null) }
-    var uploading by remember { mutableStateOf(false) }
-    var uploadPercent by remember { mutableStateOf<Float?>(null) }
-    var uploadName by remember { mutableStateOf<String?>(null) }
-    var uploadStatus by remember { mutableStateOf<String?>(null) }
-    var uploadStatusIsError by remember { mutableStateOf(false) }
-    var uploadMenuOpen by remember { mutableStateOf(false) }
     var headerMenuOpen by remember { mutableStateOf(false) }
     var pendingRemoval by remember { mutableStateOf<MusicItem?>(null) }
-    var lyricUploading by remember { mutableStateOf(false) }
     var autoRunning by remember { mutableStateOf(false) }
     var lyricStatus by remember { mutableStateOf<String?>(null) }
     val requestTransferNotification = rememberTransferNotificationRequester()
@@ -215,138 +169,6 @@ fun MusicScreen(
         }
     }
 
-    suspend fun downloadTrack(
-        music: MusicItem,
-        manageNotification: Boolean = true,
-        notificationTitle: String = "正在下载音乐",
-    ): Boolean {
-        if (downloadingId != null || uploading) return false
-        if (manageNotification) {
-            requestTransferNotification()
-            TransferNotifications.start(
-                context,
-                TransferKind.DOWNLOAD,
-                notificationTitle,
-                "《${music.title}》准备下载…",
-            )
-        }
-        downloadingId = music.id
-        downloadPercent = null
-        error = null
-        val ext = MusicCache.extensionOf(music.format, music.filename) ?: "audio"
-        val temp = withContext(Dispatchers.IO) { cache.partialFile(music.id, music.version) }
-        return try {
-            val result = api.downloadMusicToFile(music.id, temp) { received, total ->
-                val pct = if (total != null && total > 0L) {
-                    (received * 100f / total).coerceIn(0f, 100f)
-                } else {
-                    null
-                }
-                mainHandler.post {
-                    if (downloadingId == music.id) downloadPercent = pct
-                    val suffix = pct?.let { "${it.roundToInt()}%" } ?: "下载中…"
-                    TransferNotifications.update(
-                        context,
-                        TransferKind.DOWNLOAD,
-                        notificationTitle,
-                        "《${music.title}》 $suffix",
-                        pct,
-                    )
-                }
-            }
-            val entry = withContext(Dispatchers.IO) { cache.commit(music.id, temp, result.version, ext) }
-            cacheInfo = cacheInfo + (music.id to entry)
-            if (music.hasLrc) {
-                try {
-                    val text = api.downloadMusicLrc(music.id)
-                    if (text != null) {
-                        withContext(Dispatchers.IO) { cache.commitLyric(music.id, text, music.lrcVersion) }
-                    }
-                } catch (_: Throwable) {
-                    // 歌词下载失败不阻断音频同步，播放时会再次尝试
-                }
-            }
-            if (manageNotification) {
-                TransferNotifications.finish(context, "音乐下载完成", "《${music.title}》已同步到本地")
-            }
-            true
-        } catch (e: UnauthorizedException) {
-            if (manageNotification) {
-                TransferNotifications.finish(context, "下载已中止", "《${music.title}》", clear = true)
-            }
-            onUnauthorized()
-            false
-        } catch (e: Throwable) {
-            error = e.message ?: "同步下载失败"
-            if (manageNotification) {
-                TransferNotifications.finish(
-                    context,
-                    "音乐下载失败",
-                    "《${music.title}》${e.message?.let { "：$it" } ?: ""}",
-                    error = true,
-                )
-            }
-            false
-        } finally {
-            downloadingId = null
-            downloadPercent = null
-        }
-    }
-
-    fun syncAll() {
-        if (syncingAll || downloadingId != null || uploading) return
-        val targets = libraryTracks.filter { track ->
-            val cached = cacheInfo[track.id]
-            cached == null || MusicCache.isStale(cached.version, track.version)
-        }
-        if (targets.isEmpty()) {
-            syncStatus = "全部歌曲已同步到本地"
-            return
-        }
-        requestTransferNotification()
-        syncingAll = true
-        syncStatus = "准备同步 ${targets.size} 首歌曲…"
-        scope.launch {
-            TransferNotifications.start(
-                context,
-                TransferKind.DOWNLOAD,
-                "正在同步音乐",
-                "准备同步 ${targets.size} 首歌曲…",
-            )
-            var okCount = 0
-            var failedCount = 0
-            try {
-                for ((index, track) in targets.withIndex()) {
-                    syncStatus = "正在同步 ${index + 1}/${targets.size}：${track.title}"
-                    TransferNotifications.update(
-                        context,
-                        TransferKind.DOWNLOAD,
-                        "正在同步音乐",
-                        "${index + 1}/${targets.size} · ${track.title}",
-                    )
-                    if (downloadTrack(track, manageNotification = false, notificationTitle = "正在同步音乐")) {
-                        okCount++
-                    } else {
-                        failedCount++
-                    }
-                }
-            } finally {
-                syncingAll = false
-                syncStatus = if (failedCount > 0) {
-                    "同步完成：成功 $okCount 首，失败 $failedCount 首"
-                } else {
-                    "同步完成：已下载 $okCount 首"
-                }
-                TransferNotifications.finish(
-                    context,
-                    if (okCount == 0 && failedCount > 0) "音乐同步失败" else "音乐同步完成",
-                    syncStatus.orEmpty(),
-                    error = okCount == 0 && failedCount > 0,
-                )
-            }
-        }
-    }
-
     fun removeCache(music: MusicItem) {
         MusicPlayback.stopIfCurrent(music.id)
         scope.launch {
@@ -360,174 +182,8 @@ fun MusicScreen(
         load()
     }
 
-    fun startUpload(uris: List<Uri>, treeUri: Uri? = null) {
-        if (uploading) return
-        requestTransferNotification()
-        uploading = true
-        uploadPercent = null
-        uploadStatus = null
-        uploadStatusIsError = false
-        scope.launch {
-            var finishedNotification = false
-            var okCount = 0
-            var skippedCount = 0
-            var failedCount = 0
-            var firstError: String? = null
-            val existingNames = libraryTracks.mapNotNull { track ->
-                track.filename?.trim()?.takeIf { it.isNotEmpty() }?.let(::normalizeAudioFilename)
-            }.toMutableSet()
-            val resolver = context.contentResolver
-            val dir = File(context.cacheDir, "uploads").apply { mkdirs() }
-            try {
-                TransferNotifications.start(
-                    context,
-                    TransferKind.UPLOAD,
-                    "正在上传音乐",
-                    "正在读取文件…",
-                )
-                val picked = withContext(Dispatchers.IO) {
-                    if (treeUri != null) {
-                        collectDocumentFilesFromTree(context, treeUri, ::isSupportedAudioName)
-                    } else {
-                        uris.map { uri ->
-                            val name = queryDisplayName(resolver, uri)
-                                ?: uri.lastPathSegment?.substringAfterLast('/')
-                                ?: "audio.mp3"
-                            uri to name
-                        }
-                    }
-                }
-                if (picked.isEmpty()) {
-                    uploadStatus = "文件夹中没有可上传的音频文件"
-                    uploadStatusIsError = true
-                    TransferNotifications.finish(context, "无可上传文件", uploadStatus.orEmpty(), error = true)
-                    finishedNotification = true
-                    return@launch
-                }
-                for ((index, item) in picked.withIndex()) {
-                    val (uri, name) = item
-                    val normalizedName = normalizeAudioFilename(name)
-                    if (normalizedName.isNotEmpty() && normalizedName in existingNames) {
-                        skippedCount++
-                        continue
-                    }
-                    var temp: File? = null
-                    try {
-                        uploadName = if (picked.size > 1) "${index + 1}/${picked.size} · $name" else name
-                        uploadPercent = 0f
-                        TransferNotifications.update(
-                            context,
-                            TransferKind.UPLOAD,
-                            "正在上传音乐",
-                            "${index + 1}/${picked.size} · $name",
-                            0f,
-                        )
-                        temp = File(dir, "${System.currentTimeMillis()}_${name.replace(Regex("[^A-Za-z0-9._-]"), "_")}")
-                        val target = temp
-                        withContext(Dispatchers.IO) {
-                            resolver.openInputStream(uri)?.use { input ->
-                                target.outputStream().use { output -> input.copyTo(output) }
-                            } ?: throw ApiException("读取音频文件失败")
-                        }
-                        api.uploadMusic(name, target) { received, total ->
-                            if (total > 0L) {
-                                val pct = (received * 100f / total).coerceIn(0f, 100f)
-                                mainHandler.post {
-                                    uploadPercent = pct
-                                    TransferNotifications.update(
-                                        context,
-                                        TransferKind.UPLOAD,
-                                        "正在上传音乐",
-                                        "${index + 1}/${picked.size} · $name ${pct.roundToInt()}%",
-                                        pct,
-                                    )
-                                }
-                            }
-                        }
-                        okCount++
-                        if (normalizedName.isNotEmpty()) existingNames.add(normalizedName)
-                    } catch (e: UnauthorizedException) {
-                        TransferNotifications.finish(context, "上传已中止", "登录已失效", clear = true)
-                        finishedNotification = true
-                        onUnauthorized()
-                        return@launch
-                    } catch (e: Throwable) {
-                        if (isDuplicateAudioError(e)) {
-                            skippedCount++
-                            if (normalizedName.isNotEmpty()) existingNames.add(normalizedName)
-                        } else {
-                            failedCount++
-                            if (firstError == null) firstError = e.message ?: "上传失败"
-                        }
-                    } finally {
-                        runCatching { temp?.delete() }
-                    }
-                }
-                uploadStatus = when {
-                    okCount == 0 && failedCount == 0 && skippedCount > 0 ->
-                        "所选歌曲均已在音乐库中，已跳过同名 $skippedCount 首"
-                    else -> {
-                        val parts = buildList {
-                            if (okCount > 0) add("成功 $okCount 首")
-                            if (skippedCount > 0) add("跳过同名 $skippedCount 首")
-                            if (failedCount > 0) add("失败 $failedCount 首")
-                        }
-                        if (okCount == 0 && skippedCount == 0) {
-                            "上传失败：${firstError ?: "未知错误"}"
-                        } else {
-                            "上传完成：${parts.joinToString("，")}${firstError?.takeIf { failedCount > 0 }?.let { "（$it）" } ?: ""}"
-                        }
-                    }
-                }
-                uploadStatusIsError = okCount == 0 && failedCount > 0
-                TransferNotifications.finish(
-                    context,
-                    if (okCount > 0) "音乐上传完成" else if (failedCount > 0) "音乐上传失败" else "音乐上传结束",
-                    uploadStatus.orEmpty(),
-                    error = okCount == 0 && failedCount > 0,
-                )
-                finishedNotification = true
-                if (okCount > 0) refreshKey++
-            } catch (e: UnauthorizedException) {
-                if (!finishedNotification) {
-                    TransferNotifications.finish(context, "上传已中止", "登录已失效", clear = true)
-                    finishedNotification = true
-                }
-                onUnauthorized()
-            } catch (e: Throwable) {
-                uploadStatus = "上传失败：${e.message ?: "未知错误"}"
-                uploadStatusIsError = true
-                if (!finishedNotification) {
-                    TransferNotifications.finish(context, "音乐上传失败", uploadStatus.orEmpty(), error = true)
-                    finishedNotification = true
-                }
-            } finally {
-                uploading = false
-                uploadPercent = null
-                uploadName = null
-            }
-        }
-    }
-
-    val uploadPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        if (uris.isEmpty() || uploading) return@rememberLauncherForActivityResult
-        startUpload(uris)
-    }
-
-    val folderPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        if (uri == null || uploading) return@rememberLauncherForActivityResult
-        runCatching {
-            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        startUpload(emptyList(), treeUri = uri)
-    }
-
     fun runAutoTask(metadata: Boolean, target: MusicItem?) {
-        if (autoRunning || lyricUploading || uploading || syncingAll || downloadingId != null) return
+        if (autoRunning) return
         val label = if (metadata) "自动编辑元数据" else "自动搜索歌词"
         val subject = target?.let { "《${it.title}》" } ?: "正在处理音乐曲库…"
         requestTransferNotification()
@@ -574,62 +230,6 @@ fun MusicScreen(
         }
     }
 
-    val lyricPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        if (uris.isEmpty() || lyricUploading || autoRunning) return@rememberLauncherForActivityResult
-        requestTransferNotification()
-        scope.launch {
-            lyricUploading = true
-            lyricStatus = "正在上传歌词…"
-            TransferNotifications.start(context, TransferKind.UPLOAD, "正在上传歌词", "正在读取歌词文件…")
-            try {
-                val items = withContext(Dispatchers.IO) {
-                    val resolver = context.contentResolver
-                    uris.map { uri ->
-                        var name = "lyric.lrc"
-                        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                            if (cursor.moveToFirst()) {
-                                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                                if (idx >= 0) name = cursor.getString(idx) ?: name
-                            }
-                        }
-                        val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
-                        name to bytes
-                    }
-                }
-                TransferNotifications.update(
-                    context,
-                    TransferKind.UPLOAD,
-                    "正在上传歌词",
-                    "正在上传 ${items.size} 个歌词文件…",
-                )
-                val result = api.uploadMusicLyricsBatch(items)
-                lyricStatus = if (result.failures.isEmpty()) {
-                    "歌词上传完成：成功 ${result.success} 首"
-                } else {
-                    val detail = result.failures.take(2).joinToString("；") { "${it.filename}：${it.message}" }
-                    "歌词上传完成：成功 ${result.success} 首，失败 ${result.failures.size} 个（$detail）"
-                }
-                TransferNotifications.finish(
-                    context,
-                    if (result.success > 0) "歌词上传完成" else "歌词上传失败",
-                    lyricStatus.orEmpty(),
-                    error = result.success == 0 && result.failures.isNotEmpty(),
-                )
-                if (result.success > 0) refreshKey++
-            } catch (e: UnauthorizedException) {
-                TransferNotifications.finish(context, "歌词上传已中止", "登录已失效", clear = true)
-                onUnauthorized()
-            } catch (e: Throwable) {
-                lyricStatus = "歌词上传失败：${e.message ?: "未知错误"}"
-                TransferNotifications.finish(context, "歌词上传失败", lyricStatus.orEmpty(), error = true)
-            } finally {
-                lyricUploading = false
-            }
-        }
-    }
-
     val cachedCount = libraryTracks.count { cacheInfo[it.id] != null }
     val cachedBytes = libraryTracks.sumOf { cacheInfo[it.id]?.size ?: 0L }
     val visibleTracks = tracks.filter { music ->
@@ -640,63 +240,20 @@ fun MusicScreen(
             MusicFilter.LIKED -> music.id in MusicPlayback.likedIds
         }
     }
-    val busy = syncingAll || uploading || downloadingId != null || autoRunning || lyricUploading
+    val busy = autoRunning
 
     Column(modifier = Modifier.fillMaxSize()) {
         ScreenHeader(title = "音乐") {
-            if (canUpload) {
-                Box {
-                    FilledTonalButton(
-                        onClick = { uploadMenuOpen = true },
-                        enabled = !busy,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (uploading) "上传中" else "上传")
-                    }
-                    DropdownMenu(
-                        expanded = uploadMenuOpen,
-                        onDismissRequest = { uploadMenuOpen = false },
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("选择文件（可多选）") },
-                            leadingIcon = { Icon(Icons.Filled.UploadFile, contentDescription = null) },
-                            onClick = {
-                                uploadMenuOpen = false
-                                uploadPicker.launch(arrayOf("audio/*", "*/*"))
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("选择文件夹（全选上传）") },
-                            leadingIcon = { Icon(Icons.Outlined.Folder, contentDescription = null) },
-                            onClick = {
-                                uploadMenuOpen = false
-                                folderPicker.launch(null)
-                            },
-                        )
-                    }
-                }
-            }
             Box {
                 IconButton(onClick = { headerMenuOpen = true }) {
                     Icon(Icons.Filled.MoreVert, contentDescription = "更多操作")
                 }
                 DropdownMenu(expanded = headerMenuOpen, onDismissRequest = { headerMenuOpen = false }) {
-                    if (canUpload) {
-                        DropdownMenuItem(
-                            text = { Text(if (lyricUploading) "歌词上传中…" else "上传歌词") },
-                            leadingIcon = { Icon(Icons.Filled.MusicNote, contentDescription = null) },
-                            enabled = !lyricUploading && !uploading && !syncingAll && downloadingId == null && !autoRunning,
-                            onClick = {
-                                headerMenuOpen = false
-                                lyricPicker.launch(arrayOf("*/*"))
-                            },
-                        )
+                    if (canEdit) {
                         DropdownMenuItem(
                             text = { Text(if (autoRunning) "自动处理中…" else "自动匹配全部歌词") },
                             leadingIcon = { Icon(Icons.Filled.MusicNote, contentDescription = null) },
-                            enabled = !lyricUploading && !uploading && !syncingAll && downloadingId == null && !autoRunning && libraryTracks.isNotEmpty(),
+                            enabled = !autoRunning && libraryTracks.isNotEmpty(),
                             onClick = {
                                 headerMenuOpen = false
                                 runAutoTask(metadata = false, target = null)
@@ -705,22 +262,13 @@ fun MusicScreen(
                         DropdownMenuItem(
                             text = { Text(if (autoRunning) "自动处理中…" else "自动编辑全部元数据") },
                             leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
-                            enabled = !lyricUploading && !uploading && !syncingAll && downloadingId == null && !autoRunning && libraryTracks.isNotEmpty(),
+                            enabled = !autoRunning && libraryTracks.isNotEmpty(),
                             onClick = {
                                 headerMenuOpen = false
                                 runAutoTask(metadata = true, target = null)
                             },
                         )
                     }
-                    DropdownMenuItem(
-                        text = { Text(if (syncingAll) "同步中…" else "同步全部") },
-                        leadingIcon = { Icon(Icons.Filled.Sync, contentDescription = null) },
-                        enabled = !busy && libraryTracks.isNotEmpty(),
-                        onClick = {
-                            headerMenuOpen = false
-                            syncAll()
-                        },
-                    )
                     DropdownMenuItem(
                         text = { Text("刷新") },
                         leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null) },
@@ -751,16 +299,11 @@ fun MusicScreen(
         )
 
         val notice = playerError ?: MusicPlayback.notice
-        val bannerError = error ?: notice ?: uploadStatus?.takeIf { uploadStatusIsError }
+        val bannerError = error ?: notice
         val message = when {
             bannerError != null -> bannerError
-            uploading -> uploadName?.let { name ->
-                val pct = uploadPercent
-                if (pct != null) "正在上传《$name》 ${pct.roundToInt()}%" else "正在准备上传《$name》…"
-            } ?: "正在上传音乐…"
-            lyricUploading -> "正在上传歌词…"
             autoRunning -> lyricStatus ?: "正在自动处理音乐…"
-            else -> syncStatus ?: lyricStatus ?: uploadStatus
+            else -> lyricStatus
         }
         if (message != null) {
             val canDismissNotice = error == null && notice != null
@@ -771,19 +314,6 @@ fun MusicScreen(
                 onAction = if (canDismissNotice) ({ MusicPlayback.clearNotice() }) else null,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )
-        }
-        if (uploading) {
-            val pct = uploadPercent
-            if (pct != null) {
-                LinearProgressIndicator(
-                    progress = { pct / 100f },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                )
-            } else {
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                )
-            }
         }
 
         if (libraryTracks.isNotEmpty()) {
@@ -814,7 +344,7 @@ fun MusicScreen(
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "已下载 $cachedCount / ${libraryTracks.size} 首",
+                            text = "本地已缓存 $cachedCount / ${libraryTracks.size} 首",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -831,21 +361,6 @@ fun MusicScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                    }
-                    if (missingCount > 0) {
-                        TextButton(
-                            onClick = { syncAll() },
-                            enabled = !busy,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Sync,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (syncingAll) "同步中" else "同步")
-                        }
                     }
                 }
             }
@@ -890,41 +405,27 @@ fun MusicScreen(
                         EmptyState(
                             icon = Icons.Outlined.LibraryMusic,
                             title = "音乐库为空",
-                            description = if (canUpload) {
-                                "点击右上角「上传」选择多个音频或整个文件夹，点击歌曲即可在线播放，也可下载到本地离线收听"
-                            } else {
-                                "请在 Web 管理页上传音乐，再回到这里在线播放或下载离线收听"
-                            },
-                            actionLabel = if (canUpload) (if (uploading) "上传中…" else "上传音乐") else null,
-                            onAction = if (canUpload) {
-                                {
-                                    if (!uploading && !syncingAll && downloadingId == null) {
-                                        uploadMenuOpen = true
-                                    }
-                                }
-                            } else {
-                                null
-                            },
+                            description = "请在「网盘」中上传音频文件到「音乐」目录，或直接在网盘 App 增删文件",
                         )
                     }
                 }
                 visibleTracks.isEmpty() -> {
                     val title = when (filter) {
-                        MusicFilter.OFFLINE -> "还没有下载到本地的歌曲"
-                        MusicFilter.ONLINE -> "没有待同步的歌曲"
+                        MusicFilter.OFFLINE -> "还没有本地缓存的歌曲"
+                        MusicFilter.ONLINE -> "没有未缓存的歌曲"
                         MusicFilter.LIKED -> "还没有喜欢的歌曲"
                         MusicFilter.ALL -> "没有可显示的音乐"
                     }
                     val description = when (filter) {
-                        MusicFilter.OFFLINE -> "在歌曲「更多」菜单中选择「下载到本地」，下载后可离线收听"
-                        MusicFilter.ONLINE -> "当前曲库中的歌曲都已下载到本地"
+                        MusicFilter.OFFLINE -> "本地缓存中的歌曲会显示在这里"
+                        MusicFilter.ONLINE -> "当前曲库中的歌曲都已缓存到本地"
                         MusicFilter.LIKED -> "在歌曲菜单或播放页点击爱心即可收藏到这里"
                         MusicFilter.ALL -> null
                     }
                     EmptyState(
                         icon = when (filter) {
                             MusicFilter.LIKED -> Icons.Filled.FavoriteBorder
-                            MusicFilter.OFFLINE, MusicFilter.ONLINE -> Icons.Filled.Download
+                            MusicFilter.OFFLINE, MusicFilter.ONLINE -> Icons.Outlined.LibraryMusic
                             MusicFilter.ALL -> Icons.Outlined.LibraryMusic
                         },
                         title = title,
@@ -940,8 +441,6 @@ fun MusicScreen(
                 ) {
                     items(visibleTracks, key = { it.id }) { music ->
                         val cached = cacheInfo[music.id]
-                        val stale = cached != null && MusicCache.isStale(cached.version, music.version)
-                        val downloading = downloadingId == music.id
                         val isCurrent = currentTrackId == music.id
                         val liked = music.id in MusicPlayback.likedIds
                         var menuOpen by remember(music.id) { mutableStateOf(false) }
@@ -955,7 +454,7 @@ fun MusicScreen(
                                         Modifier
                                     }
                                 )
-                                .clickable(enabled = !downloading) {
+                                .clickable {
                                     if (isCurrent) onOpenPlayer() else playTrack(music)
                                 },
                             colors = CardDefaults.cardColors(
@@ -1013,10 +512,10 @@ fun MusicScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Spacer(Modifier.height(3.dp))
-                                    val statusText = when {
-                                        cached == null -> "在线可播"
-                                        stale -> "有新版本"
-                                        else -> "已下载 ${formatMusicSize(cached.size)}"
+                                    val statusText = if (cached == null) {
+                                        "在线可播"
+                                    } else {
+                                        "本地缓存 ${formatMusicSize(cached.size)}"
                                     }
                                     val metaText = buildString {
                                         if (!music.format.isNullOrBlank()) {
@@ -1038,52 +537,28 @@ fun MusicScreen(
                                         Text(
                                             text = "$statusText · $metaText",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = when {
-                                                stale -> MaterialTheme.colorScheme.tertiary
-                                                cached != null -> MaterialTheme.colorScheme.primary
-                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = if (cached != null) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
                                             },
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                    if (downloading) {
-                                        Spacer(Modifier.height(6.dp))
-                                        val pct = downloadPercent
-                                        if (pct != null) {
-                                            LinearProgressIndicator(
-                                                progress = { pct / 100f },
-                                                modifier = Modifier.fillMaxWidth(),
-                                            )
-                                        } else {
-                                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                                        }
-                                        Spacer(Modifier.height(2.dp))
-                                        Text(
-                                            pct?.let { "同步中 ${it.roundToInt()}%" } ?: "同步中…",
-                                            style = MaterialTheme.typography.labelSmall,
-                                        )
-                                    }
                                 }
                                 Spacer(Modifier.width(4.dp))
-                                if (downloading) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(26.dp),
-                                        strokeWidth = 3.dp,
+                                IconButton(
+                                    onClick = {
+                                        if (isCurrent) MusicPlayback.togglePlayPause() else playTrack(music)
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = if (isCurrent && isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                        contentDescription = if (isCurrent && isPlaying) "暂停" else "播放",
                                     )
-                                } else {
-                                    IconButton(
-                                        onClick = {
-                                            if (isCurrent) MusicPlayback.togglePlayPause() else playTrack(music)
-                                        },
-                                        enabled = !busy,
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isCurrent && isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                            contentDescription = if (isCurrent && isPlaying) "暂停" else "播放",
-                                        )
-                                    }
-                                    Box {
+                                }
+                                Box {
                                         IconButton(onClick = { menuOpen = true }) {
                                             Icon(Icons.Filled.MoreVert, contentDescription = "歌曲操作")
                                         }
@@ -1101,7 +576,7 @@ fun MusicScreen(
                                                     MusicPlayback.toggleLiked(music.id)
                                                 },
                                             )
-                                            if (canUpload) {
+                                            if (canEdit) {
                                                 DropdownMenuItem(
                                                     text = { Text("自动搜索歌词") },
                                                     leadingIcon = { Icon(Icons.Filled.MusicNote, contentDescription = null) },
@@ -1121,28 +596,7 @@ fun MusicScreen(
                                                     },
                                                 )
                                             }
-                                            if (cached == null) {
-                                                DropdownMenuItem(
-                                                    text = { Text("下载到本地") },
-                                                    leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null) },
-                                                    enabled = !busy,
-                                                    onClick = {
-                                                        menuOpen = false
-                                                        scope.launch { downloadTrack(music) }
-                                                    },
-                                                )
-                                            } else {
-                                                if (stale) {
-                                                    DropdownMenuItem(
-                                                        text = { Text("更新本地缓存") },
-                                                        leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null) },
-                                                        enabled = !busy,
-                                                        onClick = {
-                                                            menuOpen = false
-                                                            scope.launch { downloadTrack(music) }
-                                                        },
-                                                    )
-                                                }
+                                            if (cached != null) {
                                                 DropdownMenuItem(
                                                     text = { Text("删除本地缓存", color = MaterialTheme.colorScheme.error) },
                                                     leadingIcon = {
@@ -1160,7 +614,6 @@ fun MusicScreen(
                                             }
                                         }
                                     }
-                                }
                             }
                         }
                     }
@@ -1174,7 +627,7 @@ fun MusicScreen(
         AlertDialog(
             onDismissRequest = { pendingRemoval = null },
             title = { Text("删除本地缓存") },
-            text = { Text("确定删除《${removing.title}》的本地缓存吗？删除后仍可在线播放，仅无法离线收听。") },
+            text = { Text("确定删除《${removing.title}》的本地缓存吗？删除后仍可在线播放。") },
             confirmButton = {
                 TextButton(onClick = {
                     pendingRemoval = null
