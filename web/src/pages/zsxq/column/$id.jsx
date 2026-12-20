@@ -28,7 +28,7 @@ const POS_PREFIX = 'zsxq:column:pos:'
 /**
  * 专栏阅读：像书籍一样按目录阅读。
  *
- * <p>文章标题构成目录；点击目录项在同一阅读页内切换文章，顶部/设置/主题沿用书籍阅读页的交互。</p>
+ * <p>文章标题构成目录；点击目录项在同一阅读页内切换文章。</p>
  */
 export default class ZsxqColumnReaderPage extends React.Component {
     state = {
@@ -482,7 +482,7 @@ export default class ZsxqColumnReaderPage extends React.Component {
             onSettingsOpenChange={open => this.setState({settingsOpen: open})}
             settingsTip={<>
                 点击目录中的文章标题即可切换阅读，左右按钮或目录可前后翻篇。<br/>
-                阅读设置与书籍阅读共用：字号、主题、宽度改一次，两边都生效。
+                字号、主题、宽度会保存在本机，下次进入继续生效。
             </>}
             speechStatus={speechStatus}
             onSpeechToggle={this.toggleSpeech}

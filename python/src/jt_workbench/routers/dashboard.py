@@ -10,8 +10,7 @@ from lunar_python import Solar
 from sqlalchemy import func, select
 
 from open_admin import DbSession, get_current_user, ok
-from jt_workbench.models import BookProgress, Reminder, ZsxqTopic
-from jt_workbench.services import book_library
+from jt_workbench.models import Reminder, ZsxqTopic
 from jt_workbench.services.reminder import offsets_of
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -123,37 +122,6 @@ def _build_reminders(db) -> dict:
     return {"upcoming": upcoming[:4], "enabled": len(enabled)}
 
 
-def _build_books(db, settings) -> dict:
-    rows = db.execute(
-        select(BookProgress)
-        .where(BookProgress.last_read_at.is_not(None))
-        .order_by(BookProgress.last_read_at.desc())
-        .limit(3)
-    ).scalars().all()
-    if not rows:
-        return {"recent": []}
-    try:
-        items = {item["r2Key"]: item for item in book_library.list_items(settings)}
-    except Exception:
-        items = {}
-    recent = []
-    for row in rows:
-        item = items.get(row.book_key)
-        if item is None:
-            continue
-        data = book_library.serialize(item, row)
-        recent.append(
-            {
-                "id": data["id"],
-                "title": data["title"],
-                "progress": data["progress"],
-                "status": data["status"],
-                "lastReadAt": data["lastReadAt"],
-            }
-        )
-    return {"recent": recent}
-
-
 def _preview(text: str | None, limit: int = 120) -> str:
     if text is None:
         return ""
@@ -190,7 +158,6 @@ def summary(request: Request, db: DbSession):
     return ok(
         {
             "reminders": _build_reminders(db),
-            "books": _build_books(db, request.app.state.settings),
             "zsxq": _build_zsxq(db),
         }
     )

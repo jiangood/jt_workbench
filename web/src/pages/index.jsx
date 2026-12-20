@@ -16,7 +16,6 @@ import {
 import ArrowDownOutlined from '@ant-design/icons/ArrowDownOutlined';
 import ArrowUpOutlined from '@ant-design/icons/ArrowUpOutlined';
 import BellOutlined from '@ant-design/icons/BellOutlined';
-import BookOutlined from '@ant-design/icons/BookOutlined';
 import CloudDownloadOutlined from '@ant-design/icons/CloudDownloadOutlined';
 import DollarOutlined from '@ant-design/icons/DollarOutlined';
 import EditOutlined from '@ant-design/icons/EditOutlined';
@@ -121,25 +120,6 @@ function EmptyHint({text, href, action}) {
                 </div>
             }
         />
-    );
-}
-
-const BOOK_STATUS = {
-    unread: '待读',
-    reading: '阅读中',
-    read: '已读',
-};
-
-function BookThumb() {
-    return (
-        <div aria-label='封面占位'
-             style={{
-                 flex: 'none', width: 42, height: 58, borderRadius: 4,
-                 background: '#f5f5f5', display: 'flex', alignItems: 'center',
-                 justifyContent: 'center', color: '#bfbfbf',
-             }}>
-            <BookOutlined/>
-        </div>
     );
 }
 
@@ -271,43 +251,6 @@ export default class HomePage extends React.Component {
         );
     }
 
-    renderBooksCard() {
-        const items = this.state.summary?.books?.recent || [];
-        return (
-            <Card bordered={false} style={{height: '100%'}} bodyStyle={{padding: 18}}>
-                <CardHead icon={<BookOutlined style={{color: '#1677ff'}}/>} title="最近在读" href="#/book"/>
-                {items.length ? (
-                    <div>
-                        {items.map((b) => {
-                            const pct = Math.max(0, Math.min(100, Number(b.progress) || 0));
-                            const done = b.status === 'read';
-                            return (
-                                <a key={b.id} href={`#/book/read/${b.id}`}
-                                   style={{display: 'flex', gap: 12, padding: '10px 0', borderBottom: '1px solid #f5f5f5', color: 'inherit'}}>
-                                    <BookThumb/>
-                                    <div style={{minWidth: 0, flex: 1}}>
-                                        <div style={{fontSize: 14, color: '#222', lineHeight: 1.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'}}>
-                                            {b.title || '(未命名)'}
-                                        </div>
-                                        <div style={{marginTop: 8, height: 3, borderRadius: 2, background: '#f0f0f0', overflow: 'hidden'}}>
-                                            <div style={{width: `${pct}%`, height: '100%', background: done ? '#16a34a' : '#1677ff'}}/>
-                                        </div>
-                                        <div style={{display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 12, color: '#999', marginTop: 4}}>
-                                            <span>{BOOK_STATUS[b.status] || '待读'}</span>
-                                            <span>{pct}%</span>
-                                        </div>
-                                    </div>
-                                </a>
-                            );
-                        })}
-                    </div>
-                ) : (
-                    <EmptyHint text="还没有阅读记录，去书架挑一本吧" href="#/book" action="去书架"/>
-                )}
-            </Card>
-        );
-    }
-
     renderReminderCard() {
         const reminders = this.state.summary?.reminders || {};
         const items = reminders.upcoming || [];
@@ -407,16 +350,13 @@ export default class HomePage extends React.Component {
                 ) : (
                     <Row className='jt-dashboard-grid'
                          gutter={[{xs: 0, sm: 0, md: 0, lg: 16, xl: 16, xxl: 16}, 16]}>
-                        <Col xs={24} lg={12} xl={6}>
-                            {this.renderBooksCard()}
-                        </Col>
-                        <Col xs={24} lg={12} xl={6}>
+                        <Col xs={24} lg={12} xl={8}>
                             {this.renderReminderCard()}
                         </Col>
-                        <Col xs={24} lg={12} xl={6}>
+                        <Col xs={24} lg={12} xl={8}>
                             {this.renderExchangeRateCard()}
                         </Col>
-                        <Col xs={24} lg={12} xl={6}>
+                        <Col xs={24} lg={12} xl={8}>
                             {this.renderZsxqCard()}
                         </Col>
                     </Row>

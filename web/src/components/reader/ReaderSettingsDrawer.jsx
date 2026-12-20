@@ -1,7 +1,6 @@
 import React from 'react'
-import {Button, Drawer, Segmented, Select} from 'antd'
+import {Button, Drawer, Segmented} from 'antd'
 import {
-    AUTO_OPTIONS,
     FONT_OPTIONS,
     THEMES,
     WEIGHT_OPTIONS,
@@ -16,11 +15,8 @@ export function SettingRow({label, children}) {
     </div>
 }
 
-/**
- * 阅读设置抽屉：书籍阅读与专栏阅读共用。
- * 传入 onAutoSecChange 时显示「自动滚动」（仅书籍阅读使用）。
- */
-export default function ReaderSettingsDrawer({open, onClose, prefs, onChange, autoSec, onAutoSecChange, tip}) {
+/** 阅读设置抽屉：专栏阅读使用。 */
+export default function ReaderSettingsDrawer({open, onClose, prefs, onChange, tip}) {
     const change = patch => onChange({...prefs, ...patch})
 
     return <Drawer title='阅读设置' size={Math.min(window.innerWidth * 0.92, 400)}
@@ -53,10 +49,6 @@ export default function ReaderSettingsDrawer({open, onClose, prefs, onChange, au
             <Segmented size='small' value={prefs.width} options={WIDTH_OPTIONS}
                        onChange={v => change({width: v})}/>
         </SettingRow>
-        {onAutoSecChange ? <SettingRow label='自动滚动'>
-            <Select size='small' style={{width: 120}} value={autoSec} options={AUTO_OPTIONS}
-                    onChange={v => onAutoSecChange(v)}/>
-        </SettingRow> : null}
         {tip ? <p className='reader-tip' style={{marginTop: 16}}>{tip}</p> : null}
     </Drawer>
 }

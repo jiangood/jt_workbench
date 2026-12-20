@@ -1,6 +1,4 @@
-/**
- * 阅读器偏好与主题：书籍阅读与专栏阅读共用，保证两处阅读设置一致。
- */
+/** 阅读器偏好与主题：专栏阅读使用。 */
 
 /**
  * 阅读底色：浅色系降低屏幕直射光，深色系降低夜间蓝光。
@@ -16,38 +14,30 @@ export const THEMES = {
     /* 豆沙绿：中文阅读软件经典护眼底色，绿相柔和、久看不累 */
     bean: {
         label: '豆沙绿', bg: '#cfe6d3', fg: '#1f2d22', sub: '#647b6b', border: '#bbd9c1', panel: '#d9ebdc',
-        epub: {color: '#1f2d22', background: '#cfe6d3'},
     },
     green: {
         label: '护眼', bg: '#dfe9da', fg: '#23321f', sub: '#6d7d66', border: '#cbd8c4', panel: '#e7efe2',
-        epub: {color: '#23321f', background: '#dfe9da'},
     },
     /* 暖灰：中性低反射纸感，比纯白柔和且不偏色 */
     stone: {
         label: '暖灰', bg: '#e9e7e2', fg: '#302e2a', sub: '#7d7a73', border: '#d8d5ce', panel: '#f0eee9',
-        epub: {color: '#302e2a', background: '#e9e7e2'},
     },
     /* 雾蓝：冷色低刺激，白天强光下比暖色更少反射眩光 */
     mist: {
         label: '雾蓝', bg: '#dde6ef', fg: '#22303d', sub: '#6c7986', border: '#c8d5e2', panel: '#e6edf5',
-        epub: {color: '#22303d', background: '#dde6ef'},
     },
     sepia: {
         label: '米黄', bg: '#f6f0e0', fg: '#38301f', sub: '#8a7d60', border: '#e4dcc6', panel: '#faf5e6',
-        epub: {color: '#38301f', background: '#f6f0e0'},
     },
     /* 石墨：低对比深灰，弱光环境下比纯黑夜间底色光晕更小 */
     graphite: {
         label: '石墨', bg: '#26292c', fg: '#c6cbd1', sub: '#8a9096', border: '#34383b', panel: '#2d3033',
-        epub: {color: '#c6cbd1', background: '#26292c'},
     },
     dark: {
         label: '夜间', bg: '#1c1c1d', fg: '#d0d3d8', sub: '#8a8d92', border: '#2c2c2e', panel: '#242426',
-        epub: {color: '#d0d3d8', background: '#1c1c1d'},
     },
     paper: {
         label: '白', bg: '#ffffff', fg: '#1f1f1f', sub: '#8c8c8c', border: '#ededed', panel: '#ffffff',
-        epub: {},
     },
 }
 
@@ -69,14 +59,6 @@ export const WIDTH_OPTIONS = [
     {value: 1000, label: '宽'},
 ]
 
-export const AUTO_OPTIONS = [
-    {value: 0, label: '关闭'},
-    {value: 10, label: '10 秒'},
-    {value: 20, label: '20 秒'},
-    {value: 30, label: '30 秒'},
-    {value: 60, label: '60 秒'},
-]
-
 export const FONT_STACKS = {
     default: '',
     serif: '"Songti SC", "Source Han Serif SC", "Noto Serif CJK SC", "Noto Serif SC", SimSun, Georgia, serif',
@@ -91,7 +73,7 @@ export const DEFAULT_PREFS = {
     width: 800,
 }
 
-/** 沿用书籍阅读的历史 key，已有用户的字号/主题设置可直接延续到专栏阅读 */
+/** 沿用阅读器历史 key，已有用户的字号/主题设置可直接延续 */
 const PREFS_KEY = 'book:reader:prefs'
 
 export function themeOf(prefs) {

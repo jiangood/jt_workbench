@@ -24,7 +24,7 @@ import {
 } from './speech'
 
 /**
- * 阅读页公共外壳（书籍阅读 / 专栏阅读共用）。
+ * 专栏阅读页外壳。
  *
  * 负责顶栏（返回、标题、目录、更多菜单）、目录抽屉与阅读设置抽屉；
  * 正文、加载态与错误态由调用方作为 children 传入，目录内容可通过 tocContent 自定义。
@@ -49,8 +49,6 @@ export default function BookReader({
     onChangePrefs,
     settingsOpen = false,
     onSettingsOpenChange,
-    autoSec,
-    onAutoSecChange,
     settingsTip,
     speechStatus = 'idle',
     onSpeechToggle,
@@ -190,8 +188,6 @@ export default function BookReader({
             onClose={() => onSettingsOpenChange?.(false)}
             prefs={prefs}
             onChange={onChangePrefs}
-            autoSec={autoSec}
-            onAutoSecChange={onAutoSecChange}
             tip={settingsTip}
         />
     </div>

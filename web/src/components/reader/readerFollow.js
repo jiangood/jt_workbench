@@ -1,14 +1,13 @@
 /**
  * 听书跟随：把正在朗读的句子在正文中标注出来，并自动滚动到可见区域。
  *
- * <p>书籍阅读的正文在 epub.js 的 iframe 里，专栏阅读在主页面的 .zsxq-post 里；
- * 两处共用这里的文本定位与滚动逻辑。标注使用覆盖层绘制当前句的半透明背景，
+ * <p>专栏阅读的正文在主页面的 .zsxq-post 里。标注使用覆盖层绘制当前句的半透明背景，
  * 不改动正文 DOM，也不依赖 CSS Custom Highlight API。</p>
  */
 
 const SKIP_TAGS = /^(?:SCRIPT|STYLE|NOSCRIPT|TEMPLATE|SVG)$/
 
-/** 根元素 -> {flat, points}；EPUB 章节正文静态，专栏换文章时根元素会变 */
+/** 根元素 -> {flat, points}；专栏换文章时根元素会变 */
 const mapCache = new WeakMap()
 
 /** 文档 -> 当前覆盖层；每句话更新时整体替换 */
@@ -159,9 +158,9 @@ const scrollJobs = new WeakMap()
  * <p>连续朗读时句子可能接连到达，这里合并短时间内的多次跟随，只在最后的目标上滚动一次；
  * 距离较远时直接落位，避免长距离平滑滚动被打断；页面处于后台时暂不滚动，回到前台后再一次性跟随。</p>
  *
- * @param container 外层滚动容器（epub 的 manager.container 或专栏的 reader-view）
+ * @param container 外层滚动容器（专栏的 reader-view）
  * @param range     正文文档里的 Range
- * @param frame     正文所在的 iframe（书籍阅读）；主文档传 null
+ * @param frame     正文所在的 iframe；主文档传 null
  */
 export function scrollRangeIntoView(container, range, frame = null) {
     try {

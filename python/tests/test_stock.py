@@ -48,4 +48,4 @@ def test_stock_crud_export_and_dashboard(client):
     assert client.get("/api/stock/info/sh600000").json()["data"] is None
 
     summary = client.get("/api/dashboard/summary").json()["data"]
-    assert "reminders" in summary and "books" in summary and "zsxq" in summary
+    assert "reminders" in summary and "zsxq" in summary and "books" not in summary

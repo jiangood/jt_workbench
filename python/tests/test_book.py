@@ -167,9 +167,6 @@ def test_book_direct_netdisk_scan_and_progress_only(fake_baidu, tmp_path):
         assert detail["progress"] == 42
         assert detail["readCfi"].startswith("epubcfi")
         assert detail["title"] == "网盘直传之书"
-        summary = client.get("/api/dashboard/summary").json()["data"]
-        assert summary["books"]["recent"][0]["title"] == "网盘直传之书"
-        assert summary["books"]["recent"][0]["progress"] == 42
         from jt_workbench.models import BookProgress
 
         with app.state.session_factory() as db:
