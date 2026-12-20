@@ -33,13 +33,8 @@ internal sealed class NetdiskPage : UserControl
     private readonly Button _backButton;
     private readonly Label _pathLabel;
     private readonly Button _toggleButton;
-    private readonly Button _refreshButton;
     private readonly Button _uploadButton;
-    private readonly Button _newFolderButton;
-    private readonly Button _mountButton;
-    private readonly Button _downloadButton;
-    private readonly Button _renameButton;
-    private readonly Button _deleteButton;
+    private readonly Button _moreButton;
     private readonly ThemedListView _list;
     private readonly StateOverlay _overlay;
     private readonly Label _status;
@@ -49,6 +44,14 @@ internal sealed class NetdiskPage : UserControl
     private readonly ToolStripMenuItem _menuDownload;
     private readonly ToolStripMenuItem _menuRename;
     private readonly ToolStripMenuItem _menuDelete;
+    private readonly ContextMenuStrip _moreMenu;
+    private readonly ToolStripMenuItem _moreDownload;
+    private readonly ToolStripMenuItem _moreRename;
+    private readonly ToolStripMenuItem _moreDelete;
+    private readonly ToolStripMenuItem _moreNewFolder;
+    private readonly ToolStripMenuItem _moreMount;
+    private readonly ToolStripMenuItem _moreRefresh;
+    private readonly ToolStripSeparator _moreSelectionSep;
     private readonly System.Windows.Forms.Timer _statusTimer;
     private List<NetdiskItem> _entries = new();
     private string _currentDir = "";
@@ -101,51 +104,40 @@ internal sealed class NetdiskPage : UserControl
         _toggleButton.Size = new Size(96, 36);
         _toggleButton.Visible = false;
         _toggleButton.Click += (_, _) => ToggleSpecialView();
-        _refreshButton = Theme.CreateIconButton(Icons.Refresh, "刷新", "刷新（F5）");
-        _refreshButton.Size = new Size(36, 36);
-        _refreshButton.Click += async (_, _) => await LoadAsync();
         _uploadButton = Theme.CreateButton("上传文件", ButtonKind.Primary);
         _uploadButton.AutoSize = false;
         _uploadButton.Size = new Size(98, 36);
         _uploadButton.Visible = _canEdit;
         _uploadButton.Click += async (_, _) => await UploadAsync();
-        _newFolderButton = Theme.CreateButton("新建文件夹", ButtonKind.Secondary);
-        _newFolderButton.AutoSize = false;
-        _newFolderButton.Size = new Size(104, 36);
-        _newFolderButton.Visible = _canEdit;
-        _newFolderButton.Click += async (_, _) => await CreateFolderAsync();
-        _mountButton = Theme.CreateButton("挂载到盘符", ButtonKind.Secondary);
-        _mountButton.AutoSize = false;
-        _mountButton.Size = new Size(112, 36);
-        _mountButton.Visible = _canEdit;
-        _mountButton.Click += (_, _) => ShowMountDialog();
+        _moreButton = Theme.CreateIconButton(Icons.More, "更多操作", "更多操作：新建文件夹、挂载盘符、刷新");
+        _moreButton.Size = new Size(36, 36);
+        _moreMenu = Theme.CreateContextMenu();
+        _moreDownload = Theme.CreateMenuItem("下载所选", Icons.Download, async (_, _) => await DownloadSelectedAsync());
+        _moreRename = Theme.CreateMenuItem("重命名", Icons.Edit, async (_, _) => await RenameSelectedAsync());
+        _moreDelete = Theme.CreateMenuItem("删除", Icons.Delete, async (_, _) => await DeleteSelectedAsync());
+        _moreDelete.ForeColor = Theme.Danger;
+        _moreSelectionSep = new ToolStripSeparator();
+        _moreNewFolder = Theme.CreateMenuItem("新建文件夹", Icons.Add, async (_, _) => await CreateFolderAsync());
+        _moreMount = Theme.CreateMenuItem("挂载到盘符", Icons.Cloud, (_, _) => ShowMountDialog());
+        _moreRefresh = Theme.CreateMenuItem("刷新", Icons.Refresh, async (_, _) => await LoadAsync());
+        _moreRefresh.ShortcutKeyDisplayString = "F5";
+        _moreMenu.Items.AddRange(new ToolStripItem[]
+        {
+            _moreDownload, _moreRename, _moreDelete, _moreSelectionSep,
+            _moreNewFolder, _moreMount, _moreRefresh,
+        });
+        _moreMenu.Opening += (_, _) => UpdateMoreMenuVisibility();
+        _moreButton.Click += (_, _) =>
+        {
+            UpdateMoreMenuVisibility();
+            _moreMenu.Show(_moreButton, new Point(0, _moreButton.Height));
+        };
         _topBar.Controls.AddRange(new Control[]
         {
-            _backButton, _pathLabel, _mountButton, _newFolderButton, _uploadButton, _toggleButton, _refreshButton,
+            _backButton, _pathLabel, _toggleButton, _uploadButton, _moreButton,
         });
         _topBar.Resize += (_, _) => LayoutTopBar(_topBar);
         _topBar.Layout += (_, _) => LayoutTopBar(_topBar);
-
-        // ---- 选中项操作栏 ----
-        var actionBar = new Panel { Dock = DockStyle.Top, Height = 46, BackColor = Theme.Background };
-        _downloadButton = Theme.CreateButton("下载", ButtonKind.Secondary);
-        _downloadButton.AutoSize = false;
-        _downloadButton.Size = new Size(86, 34);
-        _downloadButton.Location = new Point(0, 5);
-        _downloadButton.Click += async (_, _) => await DownloadSelectedAsync();
-        _renameButton = Theme.CreateButton("重命名", ButtonKind.Secondary);
-        _renameButton.AutoSize = false;
-        _renameButton.Size = new Size(88, 34);
-        _renameButton.Location = new Point(94, 5);
-        _renameButton.Visible = _canEdit;
-        _renameButton.Click += async (_, _) => await RenameSelectedAsync();
-        _deleteButton = Theme.CreateButton("删除", ButtonKind.DangerGhost);
-        _deleteButton.AutoSize = false;
-        _deleteButton.Size = new Size(82, 34);
-        _deleteButton.Location = new Point(190, 5);
-        _deleteButton.Visible = _canEdit;
-        _deleteButton.Click += async (_, _) => await DeleteSelectedAsync();
-        actionBar.Controls.AddRange(new Control[] { _downloadButton, _renameButton, _deleteButton });
 
         // ---- 右键菜单 ----
         _menu = Theme.CreateContextMenu();
@@ -232,7 +224,7 @@ internal sealed class NetdiskPage : UserControl
             ForeColor = Theme.Subtle,
             Font = Theme.SmallFont,
             TextAlign = ContentAlignment.MiddleRight,
-            Text = "双击打开/下载 · Backspace 返回 · F5 刷新",
+            Text = "双击打开/下载 · 右键操作 · F5 刷新",
             BackColor = Color.Transparent,
         };
         statusBar.Controls.Add(_status);
@@ -249,7 +241,6 @@ internal sealed class NetdiskPage : UserControl
         _fileBody = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Background };
         _fileBody.Controls.Add(card);
         _fileBody.Controls.Add(statusBar);
-        _fileBody.Controls.Add(actionBar);
         _specialHost = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Background, Visible = false };
 
         Controls.Add(_fileBody);
@@ -321,28 +312,20 @@ internal sealed class NetdiskPage : UserControl
         const int gap = 8;
         _backButton.SetBounds(0, y, icon, icon);
         var right = topBar.Width;
-        if (_toggleButton.Visible)
+        if (_moreButton.Visible)
         {
-            _toggleButton.SetBounds(right - 96, y, 96, icon);
-            right -= 96 + gap;
+            _moreButton.SetBounds(right - icon, y, icon, icon);
+            right -= icon + gap;
         }
-        var refreshX = right - icon;
-        _refreshButton.SetBounds(refreshX, y, icon, icon);
-        right = refreshX - gap;
         if (_uploadButton.Visible)
         {
             _uploadButton.SetBounds(right - 98, y, 98, icon);
             right -= 98 + gap;
         }
-        if (_newFolderButton.Visible)
+        if (_toggleButton.Visible)
         {
-            _newFolderButton.SetBounds(right - 104, y, 104, icon);
-            right -= 104 + gap;
-        }
-        if (_mountButton.Visible)
-        {
-            _mountButton.SetBounds(right - 112, y, 112, icon);
-            right -= 112 + gap;
+            _toggleButton.SetBounds(right - 96, y, 96, icon);
+            right -= 96 + gap;
         }
         _pathLabel.SetBounds(42, y + 3, Math.Max(40, right - 42 - 8), icon - 6);
     }
@@ -399,10 +382,8 @@ internal sealed class NetdiskPage : UserControl
         _toggleButton.Visible = kind != NetdiskSpecialKind.None;
         if (kind == NetdiskSpecialKind.Music) _toggleButton.Text = active ? "网盘视图" : "音乐视图";
         else if (kind == NetdiskSpecialKind.Books) _toggleButton.Text = active ? "网盘视图" : "书籍视图";
-        _refreshButton.Visible = !active;
         _uploadButton.Visible = _canEdit && !active;
-        _newFolderButton.Visible = _canEdit && !active;
-        _mountButton.Visible = _canEdit && !active;
+        _moreButton.Visible = !active;
         if (active && kind != NetdiskSpecialKind.None)
         {
             _fileBody.Visible = false;
@@ -537,22 +518,37 @@ internal sealed class NetdiskPage : UserControl
         var hasSelection = selected != null;
         var isDir = selected?.IsDir ?? false;
         var busy = _uploading || _downloading;
-        _downloadButton.Enabled = hasSelection && !isDir && !busy;
-        _renameButton.Enabled = hasSelection && _canEdit && !busy;
-        _deleteButton.Enabled = hasSelection && _canEdit && !busy;
         _menuOpen.Enabled = hasSelection && isDir;
         _menuDownload.Enabled = hasSelection && !isDir && !busy;
         _menuRename.Enabled = hasSelection && _canEdit;
         _menuDelete.Enabled = hasSelection && _canEdit;
         _uploadButton.Enabled = _canEdit && !busy;
-        _newFolderButton.Enabled = _canEdit && !busy;
+        _moreButton.Enabled = !busy;
+        _moreDownload.Enabled = hasSelection && !isDir && !busy;
+        _moreRename.Enabled = hasSelection && _canEdit && !busy;
+        _moreDelete.Enabled = hasSelection && _canEdit && !busy;
+        _moreNewFolder.Enabled = _canEdit && !busy;
+        _moreMount.Enabled = !busy;
+        _moreRefresh.Enabled = !_loading;
         _buttonBusyState();
+    }
+
+    private void UpdateMoreMenuVisibility()
+    {
+        var selected = SelectedItem;
+        var showFile = selected != null && !selected.IsDir;
+        var showEdit = selected != null && _canEdit;
+        _moreDownload.Visible = showFile;
+        _moreRename.Visible = showEdit;
+        _moreDelete.Visible = showEdit;
+        _moreSelectionSep.Visible = showFile || showEdit;
+        _moreNewFolder.Visible = _canEdit;
+        _moreMount.Visible = _canEdit;
     }
 
     private void _buttonBusyState()
     {
         _uploadButton.Text = _uploading ? "上传中…" : "上传文件";
-        _downloadButton.Text = _downloading ? "下载中…" : "下载";
     }
 
     private async Task OpenSelectedAsync()
@@ -863,6 +859,7 @@ internal sealed class NetdiskPage : UserControl
             DisposeSpecialControl();
             _statusTimer.Dispose();
             _menu.Dispose();
+            _moreMenu.Dispose();
         }
         base.Dispose(disposing);
     }

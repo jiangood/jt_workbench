@@ -18,11 +18,11 @@ internal sealed class MusicPage : UserControl
     private readonly bool _canEdit;
     private MusicPlayer _player => _playback.Player;
     private readonly SearchBox _search;
-    private readonly Button _refreshButton;
-    private readonly Button _autoLyricButton;
-    private readonly Button _autoMetadataButton;
-    private readonly Button _playButton;
-    private readonly Button _deleteCacheButton;
+    private readonly Button _moreButton;
+    private readonly ContextMenuStrip _moreMenu;
+    private readonly ToolStripMenuItem _moreAutoLyricAll;
+    private readonly ToolStripMenuItem _moreAutoMetadataAll;
+    private readonly ToolStripMenuItem _moreRefresh;
     private readonly ThemedListView _list;
     private readonly StateOverlay _overlay;
     private readonly CardPanel _playerPanel;
@@ -89,39 +89,23 @@ internal sealed class MusicPage : UserControl
             _searchDebounce.Start();
         };
 
-        _refreshButton = Theme.CreateIconButton(Icons.Refresh, "刷新", "刷新（F5）");
-        _refreshButton.Size = new Size(36, 36);
-        _refreshButton.Click += async (_, _) => await LoadAsync();
-        _autoLyricButton = Theme.CreateButton("自动歌词", ButtonKind.Secondary);
-        _autoLyricButton.AutoSize = false;
-        _autoLyricButton.Size = new Size(98, 36);
-        _autoLyricButton.Visible = _canEdit;
-        _autoLyricButton.Click += async (_, _) => await AutoLyricsAsync(null);
-        _autoMetadataButton = Theme.CreateButton("自动元数据", ButtonKind.Secondary);
-        _autoMetadataButton.AutoSize = false;
-        _autoMetadataButton.Size = new Size(120, 36);
-        _autoMetadataButton.Visible = _canEdit;
-        _autoMetadataButton.Click += async (_, _) => await AutoMetadataAsync(null);
-        topBar.Controls.AddRange(new Control[]
+        _moreButton = Theme.CreateIconButton(Icons.More, "更多操作", "更多操作：自动歌词、自动元数据、刷新");
+        _moreButton.Size = new Size(36, 36);
+        _moreMenu = Theme.CreateContextMenu();
+        _moreAutoLyricAll = Theme.CreateMenuItem("自动匹配全部歌词", Icons.Music, async (_, _) => await AutoLyricsAsync(null));
+        _moreAutoLyricAll.Visible = _canEdit;
+        _moreAutoMetadataAll = Theme.CreateMenuItem("自动编辑全部元数据", Icons.Music, async (_, _) => await AutoMetadataAsync(null));
+        _moreAutoMetadataAll.Visible = _canEdit;
+        _moreRefresh = Theme.CreateMenuItem("刷新", Icons.Refresh, async (_, _) => await LoadAsync());
+        _moreRefresh.ShortcutKeyDisplayString = "F5";
+        _moreMenu.Items.AddRange(new ToolStripItem[]
         {
-            _search, _refreshButton, _autoLyricButton, _autoMetadataButton,
+            _moreAutoLyricAll, _moreAutoMetadataAll, new ToolStripSeparator(), _moreRefresh,
         });
+        _moreButton.Click += (_, _) => _moreMenu.Show(_moreButton, new Point(0, _moreButton.Height));
+        topBar.Controls.AddRange(new Control[] { _search, _moreButton });
         topBar.Resize += (_, _) => LayoutTopBar(topBar);
         topBar.Layout += (_, _) => LayoutTopBar(topBar);
-
-        // ---- 选中项操作栏 ----
-        var actionBar = new Panel { Dock = DockStyle.Top, Height = 46, BackColor = Theme.Background };
-        _playButton = Theme.CreateButton("播放", ButtonKind.Secondary);
-        _playButton.AutoSize = false;
-        _playButton.Size = new Size(92, 34);
-        _playButton.Location = new Point(0, 5);
-        _playButton.Click += async (_, _) => await TogglePlaySelectedAsync();
-        _deleteCacheButton = Theme.CreateButton("删除本地缓存", ButtonKind.DangerGhost);
-        _deleteCacheButton.AutoSize = false;
-        _deleteCacheButton.Size = new Size(122, 34);
-        _deleteCacheButton.Location = new Point(100, 5);
-        _deleteCacheButton.Click += (_, _) => DeleteLocalCache();
-        actionBar.Controls.AddRange(new Control[] { _playButton, _deleteCacheButton });
 
         // ---- 右键菜单 ----
         _menu = Theme.CreateContextMenu();
@@ -300,7 +284,6 @@ internal sealed class MusicPage : UserControl
         Controls.Add(card);
         Controls.Add(statusBar);
         Controls.Add(_playerPanel);
-        Controls.Add(actionBar);
         Controls.Add(topBar);
         Load += async (_, _) => await LoadAsync();
         LayoutPlayerPanel();
@@ -316,16 +299,9 @@ internal sealed class MusicPage : UserControl
     {
         const int y = 4;
         const int icon = 36;
-        const int autoLyricW = 98;
-        const int autoMetaW = 120;
-        var right = topBar.Width;
-        var autoMetaX = right - autoMetaW;
-        var autoLyricX = autoMetaX - 8 - autoLyricW;
-        var refreshX = autoLyricX - 8 - icon;
-        _autoMetadataButton.SetBounds(autoMetaX, y, autoMetaW, icon);
-        _autoLyricButton.SetBounds(autoLyricX, y, autoLyricW, icon);
-        _refreshButton.SetBounds(refreshX, y, icon, icon);
-        _search.SetBounds(0, y, Math.Min(300, Math.Max(140, refreshX - 16)), icon);
+        var moreX = Math.Max(0, topBar.Width - icon);
+        _moreButton.SetBounds(moreX, y, icon, icon);
+        _search.SetBounds(0, y, Math.Min(300, Math.Max(140, moreX - 16)), icon);
     }
 
     private void LayoutPlayerPanel()
@@ -530,13 +506,12 @@ internal sealed class MusicPage : UserControl
         var busy = _autoRunning;
         var currentPlaying = selected != null && _currentMusic?.Id == selected.Id && _player.IsPlaying;
 
-        _playButton.Enabled = selected != null && !busy;
-        _playButton.Text = currentPlaying ? "暂停" : "播放";
-        _deleteCacheButton.Enabled = selected != null && cached && !busy;
-        _autoLyricButton.Enabled = _canEdit && !busy && _tracks.Count > 0;
-        _autoLyricButton.Text = _autoRunning ? "处理中…" : "自动歌词";
-        _autoMetadataButton.Enabled = _canEdit && !busy && _tracks.Count > 0;
-        _autoMetadataButton.Text = _autoRunning ? "处理中…" : "自动元数据";
+        _moreButton.Enabled = !busy;
+        _moreAutoLyricAll.Enabled = _canEdit && !busy && _tracks.Count > 0;
+        _moreAutoLyricAll.Text = _autoRunning ? "处理中…" : "自动匹配全部歌词";
+        _moreAutoMetadataAll.Enabled = _canEdit && !busy && _tracks.Count > 0;
+        _moreAutoMetadataAll.Text = _autoRunning ? "处理中…" : "自动编辑全部元数据";
+        _moreRefresh.Enabled = !_loading;
 
         _menuPlay.Enabled = selected != null && !busy;
         _menuPlay.Text = currentPlaying ? "暂停" : "播放";
@@ -888,7 +863,6 @@ internal sealed class MusicPage : UserControl
         }
         var selected = SelectedMusic;
         var label = selected != null && selected.Id == _currentMusic.Id && _player.IsPlaying ? "暂停" : "播放";
-        _playButton.Text = label;
         _menuPlay.Text = label;
         _list.Invalidate();
     }
@@ -967,6 +941,7 @@ internal sealed class MusicPage : UserControl
             _searchDebounce.Dispose();
             _statusTimer.Dispose();
             _menu.Dispose();
+            _moreMenu.Dispose();
             _playback.PlaybackEnded -= OnPlaybackEnded;
         }
         base.Dispose(disposing);

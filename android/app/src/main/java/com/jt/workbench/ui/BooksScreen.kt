@@ -11,7 +11,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -36,15 +35,13 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.LibraryBooks
 import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -63,8 +60,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -412,9 +407,8 @@ fun BooksScreen(
                 }
             }
             else -> LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(top = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 20.dp),
             ) {
                 items(books.size, key = { books[it].id }) { index ->
                     val book = books[index]
@@ -422,12 +416,14 @@ fun BooksScreen(
                     val downloading = downloadingId == book.id
                     val stale = cached != null && BookCache.isStale(cached.version, book.version)
                     var menuOpen by remember(book.id) { mutableStateOf(false) }
-                    Card(
-                        modifier = Modifier.fillMaxWidth().clickable { onOpenBook(book) },
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                    ) {
-                        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenBook(book) }
+                                .padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             BookCover(api = api, book = book)
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
@@ -436,48 +432,20 @@ fun BooksScreen(
                                         book.title,
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.SemiBold,
-                                        maxLines = 2,
+                                        maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false),
                                     )
                                     Spacer(Modifier.width(6.dp))
                                     BookStatusPill(book.status)
                                 }
-                                if (!book.author.isNullOrBlank()) {
-                                    Text(
-                                        book.author.orEmpty(),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                Spacer(Modifier.height(6.dp))
-                                LinearProgressIndicator(
-                                    progress = { book.progress.coerceIn(0, 100) / 100f },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .semantics { contentDescription = "阅读进度 ${book.progress}%" },
-                                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                                )
-                                Spacer(Modifier.height(4.dp))
+                                Spacer(Modifier.height(3.dp))
                                 Text(
                                     buildString {
+                                        if (!book.author.isNullOrBlank()) append(book.author).append(" · ")
                                         append("进度 ${book.progress}%")
-                                        if (!book.category.isNullOrBlank()) append(" · ${book.category}")
-                                        if (book.lastReadAt != null && book.lastReadAt!! > 0L) append(" · 最近阅读")
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    when {
-                                        cached == null -> "未缓存到本地"
-                                        stale -> "已缓存 ${formatCacheSize(cached.size)} · 有新版本"
-                                        else -> "已缓存 ${formatCacheSize(cached.size)}"
+                                        append(if (cached == null) " · 未缓存" else " · 已缓存 ${formatCacheSize(cached.size)}")
+                                        if (stale) append("（有新版本）")
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = when {
@@ -485,6 +453,8 @@ fun BooksScreen(
                                         cached != null -> MaterialTheme.colorScheme.primary
                                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                                     },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             Spacer(Modifier.width(4.dp))
@@ -542,6 +512,9 @@ fun BooksScreen(
                                     }
                                 }
                             }
+                        }
+                        if (index < books.lastIndex) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         }
                     }
                 }

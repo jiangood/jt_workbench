@@ -22,18 +22,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -171,18 +169,18 @@ fun RemindersScreen(api: JtApi, onUnauthorized: () -> Unit) {
             )
             else -> LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 20.dp),
             ) {
                 items(items.size, key = { items[it].id }) { index ->
                     val item = items[index]
                     var menuOpen by remember(item.id) { mutableStateOf(false) }
-                    Card(
-                        modifier = Modifier.fillMaxWidth().clickable { editing = item },
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                    ) {
-                        Column(modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp)) {
+                    Column {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { editing = item }
+                                .padding(start = 4.dp, end = 0.dp, top = 12.dp, bottom = 12.dp),
+                        ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     item.title,
@@ -201,14 +199,6 @@ fun RemindersScreen(api: JtApi, onUnauthorized: () -> Unit) {
                                         Icon(Icons.Filled.MoreVert, contentDescription = "提醒操作")
                                     }
                                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                                        DropdownMenuItem(
-                                            text = { Text("编辑提醒") },
-                                            leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
-                                            onClick = {
-                                                menuOpen = false
-                                                editing = item
-                                            },
-                                        )
                                         DropdownMenuItem(
                                             text = { Text("删除提醒", color = MaterialTheme.colorScheme.error) },
                                             leadingIcon = {
@@ -254,20 +244,16 @@ fun RemindersScreen(api: JtApi, onUnauthorized: () -> Unit) {
                                 "$date$suffix"
                             } ?: "已结束"
                             Text(
-                                "$repeat · $next",
+                                "$repeat · $next" + if (item.enabled) "" else " · 已停用",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (item.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(end = 12.dp),
                             )
-                            if (!item.enabled) {
-                                Text(
-                                    "已停用，不会触发提醒",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                        }
+                        if (index < items.lastIndex) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         }
                     }
                 }

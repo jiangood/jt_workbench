@@ -366,16 +366,6 @@ fun NotesScreen(
                             manageFolders = true
                         },
                     )
-                    if (view != NoteView.TRASH) {
-                        DropdownMenuItem(
-                            text = { Text("新建笔记") },
-                            leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                            onClick = {
-                                listMenuOpen = false
-                                openNewNote()
-                            },
-                        )
-                    }
                 }
             }
         }

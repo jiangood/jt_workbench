@@ -1,7 +1,6 @@
 package com.jt.workbench.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -17,7 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,11 +37,10 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -318,52 +316,18 @@ fun MusicScreen(
 
         if (libraryTracks.isNotEmpty()) {
             val missingCount = (libraryTracks.size - cachedCount).coerceAtLeast(0)
-            Surface(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 1.dp,
-            ) {
-                Row(
-                    modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(10.dp)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.LibraryMusic,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "本地已缓存 $cachedCount / ${libraryTracks.size} 首",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = if (missingCount > 0) {
-                                "已占用 ${formatMusicSize(cachedBytes)} · 其余 $missingCount 首可在线播放"
-                            } else {
-                                "已占用 ${formatMusicSize(cachedBytes)} · 全部可离线播放"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
+            Text(
+                text = buildString {
+                    append("本地已缓存 $cachedCount / ${libraryTracks.size} 首")
+                    append(" · 占用 ${formatMusicSize(cachedBytes)}")
+                    if (missingCount > 0) append(" · 其余 $missingCount 首可在线播放")
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 16.dp).padding(top = 2.dp, bottom = 6.dp),
+            )
             if (tracks.isNotEmpty()) {
                 Row(
                     modifier = Modifier
@@ -436,38 +400,28 @@ fun MusicScreen(
                 }
                 else -> LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
                 ) {
-                    items(visibleTracks, key = { it.id }) { music ->
+                    itemsIndexed(visibleTracks, key = { _, music -> music.id }) { index, music ->
                         val cached = cacheInfo[music.id]
                         val isCurrent = currentTrackId == music.id
                         val liked = music.id in MusicPlayback.likedIds
                         var menuOpen by remember(music.id) { mutableStateOf(false) }
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .then(
-                                    if (isCurrent) {
-                                        Modifier.border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                                .clickable {
-                                    if (isCurrent) onOpenPlayer() else playTrack(music)
-                                },
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (isCurrent) {
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                                } else {
-                                    MaterialTheme.colorScheme.surface
-                                },
-                            ),
-                            elevation = CardDefaults.cardElevation(defaultElevation = if (isCurrent) 2.dp else 1.dp),
-                        ) {
+                        Column {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (isCurrent) {
+                                            Modifier.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .clickable {
+                                        if (isCurrent) onOpenPlayer() else playTrack(music)
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Box {
@@ -512,11 +466,7 @@ fun MusicScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Spacer(Modifier.height(3.dp))
-                                    val statusText = if (cached == null) {
-                                        "在线可播"
-                                    } else {
-                                        "本地缓存 ${formatMusicSize(cached.size)}"
-                                    }
+                                    val statusText = if (cached == null) "在线" else "本地 ${formatMusicSize(cached.size)}"
                                     val metaText = buildString {
                                         if (!music.format.isNullOrBlank()) {
                                             append(music.format.uppercase(Locale.ROOT)).append(" · ")
@@ -559,61 +509,67 @@ fun MusicScreen(
                                     )
                                 }
                                 Box {
-                                        IconButton(onClick = { menuOpen = true }) {
-                                            Icon(Icons.Filled.MoreVert, contentDescription = "歌曲操作")
-                                        }
-                                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                    IconButton(onClick = { menuOpen = true }) {
+                                        Icon(Icons.Filled.MoreVert, contentDescription = "歌曲操作")
+                                    }
+                                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                        DropdownMenuItem(
+                                            text = { Text(if (liked) "取消喜欢" else "喜欢") },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = if (liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                                    contentDescription = null,
+                                                )
+                                            },
+                                            onClick = {
+                                                menuOpen = false
+                                                MusicPlayback.toggleLiked(music.id)
+                                            },
+                                        )
+                                        if (canEdit) {
                                             DropdownMenuItem(
-                                                text = { Text(if (liked) "取消喜欢" else "喜欢") },
+                                                text = { Text("自动搜索歌词") },
+                                                leadingIcon = { Icon(Icons.Filled.MusicNote, contentDescription = null) },
+                                                enabled = !busy,
+                                                onClick = {
+                                                    menuOpen = false
+                                                    runAutoTask(metadata = false, target = music)
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("自动编辑元数据") },
+                                                leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                                                enabled = !busy,
+                                                onClick = {
+                                                    menuOpen = false
+                                                    runAutoTask(metadata = true, target = music)
+                                                },
+                                            )
+                                        }
+                                        if (cached != null) {
+                                            DropdownMenuItem(
+                                                text = { Text("删除本地缓存", color = MaterialTheme.colorScheme.error) },
                                                 leadingIcon = {
                                                     Icon(
-                                                        imageVector = if (liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                                        Icons.Filled.DeleteOutline,
                                                         contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.error,
                                                     )
                                                 },
                                                 onClick = {
                                                     menuOpen = false
-                                                    MusicPlayback.toggleLiked(music.id)
+                                                    pendingRemoval = music
                                                 },
                                             )
-                                            if (canEdit) {
-                                                DropdownMenuItem(
-                                                    text = { Text("自动搜索歌词") },
-                                                    leadingIcon = { Icon(Icons.Filled.MusicNote, contentDescription = null) },
-                                                    enabled = !busy,
-                                                    onClick = {
-                                                        menuOpen = false
-                                                        runAutoTask(metadata = false, target = music)
-                                                    },
-                                                )
-                                                DropdownMenuItem(
-                                                    text = { Text("自动编辑元数据") },
-                                                    leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
-                                                    enabled = !busy,
-                                                    onClick = {
-                                                        menuOpen = false
-                                                        runAutoTask(metadata = true, target = music)
-                                                    },
-                                                )
-                                            }
-                                            if (cached != null) {
-                                                DropdownMenuItem(
-                                                    text = { Text("删除本地缓存", color = MaterialTheme.colorScheme.error) },
-                                                    leadingIcon = {
-                                                        Icon(
-                                                            Icons.Filled.DeleteOutline,
-                                                            contentDescription = null,
-                                                            tint = MaterialTheme.colorScheme.error,
-                                                        )
-                                                    },
-                                                    onClick = {
-                                                        menuOpen = false
-                                                        pendingRemoval = music
-                                                    },
-                                                )
-                                            }
                                         }
                                     }
+                                }
+                            }
+                            if (index < visibleTracks.lastIndex) {
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                )
                             }
                         }
                     }

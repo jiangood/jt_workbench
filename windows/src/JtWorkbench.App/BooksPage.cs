@@ -18,11 +18,13 @@ internal sealed class BooksPage : UserControl
     private readonly Action _onUnauthorized;
     private readonly BookCacheStore _cache;
     private readonly SearchBox _search;
-    private readonly Button _refreshButton;
     private readonly Button _uploadButton;
-    private readonly Button _readButton;
-    private readonly Button _downloadCacheButton;
-    private readonly Button _deleteCacheButton;
+    private readonly Button _moreButton;
+    private readonly ContextMenuStrip _moreMenu;
+    private readonly ToolStripMenuItem _moreRead;
+    private readonly ToolStripMenuItem _moreDownloadCache;
+    private readonly ToolStripMenuItem _moreDeleteCache;
+    private readonly ToolStripMenuItem _moreRefresh;
     private readonly ThemedListView _list;
     private readonly StateOverlay _overlay;
     private readonly Label _status;
@@ -78,31 +80,28 @@ internal sealed class BooksPage : UserControl
         _uploadButton.AutoSize = false;
         _uploadButton.Size = new Size(116, 36);
         _uploadButton.Click += async (_, _) => await UploadAsync();
-        _refreshButton = Theme.CreateIconButton(Icons.Refresh, "刷新", "刷新（F5）");
-        _refreshButton.Size = new Size(36, 36);
-        _refreshButton.Click += async (_, _) => await LoadAsync();
-        topBar.Controls.AddRange(new Control[] { _search, _refreshButton, _uploadButton });
+        _moreButton = Theme.CreateIconButton(Icons.More, "更多操作", "更多操作：阅读、缓存管理、刷新");
+        _moreButton.Size = new Size(36, 36);
+        _moreMenu = Theme.CreateContextMenu();
+        _moreRead = Theme.CreateMenuItem("开始阅读", Icons.Play, (_, _) => OpenSelected());
+        _moreDownloadCache = Theme.CreateMenuItem("下载缓存", Icons.Download, async (_, _) => await DownloadCacheAsync());
+        _moreDeleteCache = Theme.CreateMenuItem("删除本地缓存", Icons.Delete, (_, _) => DeleteCache());
+        _moreDeleteCache.ForeColor = Theme.Danger;
+        _moreRefresh = Theme.CreateMenuItem("刷新", Icons.Refresh, async (_, _) => await LoadAsync());
+        _moreRefresh.ShortcutKeyDisplayString = "F5";
+        _moreMenu.Items.AddRange(new ToolStripItem[]
+        {
+            _moreRead, _moreDownloadCache, _moreDeleteCache, new ToolStripSeparator(), _moreRefresh,
+        });
+        _moreMenu.Opening += (_, _) => UpdateMoreMenuVisibility();
+        _moreButton.Click += (_, _) =>
+        {
+            UpdateMoreMenuVisibility();
+            _moreMenu.Show(_moreButton, new Point(0, _moreButton.Height));
+        };
+        topBar.Controls.AddRange(new Control[] { _search, _uploadButton, _moreButton });
         topBar.Resize += (_, _) => LayoutTopBar(topBar);
         topBar.Layout += (_, _) => LayoutTopBar(topBar);
-
-        // ---- 选中项操作栏 ----
-        var actionBar = new Panel { Dock = DockStyle.Top, Height = 46, BackColor = Theme.Background };
-        _readButton = Theme.CreateButton("开始阅读", ButtonKind.Secondary);
-        _readButton.AutoSize = false;
-        _readButton.Size = new Size(108, 34);
-        _readButton.Location = new Point(0, 5);
-        _readButton.Click += (_, _) => OpenSelected();
-        _downloadCacheButton = Theme.CreateButton("下载缓存", ButtonKind.Secondary);
-        _downloadCacheButton.AutoSize = false;
-        _downloadCacheButton.Size = new Size(116, 34);
-        _downloadCacheButton.Location = new Point(114, 5);
-        _downloadCacheButton.Click += async (_, _) => await DownloadCacheAsync();
-        _deleteCacheButton = Theme.CreateButton("删除缓存", ButtonKind.DangerGhost);
-        _deleteCacheButton.AutoSize = false;
-        _deleteCacheButton.Size = new Size(98, 34);
-        _deleteCacheButton.Location = new Point(236, 5);
-        _deleteCacheButton.Click += (_, _) => DeleteCache();
-        actionBar.Controls.AddRange(new Control[] { _readButton, _downloadCacheButton, _deleteCacheButton });
 
         // ---- 右键菜单 ----
         _menu = Theme.CreateContextMenu();
@@ -187,7 +186,6 @@ internal sealed class BooksPage : UserControl
 
         Controls.Add(card);
         Controls.Add(statusBar);
-        Controls.Add(actionBar);
         Controls.Add(topBar);
 
         Load += async (_, _) => await LoadAsync();
@@ -205,11 +203,12 @@ internal sealed class BooksPage : UserControl
         const int y = 4;
         const int uploadW = 116;
         const int icon = 36;
+        const int gap = 8;
         var uploadX = Math.Max(0, topBar.Width - uploadW);
-        var refreshX = uploadX - 8 - icon;
+        var moreX = Math.Max(0, uploadX - gap - icon);
         _uploadButton.SetBounds(uploadX, y, uploadW, icon);
-        _refreshButton.SetBounds(refreshX, y, icon, icon);
-        _search.SetBounds(0, y, Math.Min(300, Math.Max(140, refreshX - 16)), icon);
+        _moreButton.SetBounds(moreX, y, icon, icon);
+        _search.SetBounds(0, y, Math.Min(300, Math.Max(140, moreX - 16)), icon);
     }
 
     private async Task LoadAsync()
@@ -320,17 +319,27 @@ internal sealed class BooksPage : UserControl
     {
         var selected = SelectedBook;
         var hasSelection = selected != null;
-        _readButton.Enabled = hasSelection;
         var cached = selected != null && _cache.IsCached(selected.Id);
         var entry = cached ? _cache.GetCached(selected!.Id) : null;
         var stale = BookCacheStore.IsStale(entry, selected?.Version);
-        _downloadCacheButton.Enabled = hasSelection && !_downloadingCache;
-        _downloadCacheButton.Text = _downloadingCache ? "缓存中…" : (cached && stale ? "更新缓存" : "下载缓存");
-        _deleteCacheButton.Enabled = hasSelection && cached && !_downloadingCache;
+        _moreButton.Enabled = !_downloadingCache;
+        _moreRead.Enabled = hasSelection;
+        _moreDownloadCache.Enabled = hasSelection && !_downloadingCache;
+        _moreDownloadCache.Text = _downloadingCache ? "缓存中…" : (cached && stale ? "更新缓存" : "下载缓存");
+        _moreDeleteCache.Enabled = hasSelection && cached && !_downloadingCache;
+        _moreRefresh.Enabled = !_loading;
         _menuRead.Enabled = hasSelection;
         _menuDownload.Enabled = hasSelection && !_downloadingCache;
         _menuDownload.Text = cached && stale ? "更新缓存" : "下载缓存";
         _menuDeleteCache.Enabled = hasSelection && cached && !_downloadingCache;
+    }
+
+    private void UpdateMoreMenuVisibility()
+    {
+        var selected = SelectedBook;
+        _moreRead.Visible = selected != null;
+        _moreDownloadCache.Visible = selected != null;
+        _moreDeleteCache.Visible = selected != null;
     }
 
     private async Task DownloadCacheAsync()
@@ -655,6 +664,7 @@ internal sealed class BooksPage : UserControl
             _searchDebounce.Dispose();
             _statusTimer.Dispose();
             _menu.Dispose();
+            _moreMenu.Dispose();
         }
         base.Dispose(disposing);
     }

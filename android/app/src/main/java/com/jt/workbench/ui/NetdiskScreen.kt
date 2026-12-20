@@ -8,7 +8,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -21,12 +20,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
@@ -35,11 +34,10 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -323,9 +321,9 @@ fun NetdiskScreen(
                 currentDir = currentDir,
                 onNavigate = onCurrentDirChange,
                 trailing = {
-                    FilledTonalButton(
+                    TextButton(
                         onClick = { fileViewForSpecial = true },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     ) {
                         Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
@@ -385,16 +383,16 @@ fun NetdiskScreen(
                             refreshKey++
                         },
                     )
-                }
-            }
-            if (specialKind != null) {
-                FilledTonalButton(
-                    onClick = { fileViewForSpecial = !fileViewForSpecial },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                ) {
-                    Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(specialKind.viewLabel)
+                    if (specialKind != null) {
+                        DropdownMenuItem(
+                            text = { Text(specialKind.viewLabel) },
+                            leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
+                            onClick = {
+                                headerMenuOpen = false
+                                fileViewForSpecial = false
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -435,32 +433,29 @@ fun NetdiskScreen(
                 },
             )
             else -> LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(top = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 20.dp),
             ) {
-                items(entries.size, key = { entries[it].path }) { index ->
-                    val item = entries[index]
+                itemsIndexed(entries, key = { _, item -> item.path }) { index, item ->
                     var menuOpen by remember(item.path) { mutableStateOf(false) }
                     val downloading = downloadingPath == item.path
-                    Card(
-                        modifier = Modifier.fillMaxWidth().clickable {
-                            if (item.isDir) onCurrentDirChange(item.path) else startDownload(item)
-                        },
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                    ) {
+                    Column {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    if (item.isDir) onCurrentDirChange(item.path) else startDownload(item)
+                                }
+                                .padding(vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
                                 imageVector = if (item.isDir) Icons.Filled.Folder else Icons.Outlined.Description,
                                 contentDescription = null,
                                 tint = if (item.isDir) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(28.dp),
+                                modifier = Modifier.size(26.dp),
                             )
-                            Spacer(Modifier.width(12.dp))
+                            Spacer(Modifier.width(14.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     item.name,
@@ -472,13 +467,13 @@ fun NetdiskScreen(
                                 Spacer(Modifier.height(2.dp))
                                 Text(
                                     buildString {
-                                        if (item.isDir) {
-                                            append("文件夹")
-                                        } else {
-                                            append(formatNetdiskSize(item.size))
-                                        }
+                                        if (!item.isDir) append(formatNetdiskSize(item.size))
                                         val time = formatNetdiskTime(item)
-                                        if (time.isNotBlank()) append(" · $time")
+                                        if (time.isNotBlank()) {
+                                            if (isNotEmpty()) append(" · ")
+                                            append(time)
+                                        }
+                                        if (item.isDir && isEmpty()) append("文件夹")
                                         if (downloading) append(" · 下载中…")
                                     },
                                     style = MaterialTheme.typography.labelSmall,
@@ -487,31 +482,12 @@ fun NetdiskScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Box {
-                                IconButton(onClick = { menuOpen = true }) {
-                                    Icon(Icons.Filled.MoreVert, contentDescription = "更多操作")
-                                }
-                                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                                    if (item.isDir) {
-                                        DropdownMenuItem(
-                                            text = { Text("打开") },
-                                            leadingIcon = { Icon(Icons.Outlined.Folder, contentDescription = null) },
-                                            onClick = {
-                                                menuOpen = false
-                                                onCurrentDirChange(item.path)
-                                            },
-                                        )
-                                    } else {
-                                        DropdownMenuItem(
-                                            text = { Text("下载") },
-                                            leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null) },
-                                            onClick = {
-                                                menuOpen = false
-                                                startDownload(item)
-                                            },
-                                        )
+                            if (canEdit) {
+                                Box {
+                                    IconButton(onClick = { menuOpen = true }) {
+                                        Icon(Icons.Filled.MoreVert, contentDescription = "更多操作")
                                     }
-                                    if (canEdit) {
+                                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                                         DropdownMenuItem(
                                             text = { Text("重命名") },
                                             onClick = {
@@ -530,6 +506,9 @@ fun NetdiskScreen(
                                     }
                                 }
                             }
+                        }
+                        if (index < entries.lastIndex) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         }
                     }
                 }
