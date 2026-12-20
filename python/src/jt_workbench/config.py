@@ -133,6 +133,13 @@ def register_business_config() -> None:
                     max=720,
                     hint="触发风控（1059）或限流后暂停抓取的基数，默认 240；连续触发按 2/4/8 倍递增，最长 12 小时",
                 ),
+                ConfigSpec(
+                    key="zsxq.epub-sync-enabled",
+                    label="自动生成网盘 EPUB",
+                    type="bool",
+                    default=True,
+                    hint="知识星球同步后自动生成每个星球的 EPUB 并写入网盘「知识星球」目录；需要默认存储后端为百度网盘",
+                ),
             ],
         ),
         replace=True,

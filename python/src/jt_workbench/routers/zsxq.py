@@ -21,6 +21,7 @@ from jt_workbench.models import (
     ZsxqTopic,
 )
 from jt_workbench.services import zsxq as service
+from jt_workbench.services import zsxq_epub
 from jt_workbench.util import audit_fields, dt
 
 router = APIRouter(prefix="/zsxq", dependencies=[Depends(get_current_user)])
@@ -235,6 +236,11 @@ async def topic_delete(request: Request, db: DbSession, _perm=Depends(require_pe
     row.visible = False
     row.update_time = now()
     db.flush()
+    try:
+        if row.group_id:
+            zsxq_epub.regenerate_group_epub(request.app.state.settings, db, row.group_id)
+    except Exception:
+        pass
     return ok({"id": row.id, "visible": False})
 
 

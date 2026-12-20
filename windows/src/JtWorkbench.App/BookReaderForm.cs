@@ -173,7 +173,10 @@ internal sealed class BookReaderForm : Form
         {
             var epubPath = _cache.GetBookPath(_bookMeta.Id, _bookMeta.Format);
             _imageDir = _cache.GetImageDir(_bookMeta.Id);
-            if (!_cache.IsCached(_bookMeta.Id))
+            var isNetdisk = !string.IsNullOrWhiteSpace(_bookMeta.NetdiskPath);
+            var cached = _cache.GetCached(_bookMeta.Id);
+            var stale = isNetdisk && BookCacheStore.IsStale(cached, _bookMeta.Version);
+            if (!_cache.IsCached(_bookMeta.Id) || stale)
             {
                 _status.Text = "正在下载全书…";
                 var temp = _cache.CreateTempPath(_bookMeta.Id);
@@ -186,8 +189,16 @@ internal sealed class BookReaderForm : Form
                             ? $"正在下载全书… {Math.Round(pct):0}%"
                             : $"正在下载全书… {BookCacheStore.FormatSize(p.BytesReceived)}";
                     });
-                    var downloaded = await _api.DownloadBookToFileAsync(_bookMeta.Id, temp, progress);
-                    _cache.Commit(_bookMeta.Id, temp, downloaded.Version, _bookMeta.Format);
+                    if (isNetdisk)
+                    {
+                        await _api.DownloadNetdiskToFileAsync(_bookMeta.NetdiskPath!, temp, progress);
+                        _cache.Commit(_bookMeta.Id, temp, _bookMeta.Version, _bookMeta.Format);
+                    }
+                    else
+                    {
+                        var downloaded = await _api.DownloadBookToFileAsync(_bookMeta.Id, temp, progress);
+                        _cache.Commit(_bookMeta.Id, temp, downloaded.Version, _bookMeta.Format);
+                    }
                 }
                 catch
                 {
@@ -225,7 +236,7 @@ internal sealed class BookReaderForm : Form
             startChapter = Math.Max(0, Math.Min(_chapters.Count - 1, startChapter));
             _loading = false;
             ShowChapter(startChapter, selectToc: true);
-            _ = _api.MarkBookReadingAsync(_bookMeta.Id);
+            if (!isNetdisk) _ = _api.MarkBookReadingAsync(_bookMeta.Id);
         }
         catch (UnauthorizedException)
         {
@@ -286,7 +297,8 @@ internal sealed class BookReaderForm : Form
         RenderChapter();
         var pct = _chapters.Count > 0 ? (int)Math.Round((_index + 1) * 100.0 / _chapters.Count) : 0;
         _status.Text = $"{_chapterTitles[_index]} · {_index + 1}/{_chapters.Count} 章 · {pct}%";
-        _ = _api.SaveBookProgressAsync(_bookMeta.Id, Math.Min(100, pct));
+        if (string.IsNullOrWhiteSpace(_bookMeta.NetdiskPath))
+            _ = _api.SaveBookProgressAsync(_bookMeta.Id, Math.Min(100, pct));
     }
 
     private void RenderChapter()

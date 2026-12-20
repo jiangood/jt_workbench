@@ -1,5 +1,8 @@
 package com.jt.workbench.data
 
+import java.security.MessageDigest
+import java.util.Locale
+
 data class UserInfo(
     val id: String,
     val name: String,
@@ -79,10 +82,43 @@ data class BookItem(
     val lastReadAt: Long?,
     val updateTime: String?,
     val version: String?,
+    /** 非空时表示书籍来自网盘文件（目前支持网盘 EPUB 直接阅读），而非「书籍」目录书库。 */
+    val netdiskPath: String? = null,
 ) {
     val isPdf: Boolean
         get() = format.equals("pdf", ignoreCase = true) ||
             filename?.endsWith(".pdf", ignoreCase = true) == true
+}
+
+fun isNetdiskEpubName(name: String): Boolean =
+    name.lowercase(Locale.ROOT).endsWith(".epub") && !name.startsWith(".")
+
+/** 网盘 EPUB 使用稳定的本地缓存/阅读位置 key，避免中文或同名路径在安全化后冲突。 */
+fun netdiskBookId(path: String): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(path.toByteArray(Charsets.UTF_8))
+    return "netdisk-" + digest.joinToString("") { byte -> "%02x".format(byte) }.take(32)
+}
+
+fun netdiskEpubBook(item: NetdiskItem): BookItem {
+    val lower = item.name.lowercase(Locale.ROOT)
+    val title = if (lower.endsWith(".epub")) item.name.dropLast(5).ifBlank { item.name } else item.name
+    val version = listOfNotNull(item.size.toString(), item.updateTime, item.mtime?.toString()).joinToString(":")
+    return BookItem(
+        id = netdiskBookId(item.path),
+        title = title,
+        author = null,
+        status = "reading",
+        progress = 0,
+        category = null,
+        coverUrl = null,
+        format = "epub",
+        filename = item.name,
+        size = item.size,
+        lastReadAt = null,
+        updateTime = item.updateTime,
+        version = version,
+        netdiskPath = item.path,
+    )
 }
 
 data class BookDownloadResult(

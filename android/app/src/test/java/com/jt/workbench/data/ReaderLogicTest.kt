@@ -6,6 +6,28 @@ import org.junit.Test
 
 class ReaderLogicTest {
     @Test
+    fun buildsStableNetdiskEpubBook() {
+        val item = NetdiskItem(
+            path = "知识星球/测试星球.epub",
+            name = "测试星球.epub",
+            isDir = false,
+            size = 1234,
+            mtime = 1700000000000,
+            updateTime = "2026-12-20 10:00:00",
+        )
+        assertTrue(isNetdiskEpubName(item.name))
+        assertTrue(isNetdiskEpubName("BOOK.EPUB"))
+        assertTrue(!isNetdiskEpubName(".hidden.epub"))
+        val book = netdiskEpubBook(item)
+        assertEquals("测试星球", book.title)
+        assertEquals("epub", book.format)
+        assertEquals(item.path, book.netdiskPath)
+        assertEquals(netdiskBookId(item.path), book.id)
+        assertTrue(book.id.startsWith("netdisk-"))
+        assertTrue(netdiskBookId(item.path) != netdiskBookId("知识星球/星球二.epub"))
+    }
+
+    @Test
     fun mapsProgressAndPosition() {
         assertEquals(0, positionToProgress(0, 0f, 10))
         assertEquals(25, positionToProgress(2, 0.5f, 10))

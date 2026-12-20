@@ -220,6 +220,20 @@ class ZsxqJobState(Base):
     long_value = Column(BigInteger, nullable=True)
 
 
+class ZsxqEpubState(Base):
+    """每个知识星球自动生成到网盘「知识星球」目录的 EPUB 状态。"""
+
+    __tablename__ = "zsxq_epub_state"
+
+    group_id = Column(String(255), primary_key=True)
+    file_name = Column(String(255), nullable=True)
+    file_path = Column(String(512), nullable=True)
+    content_hash = Column(String(64), nullable=True)
+    topic_count = Column(Integer, nullable=True)
+    file_size = Column(BigInteger, nullable=True)
+    generated_at = Column(BigInteger, nullable=True)
+
+
 class ZsxqSyncState(Base):
     __tablename__ = "zsxq_sync_state"
 

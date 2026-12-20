@@ -28,6 +28,7 @@ from jt_workbench.models import (
     ZsxqSyncState,
     ZsxqTopic,
 )
+from jt_workbench.services import zsxq_epub
 
 BASE_URL = "https://api.zsxq.com"
 WEB_ORIGIN = "https://wx.zsxq.com"
@@ -581,6 +582,7 @@ class SyncContext:
         self.config = config
         self.logger = logger
         self.requests = 0
+        self.changed_groups: set[str] = set()
         self.cookie = (config.get_string("zsxq.cookie") or "").strip()
         self.head_pages = max(1, min(config.get("zsxq.head-pages") or 2, 10))
         self.page_pause = max(1, min(config.get("zsxq.page-pause-seconds") or 8, 120))
@@ -843,6 +845,8 @@ def upsert_topic(db, ctx: SyncContext, group_id: str, topic_id: str, remote: dic
         sync_files_from_talk(db, topic_id, group_id, remote.get("talk"))
         row.file_synced_at = int(time.time() * 1000)
         row.file_fail_count = 0
+    if group_id:
+        ctx.changed_groups.add(group_id)
     return row
 
 
@@ -912,16 +916,19 @@ def fetch_comments(db, ctx: SyncContext, group_id: str, topic_id: str) -> int:
             comments = db.execute(select(ZsxqComment).where(ZsxqComment.topic_id == topic_id)).scalars().all()
             has_owner = any(c.author == owner_name for c in comments)
         row.has_owner_comment = has_owner
+    if added > 0 and group_id:
+        ctx.changed_groups.add(group_id)
     db.flush()
     return added
 
 
-def upsert_group(db, group_id: str, remote: dict) -> None:
+def upsert_group(db, group_id: str, remote: dict) -> bool:
     row = db.get(ZsxqGroup, group_id)
     owner = remote.get("owner") or {}
     owner_id = normalize_id(owner.get("user_id")) or None
     owner_name = _trim(owner.get("name")) or None
     old_owner = row.owner if row else None
+    old_name = row.name if row else None
     if row is None:
         row = ZsxqGroup(
             id=group_id,
@@ -949,6 +956,7 @@ def upsert_group(db, group_id: str, remote: dict) -> None:
         for topic in topics:
             topic.has_owner_comment = bool(by_topic.get(topic.topic_id))
         db.flush()
+    return bool(old_name and old_name != row.name)
 
 
 def _active_group_ids(db, remote_groups: list[dict]) -> list[str]:
@@ -1044,6 +1052,7 @@ def sync_topics(ctx: SyncContext, db, group_ids: list[str], logger) -> str:
                     if existing.author in (None, "") or existing.author_id in (None, ""):
                         existing.author = existing.author or _topic_author(t) or None
                         existing.author_id = existing.author_id or _topic_author_id(t) or None
+                        ctx.changed_groups.add(gid)
                         db.commit()
                     if int(t.get("comments_count") or 0) > int(existing.comment_count or 0):
                         try:
@@ -1107,6 +1116,7 @@ def backfill_topics(ctx: SyncContext, db, group_ids: list[str], logger) -> str:
                     if existing.author in (None, "") or existing.author_id in (None, ""):
                         existing.author = existing.author or _topic_author(t) or None
                         existing.author_id = existing.author_id or _topic_author_id(t) or None
+                        ctx.changed_groups.add(gid)
                         db.commit()
                     continue
                 ctx.pause(ctx.topic_pause)
@@ -1178,6 +1188,8 @@ def backfill_images_files(ctx: SyncContext, db, logger) -> str:
                 row.image_fail_count = 0
             else:
                 row.image_fail_count = (row.image_fail_count or 0) + 1
+            if row.group_id:
+                ctx.changed_groups.add(row.group_id)
             db.flush()
             db.commit()
             images_done += 1
@@ -1219,8 +1231,8 @@ def sync_all(settings, session_factory, logger) -> str:
                 return f"知识星球 Cookie 校验失败（code={exc.code}）：{exc.message}"
             for group in remote_groups:
                 gid = _trim(str(group.get("group_id")))
-                if gid:
-                    upsert_group(db, gid, group)
+                if gid and upsert_group(db, gid, group):
+                    ctx.changed_groups.add(gid)
             db.flush()
             db.commit()
             group_ids = _active_group_ids(db, remote_groups)
@@ -1232,6 +1244,10 @@ def sync_all(settings, session_factory, logger) -> str:
                     parts.append(_sync_columns(ctx, db, group_ids, logger))
                     _state_set(db, "columns_last_ok", int(time.time() * 1000))
                 _state_set(db, "risk_strikes", 0)
+                if config.get("zsxq.epub-sync-enabled") is not False:
+                    info = zsxq_epub.sync_group_epubs(settings, db, ctx.changed_groups, logger)
+                    if info["generated"] or info["failed"]:
+                        parts.append(f"网盘 EPUB：生成 {info['generated']} 个" + (f"，失败 {info['failed']} 个" if info["failed"] else ""))
                 db.commit()
                 return "；".join(parts) + f"（本轮接口 {ctx.requests} 次）"
             except ZsxqApiError as exc:
@@ -1259,8 +1275,8 @@ def backfill_all(settings, session_factory, logger) -> str:
             remote_groups = ctx.client.groups()
             for group in remote_groups:
                 gid = _trim(str(group.get("group_id")))
-                if gid:
-                    upsert_group(db, gid, group)
+                if gid and upsert_group(db, gid, group):
+                    ctx.changed_groups.add(gid)
             db.flush()
             db.commit()
             group_ids = _active_group_ids(db, remote_groups)
@@ -1273,6 +1289,10 @@ def backfill_all(settings, session_factory, logger) -> str:
                 ]
                 _state_set(db, "columns_last_ok", int(time.time() * 1000))
                 _state_set(db, "risk_strikes", 0)
+                if config.get("zsxq.epub-sync-enabled") is not False:
+                    info = zsxq_epub.sync_group_epubs(settings, db, ctx.changed_groups, logger)
+                    if info["generated"] or info["failed"]:
+                        parts.append(f"网盘 EPUB：生成 {info['generated']} 个" + (f"，失败 {info['failed']} 个" if info["failed"] else ""))
                 db.commit()
                 return "；".join(parts) + f"（本轮接口 {ctx.requests} 次）"
             except ZsxqApiError as exc:
@@ -1299,6 +1319,10 @@ def backfill_comments_job(settings, session_factory, logger) -> str:
             try:
                 message = backfill_comments(ctx, db, logger)
                 _state_set(db, "risk_strikes", 0)
+                if ctx.changed_groups and config.get("zsxq.epub-sync-enabled") is not False:
+                    info = zsxq_epub.sync_group_epubs(settings, db, ctx.changed_groups, logger, include_missing=False)
+                    if info["generated"]:
+                        message += f"；网盘 EPUB：生成 {info['generated']} 个"
                 db.commit()
                 return message
             except ZsxqApiError as exc:
@@ -1336,6 +1360,9 @@ def sync_one_topic(settings, session_factory, topic_id: str, logger) -> dict:
                         local.visible = False
                         db.flush()
                         db.commit()
+                        if local.group_id:
+                            zsxq_epub.sync_group_epubs(settings, db, [local.group_id], logger, include_missing=False)
+                            db.commit()
                     return {"status": "SUCCESS", "message": f"话题已在星球侧删除，已标记隐藏 topicId={tid}"}
                 return {"status": "FAILED", "message": f"话题拉取失败：{exc.message}"}
             if not detail:
@@ -1358,6 +1385,11 @@ def sync_one_topic(settings, session_factory, topic_id: str, logger) -> dict:
             row.comment_count = int(detail.get("comments_count") or 0)
             _state_set(db, "risk_strikes", 0)
             db.commit()
+            if gid:
+                ctx.changed_groups.add(gid)
+            if config.get("zsxq.epub-sync-enabled") is not False:
+                zsxq_epub.sync_group_epubs(settings, db, ctx.changed_groups or ([gid] if gid else []), logger, include_missing=False)
+                db.commit()
             return {
                 "status": "SUCCESS",
                 "message": f"话题已同步 topicId={tid}，评论 {comments} 条，图片 {len(keys)} 张（本轮接口 {ctx.requests} 次）",
@@ -1419,6 +1451,7 @@ def clear_scraped_data(db, settings, group_id: str | None) -> dict:
             deleted_images += 1
     for key in file_keys:
         delete_physical(settings, key)
+    zsxq_epub.remove_group_epubs(db, settings, gid)
     return {
         "topics": len(topics),
         "comments": len(comments),

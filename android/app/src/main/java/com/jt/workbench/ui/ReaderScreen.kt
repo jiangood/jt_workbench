@@ -79,6 +79,7 @@ import com.jt.workbench.data.ParsedEpub
 import com.jt.workbench.data.SpeechPlan
 import com.jt.workbench.data.UnauthorizedException
 import com.jt.workbench.data.buildSpeechPlan
+import com.jt.workbench.data.netdiskBookId
 import com.jt.workbench.data.positionToProgress
 import com.jt.workbench.data.progressToPosition
 import com.jt.workbench.data.sliceSpeechPlan
@@ -123,6 +124,9 @@ fun ReaderScreen(
     val theme = remember(readerPrefs.theme) { readerTheme(readerPrefs.theme) }
 
     val bookCache = remember(context) { BookCache(File(context.filesDir, "books")) }
+    val netdiskPath = book.netdiskPath?.takeIf { it.isNotBlank() }
+    val readerKey = remember(book.id, netdiskPath) { netdiskPath?.let(::netdiskBookId) ?: book.id }
+    val syncServerProgress = netdiskPath == null
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     var parsed by remember { mutableStateOf<ParsedEpub?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -137,7 +141,7 @@ fun ReaderScreen(
     var previewImage by remember { mutableStateOf<Pair<ImageBitmap, String>?>(null) }
     var seekPreview by remember { mutableStateOf<Int?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
-    val chapterPositions = remember(book.id) { mutableMapOf<Int, ChapterAnchor>() }
+    val chapterPositions = remember(readerKey) { mutableMapOf<Int, ChapterAnchor>() }
     val listState = rememberLazyListState()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
 
@@ -164,11 +168,13 @@ fun ReaderScreen(
         chapterPositions[index] = anchor
         ReaderPrefsStore.savePosition(
             prefs,
-            book.id,
+            readerKey,
             ReaderPosition(index, anchor.itemIndex, anchor.itemOffset, anchor.fraction),
         )
         val pct = positionToProgress(index, anchor.fraction, current.chapters.size)
-        readerPersistScope.launch { runCatching { api.saveBookProgress(book.id, pct) } }
+        if (syncServerProgress) {
+            readerPersistScope.launch { runCatching { api.saveBookProgress(book.id, pct) } }
+        }
     }
 
     fun stopSpeechInternal() {
@@ -411,7 +417,7 @@ fun ReaderScreen(
         }
     }
 
-    LaunchedEffect(book.id, reloadKey) {
+    LaunchedEffect(readerKey, book.version, reloadKey) {
         loading = true
         loadingText = "正在打开书籍…"
         error = null
@@ -419,8 +425,10 @@ fun ReaderScreen(
         ttsPlan = null
         try {
             val bookFormat = book.format ?: "epub"
-            val file = bookCache.bookFile(book.id, bookFormat)
-            if (!bookCache.isCached(book.id)) {
+            val file = bookCache.bookFile(readerKey, bookFormat)
+            val cached = bookCache.info(readerKey)
+            val stale = netdiskPath != null && BookCache.isStale(cached?.version, book.version)
+            if (!bookCache.isCached(readerKey) || stale) {
                 requestTransferNotification()
                 TransferNotifications.start(
                     context,
@@ -428,10 +436,10 @@ fun ReaderScreen(
                     "正在下载书籍",
                     "《${book.title}》准备下载…",
                 )
-                val temp = bookCache.newTempFile(book.id)
+                val temp = bookCache.newTempFile(readerKey)
                 try {
                     loadingText = "正在下载全书…"
-                    val downloaded = api.downloadBookToFile(book.id, temp) { received, total ->
+                    fun reportDownload(received: Long, total: Long?) {
                         val pct = if (total != null && total > 0) {
                             ((received * 100) / total).coerceIn(0, 100).toInt()
                         } else {
@@ -448,7 +456,17 @@ fun ReaderScreen(
                             )
                         }
                     }
-                    withContext(Dispatchers.IO) { bookCache.commit(book.id, temp, downloaded.version, bookFormat) }
+                    val version = if (netdiskPath != null) {
+                        api.downloadNetdiskToFile(netdiskPath, temp) { received, total ->
+                            reportDownload(received, total)
+                        }
+                        book.version
+                    } else {
+                        api.downloadBookToFile(book.id, temp) { received, total ->
+                            reportDownload(received, total)
+                        }.version
+                    }
+                    withContext(Dispatchers.IO) { bookCache.commit(readerKey, temp, version, bookFormat) }
                     TransferNotifications.finish(context, "书籍下载完成", "《${book.title}》已缓存到本地")
                 } catch (e: Throwable) {
                     runCatching { temp.delete() }
@@ -463,7 +481,7 @@ fun ReaderScreen(
             }
             val result = withContext(Dispatchers.IO) { EpubParser.parse(file.readBytes()) }
             val total = result.chapters.size
-            val saved = ReaderPrefsStore.loadPosition(prefs, book.id)
+            val saved = ReaderPrefsStore.loadPosition(prefs, readerKey)
             val anchor: ChapterAnchor
             val startChapter: Int
             if (saved != null && saved.chapterIndex in 0 until total) {
@@ -487,7 +505,9 @@ fun ReaderScreen(
             chapterIndex = startChapter
             parsed = result
             loading = false
-            readerPersistScope.launch { runCatching { api.markBookReading(book.id) } }
+            if (syncServerProgress) {
+                readerPersistScope.launch { runCatching { api.markBookReading(book.id) } }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: UnauthorizedException) {
@@ -540,11 +560,13 @@ fun ReaderScreen(
             delay(700)
             ReaderPrefsStore.savePosition(
                 prefs,
-                book.id,
+                readerKey,
                 ReaderPosition(chapterIndex, pos.itemIndex, pos.itemOffset, pos.fraction),
             )
             val pct = positionToProgress(chapterIndex, computed, current.chapters.size)
-            runCatching { api.saveBookProgress(book.id, pct) }
+            if (syncServerProgress) {
+                runCatching { api.saveBookProgress(book.id, pct) }
+            }
         }
     }
 

@@ -63,6 +63,7 @@ import com.jt.workbench.data.ApiException
 import com.jt.workbench.data.JtApi
 import com.jt.workbench.data.NetdiskItem
 import com.jt.workbench.data.UnauthorizedException
+import com.jt.workbench.data.isNetdiskEpubName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -98,6 +99,7 @@ fun NetdiskScreen(
     canEdit: Boolean,
     currentDir: String,
     onCurrentDirChange: (String) -> Unit,
+    onOpenEpub: (NetdiskItem) -> Unit,
     onUnauthorized: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -391,7 +393,11 @@ fun NetdiskScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    if (item.isDir) onCurrentDirChange(item.path) else startDownload(item)
+                                    when {
+                                        item.isDir -> onCurrentDirChange(item.path)
+                                        isNetdiskEpubName(item.name) -> onOpenEpub(item)
+                                        else -> startDownload(item)
+                                    }
                                 }
                                 .padding(vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -421,6 +427,10 @@ fun NetdiskScreen(
                                             append(time)
                                         }
                                         if (item.isDir && isEmpty()) append("文件夹")
+                                        if (!item.isDir && isNetdiskEpubName(item.name)) {
+                                            if (isNotEmpty()) append(" · ")
+                                            append("点击阅读")
+                                        }
                                         if (downloading) append(" · 下载中…")
                                     },
                                     style = MaterialTheme.typography.labelSmall,

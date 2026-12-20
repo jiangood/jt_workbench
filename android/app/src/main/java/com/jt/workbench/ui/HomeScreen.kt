@@ -43,6 +43,7 @@ import com.jt.workbench.MusicPlayback
 import com.jt.workbench.data.BookItem
 import com.jt.workbench.data.JtApi
 import com.jt.workbench.data.UserInfo
+import com.jt.workbench.data.netdiskEpubBook
 
 private enum class HomeSection {
     HOME,
@@ -204,6 +205,7 @@ fun HomeScreen(
                                 canEdit = user.hasPermission("netdisk:edit"),
                                 currentDir = netdiskDir,
                                 onCurrentDirChange = { netdiskDir = it },
+                                onOpenEpub = { readingBook = netdiskEpubBook(it) },
                                 onUnauthorized = onLogout,
                             )
                         }

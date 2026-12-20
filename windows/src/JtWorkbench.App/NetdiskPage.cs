@@ -151,7 +151,8 @@ internal sealed class NetdiskPage : UserControl
                 e.Cancel = true;
                 return;
             }
-            _menuOpen.Visible = selected.IsDir;
+            _menuOpen.Visible = selected.IsDir || NetdiskBookHelper.IsEpubName(selected.Name);
+            _menuOpen.Text = selected.IsDir ? "打开" : "阅读";
             _menuDownload.Visible = !selected.IsDir;
             _menuRename.Visible = _canEdit;
             _menuDelete.Visible = _canEdit;
@@ -540,6 +541,12 @@ internal sealed class NetdiskPage : UserControl
         if (item.IsDir)
         {
             await ChangeDirectoryAsync(item.Path);
+        }
+        else if (NetdiskBookHelper.IsEpubName(item.Name))
+        {
+            using var reader = new BookReaderForm(_api, NetdiskBookHelper.ToEpubBookItem(item));
+            reader.ShowDialog(this);
+            if (reader.Unauthorized) _onUnauthorized();
         }
         else
         {

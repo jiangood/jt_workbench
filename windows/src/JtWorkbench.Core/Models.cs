@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 
 namespace JtWorkbench.Core;
@@ -113,10 +114,49 @@ public sealed class BookItem
     public long? LastReadAt { get; set; }
     public string? UpdateTime { get; set; }
     public string? Version { get; set; }
+    public string? NetdiskPath { get; set; }
 
     public bool IsPdf =>
         string.Equals(Format, "pdf", StringComparison.OrdinalIgnoreCase) ||
         (Filename ?? "").EndsWith(".pdf", StringComparison.OrdinalIgnoreCase);
+}
+
+public static class NetdiskBookHelper
+{
+    public static bool IsEpubName(string? name) =>
+        !string.IsNullOrWhiteSpace(name) &&
+        !name!.StartsWith(".") &&
+        name.EndsWith(".epub", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>网盘 EPUB 的稳定本地缓存 key，避免中文或同名路径安全化后冲突。</summary>
+    public static string IdForPath(string path)
+    {
+        using var sha = SHA1.Create();
+        var hash = sha.ComputeHash(Encoding.UTF8.GetBytes(path ?? ""));
+        var sb = new StringBuilder("netdisk-", 8 + hash.Length * 2);
+        foreach (var b in hash) sb.Append(b.ToString("x2"));
+        return sb.ToString();
+    }
+
+    public static BookItem ToEpubBookItem(NetdiskItem item)
+    {
+        var name = item?.Name ?? "";
+        var title = IsEpubName(name) ? name.Substring(0, name.Length - 5) : name;
+        if (string.IsNullOrWhiteSpace(title)) title = name;
+        return new BookItem
+        {
+            Id = IdForPath(item?.Path ?? ""),
+            Title = title,
+            Status = "reading",
+            Progress = 0,
+            Format = "epub",
+            Filename = name,
+            Size = item?.Size,
+            UpdateTime = item?.UpdateTime,
+            Version = $"{item?.Size}:{item?.UpdateTime}:{item?.MTime}",
+            NetdiskPath = item?.Path,
+        };
+    }
 }
 
 public sealed class DownloadedBook
