@@ -15,7 +15,7 @@ using JtWorkbench.Core;
 namespace JtWorkbench.App;
 
 /// <summary>
-/// Windows CI 冒烟：不依赖真实网络/账号，用内置假接口跑主窗体各页面、封面加载与阅读器图片渲染。
+/// Windows CI 冒烟：不依赖真实网络/账号，用内置假接口跑主窗体各页面与阅读器图片渲染。
 /// </summary>
 internal static class SmokeRunner
 {
@@ -70,7 +70,6 @@ internal static class SmokeRunner
                 netdisk!.OpenFolderForSmoke("书籍");
                 await Task.Delay(1800);
                 Assert(netdisk.IsBooksSpecialViewForSmoke && netdisk.EmbeddedBooksItemCountForSmoke > 0, report, "NETDISK_BOOKS_VIEW", $"special={netdisk.IsBooksSpecialViewForSmoke}, count={netdisk.EmbeddedBooksItemCountForSmoke}");
-                Assert(netdisk.EmbeddedBooksCoverCountForSmoke > 0, report, "NETDISK_BOOK_COVER_LOADED", $"covers={netdisk.EmbeddedBooksCoverCountForSmoke}");
                 netdisk.ToggleSpecialViewForSmoke();
                 await Task.Delay(400);
                 Assert(netdisk.IsFileViewForSpecialForSmoke, report, "NETDISK_BOOKS_FILE_VIEW", $"fileView={netdisk.IsFileViewForSpecialForSmoke}");
@@ -140,13 +139,11 @@ internal static class SmokeRunner
     private sealed class SmokeHandler : HttpMessageHandler
     {
         private readonly byte[] _epub = BuildSmokeEpub();
-        private readonly byte[] _png = BuildSmokePng();
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri?.AbsolutePath ?? "";
             var query = request.RequestUri?.Query ?? "";
-            if (path.Contains("/api/book/cover/proxy")) return Bytes(_png, "image/png");
             if (path.Contains("/api/book/file/")) return Bytes(_epub, "application/epub+zip");
             if (path.EndsWith("/api/note/folders"))
             {
@@ -162,7 +159,7 @@ internal static class SmokeRunner
             }
             if (path.EndsWith("/api/book/page"))
             {
-                return Json("{\"success\":true,\"code\":200,\"data\":{\"content\":[{\"id\":\"b1\",\"title\":\"冒烟书籍\",\"author\":\"测试作者\",\"status\":\"reading\",\"progress\":30,\"coverUrl\":\"/api/book/cover/proxy?url=https%3A%2F%2Fimg1.doubanio.com%2Fcover.jpg\"}]}}");
+                return Json("{\"success\":true,\"code\":200,\"data\":{\"content\":[{\"id\":\"b1\",\"title\":\"冒烟书籍\",\"status\":\"reading\",\"progress\":30,\"format\":\"epub\"}]}}");
             }
             if (path.EndsWith("/api/netdisk/list"))
             {

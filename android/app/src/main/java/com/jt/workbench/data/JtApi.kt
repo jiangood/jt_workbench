@@ -380,11 +380,8 @@ class JtApi(
     private fun parseBook(o: JSONObject): BookItem = BookItem(
         id = o.optString("id"),
         title = o.optString("title").ifBlank { "未命名书籍" },
-        author = if (o.isNull("author")) null else o.optString("author"),
         status = if (o.isNull("status")) null else o.optString("status"),
         progress = o.optInt("progress", 0),
-        category = if (o.isNull("category")) null else o.optString("category"),
-        coverUrl = if (o.isNull("coverUrl")) null else o.optString("coverUrl"),
         format = if (o.isNull("format")) null else o.optString("format").ifBlank { null },
         filename = if (o.isNull("filename")) null else o.optString("filename"),
         size = if (o.isNull("size")) null else o.optLong("size"),
@@ -1358,8 +1355,8 @@ class JtApi(
         }
     }
 
-    suspend fun fetchImageBytes(coverUrl: String): ByteArray? = withContext(Dispatchers.IO) {
-        val trimmed = coverUrl.trim()
+    suspend fun fetchImageBytes(imageUrl: String): ByteArray? = withContext(Dispatchers.IO) {
+        val trimmed = imageUrl.trim()
         if (trimmed.isEmpty()) return@withContext null
         val resolved = when {
             trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true) -> trimmed
@@ -1367,11 +1364,7 @@ class JtApi(
             trimmed.startsWith("/") -> baseUrl + "/api" + trimmed
             else -> "$baseUrl/api/${trimmed.trimStart('/')}"
         }
-        // 豆瓣封面直接走地址需要走服务端代理，避免外链防盗链；后端返回的 coverUrl 通常已是代理地址
-        val finalUrl = if (resolved.contains("douban", ignoreCase = true) && !resolved.contains("/book/cover/proxy")) {
-            "$baseUrl/api/book/cover/proxy?url=" + java.net.URLEncoder.encode(trimmed, "UTF-8")
-        } else resolved
-        val request = Request.Builder().url(finalUrl).get().build()
+        val request = Request.Builder().url(resolved).get().build()
         client.newCall(request).execute().use { response ->
             if (response.code == 401) throw UnauthorizedException()
             if (!response.isSuccessful) return@use null

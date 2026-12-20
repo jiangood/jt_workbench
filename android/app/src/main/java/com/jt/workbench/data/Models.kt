@@ -71,11 +71,8 @@ data class NetdiskItem(
 data class BookItem(
     val id: String,
     val title: String,
-    val author: String?,
     val status: String?,
     val progress: Int,
-    val category: String?,
-    val coverUrl: String?,
     val format: String? = null,
     val filename: String?,
     val size: Long?,
@@ -106,11 +103,8 @@ fun netdiskEpubBook(item: NetdiskItem): BookItem {
     return BookItem(
         id = netdiskBookId(item.path),
         title = title,
-        author = null,
         status = "reading",
         progress = 0,
-        category = null,
-        coverUrl = null,
         format = "epub",
         filename = item.name,
         size = item.size,

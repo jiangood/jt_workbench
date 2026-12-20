@@ -82,6 +82,7 @@ def test_book_directory_upload_read_progress_and_delete(fake_baidu, tmp_path):
 
         opened = client.get(f"/api/book/open/{book_id}").json()["data"]
         assert opened["opfPath"] == "OEBPS/content.opf"
+        assert "editable" not in opened
         version = opened["version"]
         assert book["version"] == version
         chapter = client.get(f"/api/book/resource/{book_id}/{version}/OEBPS/chapter1.xhtml")
@@ -118,10 +119,7 @@ def test_book_directory_upload_read_progress_and_delete(fake_baidu, tmp_path):
         client.__exit__(None, None, None)
 
 
-def test_book_remove_section_and_legacy_cover_normalize(fake_baidu, tmp_path):
-    from jt_workbench.services.book import normalize_cover_url
-
-    assert normalize_cover_url("/admin/book/cover.jpg") == "/api/book/cover.jpg"
+def test_book_remove_section(fake_baidu, tmp_path):
     app, client = _build_client(tmp_path)
     try:
         _set_token(client)
@@ -152,9 +150,12 @@ def test_book_direct_netdisk_scan_and_progress_only(fake_baidu, tmp_path):
         item = page["content"][0]
         assert item["title"] == "网盘直传之书"
         assert item["r2Key"] == "baidu:书籍/网盘直传之书.epub"
-        assert item["author"] is None
+        assert "author" not in item and "coverUrl" not in item and "doubanId" not in item
         assert item["status"] == "unread"
         assert client.get(f"/api/book/file/{item['id']}").content == epub
+        assert client.get("/api/book/cover/proxy", params={"url": "https://img1.doubanio.com/cover.jpg"}).status_code == 404
+        assert client.post("/api/book/create").status_code in (404, 405)
+        assert client.get("/api/book/categories").status_code == 404
 
         # 阅读进度写入独立 book_progress 表，不改变书籍记录
         assert client.post(f"/api/book/reading/{item['id']}").json()["success"] is True

@@ -5,7 +5,6 @@ using System.Drawing.Drawing2D;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using JtWorkbench.Core;
@@ -33,9 +32,6 @@ internal sealed class BooksPage : UserControl
     private readonly ToolStripMenuItem _menuRead;
     private readonly ToolStripMenuItem _menuDownload;
     private readonly ToolStripMenuItem _menuDeleteCache;
-    private readonly ImageList _coverImages = new() { ImageSize = new Size(44, 60), ColorDepth = ColorDepth.Depth32Bit };
-    private readonly Dictionary<string, int> _coverIndexByBookId = new();
-    private CancellationTokenSource? _coverCts;
     private readonly System.Windows.Forms.Timer _searchDebounce;
     private readonly System.Windows.Forms.Timer _statusTimer;
     private List<BookItem> _books = new();
@@ -53,7 +49,7 @@ internal sealed class BooksPage : UserControl
 
         // ---- 顶部操作栏 ----
         var topBar = new Panel { Dock = DockStyle.Top, Height = 44, BackColor = Theme.Background };
-        _search = new SearchBox("搜索书名或作者")
+        _search = new SearchBox("搜索书名")
         {
             Location = new Point(0, 2),
             Size = new Size(290, 36),
@@ -192,7 +188,6 @@ internal sealed class BooksPage : UserControl
     }
 
     internal int ItemCountForSmoke => _books.Count;
-    internal int CoverCountForSmoke => _coverImages.Images.Count;
     internal bool HasDownloadedCacheForSmoke(string bookId) => _cache.IsCached(bookId);
 
     private BookItem? SelectedBook =>
@@ -270,7 +265,6 @@ internal sealed class BooksPage : UserControl
             else
             {
                 _overlay.HideState();
-                _ = LoadCoversAsync(_books);
             }
         }
         catch (UnauthorizedException)
@@ -396,56 +390,6 @@ internal sealed class BooksPage : UserControl
         SetStatus($"已删除《{book.Title}》的本地缓存", false, true);
     }
 
-    private async Task LoadCoversAsync(List<BookItem> books)
-    {
-        _coverCts?.Cancel();
-        _coverCts = new CancellationTokenSource();
-        var token = _coverCts.Token;
-        _coverImages.Images.Clear();
-        _coverIndexByBookId.Clear();
-        _list.Invalidate();
-        foreach (var book in books)
-        {
-            if (token.IsCancellationRequested || IsDisposed) return;
-            if (string.IsNullOrWhiteSpace(book.CoverUrl)) continue;
-            try
-            {
-                var bytes = await _api.GetCoverBytesAsync(book.CoverUrl, token);
-                if (bytes.Length == 0 || token.IsCancellationRequested || IsDisposed) continue;
-                using var stream = new MemoryStream(bytes);
-                using var source = Image.FromStream(stream);
-                var thumb = new Bitmap(44, 60);
-                using (var g = Graphics.FromImage(thumb))
-                {
-                    g.Clear(Color.FromArgb(0xEA, 0xE8, 0xDF));
-                    var scale = Math.Max(44f / source.Width, 60f / source.Height);
-                    var w = (int)Math.Round(source.Width * scale);
-                    var h = (int)Math.Round(source.Height * scale);
-                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    g.DrawImage(source, (44 - w) / 2, (60 - h) / 2, w, h);
-                }
-                if (token.IsCancellationRequested || IsDisposed)
-                {
-                    thumb.Dispose();
-                    return;
-                }
-                var index = _coverImages.Images.Count;
-                _coverImages.Images.Add(thumb);
-                _coverIndexByBookId[book.Id] = index;
-                _list.Invalidate();
-            }
-            catch (UnauthorizedException)
-            {
-                _onUnauthorized();
-                return;
-            }
-            catch
-            {
-                /* 单张封面失败不影响书架 */
-            }
-        }
-    }
-
     private void PaintBookRow(RowPaintEventArgs e)
     {
         if (e.Item.Tag is not BookItem book) return;
@@ -453,22 +397,11 @@ internal sealed class BooksPage : UserControl
         var b = e.Bounds;
         g.SmoothingMode = SmoothingMode.AntiAlias;
 
-        // 封面
+        // 封面占位
         var coverRect = new Rectangle(b.X + 14, b.Y + 8, 44, 60);
         Theme.FillRounded(g, coverRect, 6f, Theme.SurfaceAlt);
-        if (_coverIndexByBookId.TryGetValue(book.Id, out var coverIndex) && coverIndex >= 0 && coverIndex < _coverImages.Images.Count)
-        {
-            var cover = _coverImages.Images[coverIndex];
-            if (cover != null)
-            {
-                g.DrawImage(cover, coverRect);
-            }
-        }
-        else
-        {
-            TextRenderer.DrawText(g, Icons.Library, Theme.GlyphFont, coverRect, Theme.Subtle,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
-        }
+        TextRenderer.DrawText(g, Icons.Library, Theme.GlyphFont, coverRect, Theme.Subtle,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
 
         var left = coverRect.Right + 16;
         var right = b.Right - 16;
@@ -490,12 +423,14 @@ internal sealed class BooksPage : UserControl
         TextRenderer.DrawText(g, title, Theme.SectionFont, titleRect, Theme.Text,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
 
-        // 作者 · 分类
-        var author = string.IsNullOrWhiteSpace(book.Author) ? "未知作者" : book.Author!;
-        var meta = string.IsNullOrWhiteSpace(book.Category) ? author : $"{author} · {book.Category}";
-        var metaRect = new Rectangle(left, b.Y + 35, Math.Max(40, right - left), 20);
-        TextRenderer.DrawText(g, meta, Theme.SmallFont, metaRect, Theme.Muted,
-            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+        // 文件格式
+        var format = string.IsNullOrWhiteSpace(book.Format) ? "" : book.Format!.ToUpperInvariant();
+        if (format.Length > 0)
+        {
+            var formatRect = new Rectangle(left, b.Y + 35, Math.Max(40, right - left), 20);
+            TextRenderer.DrawText(g, format, Theme.SmallFont, formatRect, Theme.Muted,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+        }
 
         // 阅读状态 + 进度
         var statusText = book.Status switch { "reading" => "在读", "read" => "已读", _ => "未读" };
@@ -658,9 +593,6 @@ internal sealed class BooksPage : UserControl
     {
         if (disposing)
         {
-            _coverCts?.Cancel();
-            _coverCts?.Dispose();
-            _coverImages.Dispose();
             _searchDebounce.Dispose();
             _statusTimer.Dispose();
             _menu.Dispose();

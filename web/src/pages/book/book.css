@@ -89,8 +89,6 @@
     display: block;
     width: 100%;
     height: 100%;
-    object-fit: cover;
-    background: var(--oa-color-fill-quaternary, #fafafa);
 }
 
 .jt-book-cover-placeholder {
@@ -225,43 +223,15 @@
     text-overflow: ellipsis;
 }
 
-.jt-book-muted {
-    color: var(--oa-color-text-tertiary, #bfbfbf);
-}
-
 .jt-book-meta {
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-end;
     gap: 8px;
     min-height: 18px;
     margin-top: 6px;
     font-size: 12px;
     color: var(--oa-color-text-tertiary, #bfbfbf);
-}
-
-.jt-book-meta-left {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-    overflow: hidden;
-}
-
-.jt-book-rating {
-    flex: none;
-    color: #d48806;
-    font-variant-numeric: tabular-nums;
-}
-
-.jt-book-category {
-    overflow: hidden;
-    padding: 0 6px;
-    border-radius: 4px;
-    background: var(--oa-color-fill, #f5f5f5);
-    line-height: 18px;
-    white-space: nowrap;
-    text-overflow: ellipsis;
 }
 
 .jt-book-percent {
@@ -343,10 +313,6 @@
     .jt-book-title {
         min-height: 38px;
         font-size: 13px;
-    }
-
-    .jt-book-category {
-        display: none;
     }
 
     /* 触屏窄屏：把「更多」收纳为封面右上角的常驻按钮，避免操作层遮住封面 */

@@ -146,8 +146,6 @@ def _build_books(db, settings) -> dict:
             {
                 "id": data["id"],
                 "title": data["title"],
-                "author": data["author"],
-                "coverUrl": data["coverUrl"],
                 "progress": data["progress"],
                 "status": data["status"],
                 "lastReadAt": data["lastReadAt"],

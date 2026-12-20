@@ -258,8 +258,6 @@ internal sealed class NetdiskPage : UserControl
 
     internal int EmbeddedBooksItemCountForSmoke => (_specialControl as BooksPage)?.ItemCountForSmoke ?? 0;
 
-    internal int EmbeddedBooksCoverCountForSmoke => (_specialControl as BooksPage)?.CoverCountForSmoke ?? 0;
-
     private bool SpecialViewActive => _specialKind != NetdiskSpecialKind.None && !_fileViewForSpecial;
 
     private static NetdiskSpecialKind SpecialKindOf(string dir) => dir switch

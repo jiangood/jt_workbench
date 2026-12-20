@@ -24,7 +24,6 @@ import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
 import TeamOutlined from '@ant-design/icons/TeamOutlined';
 import {HttpClient, Page, Perm, history} from '@jiangood/open-admin';
 import {zsxqPlainText} from './zsxq/richText';
-import {coverSrc} from './book/cover';
 import ExchangeRateChart from './index/exchangeRateChart';
 import {checkAppUpdate, hasUpdateChecker} from '../components/reader/nativeBridge';
 
@@ -131,32 +130,16 @@ const BOOK_STATUS = {
     read: '已读',
 };
 
-function BookThumb({book}) {
-    const src = coverSrc(book?.coverUrl);
-    const [failed, setFailed] = React.useState(false);
-
-    React.useEffect(() => {
-        setFailed(false);
-    }, [src]);
-
-    const style = {flex: 'none', width: 42, height: 58, borderRadius: 4};
-    if (!src || failed) {
-        return (
-            <div aria-label='封面占位'
-                 style={{...style, background: '#f5f5f5', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#bfbfbf'}}>
-                <BookOutlined/>
-            </div>
-        );
-    }
+function BookThumb() {
     return (
-        <img
-            src={src}
-            alt={`${book?.title || '图书'}封面`}
-            loading='lazy'
-            decoding='async'
-            onError={() => setFailed(true)}
-            style={{...style, objectFit: 'cover', background: '#f5f5f5'}}
-        />
+        <div aria-label='封面占位'
+             style={{
+                 flex: 'none', width: 42, height: 58, borderRadius: 4,
+                 background: '#f5f5f5', display: 'flex', alignItems: 'center',
+                 justifyContent: 'center', color: '#bfbfbf',
+             }}>
+            <BookOutlined/>
+        </div>
     );
 }
 
@@ -301,13 +284,10 @@ export default class HomePage extends React.Component {
                             return (
                                 <a key={b.id} href={`#/book/read/${b.id}`}
                                    style={{display: 'flex', gap: 12, padding: '10px 0', borderBottom: '1px solid #f5f5f5', color: 'inherit'}}>
-                                    <BookThumb book={b}/>
+                                    <BookThumb/>
                                     <div style={{minWidth: 0, flex: 1}}>
                                         <div style={{fontSize: 14, color: '#222', lineHeight: 1.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'}}>
                                             {b.title || '(未命名)'}
-                                        </div>
-                                        <div style={{fontSize: 12, color: '#999', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'}}>
-                                            {b.author || '未知作者'}
                                         </div>
                                         <div style={{marginTop: 8, height: 3, borderRadius: 2, background: '#f0f0f0', overflow: 'hidden'}}>
                                             <div style={{width: `${pct}%`, height: '100%', background: done ? '#16a34a' : '#1677ff'}}/>

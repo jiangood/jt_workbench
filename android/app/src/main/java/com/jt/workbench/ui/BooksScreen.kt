@@ -2,13 +2,11 @@ package com.jt.workbench.ui
 
 import android.content.Context
 import android.content.Intent
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -56,9 +54,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -425,7 +420,7 @@ fun BooksScreen(
                                 .padding(vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            BookCover(api = api, book = book)
+                            BookCover(book = book)
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -443,7 +438,6 @@ fun BooksScreen(
                                 Spacer(Modifier.height(3.dp))
                                 Text(
                                     buildString {
-                                        if (!book.author.isNullOrBlank()) append(book.author).append(" · ")
                                         append("进度 ${book.progress}%")
                                         append(if (cached == null) " · 未缓存" else " · 已缓存 ${formatCacheSize(cached.size)}")
                                         if (stale) append("（有新版本）")
@@ -565,37 +559,17 @@ private fun formatCacheSize(bytes: Long): String = when {
 }
 
 @Composable
-private fun BookCover(api: JtApi, book: BookItem) {
-    var bitmap by remember(book.coverUrl) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(book.coverUrl) {
-        val url = book.coverUrl
-        if (url.isNullOrBlank()) return@LaunchedEffect
-        val image = withContext(Dispatchers.IO) {
-            val bytes = runCatching { api.fetchImageBytes(url) }.getOrNull()
-            bytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }.getOrNull() }
-        }
-        bitmap = image
-    }
+private fun BookCover(book: BookItem) {
     Box(
         modifier = Modifier
             .size(width = 56.dp, height = 78.dp)
             .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp)),
         contentAlignment = Alignment.Center,
     ) {
-        val image = bitmap
-        if (image != null) {
-            Image(
-                bitmap = image,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            Text(
-                book.title.take(1),
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        Text(
+            book.title.take(1),
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }

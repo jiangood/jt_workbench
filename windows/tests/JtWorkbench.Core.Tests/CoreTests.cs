@@ -102,24 +102,6 @@ public class JtApiClientTests
     }
 
     [Fact]
-    public async Task CoverProxyGoesThroughApiHostWithCookie()
-    {
-        string? requestUrl = null;
-        string? cookieHeader = null;
-        var handler = new FakeHandler(request =>
-        {
-            requestUrl = request.RequestUri!.ToString();
-            cookieHeader = request.Headers.TryGetValues("Cookie", out var values) ? string.Join(";", values) : null;
-            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[] { 1, 2, 3 }) };
-        });
-        var api = new JtApiClient("https://example.test", handler) { SessionToken = "tok" };
-        var bytes = await api.GetCoverBytesAsync("https://img1.doubanio.com/view/subject/l/public/s123.jpg");
-        Assert.Equal(3, bytes.Length);
-        Assert.Contains("/api/book/cover/proxy?url=", requestUrl);
-        Assert.Equal("JSESSIONID=tok", cookieHeader);
-    }
-
-    [Fact]
     public async Task LatestReleaseUsesWindowsSetupInstaller()
     {
         var handler = new FakeHandler(request =>
@@ -254,21 +236,6 @@ public class JtApiClientTests
         {
             if (File.Exists(path)) File.Delete(path);
         }
-    }
-
-    [Fact]
-    public async Task ExternalCoverDoesNotLeakCookie()
-    {
-        string? cookieHeader = "unset";
-        var handler = new FakeHandler(request =>
-        {
-            cookieHeader = request.Headers.TryGetValues("Cookie", out var values) ? string.Join(";", values) : null;
-            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[] { 9 }) };
-        });
-        var api = new JtApiClient("https://example.test", handler) { SessionToken = "tok" };
-        var bytes = await api.GetCoverBytesAsync("https://cdn.other.test/cover.jpg");
-        Assert.Single(bytes);
-        Assert.Null(cookieHeader);
     }
 
 }

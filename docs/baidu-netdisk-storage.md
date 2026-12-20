@@ -90,13 +90,13 @@
 
 ## 书籍：网盘目录即书库（仅保留阅读进度）
 
-书籍元数据表已移除，书库直接扫描百度网盘 `/apps/<产品名称>/书籍` 目录（`services/book_library.py`）：
+书籍元数据管理（旧表与编辑/展示作者、出版社、封面、评分、分类等）及豆瓣信息同步/抓取/封面代理均已彻底移除，书库直接扫描百度网盘 `/apps/<产品名称>/书籍` 目录（`services/book_library.py`）：
 
 - 网盘目录下的 `.epub` / `.pdf` 文件即书目，书名取文件名（不含扩展名），作者/出版社/封面/评分等元数据不再保存。
 - 书籍虚拟 id 由对象 key 哈希生成；列表 `POST /api/book/page`、统计 `GET /api/book/stats`、详情 `GET /api/book/info/{id}` 均实时扫描网盘；直接在网盘增删改文件名后生效。
 - 数据库仅保留 `BookProgress`（表 `book_progress`），按 `book_key = baidu:书籍/<文件名>` 保存阅读状态、进度、CFI 阅读位置、章节、最近阅读/读完时间。
 - 阅读接口保持不变：`GET /api/book/file/{id}`、`/download/{id}`、`/open/{id}`、`/resource/{id}/{version}/{path}`、`POST /api/book/removeSection/{id}`；进度接口 `POST /api/book/reading/{id}`、`/progress/{id}`、`/position/{id}`；状态标记 `POST /api/book/update {id,status}`。
-- 上传/更换 EPUB 或 PDF：`POST /api/book/upload`（表单 `file`，更换时可带 `bookId`）；删除 `POST /api/book/delete` 会同时删除网盘文件和对应阅读进度。`/book/create` 与豆瓣信息接口已停用。
+- 上传/更换 EPUB 或 PDF：`POST /api/book/upload`（表单 `file`，更换时可带 `bookId`）；删除 `POST /api/book/delete` 会同时删除网盘文件和对应阅读进度。`/book/create`、`/book/categories`、`/book/cover/proxy` 等元数据/豆瓣接口已移除。
 - PDF 支持：Web 使用浏览器内置 PDF 视图（独立阅读页，可下载/标记已读）；Android 客户端使用系统 `PdfRenderer` 内置分页阅读并按页保存阅读进度，缓存支持 `.pdf`；Windows 客户端下载缓存后调用系统默认 PDF 阅读器打开（仍不使用 WebView/WebBrowser）。`/book/open/{id}` 的 OPF 接口仅用于 EPUB，PDF 直接走 `/book/file/{id}` / 下载。
 - 版本号由 `baidu:<key>:<size>:<updateTime>` 生成 `baidu-<16位哈希>`，文件变更后自动更新缓存版本。
 - 升级兼容：启动时 `services/book_progress.py` 会检查旧 `book` 表，把其中 `baidu:书籍/...` 记录的阅读进度一次性复制到 `book_progress`，随后删除旧 `book` 表；已下线的旧 `music` / `music_lyric` 表也会一并清理。新部署直接只创建 `book_progress`，不会创建 `book` / `music` / `music_lyric`。

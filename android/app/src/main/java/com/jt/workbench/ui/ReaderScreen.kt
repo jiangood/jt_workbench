@@ -654,7 +654,7 @@ fun ReaderScreen(
                 ReaderTocContent(
                     theme = theme,
                     bookTitle = current?.title ?: book.title,
-                    author = current?.author ?: book.author,
+                    author = current?.author,
                     toc = tocEntries,
                     currentChapter = chapterIndex,
                     progressPercent = positionToProgress(chapterIndex, chapterFraction, chapterCount),
@@ -674,7 +674,7 @@ fun ReaderScreen(
             AnimatedVisibility(visible = controlsVisible) {
                 ReaderTopBar(
                     bookTitle = current?.title ?: book.title,
-                    subtitle = activeChapter?.title ?: (current?.author ?: book.author).orEmpty(),
+                    subtitle = activeChapter?.title ?: current?.author.orEmpty(),
                     theme = theme,
                     ttsState = ttsState,
                     ttsAvailable = ttsService != null,

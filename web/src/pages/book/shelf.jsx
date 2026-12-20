@@ -5,7 +5,6 @@ import EllipsisOutlined from '@ant-design/icons/EllipsisOutlined';
 import InboxOutlined from '@ant-design/icons/InboxOutlined';
 import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
 import SearchOutlined from '@ant-design/icons/SearchOutlined';
-import StarFilled from '@ant-design/icons/StarFilled';
 import {
     Button,
     Dropdown,
@@ -23,7 +22,6 @@ import {
 } from 'antd'
 import React from 'react'
 import {HttpClient, Page, PermUtils, UrlUtils, getModalApi, history} from '@jiangood/open-admin'
-import {coverSrc} from './cover'
 import {downloadBook} from './download'
 import './book.css'
 
@@ -52,27 +50,9 @@ function hasEditPerm() {
 }
 
 function BookCover({record, hasFile}) {
-    const src = coverSrc(record.coverUrl)
-    const [failed, setFailed] = React.useState(false)
-
-    React.useEffect(() => {
-        setFailed(false)
-    }, [src])
-
-    if (!src || failed) {
-        return <div className='jt-book-cover jt-book-cover-placeholder' aria-label={`${record.title || '图书'}封面占位`}>
-            {hasFile ? <BookOutlined/> : <CloudUploadOutlined/>}
-        </div>
-    }
-
-    return <img
-        className='jt-book-cover'
-        src={src}
-        alt={`${record.title || '图书'}封面`}
-        loading='lazy'
-        decoding='async'
-        onError={() => setFailed(true)}
-    />
+    return <div className='jt-book-cover jt-book-cover-placeholder' aria-label={`${record.title || '图书'}封面占位`}>
+        {hasFile ? <BookOutlined/> : <CloudUploadOutlined/>}
+    </div>
 }
 
 /** 书架：封面卡片视图，支持按状态 / 分组 / 关键字筛选，卡片上直接续读或管理 */
@@ -390,7 +370,7 @@ export default class BookPage extends React.Component {
         const readable = !!record.r2Key
         const pct = status === 'read' ? 100 : clampProgress(record.progress)
         const canEdit = hasEditPerm()
-        const subtitle = record.author || record.publisher || (record.format ? String(record.format).toUpperCase() : '')
+        const subtitle = record.format ? String(record.format).toUpperCase() : ''
 
         return <article
             key={record.id}
@@ -433,16 +413,8 @@ export default class BookPage extends React.Component {
 
             <div className='jt-book-info'>
                 <div className='jt-book-title' title={record.title || '未命名'}>{record.title || '未命名'}</div>
-                <div className='jt-book-subtitle' title={subtitle}>{subtitle || <span className='jt-book-muted'>未填写作者</span>}</div>
+                <div className='jt-book-subtitle' title={subtitle}>{subtitle}</div>
                 <div className='jt-book-meta'>
-                    <span className='jt-book-meta-left'>
-                        {record.rating
-                            ? <span className='jt-book-rating'><StarFilled/> {record.rating}</span>
-                            : null}
-                        {record.category
-                            ? <span className='jt-book-category'>{record.category}</span>
-                            : null}
-                    </span>
                     {pct > 0 && <span className='jt-book-percent'>{status === 'read' ? '读完' : `${pct}%`}</span>}
                 </div>
             </div>

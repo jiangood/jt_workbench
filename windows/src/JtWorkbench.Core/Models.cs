@@ -103,11 +103,8 @@ public sealed class BookItem
 {
     public string Id { get; set; } = "";
     public string Title { get; set; } = "";
-    public string? Author { get; set; }
     public string? Status { get; set; }
     public int Progress { get; set; }
-    public string? Category { get; set; }
-    public string? CoverUrl { get; set; }
     public string? Format { get; set; }
     public string? Filename { get; set; }
     public long? Size { get; set; }

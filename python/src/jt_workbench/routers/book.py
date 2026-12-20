@@ -110,22 +110,12 @@ def stats(request: Request, db: DbSession, _perm=Depends(require_perm("book:read
     return ok({"total": len(items), "unread": unread, "reading": reading, "read": read})
 
 
-@router.get("/categories")
-def categories(_perm=Depends(require_perm("book:read"))):
-    return ok([])
-
-
 @router.get("/info/{book_id}")
 def info(book_id: str, request: Request, db: DbSession, _perm=Depends(require_perm("book:read"))):
     item = book_library.resolve_item(request.app.state.settings, book_id)
     if item is None:
         return ok(None)
     return ok(book_library.serialize(item, _get_progress(db, item["r2Key"])))
-
-
-@router.post("/create")
-async def create(_perm=Depends(require_perm("book:edit"))):
-    raise BusinessException("书籍库已改为直接读取百度网盘「书籍」目录，请直接将 EPUB 文件放入网盘目录")
 
 
 @router.post("/update")
@@ -166,17 +156,6 @@ async def delete(request: Request, db: DbSession, _perm=Depends(require_perm("bo
             except Exception:
                 pass
     return ok()
-
-
-@router.get("/cover/proxy")
-def cover_proxy(url: str, _perm=Depends(require_perm("book:read"))):
-    if not book_service.is_allowed_douban_cover(url):
-        return Response(status_code=400)
-    try:
-        content, content_type = book_service.fetch_cover(url)
-    except Exception:
-        return Response(status_code=502)
-    return Response(content=content, media_type=content_type, headers={"Cache-Control": "public, max-age=86400"})
 
 
 @router.post("/upload")
@@ -277,7 +256,7 @@ def open_book(book_id: str, request: Request, _perm=Depends(require_perm("book:r
         directory = book_service.ensure_prepared(settings, book_library.to_object(item))
         with zipfile.ZipFile(directory / "source.epub") as zf:
             opf_path = book_service.resolve_opf_path(zf)
-        return ok({"version": item["version"], "opfPath": opf_path, "editable": True})
+        return ok({"version": item["version"], "opfPath": opf_path})
     except ValueError as exc:
         raise BusinessException(str(exc)) from exc
     except Exception as exc:
