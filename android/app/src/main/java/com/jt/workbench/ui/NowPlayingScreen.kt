@@ -221,7 +221,7 @@ internal fun NowPlayingScreen(onBack: () -> Unit) {
         else -> "睡眠定时"
     }
     val background = Brush.verticalGradient(
-        0f to MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+        0f to MaterialTheme.colorScheme.primaryContainer,
         0.42f to MaterialTheme.colorScheme.background,
         1f to MaterialTheme.colorScheme.background,
     )

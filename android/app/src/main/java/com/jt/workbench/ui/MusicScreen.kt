@@ -2,8 +2,6 @@ package com.jt.workbench.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,7 +15,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -39,7 +36,6 @@ import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,9 +51,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,21 +87,8 @@ internal fun formatClock(ms: Long): String {
 internal fun formatDurationSeconds(seconds: Int?): String =
     if (seconds == null || seconds <= 0) "--:--" else formatClock(seconds * 1000L)
 
-internal fun formatMusicSize(bytes: Long): String = when {
-    bytes < 1024 -> "$bytes B"
-    bytes < 1024 * 1024 -> String.format(Locale.US, "%.0f KB", bytes / 1024.0)
-    else -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
-}
-
 internal fun trackSubtitle(music: MusicItem): String =
     listOfNotNull(music.artist, music.album).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "未知歌手" }
-
-private enum class MusicFilter(val label: String) {
-    ALL("全部"),
-    OFFLINE("本地缓存"),
-    ONLINE("未缓存"),
-    LIKED("喜欢"),
-}
 
 @Composable
 fun MusicScreen(
@@ -120,7 +106,8 @@ fun MusicScreen(
     var libraryTracks by remember { mutableStateOf<List<MusicItem>>(emptyList()) }
     var cacheInfo by remember { mutableStateOf<Map<String, CachedMusic?>>(emptyMap()) }
     var keyword by remember { mutableStateOf("") }
-    var filter by remember { mutableStateOf(MusicFilter.ALL) }
+    var searchExpanded by rememberSaveable { mutableStateOf(false) }
+    var autoStartHandled by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var refreshKey by remember { mutableStateOf(0) }
@@ -129,6 +116,7 @@ fun MusicScreen(
     var autoRunning by remember { mutableStateOf(false) }
     var lyricStatus by remember { mutableStateOf<String?>(null) }
     val requestTransferNotification = rememberTransferNotificationRequester()
+    val searchFocus = remember { FocusRequester() }
 
     val currentTrackId = MusicPlayback.currentTrack?.id
     val isPlaying = MusicPlayback.isPlaying
@@ -148,6 +136,7 @@ fun MusicScreen(
                 cacheInfo = withContext(Dispatchers.IO) {
                     all.associate { it.id to cache.info(it.id) }
                 }
+                MusicPlayback.autoCacheLibrary(all, MusicPlayback.currentTrack)
             } catch (e: UnauthorizedException) {
                 onUnauthorized()
             } catch (e: Throwable) {
@@ -170,6 +159,7 @@ fun MusicScreen(
 
     fun removeCache(music: MusicItem) {
         MusicPlayback.stopIfCurrent(music.id)
+        MusicPlayback.cancelPendingCache(music.id)
         scope.launch {
             withContext(Dispatchers.IO) { cache.remove(music.id) }
             cacheInfo = cacheInfo + (music.id to null)
@@ -179,6 +169,37 @@ fun MusicScreen(
     LaunchedEffect(refreshKey, keyword) {
         if (keyword.isNotBlank()) delay(300)
         load()
+    }
+
+    LaunchedEffect(MusicPlayback.cacheRevision) {
+        val all = libraryTracks
+        if (all.isNotEmpty()) {
+            cacheInfo = withContext(Dispatchers.IO) { all.associate { it.id to cache.info(it.id) } }
+        }
+    }
+
+    LaunchedEffect(libraryTracks) {
+        if (autoStartHandled || libraryTracks.isEmpty()) return@LaunchedEffect
+        autoStartHandled = true
+        val current = MusicPlayback.currentTrack
+        if (current == null) {
+            error = null
+            MusicPlayback.clearNotice()
+            if (!MusicPlayback.play(libraryTracks.first(), libraryTracks)) {
+                error = MusicPlayback.notice ?: "播放失败"
+            }
+        } else if (!MusicPlayback.isPlaying) {
+            MusicPlayback.clearNotice()
+            MusicPlayback.togglePlayPause()
+        }
+        MusicPlayback.autoCacheLibrary(libraryTracks, MusicPlayback.currentTrack)
+    }
+
+    LaunchedEffect(searchExpanded) {
+        if (searchExpanded) {
+            delay(120)
+            searchFocus.requestFocus()
+        }
     }
 
     fun runAutoTask(metadata: Boolean, target: MusicItem?) {
@@ -229,20 +250,23 @@ fun MusicScreen(
         }
     }
 
-    val cachedCount = libraryTracks.count { cacheInfo[it.id] != null }
-    val cachedBytes = libraryTracks.sumOf { cacheInfo[it.id]?.size ?: 0L }
-    val visibleTracks = tracks.filter { music ->
-        when (filter) {
-            MusicFilter.ALL -> true
-            MusicFilter.OFFLINE -> cacheInfo[music.id] != null
-            MusicFilter.ONLINE -> cacheInfo[music.id] == null
-            MusicFilter.LIKED -> music.id in MusicPlayback.likedIds
-        }
-    }
     val busy = autoRunning
 
     Column(modifier = Modifier.fillMaxSize()) {
         ScreenHeader(title = "音乐", onBack = onBack) {
+            IconButton(onClick = {
+                if (searchExpanded) {
+                    searchExpanded = false
+                    if (keyword.isNotBlank()) keyword = ""
+                } else {
+                    searchExpanded = true
+                }
+            }) {
+                Icon(
+                    Icons.Filled.Search,
+                    contentDescription = if (searchExpanded) "收起搜索" else "搜索",
+                )
+            }
             Box {
                 IconButton(onClick = { headerMenuOpen = true }) {
                     Icon(Icons.Filled.MoreVert, contentDescription = "更多操作")
@@ -280,22 +304,27 @@ fun MusicScreen(
                 }
             }
         }
-        OutlinedTextField(
-            value = keyword,
-            onValueChange = { keyword = it },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            placeholder = { Text("搜索歌名、歌手或专辑") },
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-            trailingIcon = {
-                if (keyword.isNotBlank()) {
-                    IconButton(onClick = { keyword = "" }) {
-                        Icon(Icons.Filled.Close, contentDescription = "清空搜索")
+        if (searchExpanded) {
+            OutlinedTextField(
+                value = keyword,
+                onValueChange = { keyword = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .focusRequester(searchFocus),
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                placeholder = { Text("搜索歌名、歌手或专辑") },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (keyword.isNotBlank()) {
+                        IconButton(onClick = { keyword = "" }) {
+                            Icon(Icons.Filled.Close, contentDescription = "清空搜索")
+                        }
                     }
-                }
-            },
-        )
+                },
+            )
+        }
 
         val notice = playerError ?: MusicPlayback.notice
         val bannerError = error ?: notice
@@ -313,45 +342,6 @@ fun MusicScreen(
                 onAction = if (canDismissNotice) ({ MusicPlayback.clearNotice() }) else null,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )
-        }
-
-        if (libraryTracks.isNotEmpty()) {
-            val missingCount = (libraryTracks.size - cachedCount).coerceAtLeast(0)
-            Text(
-                text = buildString {
-                    append("本地已缓存 $cachedCount / ${libraryTracks.size} 首")
-                    append(" · 占用 ${formatMusicSize(cachedBytes)}")
-                    if (missingCount > 0) append(" · 其余 $missingCount 首可在线播放")
-                },
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 16.dp).padding(top = 2.dp, bottom = 6.dp),
-            )
-            if (tracks.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    MusicFilter.entries.forEach { item ->
-                        val count = when (item) {
-                            MusicFilter.ALL -> tracks.size
-                            MusicFilter.OFFLINE -> tracks.count { cacheInfo[it.id] != null }
-                            MusicFilter.ONLINE -> tracks.count { cacheInfo[it.id] == null }
-                            MusicFilter.LIKED -> tracks.count { it.id in MusicPlayback.likedIds }
-                        }
-                        FilterChip(
-                            selected = filter == item,
-                            onClick = { filter = item },
-                            label = { Text("${item.label} $count") },
-                        )
-                    }
-                }
-            }
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -374,36 +364,11 @@ fun MusicScreen(
                         )
                     }
                 }
-                visibleTracks.isEmpty() -> {
-                    val title = when (filter) {
-                        MusicFilter.OFFLINE -> "还没有本地缓存的歌曲"
-                        MusicFilter.ONLINE -> "没有未缓存的歌曲"
-                        MusicFilter.LIKED -> "还没有喜欢的歌曲"
-                        MusicFilter.ALL -> "没有可显示的音乐"
-                    }
-                    val description = when (filter) {
-                        MusicFilter.OFFLINE -> "本地缓存中的歌曲会显示在这里"
-                        MusicFilter.ONLINE -> "当前曲库中的歌曲都已缓存到本地"
-                        MusicFilter.LIKED -> "在歌曲菜单或播放页点击爱心即可收藏到这里"
-                        MusicFilter.ALL -> null
-                    }
-                    EmptyState(
-                        icon = when (filter) {
-                            MusicFilter.LIKED -> Icons.Filled.FavoriteBorder
-                            MusicFilter.OFFLINE, MusicFilter.ONLINE -> Icons.Outlined.LibraryMusic
-                            MusicFilter.ALL -> Icons.Outlined.LibraryMusic
-                        },
-                        title = title,
-                        description = description,
-                        actionLabel = "查看全部",
-                        onAction = { filter = MusicFilter.ALL },
-                    )
-                }
                 else -> LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
                 ) {
-                    itemsIndexed(visibleTracks, key = { _, music -> music.id }) { index, music ->
+                    itemsIndexed(tracks, key = { _, music -> music.id }) { index, music ->
                         val cached = cacheInfo[music.id]
                         val isCurrent = currentTrackId == music.id
                         val liked = music.id in MusicPlayback.likedIds
@@ -466,37 +431,6 @@ fun MusicScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    Spacer(Modifier.height(3.dp))
-                                    val statusText = if (cached == null) "在线" else "本地 ${formatMusicSize(cached.size)}"
-                                    val metaText = buildString {
-                                        if (!music.format.isNullOrBlank()) {
-                                            append(music.format.uppercase(Locale.ROOT)).append(" · ")
-                                        }
-                                        append(formatDurationSeconds(music.duration))
-                                        if (music.hasLrc) append(" · LRC")
-                                    }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        if (liked) {
-                                            Icon(
-                                                imageVector = Icons.Filled.Favorite,
-                                                contentDescription = "已喜欢",
-                                                tint = MaterialTheme.colorScheme.error,
-                                                modifier = Modifier.size(12.dp),
-                                            )
-                                            Spacer(Modifier.width(4.dp))
-                                        }
-                                        Text(
-                                            text = "$statusText · $metaText",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (cached != null) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
                                 }
                                 Spacer(Modifier.width(4.dp))
                                 IconButton(
@@ -566,7 +500,7 @@ fun MusicScreen(
                                     }
                                 }
                             }
-                            if (index < visibleTracks.lastIndex) {
+                            if (index < tracks.lastIndex) {
                                 HorizontalDivider(
                                     color = MaterialTheme.colorScheme.outlineVariant,
                                     modifier = Modifier.padding(horizontal = 16.dp),

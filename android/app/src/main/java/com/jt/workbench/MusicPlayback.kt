@@ -23,10 +23,12 @@ import com.jt.workbench.data.MusicItem
 import com.jt.workbench.data.MusicPlaybackRules
 import com.jt.workbench.data.RepeatMode
 import com.jt.workbench.data.UnauthorizedException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -55,6 +57,8 @@ object MusicPlayback {
     private var tickerJob: Job? = null
     private var lyricJob: Job? = null
     private var sleepJob: Job? = null
+    private var cacheWorkerJob: Job? = null
+    private val cachePending = LinkedHashMap<String, MusicItem>()
     private var shuffleIds: List<String> = emptyList()
     private var sleepAfterCurrent = false
 
@@ -90,6 +94,8 @@ object MusicPlayback {
     var sleepTimerRemainingMs by mutableStateOf<Long?>(null)
         private set
     var sleepTimerAfterCurrent by mutableStateOf(false)
+        private set
+    var cacheRevision by mutableStateOf(0)
         private set
 
     val sleepTimerActive: Boolean
@@ -202,7 +208,68 @@ object MusicPlayback {
         p.playWhenReady = true
         startTicker()
         MusicPlaybackService.start(appContext)
+        autoCacheLibrary(listOf(music), priority = music)
         return true
+    }
+
+    /** 自动缓存曲库：当前播放曲目优先，其余曲目在后台按队列顺序下载，失败保留断点文件稍后续传。 */
+    fun autoCacheLibrary(tracks: List<MusicItem>, priority: MusicItem? = null) {
+        if (priority != null && priority.id.isNotBlank()) {
+            val reordered = LinkedHashMap<String, MusicItem>()
+            reordered[priority.id] = priority
+            cachePending.forEach { (id, item) -> if (id != priority.id) reordered[id] = item }
+            cachePending.clear()
+            cachePending.putAll(reordered)
+        }
+        tracks.forEach { track ->
+            if (track.id.isNotBlank() && track.id !in cachePending) cachePending[track.id] = track
+        }
+        if (cachePending.isEmpty()) return
+        if (cacheWorkerJob?.isActive == true) return
+        cacheWorkerJob = scope.launch { runAutoCache() }
+    }
+
+    fun cancelPendingCache(musicId: String) {
+        cachePending.remove(musicId)
+    }
+
+    private suspend fun runAutoCache() {
+        while (currentCoroutineContext().isActive) {
+            val entry = cachePending.entries.firstOrNull() ?: break
+            cachePending.remove(entry.key)
+            cacheTrackForOffline(entry.value)
+        }
+    }
+
+    private suspend fun cacheTrackForOffline(music: MusicItem) {
+        if (!::api.isInitialized) return
+        val existing = withContext(Dispatchers.IO) { cache.info(music.id) }
+        if (existing != null && !MusicCache.isStale(existing.version, music.version)) return
+        val temp = withContext(Dispatchers.IO) { cache.partialFile(music.id, music.version) }
+        try {
+            val result = api.downloadMusicToFile(music.id, temp)
+            val ext = MusicCache.extensionOf(music.format, music.filename) ?: "audio"
+            withContext(Dispatchers.IO) { cache.commit(music.id, temp, result.version, ext) }
+            if (music.hasLrc) {
+                try {
+                    val text = api.downloadMusicLrc(music.id)
+                    if (text != null) {
+                        withContext(Dispatchers.IO) { cache.commitLyric(music.id, text, music.lrcVersion) }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // 歌词缓存失败不影响音频缓存
+                }
+            }
+            cacheRevision++
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: UnauthorizedException) {
+            cachePending.clear()
+        } catch (_: Throwable) {
+            // 保留 .part 断点文件，下次自动缓存继续续传
+        }
     }
 
     fun togglePlayPause() {
@@ -410,6 +477,9 @@ object MusicPlayback {
 
     /** 退出登录时调用：停止播放并释放播放器。 */
     fun release() {
+        cacheWorkerJob?.cancel()
+        cacheWorkerJob = null
+        cachePending.clear()
         stopAndClear()
         player?.release()
         player = null
