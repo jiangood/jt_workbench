@@ -21,8 +21,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
@@ -371,7 +369,6 @@ fun MusicScreen(
                     itemsIndexed(tracks, key = { _, music -> music.id }) { index, music ->
                         val cached = cacheInfo[music.id]
                         val isCurrent = currentTrackId == music.id
-                        val liked = music.id in MusicPlayback.likedIds
                         var menuOpen by remember(music.id) { mutableStateOf(false) }
                         Column {
                             Row(
@@ -448,19 +445,6 @@ fun MusicScreen(
                                         Icon(Icons.Filled.MoreVert, contentDescription = "歌曲操作")
                                     }
                                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                                        DropdownMenuItem(
-                                            text = { Text(if (liked) "取消喜欢" else "喜欢") },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = if (liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                                                    contentDescription = null,
-                                                )
-                                            },
-                                            onClick = {
-                                                menuOpen = false
-                                                MusicPlayback.toggleLiked(music.id)
-                                            },
-                                        )
                                         if (canEdit) {
                                             DropdownMenuItem(
                                                 text = { Text("自动搜索歌词") },

@@ -41,7 +41,6 @@ import java.io.File
  */
 object MusicPlayback {
     private const val PREFS_NAME = "music_player_prefs"
-    private const val KEY_LIKED = "liked_ids"
     private const val KEY_REPEAT = "repeat_mode"
     private const val KEY_SHUFFLE = "shuffle"
     private const val KEY_SPEED = "playback_speed"
@@ -89,8 +88,6 @@ object MusicPlayback {
         private set
     var playbackSpeed by mutableStateOf(1f)
         private set
-    var likedIds by mutableStateOf<Set<String>>(emptySet())
-        private set
     var sleepTimerRemainingMs by mutableStateOf<Long?>(null)
         private set
     var sleepTimerAfterCurrent by mutableStateOf(false)
@@ -113,7 +110,6 @@ object MusicPlayback {
     private fun loadPreferences() {
         val store = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs = store
-        likedIds = store.getStringSet(KEY_LIKED, emptySet()).orEmpty().toSet()
         repeatMode = runCatching {
             RepeatMode.valueOf(store.getString(KEY_REPEAT, RepeatMode.OFF.name).orEmpty())
         }.getOrDefault(RepeatMode.OFF)
@@ -390,14 +386,6 @@ object MusicPlayback {
         persist { putFloat(KEY_SPEED, next) }
         if (::appContext.isInitialized) MusicPlaybackService.sync(appContext)
     }
-
-    fun toggleLiked(musicId: String) {
-        val next = if (musicId in likedIds) likedIds - musicId else likedIds + musicId
-        likedIds = next
-        persist { putStringSet(KEY_LIKED, next) }
-    }
-
-    fun isLiked(musicId: String): Boolean = musicId in likedIds
 
     fun setSleepTimer(minutes: Int) {
         clearSleepTimer()

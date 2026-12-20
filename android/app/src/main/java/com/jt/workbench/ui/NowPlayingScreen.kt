@@ -31,8 +31,6 @@ import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lyrics
@@ -199,7 +197,6 @@ internal fun NowPlayingScreen(onBack: () -> Unit) {
     val currentLyricText = lyricLines.getOrNull(lyricIndex)?.text
     val shuffle = MusicPlayback.shuffleEnabled
     val repeat = MusicPlayback.repeatMode
-    val liked = track.id in MusicPlayback.likedIds
     val speed = MusicPlayback.playbackSpeed
     val sleepRemaining = MusicPlayback.sleepTimerRemainingMs
     val sleepAfterCurrent = MusicPlayback.sleepTimerAfterCurrent
@@ -299,34 +296,25 @@ internal fun NowPlayingScreen(onBack: () -> Unit) {
             }
 
             Column(modifier = Modifier.padding(horizontal = 24.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = track.title,
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "${trackSubtitle(track)} · ${when {
-                                isBuffering -> "缓冲中…"
-                                isStreaming -> "在线播放"
-                                else -> "本地播放"
-                            }}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    IconButton(onClick = { MusicPlayback.toggleLiked(track.id) }) {
-                        Icon(
-                            imageVector = if (liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                            contentDescription = if (liked) "取消喜欢" else "喜欢",
-                            tint = if (liked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${trackSubtitle(track)} · ${when {
+                            isBuffering -> "缓冲中…"
+                            isStreaming -> "在线播放"
+                            else -> "本地播放"
+                        }}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 if (lyricLines.isNotEmpty()) {
                     Row(
