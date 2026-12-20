@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.jt.workbench.MusicPlayback
+import com.jt.workbench.data.BaiduMusicRepository
 import com.jt.workbench.data.BookItem
 import com.jt.workbench.data.JtApi
 import com.jt.workbench.data.UserInfo
@@ -134,6 +135,7 @@ private fun FunctionArea(onOpen: (HomeSection) -> Unit) {
 fun HomeScreen(
     api: JtApi,
     user: UserInfo,
+    musicRepository: BaiduMusicRepository,
     onLogout: () -> Unit,
 ) {
     var sectionKey by rememberSaveable { mutableStateOf(HomeSection.HOME.name) }
@@ -211,7 +213,7 @@ fun HomeScreen(
                         }
                     }
                     HomeSection.MUSIC -> MusicScreen(
-                        api = api,
+                        repository = musicRepository,
                         canEdit = user.hasPermission("music:edit"),
                         onUnauthorized = onLogout,
                         onOpenPlayer = { nowPlayingOpen = true },

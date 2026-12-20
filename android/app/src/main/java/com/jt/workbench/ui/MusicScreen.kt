@@ -63,11 +63,12 @@ import androidx.compose.ui.unit.dp
 import com.jt.workbench.MusicPlayback
 import com.jt.workbench.TransferKind
 import com.jt.workbench.TransferNotifications
+import com.jt.workbench.data.BaiduMusicRepository
 import com.jt.workbench.data.CachedMusic
-import com.jt.workbench.data.JtApi
 import com.jt.workbench.data.LrcParser
 import com.jt.workbench.data.MusicItem
 import com.jt.workbench.data.UnauthorizedException
+import com.jt.workbench.data.filterMusic
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -91,7 +92,7 @@ internal fun trackSubtitle(music: MusicItem): String =
 
 @Composable
 fun MusicScreen(
-    api: JtApi,
+    repository: BaiduMusicRepository,
     onUnauthorized: () -> Unit,
     canEdit: Boolean = false,
     onOpenPlayer: () -> Unit = {},
@@ -126,12 +127,13 @@ fun MusicScreen(
             loading = true
             error = null
             try {
-                val query = keyword.trim()
-                val loaded = api.musicPage(query.takeIf { it.isNotEmpty() })
-                val all = if (query.isEmpty()) loaded else api.musicPage(null)
-                tracks = loaded
+                val all = repository.list()
+                tracks = filterMusic(all, keyword)
                 libraryTracks = all
                 MusicPlayback.updateQueue(all)
+                MusicPlayback.currentTrack?.let { current ->
+                    all.firstOrNull { it.id == current.id }?.let { MusicPlayback.refreshTrack(it) }
+                }
                 cacheInfo = withContext(Dispatchers.IO) {
                     all.associate { it.id to cache.info(it.id) }
                 }
@@ -165,9 +167,12 @@ fun MusicScreen(
         }
     }
 
-    LaunchedEffect(refreshKey, keyword) {
-        if (keyword.isNotBlank()) delay(300)
+    LaunchedEffect(refreshKey) {
         load()
+    }
+
+    LaunchedEffect(keyword, libraryTracks) {
+        tracks = filterMusic(libraryTracks, keyword)
     }
 
     LaunchedEffect(MusicPlayback.cacheRevision) {
@@ -213,9 +218,9 @@ fun MusicScreen(
             TransferNotifications.start(context, TransferKind.UPLOAD, "正在$label", subject)
             try {
                 val result = if (metadata) {
-                    api.autoMusicMetadata(target?.id, overwrite = target != null)
+                    repository.autoMetadata(libraryTracks, target?.id, overwrite = target != null)
                 } else {
-                    api.autoMusicLyrics(target?.id, overwrite = target != null)
+                    repository.autoLyrics(libraryTracks, target?.id, overwrite = target != null)
                 }
                 val summary = buildString {
                     append("$label 完成：成功 ${result.success} 首")
@@ -232,9 +237,6 @@ fun MusicScreen(
                 )
                 if (result.success > 0) {
                     refreshKey++
-                    if (metadata && currentTrackId != null && target?.id == currentTrackId) {
-                        libraryTracks.firstOrNull { it.id == currentTrackId }?.let { MusicPlayback.refreshLyric(it) }
-                    }
                 }
             } catch (e: UnauthorizedException) {
                 lyricStatus = null

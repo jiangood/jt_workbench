@@ -196,8 +196,8 @@ def object_exists(settings, object_key: str) -> bool:
     return exists_physical(settings, object_key)
 
 
-def baidu_token_info(settings) -> dict:
-    return _baidu(settings).token_info()
+def baidu_token_info(settings, *, force_refresh: bool = False) -> dict:
+    return _baidu(settings).token_info(force_refresh=force_refresh)
 
 
 def direct_upload_info(settings, object_key: str) -> dict:

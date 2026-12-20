@@ -485,6 +485,39 @@ class JtApi(
         return headers
     }
 
+    /**
+     * 获取音乐数据面所需的百度网盘短期 access_token 与应用目录。
+     * 这是音乐功能唯一调用的工作台接口；阻塞调用，请在 IO 线程使用。
+     */
+    fun baiduMusicTicketSync(force: Boolean = false): BaiduMusicTicket {
+        val query = if (force) mapOf("force" to "true") else emptyMap()
+        val request = Request.Builder()
+            .url(url("music/baidu/token", query))
+            .post(JSONObject().toString().toRequestBody(jsonType))
+            .build()
+        val data = execute(request).optJSONObject("data")
+            ?: throw ApiException("获取百度网盘令牌失败")
+        if (!data.optBoolean("supported", false)) {
+            throw ApiException("当前存储后端不支持百度网盘音乐")
+        }
+        val accessToken = data.optString("accessToken").trim()
+        if (accessToken.isEmpty()) throw ApiException("百度网盘未返回有效令牌")
+        val rootPath = data.optString("rootPath").trim().trimEnd('/')
+        if (rootPath.isEmpty()) throw ApiException("百度网盘未返回应用目录")
+        val expiresAt = if (data.isNull("expiresAt")) {
+            null
+        } else {
+            data.optLong("expiresAt").takeIf { it > 0L }
+        }
+        val appName = data.optString("appName").trim().takeIf { it.isNotEmpty() }
+        return BaiduMusicTicket(
+            accessToken = accessToken,
+            rootPath = rootPath,
+            appName = appName,
+            expiresAt = expiresAt,
+        )
+    }
+
     private fun parseMusic(o: JSONObject): MusicItem = MusicItem(
         id = o.optString("id"),
         title = o.optString("title").ifBlank { "未命名音乐" },

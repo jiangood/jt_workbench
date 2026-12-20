@@ -532,7 +532,12 @@ def test_music_baidu_direct_client_tickets(fake_baidu, tmp_path):
 
         token_resp = client.post("/api/music/baidu/token").json()
         assert token_resp["success"] is True
-        assert token_resp["data"]["accessToken"] == "access-1"
+        token_data = token_resp["data"]
+        assert token_data["supported"] is True
+        assert token_data["accessToken"] == "access-1"
+        assert token_data["appName"] == "music-test-app"
+        assert token_data["rootPath"] == "/apps/music-test-app"
+        assert isinstance(token_data["expiresAt"], int)
 
         ticket_resp = client.post("/api/music/download/ticket", json={"id": music["id"]}).json()
         assert ticket_resp["success"] is True, ticket_resp
@@ -573,6 +578,28 @@ def test_music_baidu_direct_client_tickets(fake_baidu, tmp_path):
 
         missing_ticket = client.post("/api/music/download/ticket", json={"id": "missing-music-id"}).json()
         assert missing_ticket["success"] is False
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_music_baidu_token_endpoint_force_refresh(fake_baidu, tmp_path):
+    app, client = _build_client(tmp_path)
+    try:
+        _set_token(client)
+        first = client.post("/api/music/baidu/token").json()
+        assert first["success"] is True, first
+        assert first["data"]["accessToken"] == "access-1"
+        assert fake_baidu.refresh_calls == 0
+
+        refreshed = client.post("/api/music/baidu/token", params={"force": "true"}).json()
+        assert refreshed["success"] is True, refreshed
+        data = refreshed["data"]
+        assert data["supported"] is True
+        assert data["accessToken"] == "access-2"
+        assert data["appName"] == "music-test-app"
+        assert data["rootPath"] == "/apps/music-test-app"
+        assert isinstance(data["expiresAt"], int)
+        assert fake_baidu.refresh_calls == 1
     finally:
         client.__exit__(None, None, None)
 

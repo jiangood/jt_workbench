@@ -312,12 +312,22 @@ async def import_uploaded(request: Request, _perm=Depends(require_perm("music:ed
 
 
 @router.post("/baidu/token")
-def baidu_token(request: Request, _perm=Depends(require_perm("music:edit"))):
+def baidu_token(request: Request, _perm=Depends(require_perm("music:read"))):
     settings = request.app.state.settings
     if object_storage.backend_type(settings) != "BAIDU":
         return ok({"supported": False})
-    info = object_storage.baidu_token_info(settings)
-    return ok({"supported": True, "accessToken": info["accessToken"], "expiresAt": info["expiresAt"]})
+    force = str(request.query_params.get("force") or "").strip().lower() in {"1", "true", "yes"}
+    info = object_storage.baidu_token_info(settings, force_refresh=force)
+    backend = object_storage.baidu_client(settings)
+    return ok(
+        {
+            "supported": True,
+            "accessToken": info["accessToken"],
+            "expiresAt": info["expiresAt"],
+            "appName": backend.cfg.app_name,
+            "rootPath": backend.cfg.root_path,
+        }
+    )
 
 
 @router.post("/download/ticket")

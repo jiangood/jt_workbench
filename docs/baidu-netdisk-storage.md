@@ -84,7 +84,7 @@
 - 音频读取/下载：`GET /api/music/file/{id}`、`GET /api/music/download/{id}` 统一走通用对象存储（含百度缓存）；歌词 `GET /api/music/lrc/{id}` 读取同名 `.lrc`。
 - 在线流媒体播放：`GET/HEAD /api/music/stream/{id}` 支持单段 HTTP `Range`（200/206/416、`Accept-Ranges: bytes`、`Content-Range`），直接按范围流式透传百度网盘 `dlink`（或旧对象存储），不下载完整文件、不写入百度本地缓存，供客户端未下载歌曲直接在线播放与拖动进度；`HEAD` 只返回文件长度和版本。
 - 上传/更换/删除接口仍保留：`POST /api/music/upload`、`/upload/prepare|chunk|complete`、`/upload/direct/prepare|complete`、`/music/delete`、`/lrc/upload`、`/lrc/batch-upload`、`/lrc/delete`，操作直接作用于网盘目录文件，不写音乐数据库；`/music/create`、`/music/update`、`/music/import` 会返回提示，不再维护元数据。
-- Web 音乐页支持单曲/批量「自动匹配歌词」与「自动编辑元数据」；Android 客户端音乐页的更多菜单与歌曲操作中也提供对应入口（自动操作需要 `music:edit` 权限）。音乐页不再提供音频/歌词文件上传、下载或同步入口，文件上传/下载统一由网盘管理完成。Windows 客户端已移除音乐播放功能，`音乐` 目录通过网盘管理操作，并可使用「文件夹同步」按云端为准单向镜像到本地。
+- Web 端已移除音乐页面；Android 客户端音乐页的更多菜单与歌曲操作中提供「自动匹配歌词」与「自动编辑元数据」入口（自动操作需要 `music:edit` 权限）。音乐界面不提供音频/歌词文件上传、下载或同步入口，文件上传/下载统一由网盘管理完成。Windows 客户端已移除音乐播放功能，`音乐` 目录通过网盘管理操作，并可使用「文件夹同步」按云端为准单向镜像到本地。
 - 批量上传歌词接口仍保留（按 LRC 文件名匹配音乐文件名/歌名/“歌手 - 歌名”），但音乐界面已移除上传入口，统一通过网盘管理上传文件。
 - 同名文件拒绝规则继续生效；删除音乐时一并删除同名 `.lrc`。
 
@@ -109,10 +109,10 @@
 | --- | --- |
 | `POST /api/music/upload/direct/prepare` | 校验文件名/大小，创建上传会话，返回 `uploadId`、`objectName`、`remotePath`、`chunkSize`、`accessToken`、`expiresAt`；未启用返回 `{supported: false}` |
 | `POST /api/music/upload/direct/complete` | 客户端直传百度成功后调用；服务端用 `filemetas` 校验远端存在且大小一致，不接收文件字节 |
-| `POST /api/music/baidu/token` | 登录态取票接口，服务端刷新令牌后返回最新 `accessToken` 与过期时间（客户端仅在内存中使用） |
+| `POST /api/music/baidu/token` | 登录态取票接口（需要 `music:read`，支持 `?force=true` 强制刷新令牌），返回最新 `accessToken`、`expiresAt`、`appName`、`rootPath`；客户端仅在内存中使用。这是 Android 音乐唯一调用的工作台接口 |
 | `POST /api/music/download/ticket` | 百度曲目返回 `dlink`（带 `access_token`）、`headers`（`User-Agent: pan.baidu.com`）、`version`、`size`；未启用或对象不存在返回 `{supported: false}` 或错误，客户端继续走 `/api/music/file/{id}` |
 
-- **Android**（`JtApi.kt`）：优先直连 prepare → 客户端 4MB 分片上传 → direct/complete；令牌错误自动取票重试一次，直连失败回退服务端分片上传；下载优先 `music/download/ticket`，独立 OkHttp 客户端支持 `Range` 断点续传；`MusicCache` 按版本区分 `.part`，同步下载缓存音频与同名 LRC。播放时优先本地已缓存文件，未缓存歌曲直接由 ExoPlayer（`ProgressiveMediaSource` + `DefaultHttpDataSource`，携带会话 Cookie）请求 `music/stream/{id}` 在线播放；音乐页不提供上传/下载/同步入口。
+- **Android**（`BaiduMusicRepository.kt`）：音乐数据面直连百度网盘，运行时不再调用 `/api/music/page|stream|download/ticket|lrc/*|upload/*` 等业务接口，只通过 `POST /api/music/baidu/token` 获取短期 `access_token` 与 `/apps/<产品名称>` 目录。列表直接分页扫描 `音乐` 目录并并发读取同名 `.meta.json`，保持与后端一致的虚拟 ID、版本号（音频/歌词/元数据）与排序规则；在线播放使用 ExoPlayer + 自定义 Media3 `DataSource`，按 `Range` 拉取 `dlink` 流并在 401/403 或令牌失效时强制刷新令牌重试；缓存下载保留 `.part` 支持 `Range` 断点续传并校验 `Content-Range` 与大小；歌词读取同名 `.lrc`（UTF-8/BOM、GB18030 等解码）。自动搜索歌词与自动编辑元数据均在客户端实现，按 LRCLIB 优先、网易云兜底匹配（规范化歌名/歌手并按时长/同步歌词打分，纯文本转 LRC）；自动编辑元数据只上传同名 `.meta.json`（`title/artist/album/duration/source/updatedAt`）并按需写入同名 `.lrc`，**不重写音频文件标签**，上传走百度分片接口并覆盖同名旁车文件；音乐页不提供上传/下载/同步入口。
 - **Windows**（`JtApiClient.cs`）：已移除音乐播放与音乐直连上传/下载逻辑，`音乐` 目录通过网盘管理按普通文件夹操作；网盘「更多 → 文件夹同步…」提供通用文件夹单向镜像（云端为准），递归对比网盘与本地目录后下载新增/变更文件并删除本地多余内容。
 - 客户端不会持久化 `access_token`，也不会接触 `SecretKey` / `refresh_token`。
 - Android 书籍上传支持一次多选多个 EPUB/PDF，也支持选择文件夹后递归扫描子目录批量上传（自动跳过非 EPUB/PDF 与隐藏文件）；音乐界面已移除上传/下载/同步入口，文件传输由网盘管理统一提供。

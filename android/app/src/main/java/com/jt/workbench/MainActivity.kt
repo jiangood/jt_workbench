@@ -58,6 +58,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.jt.workbench.data.ApiException
+import com.jt.workbench.data.BaiduMusicRepository
 import com.jt.workbench.data.JtApi
 import com.jt.workbench.data.TokenStore
 import com.jt.workbench.data.UnauthorizedException
@@ -73,12 +74,13 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val tokenStore = TokenStore(applicationContext)
         val api = JtApi(tokenStore)
-        MusicPlayback.initialize(applicationContext, api)
+        val musicRepository = BaiduMusicRepository(api)
+        MusicPlayback.initialize(applicationContext, musicRepository)
         setContent {
             JtTheme {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     Box(modifier = Modifier.fillMaxSize()) {
-                        AppRoot(api, tokenStore)
+                        AppRoot(api, tokenStore, musicRepository)
                     }
                 }
             }
@@ -93,7 +95,7 @@ private sealed interface AuthState {
 }
 
 @Composable
-private fun AppRoot(api: JtApi, tokenStore: TokenStore) {
+private fun AppRoot(api: JtApi, tokenStore: TokenStore, musicRepository: BaiduMusicRepository) {
     var state by remember { mutableStateOf<AuthState>(AuthState.Loading) }
 
     LaunchedEffect(Unit) {
@@ -126,6 +128,7 @@ private fun AppRoot(api: JtApi, tokenStore: TokenStore) {
         is AuthState.LoggedIn -> HomeScreen(
             api = api,
             user = current.user,
+            musicRepository = musicRepository,
             onLogout = {
                 MusicPlayback.release()
                 state = AuthState.LoggedOut

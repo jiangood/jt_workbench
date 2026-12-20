@@ -12,10 +12,9 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
-import com.jt.workbench.data.JtApi
+import com.jt.workbench.data.BaiduMusicRepository
 import com.jt.workbench.data.LrcLine
 import com.jt.workbench.data.LrcParser
 import com.jt.workbench.data.MusicCache
@@ -46,7 +45,7 @@ object MusicPlayback {
     private const val KEY_SPEED = "playback_speed"
 
     private lateinit var appContext: Context
-    private lateinit var api: JtApi
+    private lateinit var repository: BaiduMusicRepository
     private var prefs: SharedPreferences? = null
     lateinit var cache: MusicCache
         private set
@@ -98,13 +97,13 @@ object MusicPlayback {
     val sleepTimerActive: Boolean
         get() = sleepTimerRemainingMs != null || sleepTimerAfterCurrent
 
-    fun initialize(context: Context, api: JtApi) {
+    fun initialize(context: Context, repository: BaiduMusicRepository) {
         if (!::appContext.isInitialized) {
             appContext = context.applicationContext
             cache = MusicCache(File(appContext.filesDir, "music"))
             loadPreferences()
         }
-        this.api = api
+        this.repository = repository
     }
 
     private fun loadPreferences() {
@@ -192,12 +191,14 @@ object MusicPlayback {
         if (file != null) {
             p.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
         } else {
-            val source = ProgressiveMediaSource.Factory(
-                DefaultHttpDataSource.Factory()
-                    .setDefaultRequestProperties(api.musicStreamHeaders())
-                    .setConnectTimeoutMs(15_000)
-                    .setReadTimeoutMs(60_000),
-            ).createMediaSource(MediaItem.fromUri(api.musicStreamUrl(music.id)))
+            val streamUri = Uri.Builder()
+                .scheme("https")
+                .authority("pan.baidu.com")
+                .appendPath("music")
+                .appendPath(music.filename ?: music.id)
+                .build()
+            val source = ProgressiveMediaSource.Factory(repository.streamDataSourceFactory(music))
+                .createMediaSource(MediaItem.fromUri(streamUri))
             p.setMediaSource(source)
         }
         p.prepare()
@@ -238,17 +239,17 @@ object MusicPlayback {
     }
 
     private suspend fun cacheTrackForOffline(music: MusicItem) {
-        if (!::api.isInitialized) return
+        if (!::repository.isInitialized) return
         val existing = withContext(Dispatchers.IO) { cache.info(music.id) }
         if (existing != null && !MusicCache.isStale(existing.version, music.version)) return
         val temp = withContext(Dispatchers.IO) { cache.partialFile(music.id, music.version) }
         try {
-            val result = api.downloadMusicToFile(music.id, temp)
+            val result = repository.downloadToFile(music, temp)
             val ext = MusicCache.extensionOf(music.format, music.filename) ?: "audio"
             withContext(Dispatchers.IO) { cache.commit(music.id, temp, result.version, ext) }
             if (music.hasLrc) {
                 try {
-                    val text = api.downloadMusicLrc(music.id)
+                    val text = repository.downloadLyrics(music)
                     if (text != null) {
                         withContext(Dispatchers.IO) { cache.commitLyric(music.id, text, music.lrcVersion) }
                     }
@@ -431,6 +432,19 @@ object MusicPlayback {
         loadLyricFor(music)
     }
 
+    /** 刷新曲库后同步当前播放曲目信息（标题/歌手/歌词版本变化时重新加载歌词）。 */
+    fun refreshTrack(music: MusicItem) {
+        queue = queue.map { if (it.id == music.id) music else it }
+        val current = currentTrack
+        if (current?.id == music.id) {
+            currentTrack = music
+            if (current.hasLrc != music.hasLrc || current.lrcVersion != music.lrcVersion) {
+                loadLyricFor(music)
+            }
+            if (::appContext.isInitialized) MusicPlaybackService.sync(appContext)
+        }
+    }
+
     /** 删除本地缓存时调用：如果正在播放该曲目则停止并清空播放状态。 */
     fun stopIfCurrent(musicId: String) {
         if (currentTrack?.id == musicId) {
@@ -472,6 +486,7 @@ object MusicPlayback {
         player?.release()
         player = null
         queue = emptyList()
+        if (::repository.isInitialized) repository.clearTicket()
     }
 
     fun currentLyricIndex(): Int {
@@ -561,7 +576,7 @@ object MusicPlayback {
                     if (cachedFile != null && (version.isNullOrBlank() || cachedVersion == version)) {
                         LrcParser.parse(cachedFile.readText())
                     } else {
-                        val text = api.downloadMusicLrc(music.id)
+                        val text = repository.downloadLyrics(music)
                         if (text != null) {
                             cache.commitLyric(music.id, text, version)
                             LrcParser.parse(text)

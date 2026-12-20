@@ -141,6 +141,10 @@ data class MusicItem(
     val lrcFilename: String? = null,
     val lrcSize: Long? = null,
     val lrcVersion: String? = null,
+    val remotePath: String? = null,
+    val lrcPath: String? = null,
+    val metaPath: String? = null,
+    val metaVersion: String? = null,
 )
 
 data class MusicDownloadResult(

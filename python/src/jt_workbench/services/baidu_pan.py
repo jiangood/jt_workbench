@@ -1058,8 +1058,8 @@ class BaiduBackend:
         except Exception:
             return False
 
-    def token_info(self) -> dict[str, Any]:
-        token = self.access_token()
+    def token_info(self, *, force_refresh: bool = False) -> dict[str, Any]:
+        token = self.access_token(force_refresh=force_refresh)
         data = self._load_token() or {}
         try:
             expires_at = float(data.get("expires_at")) if data.get("expires_at") else None
