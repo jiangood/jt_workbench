@@ -11,7 +11,15 @@ from jt_workbench.services.baidu_pan import BaiduBackend
 
 BAIDU_SEGMENT = "baidu"
 KEY_PREFIX = "baidu:"
-NAMESPACE_FOLDERS = {"music": "音乐", "book": "书籍"}
+NAMESPACE_FOLDERS = {
+    "music": "音乐",
+    "book": "书籍",
+    "note-image": "笔记图片",
+    "note-file": "笔记附件",
+    "zsxq-image": "知识星球图片",
+    "zsxq-file": "知识星球附件",
+    "backup": "数据库备份",
+}
 _KEY_NAMESPACE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _BAD_FILENAME_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 

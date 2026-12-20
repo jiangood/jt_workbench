@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 from pathlib import Path
 
 from fastapi.responses import FileResponse, JSONResponse
@@ -59,6 +60,35 @@ def _cleanup_legacy_jobs(app) -> None:
                 job.cron = "0 40 15 ? * MON-FRI"
                 job.name = "短线形态扫描（兜底）"
         db.commit()
+
+
+def _start_note_storage_migration(app) -> None:
+    """百度网盘已配置并授权时，后台自动把历史笔记文件从旧存储迁移到网盘（幂等）。"""
+    settings = app.state.settings
+    try:
+        from jt_workbench.services import note_migration, object_storage
+        from jt_workbench.services.baidu_pan import BaiduBackend
+
+        if object_storage.backend_type(settings) != "BAIDU":
+            return
+        if not BaiduBackend(settings).status().get("authorized"):
+            return
+        if note_migration.is_migrating():
+            return
+    except Exception:
+        return
+    session_factory = app.state.session_factory
+    logger = logging.getLogger(__name__)
+
+    def worker():
+        try:
+            with session_factory() as db:
+                message = note_migration.migrate_legacy_note_files(settings, db, logger)
+                logger.info(message)
+        except Exception:
+            logger.exception("自动迁移笔记文件到百度网盘失败")
+
+    threading.Thread(target=worker, name="note-storage-migrate", daemon=True).start()
 
 
 def _mount_spa(app) -> None:
@@ -124,4 +154,5 @@ def build_app(settings: Settings | None = None):
         app.include_router(router, prefix="/api")
     _cleanup_legacy_jobs(app)
     _mount_spa(app)
+    _start_note_storage_migration(app)
     return app

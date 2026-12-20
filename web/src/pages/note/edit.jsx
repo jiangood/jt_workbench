@@ -24,7 +24,8 @@ import UnlockOutlined from '@ant-design/icons/UnlockOutlined';
 import UnorderedListOutlined from '@ant-design/icons/UnorderedListOutlined';
 import {Button, Drawer, Dropdown, Form, Input, Modal, Select, Space, Spin, Switch, Tag, Tooltip, message} from 'antd'
 import React from 'react'
-import {FieldUploadFile, HttpClient, Page, PageUtils, history} from '@jiangood/open-admin'
+import {HttpClient, Page, PageUtils, history} from '@jiangood/open-admin'
+import NoteAttachmentUpload from './NoteAttachmentUpload'
 import {validateSourceUrl} from './html'
 import {renderMarkdown} from './markdown'
 import {forgetPassword, getRememberedPassword, rememberPassword} from './unlock-store'
@@ -613,11 +614,11 @@ export class NoteEditorPane extends React.Component {
                 const fd = new FormData()
                 fd.append('file', file)
                 fd.append('isPublic', 'true')
-                const rs = await HttpClient.post('sys-file/upload-image', fd, null, {autoShowErrorMessage: false})
+                const rs = await HttpClient.post('note/upload-image', fd, null, {autoShowErrorMessage: false})
                 const objectName = rs?.data?.objectName
                 if (!objectName) throw new Error('图片上传失败')
                 const alt = (file.name || '图片').replace(/\.[^.]+$/, '').replace(/[\[\]]/g, '')
-                snippets.push(`![${alt}](/file/${objectName})`)
+                snippets.push(`![${alt}](/api/note/file/${encodeURI(objectName)})`)
             }
             if (snippets.length) {
                 this.insertBlock(snippets.join('\n\n'))
@@ -945,7 +946,7 @@ export class NoteEditorPane extends React.Component {
                                     </Form.Item>
                                     <Form.Item label='附件' name='attachments'
                                                extra='支持 PDF、Word、压缩包等；正文图片会跟随笔记一起保存。'>
-                                        <FieldUploadFile maxCount={20} listType='text' isPublic={false}/>
+                                        <NoteAttachmentUpload maxCount={20} listType='text' isPublic={false}/>
                                     </Form.Item>
                                     <Form.Item label='加密' name='encrypted' valuePropName='checked'
                                                extra='开启后仅加密正文（Markdown）；标题、目录、附件与原文链接保持明文，查看和编辑正文需输入密码。'>

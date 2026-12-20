@@ -55,7 +55,10 @@ export function sanitizeNoteHtml(raw) {
         img.removeAttribute('style')
         img.setAttribute('loading', 'lazy')
         img.setAttribute('referrerpolicy', 'no-referrer')
-        if (src.startsWith('/file/') || src.startsWith('/api/') || src.startsWith('/sys-file/') || src.startsWith('/admin/')) {
+        if (src.startsWith('/file/')) {
+            src = `/api/note/file/${src.slice('/file/'.length)}`
+        }
+        if (src.startsWith('/api/') || src.startsWith('/sys-file/') || src.startsWith('/admin/')) {
             img.setAttribute('src', UrlUtils.contextPath(src))
         } else if (/^https?:\/\//i.test(src)) {
             img.setAttribute('src', src)
@@ -69,6 +72,8 @@ export function sanitizeNoteHtml(raw) {
         if (/^https?:\/\//i.test(href)) {
             link.setAttribute('target', '_blank')
             link.setAttribute('rel', 'noreferrer noopener')
+        } else if (href.startsWith('/file/')) {
+            link.setAttribute('href', UrlUtils.contextPath(`/api/note/file/${href.slice('/file/'.length)}`))
         } else if (href.startsWith('/')) {
             link.setAttribute('href', UrlUtils.contextPath(href))
         }

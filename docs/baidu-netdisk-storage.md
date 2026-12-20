@@ -37,6 +37,13 @@
   - `GET /api/storage/baidu/oauth/callback`：授权回调，完成后跳回 `/system/config`
   - `POST /api/storage/baidu/clear`：清除已保存的授权令牌
 
+## 笔记：图片与附件（通用对象存储，不依赖 S3）
+
+- 笔记图片与附件通过 `services/note_files.py` 走通用对象存储；`storage.store-type: BAIDU` 时写入网盘 `笔记图片` / `笔记附件` 目录，不再调用框架 `SysFile` 物理存储（S3）。
+- `SysFile.object_name` 保持稳定逻辑引用（正文链接 `/api/note/file/<objectName>`、附件列表均不变），实际存储 key 记录在 `SysFile.extra3`；加密笔记中的历史图片链接也无需改写。
+- 历史笔记文件迁移：启动时若已配置并授权百度网盘会自动后台迁移；也可调用 `POST /api/note/storage/migrate`（`{limit?, deleteSource?}`，权限 `note:edit`），可重复执行/断点续跑，默认保留旧文件。
+- 笔记文件读取/下载接口：`GET /api/note/file/{objectName}`、`GET /api/note/download/{objectName}`，由后端按 `extra3` 从百度网盘或旧存储读取。
+
 ## 音乐：网盘目录即曲库（无数据库）
 
 音乐不依赖 `music` / `music_lyric` 数据库表，曲库直接扫描百度网盘 `/apps/<产品名称>/音乐` 目录（`services/music_library.py`）：

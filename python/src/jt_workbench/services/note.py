@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import re
+import urllib.parse
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
 from open_admin import BusinessException
-from open_admin.core.files import confirm_temp_files, discard_temp_files, extract_object_names_from_html
+from open_admin.core.files import confirm_temp_files
 from open_admin.core.utils import friendly_past_time, now
 from open_admin.models import SysFile, uuid7
 from jt_workbench.models import Note, NoteFolder, NoteState
+from jt_workbench.services import note_files
 from jt_workbench.services.note_crypto import decrypt_content, encrypt_content
 from jt_workbench.util import audit_fields, dt
 
@@ -125,9 +127,21 @@ def _first_non_blank(first: str | None, second: str | None) -> str | None:
     return second if not _blank_to_null(first) else first
 
 
+_NOTE_FILE_REF_RE = re.compile(r"/api/note/file/([^)\s\"'<>]+)")
+_LEGACY_FILE_REF_RE = re.compile(r"(?<![A-Za-z0-9_])/file/([A-Za-z0-9_.\-/]+)")
+
+
 def _content_refs(content: str | None) -> list[str]:
-    refs = extract_object_names_from_html(content)
-    return [name for name in refs if ".." not in name]
+    if not content:
+        return []
+    refs: list[str] = []
+    for pattern in (_NOTE_FILE_REF_RE, _LEGACY_FILE_REF_RE):
+        for match in pattern.finditer(content):
+            raw = match.group(1)
+            name = urllib.parse.unquote(raw).rstrip("./")
+            if name and ".." not in name and name not in refs:
+                refs.append(name)
+    return refs
 
 
 def _all_refs(row: Note) -> list[str]:
@@ -136,6 +150,21 @@ def _all_refs(row: Note) -> list[str]:
         if name not in names:
             names.append(name)
     return names
+
+
+def _delete_file_refs(db, settings, refs: list[str], *, note_id: str | None = None) -> int:
+    names = [name for name in dict.fromkeys(refs) if name]
+    if not names:
+        return 0
+    rows = db.execute(select(SysFile).where(SysFile.object_name.in_(names))).scalars().all()
+    removable: list[SysFile] = []
+    for row in rows:
+        if row.join_table and row.join_table != JOIN_TABLE:
+            continue
+        if note_id and row.join_id and row.join_id != note_id:
+            continue
+        removable.append(row)
+    return note_files.delete_rows(db, settings, removable)
 
 
 def _normalize(row: Note) -> None:
@@ -248,7 +277,7 @@ def unlock(db, note_id: str | None, password: str | None) -> dict | None:
     return data
 
 
-def create(db, payload: dict) -> dict:
+def create(db, payload: dict, settings=None) -> dict:
     payload = payload or {}
     row = Note(
         id=uuid7(),
@@ -276,7 +305,7 @@ def create(db, payload: dict) -> dict:
     return serialize_note(row)
 
 
-def update(db, payload: dict) -> dict | None:
+def update(db, payload: dict, settings=None) -> dict | None:
     payload = payload or {}
     note_id = payload.get("id")
     if not note_id:
@@ -289,7 +318,7 @@ def update(db, payload: dict) -> dict | None:
         password = _require_input_password(payload.get("password"))
         row.content = decrypt_content(row.encrypted_data, password)
 
-    discard_temp_files(db, JOIN_TABLE, row.id, _all_refs(row))
+    old_refs = _all_refs(row)
 
     row.title = _blank_to_null(payload.get("title")) or default_note_title()
     row.folder_id = _blank_to_null(payload.get("folderId"))
@@ -301,6 +330,11 @@ def update(db, payload: dict) -> dict | None:
     if payload.get("category") is not None:
         row.category = payload.get("category")
     _normalize(row)
+
+    new_refs = _all_refs(row)
+    removed_refs = [name for name in old_refs if name not in new_refs]
+    if removed_refs and settings is not None:
+        _delete_file_refs(db, settings, removed_refs, note_id=row.id)
 
     requested = payload.get("encrypted")
     target_encrypted = bool(requested) if requested is not None else was_encrypted
@@ -324,9 +358,24 @@ def update(db, payload: dict) -> dict | None:
     return serialize_note(row)
 
 
-def _discard_note_files(db, row: Note) -> None:
-    if not _is_encrypted(row) or row.content:
-        discard_temp_files(db, JOIN_TABLE, row.id, _all_refs(row))
+def _discard_note_files(db, row: Note, settings=None) -> None:
+    if settings is None:
+        return
+    refs = _all_refs(row)
+    rows = db.execute(
+        select(SysFile).where(
+            (SysFile.join_table == JOIN_TABLE) & (SysFile.join_id == row.id)
+        )
+    ).scalars().all()
+    names = {row_obj.object_name for row_obj in rows if row_obj.object_name}
+    targets = list(rows)
+    for name in refs:
+        if name in names:
+            continue
+        file_row = db.execute(select(SysFile).where(SysFile.object_name == name)).scalars().first()
+        if file_row is not None and (not file_row.join_table or file_row.join_table == JOIN_TABLE):
+            targets.append(file_row)
+    note_files.delete_rows(db, settings, targets)
 
 
 def delete(db, note_id: str | None) -> None:
@@ -358,7 +407,7 @@ def restore(db, note_id: str | None) -> dict | None:
     return info(db, note_id)
 
 
-def purge(db, note_id: str | None) -> bool:
+def purge(db, note_id: str | None, settings=None) -> bool:
     """彻底删除回收站中的笔记（物理删除），同时清理附件/正文图片引用。"""
     if not note_id:
         return False
@@ -371,20 +420,20 @@ def purge(db, note_id: str | None) -> bool:
         return False
     if state is None or state.deleted_at is None:
         return False
-    _discard_note_files(db, row)
+    _discard_note_files(db, row, settings)
     db.delete(state)
     db.delete(row)
     db.flush()
     return True
 
 
-def clear_trash(db) -> int:
+def clear_trash(db, settings=None) -> int:
     note_ids = list(
         db.execute(select(NoteState.note_id).where(NoteState.deleted_at.is_not(None))).scalars().all()
     )
     purged = 0
     for note_id in note_ids:
-        if purge(db, note_id):
+        if purge(db, note_id, settings):
             purged += 1
     # 清理已不存在笔记的孤儿状态
     existing_ids = set(db.execute(select(Note.id)).scalars().all())

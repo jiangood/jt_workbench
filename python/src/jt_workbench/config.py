@@ -180,7 +180,7 @@ def register_business_config() -> None:
                         {"value": "LEGACY", "label": "旧存储（S3 / 本地）"},
                         {"value": "BAIDU", "label": "百度网盘"},
                     ],
-                    hint="通用对象存储后端，当前已由音乐业务接入，后续模块可复用；带 /baidu/ 路径段的文件自动走百度网盘，旧文件仍走旧存储",
+                    hint="通用对象存储后端，音乐、书库、笔记等模块已接入；baidu: 前缀对象走百度网盘，旧文件仍兼容旧存储",
                 ),
                 ConfigSpec(
                     key="storage.baidu.app-key",

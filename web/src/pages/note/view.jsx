@@ -288,8 +288,8 @@ export default class NoteViewPage extends React.Component {
             </div>
             <ul className='note-view-attachment-list'>
                 {files.map(file => {
-                    const href = UrlUtils.contextPath(`/sys-file/download/${encodeURI(file.objectName)}`)
-                    const preview = UrlUtils.contextPath(`/file/${encodeURI(file.objectName)}`)
+                    const href = UrlUtils.contextPath(`/api/note/download/${encodeURI(file.objectName)}`)
+                    const preview = UrlUtils.contextPath(`/api/note/file/${encodeURI(file.objectName)}`)
                     const size = fmtSize(file.size)
                     return <li key={file.objectName}>
                         <a href={preview} target='_blank' rel='noreferrer' className='note-view-attachment'>

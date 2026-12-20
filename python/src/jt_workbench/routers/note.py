@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import mimetypes
+import threading
+import urllib.parse
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
 from sqlalchemy import select
 
 from open_admin import (
+    BusinessException,
     DbSession,
     apply_sort,
     get_current_user,
@@ -15,9 +19,11 @@ from open_admin import (
     require_perm,
     write_log,
 )
+from open_admin.core.tasklog import TaskLogContext, finish_task, start_task
 from open_admin.models import uuid7
 from jt_workbench.models import Note, NoteFolder, NoteState
 from jt_workbench.services import note as note_service
+from jt_workbench.services import note_files, note_migration, object_storage
 
 router = APIRouter(prefix="/note", dependencies=[Depends(get_current_user)])
 
@@ -96,11 +102,151 @@ async def unlock(request: Request, db: DbSession, _perm=Depends(require_perm("no
     return ok(data) if data is not None else ok(None)
 
 
+@router.post("/upload")
+async def upload(
+    request: Request,
+    db: DbSession,
+    file: UploadFile = File(...),
+    isPublic: str = Form("false"),
+    _perm=Depends(require_perm("note:edit")),
+):
+    settings = request.app.state.settings
+    data = await file.read()
+    row = note_files.upload_note_file(
+        db,
+        settings,
+        file.filename,
+        data,
+        is_image=False,
+        is_public=_as_bool(isPublic),
+        create_user=getattr(getattr(request.state, "user", None), "id", None),
+    )
+    return ok({"objectName": row.object_name, "name": row.origin_name})
+
+
+@router.post("/upload-image")
+async def upload_image(
+    request: Request,
+    db: DbSession,
+    file: UploadFile = File(...),
+    thumb: UploadFile | None = File(None),
+    isPublic: str = Form("true"),
+    _perm=Depends(require_perm("note:edit")),
+):
+    settings = request.app.state.settings
+    data = await file.read()
+    row = note_files.upload_note_file(
+        db,
+        settings,
+        file.filename,
+        data,
+        is_image=True,
+        is_public=_as_bool(isPublic),
+        create_user=getattr(getattr(request.state, "user", None), "id", None),
+    )
+    return ok(
+        {
+            "objectName": row.object_name,
+            "thumbObjectName": row.object_name,
+            "name": row.origin_name,
+        }
+    )
+
+
+def _serve_note_file(db, settings, object_name: str, *, download: bool) -> Response:
+    name = urllib.parse.unquote(str(object_name or "").strip().lstrip("/"))
+    if not name or ".." in name:
+        return Response(status_code=404)
+    row = note_files.find_row(db, name)
+    if row is None or not note_files.is_note_file(db, row):
+        return Response(status_code=404)
+    try:
+        _, data = note_files.read_content(db, settings, name)
+    except Exception:
+        return Response(status_code=404)
+    filename = row.origin_name or name.rsplit("/", 1)[-1]
+    mime = row.mime_type or mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    kind = "attachment" if download else "inline"
+    headers = {
+        "Content-Disposition": f"{kind}; filename*=UTF-8''{urllib.parse.quote(filename)}",
+        "Cache-Control": "private, max-age=3600",
+    }
+    return Response(content=data, media_type=mime, headers=headers)
+
+
+@router.get("/file/{object_name:path}")
+def file_inline(
+    request: Request,
+    db: DbSession,
+    object_name: str,
+    _perm=Depends(require_perm("note:read")),
+):
+    return _serve_note_file(db, request.app.state.settings, object_name, download=False)
+
+
+@router.get("/download/{object_name:path}")
+def file_download(
+    request: Request,
+    db: DbSession,
+    object_name: str,
+    _perm=Depends(require_perm("note:read")),
+):
+    return _serve_note_file(db, request.app.state.settings, object_name, download=True)
+
+
+@router.post("/storage/migrate")
+async def migrate_storage(request: Request, db: DbSession, _perm=Depends(require_perm("note:edit"))):
+    """把笔记引用的旧存储文件复制到百度网盘并切换存储 key；默认保留旧文件。"""
+    settings = request.app.state.settings
+    if object_storage.backend_type(settings) != "BAIDU":
+        raise BusinessException("请先将「系统参数 → 存储设置 → 默认存储后端」切换为 BAIDU")
+    if note_migration.is_migrating():
+        raise BusinessException("已有笔记文件迁移任务在执行")
+    payload = await request.json() if request.headers.get("content-type") else {}
+    payload = payload if isinstance(payload, dict) else {}
+    try:
+        limit = max(0, int(payload.get("limit") or 0))
+    except (TypeError, ValueError) as exc:
+        raise BusinessException("limit 参数无效") from exc
+    delete_source = bool(payload.get("deleteSource"))
+    log_id = uuid7()
+    start_task(db, log_id, "note-storage-migrate", "笔记文件迁移到百度网盘", "note:edit")
+    db.commit()
+    session_factory = request.app.state.session_factory
+
+    def worker():
+        with session_factory() as worker_db:
+            logger = TaskLogContext(settings, worker_db, log_id)
+            try:
+                note_migration.migrate_legacy_note_files(
+                    settings,
+                    worker_db,
+                    logger,
+                    limit=limit,
+                    delete_source=delete_source,
+                )
+                finish_task(worker_db, log_id, True)
+                worker_db.commit()
+            except Exception as exc:
+                try:
+                    worker_db.rollback()
+                except Exception:
+                    pass
+                try:
+                    finish_task(worker_db, log_id, False, str(exc))
+                    worker_db.commit()
+                except Exception:
+                    pass
+
+    threading.Thread(target=worker, name=f"note-migrate-{log_id[:6]}", daemon=True).start()
+    return ok({"logId": log_id}, msg="已开始笔记文件迁移，可在后台任务中查看进度")
+
+
 @router.post("/create")
 async def create(request: Request, db: DbSession, _perm=Depends(require_perm("note:edit"))):
     payload = await request.json()
     payload = payload if isinstance(payload, dict) else {}
-    saved = note_service.create(db, payload)
+    saved = note_service.create(db, payload, request.app.state.settings)
     write_log(db, "笔记-创建", f"创建笔记「{saved.get('title') or ''}」", request=request, params=payload)
     return ok(saved)
 
@@ -109,7 +255,7 @@ async def create(request: Request, db: DbSession, _perm=Depends(require_perm("no
 async def update(request: Request, db: DbSession, _perm=Depends(require_perm("note:edit"))):
     payload = await request.json()
     payload = payload if isinstance(payload, dict) else {}
-    saved = note_service.update(db, payload)
+    saved = note_service.update(db, payload, request.app.state.settings)
     if saved is None:
         return ok(None)
     write_log(db, "笔记-更新", f"更新笔记「{saved.get('title') or ''}」", request=request, params=payload)
@@ -141,14 +287,14 @@ async def purge(request: Request, db: DbSession, _perm=Depends(require_perm("not
     payload = await request.json() if request.headers.get("content-type") else {}
     payload = payload if isinstance(payload, dict) else {}
     note_id = payload.get("id")
-    note_service.purge(db, note_id)
+    note_service.purge(db, note_id, request.app.state.settings)
     write_log(db, "笔记-彻底删除", f"彻底删除笔记 {note_id or ''}", request=request, params=payload)
     return ok()
 
 
 @router.post("/trash/clear")
 async def clear_trash(request: Request, db: DbSession, _perm=Depends(require_perm("note:edit"))):
-    count = note_service.clear_trash(db)
+    count = note_service.clear_trash(db, request.app.state.settings)
     write_log(db, "笔记-清空回收站", f"清空回收站（{count} 篇）", request=request)
     return ok({"count": count})
 
