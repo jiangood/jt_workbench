@@ -15,10 +15,8 @@ internal sealed class MainForm : Form
     private readonly Panel _content;
     private readonly Label _headerTitle;
     private readonly Label _headerSubtitle;
-    private readonly NavItem _navNotes;
-    private readonly NavItem _navBooks;
-    private readonly NavItem _navMusic;
     private readonly NavItem _navNetdisk;
+    private readonly NavItem _navNotes;
     private readonly NavItem _navReminders;
     private readonly NavItem _navSettings;
     private readonly MusicPlayback _playback;
@@ -80,17 +78,13 @@ internal sealed class MainForm : Form
         };
         brandPanel.Controls.AddRange(new Control[] { brand, brandSub });
 
-        _navNotes = new NavItem("笔记", Icons.Note);
-        _navBooks = new NavItem("书籍", Icons.Library);
-        _navMusic = new NavItem("音乐", Icons.Music);
         _navNetdisk = new NavItem("网盘", Icons.Cloud);
+        _navNotes = new NavItem("笔记", Icons.Note);
         _navReminders = new NavItem("提醒", Icons.Reminder);
         _navSettings = new NavItem("设置", Icons.Settings);
+        _navNetdisk.Click += (_, _) => ShowNetdiskPage();
         _navNotes.Click += (_, _) => ShowPage(new NotesPage(_api, HandleUnauthorized));
-        _navBooks.Click += (_, _) => ShowPage(new BooksPage(_api, HandleUnauthorized));
-        _navMusic.Click += (_, _) => ShowPage(new MusicPage(_api, HandleUnauthorized, _playback, canEdit: _user.HasPermission("music:edit")));
-        _navNetdisk.Click += (_, _) => ShowPage(new NetdiskPage(_api, HandleUnauthorized, _mounts, canEdit: _user.HasPermission("netdisk:edit")));
-        _miniPlayer.OpenMusicRequested += (_, _) => _navMusic.PerformClick();
+        _miniPlayer.OpenMusicRequested += (_, _) => OpenMusicFolder();
         _navReminders.Click += (_, _) => ShowPage(new RemindersPage(_api, HandleUnauthorized));
         _navSettings.Click += (_, _) => ShowPage(new SettingsPage(_api, _user, DoLogout));
 
@@ -100,13 +94,13 @@ internal sealed class MainForm : Form
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 1,
-            RowCount = 6,
+            RowCount = 4,
             Margin = Padding.Empty,
             Padding = new Padding(0, 2, 0, 0),
             BackColor = Theme.PrimaryDark,
         };
         navPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        var navItems = new[] { _navNotes, _navBooks, _navMusic, _navNetdisk, _navReminders, _navSettings };
+        var navItems = new[] { _navNetdisk, _navNotes, _navReminders, _navSettings };
         for (var i = 0; i < navItems.Length; i++)
         {
             navPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 46f));
@@ -212,7 +206,32 @@ internal sealed class MainForm : Form
         Controls.Add(header);
         Controls.Add(sidebar);
 
-        Shown += (_, _) => ShowPage(new NotesPage(_api, HandleUnauthorized));
+        Shown += (_, _) => ShowNetdiskPage();
+    }
+
+    private void ShowNetdiskPage(string initialDir = "")
+    {
+        ShowPage(new NetdiskPage(
+            _api,
+            HandleUnauthorized,
+            _mounts,
+            _playback,
+            canEdit: _user.HasPermission("netdisk:edit"),
+            canEditMusic: _user.HasPermission("music:edit"),
+            initialDir: initialDir,
+            onViewModeChanged: UpdateMiniPlayerVisibility));
+    }
+
+    private void OpenMusicFolder()
+    {
+        if (_currentPage is NetdiskPage netdisk)
+        {
+            netdisk.OpenFolder("音乐");
+        }
+        else
+        {
+            ShowNetdiskPage("音乐");
+        }
     }
 
     private static string InitialOf(string? value)
@@ -249,7 +268,7 @@ internal sealed class MainForm : Form
         else if (page is NetdiskPage)
         {
             _headerTitle.Text = "网盘";
-            _headerSubtitle.Text = "百度网盘文件管理与本地盘符挂载";
+            _headerSubtitle.Text = "网盘文件与内置音乐/书籍视图 · 本地盘符挂载";
         }
         else if (page is RemindersPage)
         {
@@ -289,7 +308,8 @@ internal sealed class MainForm : Form
     private void UpdateMiniPlayerVisibility()
     {
         if (IsDisposed) return;
-        var show = _playback.Current != null && !(_currentPage is MusicPage);
+        var hideForPage = _currentPage is MusicPage || (_currentPage is NetdiskPage netdisk && netdisk.IsMusicViewVisible);
+        var show = _playback.Current != null && !hideForPage;
         if (_miniPlayer.Visible != show) _miniPlayer.Visible = show;
         if (show) _miniPlayer.RefreshState();
     }
@@ -298,31 +318,27 @@ internal sealed class MainForm : Form
 
     internal void NavigateForSmoke(string page)
     {
-        if (page == "notes") _navNotes.PerformClick();
-        else if (page == "books") _navBooks.PerformClick();
-        else if (page == "music") _navMusic.PerformClick();
-        else if (page == "netdisk") _navNetdisk.PerformClick();
+        if (page == "netdisk") _navNetdisk.PerformClick();
+        else if (page == "notes") _navNotes.PerformClick();
         else if (page == "reminders") _navReminders.PerformClick();
         else if (page == "settings") _navSettings.PerformClick();
+        else if (page == "books") ShowNetdiskPage("书籍");
+        else if (page == "music") ShowNetdiskPage("音乐");
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
-        if (keyData == (Keys.Control | Keys.D1)) { _navNotes.PerformClick(); return true; }
-        if (keyData == (Keys.Control | Keys.D2)) { _navBooks.PerformClick(); return true; }
-        if (keyData == (Keys.Control | Keys.D3)) { _navMusic.PerformClick(); return true; }
-        if (keyData == (Keys.Control | Keys.D4)) { _navReminders.PerformClick(); return true; }
-        if (keyData == (Keys.Control | Keys.D5)) { _navSettings.PerformClick(); return true; }
-        if (keyData == (Keys.Control | Keys.D6)) { _navNetdisk.PerformClick(); return true; }
+        if (keyData == (Keys.Control | Keys.D1)) { _navNetdisk.PerformClick(); return true; }
+        if (keyData == (Keys.Control | Keys.D2)) { _navNotes.PerformClick(); return true; }
+        if (keyData == (Keys.Control | Keys.D3)) { _navReminders.PerformClick(); return true; }
+        if (keyData == (Keys.Control | Keys.D4)) { _navSettings.PerformClick(); return true; }
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
     private void HighlightNav(UserControl page)
     {
-        _navNotes.Active = page is NotesPage;
-        _navBooks.Active = page is BooksPage;
-        _navMusic.Active = page is MusicPage;
         _navNetdisk.Active = page is NetdiskPage;
+        _navNotes.Active = page is NotesPage;
         _navReminders.Active = page is RemindersPage;
         _navSettings.Active = page is SettingsPage;
     }

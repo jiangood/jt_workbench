@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import com.jt.workbench.TransferKind
 import com.jt.workbench.TransferNotifications
 import com.jt.workbench.data.ApiException
+import com.jt.workbench.data.BookItem
 import com.jt.workbench.data.JtApi
 import com.jt.workbench.data.NetdiskItem
 import com.jt.workbench.data.UnauthorizedException
@@ -86,6 +87,14 @@ private fun formatNetdiskSize(bytes: Long): String = when {
     else -> String.format(Locale.ROOT, "%.2f GB", bytes / 1024.0 / 1024.0 / 1024.0)
 }
 
+private enum class NetdiskSpecialKind(val folder: String, val viewLabel: String) {
+    MUSIC("音乐", "音乐视图"),
+    BOOKS("书籍", "书籍视图"),
+}
+
+private fun netdiskSpecialKind(dir: String): NetdiskSpecialKind? =
+    NetdiskSpecialKind.entries.firstOrNull { it.folder == dir }
+
 private fun formatNetdiskTime(item: NetdiskItem): String {
     if (!item.updateTime.isNullOrBlank()) return item.updateTime
     val mtime = item.mtime ?: return ""
@@ -98,12 +107,18 @@ private fun formatNetdiskTime(item: NetdiskItem): String {
 fun NetdiskScreen(
     api: JtApi,
     canEdit: Boolean,
+    canEditMusic: Boolean,
+    currentDir: String,
+    onCurrentDirChange: (String) -> Unit,
+    onOpenBook: (BookItem) -> Unit,
+    onOpenPlayer: () -> Unit,
     onUnauthorized: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    var currentDir by remember { mutableStateOf("") }
+    val specialKind = netdiskSpecialKind(currentDir)
+    var fileViewForSpecial by remember(currentDir) { mutableStateOf(false) }
     var entries by remember { mutableStateOf<List<NetdiskItem>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -143,7 +158,7 @@ fun NetdiskScreen(
     LaunchedEffect(currentDir, refreshKey) { load() }
 
     BackHandler(enabled = currentDir.isNotEmpty()) {
-        currentDir = netdiskParent(currentDir)
+        onCurrentDirChange(netdiskParent(currentDir))
     }
 
     var uploadUrisHandler: (List<Uri>) -> Unit = {}
@@ -303,6 +318,35 @@ fun NetdiskScreen(
     uploadUrisHandler = { uris -> startUpload(uris) }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        if (specialKind != null && !fileViewForSpecial) {
+            NetdiskPathRow(
+                currentDir = currentDir,
+                onNavigate = onCurrentDirChange,
+                trailing = {
+                    FilledTonalButton(
+                        onClick = { fileViewForSpecial = true },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("网盘视图")
+                    }
+                },
+            )
+            when (specialKind) {
+                NetdiskSpecialKind.MUSIC -> MusicScreen(
+                    api = api,
+                    onUnauthorized = onUnauthorized,
+                    canEdit = canEditMusic,
+                    onOpenPlayer = onOpenPlayer,
+                )
+                NetdiskSpecialKind.BOOKS -> BooksScreen(
+                    api = api,
+                    onOpenBook = onOpenBook,
+                    onUnauthorized = onUnauthorized,
+                )
+            }
+        } else {
         ScreenHeader(title = "网盘") {
             if (canEdit) {
                 FilledTonalButton(
@@ -343,39 +387,22 @@ fun NetdiskScreen(
                     )
                 }
             }
+            if (specialKind != null) {
+                FilledTonalButton(
+                    onClick = { fileViewForSpecial = !fileViewForSpecial },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(specialKind.viewLabel)
+                }
+            }
         }
 
-        // 面包屑路径
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (currentDir.isNotEmpty()) {
-                IconButton(onClick = { currentDir = netdiskParent(currentDir) }) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回上级")
-                }
-            }
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = { currentDir = "" }) { Text("网盘") }
-                val segments = currentDir.split('/').filter { it.isNotEmpty() }
-                var accumulated = ""
-                segments.forEach { segment ->
-                    accumulated = if (accumulated.isEmpty()) segment else "$accumulated/$segment"
-                    val target = accumulated
-                    Text("/", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    TextButton(onClick = { currentDir = target }) {
-                        Text(segment, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-        }
+        NetdiskPathRow(
+            currentDir = currentDir,
+            onNavigate = onCurrentDirChange,
+        )
 
         if (error != null) {
             StatusBanner(
@@ -418,7 +445,7 @@ fun NetdiskScreen(
                     val downloading = downloadingPath == item.path
                     Card(
                         modifier = Modifier.fillMaxWidth().clickable {
-                            if (item.isDir) currentDir = item.path else startDownload(item)
+                            if (item.isDir) onCurrentDirChange(item.path) else startDownload(item)
                         },
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
@@ -471,7 +498,7 @@ fun NetdiskScreen(
                                             leadingIcon = { Icon(Icons.Outlined.Folder, contentDescription = null) },
                                             onClick = {
                                                 menuOpen = false
-                                                currentDir = item.path
+                                                onCurrentDirChange(item.path)
                                             },
                                         )
                                     } else {
@@ -507,6 +534,7 @@ fun NetdiskScreen(
                     }
                 }
             }
+        }
         }
     }
 
@@ -581,6 +609,47 @@ fun NetdiskScreen(
             },
             dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("取消") } },
         )
+    }
+}
+
+@Composable
+private fun NetdiskPathRow(
+    currentDir: String,
+    onNavigate: (String) -> Unit,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (currentDir.isNotEmpty()) {
+            IconButton(onClick = { onNavigate(netdiskParent(currentDir)) }) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回上级")
+            }
+        }
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(onClick = { onNavigate("") }) { Text("网盘") }
+            val segments = currentDir.split('/').filter { it.isNotEmpty() }
+            var accumulated = ""
+            segments.forEach { segment ->
+                accumulated = if (accumulated.isEmpty()) segment else "$accumulated/$segment"
+                val target = accumulated
+                Text("/", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = { onNavigate(target) }) {
+                    Text(segment, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        if (trailing != null) {
+            trailing()
+        }
     }
 }
 

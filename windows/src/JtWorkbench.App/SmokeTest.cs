@@ -64,27 +64,31 @@ internal static class SmokeRunner
             try
             {
                 await Task.Delay(1200);
+                var netdisk = form.CurrentPageForSmoke as NetdiskPage;
+                Assert(netdisk != null && netdisk.ItemCountForSmoke > 0, report, "NETDISK_PAGE", $"count={netdisk?.ItemCountForSmoke}");
+
+                netdisk!.OpenFolderForSmoke("音乐");
+                await Task.Delay(1500);
+                Assert(netdisk.IsMusicSpecialViewForSmoke && netdisk.EmbeddedMusicItemCountForSmoke > 0, report, "NETDISK_MUSIC_VIEW", $"special={netdisk.IsMusicSpecialViewForSmoke}, count={netdisk.EmbeddedMusicItemCountForSmoke}");
+                netdisk.ToggleSpecialViewForSmoke();
+                await Task.Delay(400);
+                Assert(netdisk.IsFileViewForSpecialForSmoke, report, "NETDISK_MUSIC_FILE_VIEW", $"fileView={netdisk.IsFileViewForSpecialForSmoke}");
+                netdisk.ToggleSpecialViewForSmoke();
+                await Task.Delay(300);
+                Assert(netdisk.IsMusicSpecialViewForSmoke, report, "NETDISK_MUSIC_TOGGLE_BACK", $"special={netdisk.IsMusicSpecialViewForSmoke}");
+
+                netdisk.OpenFolderForSmoke("书籍");
+                await Task.Delay(1800);
+                Assert(netdisk.IsBooksSpecialViewForSmoke && netdisk.EmbeddedBooksItemCountForSmoke > 0, report, "NETDISK_BOOKS_VIEW", $"special={netdisk.IsBooksSpecialViewForSmoke}, count={netdisk.EmbeddedBooksItemCountForSmoke}");
+                Assert(netdisk.EmbeddedBooksCoverCountForSmoke > 0, report, "NETDISK_BOOK_COVER_LOADED", $"covers={netdisk.EmbeddedBooksCoverCountForSmoke}");
+                SaveShot(form, shotPath);
+                netdisk.OpenFolderForSmoke("");
+                await Task.Delay(600);
+
                 form.NavigateForSmoke("notes");
                 await Task.Delay(1000);
                 var notes = form.CurrentPageForSmoke as NotesPage;
                 Assert(notes != null && notes.ItemCountForSmoke > 0, report, "NOTES_PAGE", $"count={notes?.ItemCountForSmoke}");
-
-                form.NavigateForSmoke("books");
-                await Task.Delay(1500);
-                var books = form.CurrentPageForSmoke as BooksPage;
-                Assert(books != null && books.ItemCountForSmoke > 0, report, "BOOKS_PAGE", $"count={books?.ItemCountForSmoke}");
-                Assert(books != null && books.CoverCountForSmoke > 0, report, "BOOK_COVER_LOADED", $"covers={books?.CoverCountForSmoke}");
-                SaveShot(form, shotPath);
-
-                form.NavigateForSmoke("music");
-                await Task.Delay(1000);
-                var music = form.CurrentPageForSmoke as MusicPage;
-                Assert(music != null && music.ItemCountForSmoke > 0, report, "MUSIC_PAGE", $"count={music?.ItemCountForSmoke}");
-
-                form.NavigateForSmoke("netdisk");
-                await Task.Delay(1000);
-                var netdisk = form.CurrentPageForSmoke as NetdiskPage;
-                Assert(netdisk != null && netdisk.ItemCountForSmoke > 0, report, "NETDISK_PAGE", $"count={netdisk?.ItemCountForSmoke}");
 
                 form.NavigateForSmoke("reminders");
                 await Task.Delay(1000);

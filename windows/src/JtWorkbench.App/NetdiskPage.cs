@@ -11,14 +11,28 @@ using JtWorkbench.Core;
 
 namespace JtWorkbench.App;
 
+internal enum NetdiskSpecialKind
+{
+    None,
+    Music,
+    Books,
+}
+
 internal sealed class NetdiskPage : UserControl
 {
     private readonly JtApiClient _api;
     private readonly Action _onUnauthorized;
     private readonly NetdiskMountManager _mounts;
+    private readonly MusicPlayback _playback;
     private readonly bool _canEdit;
+    private readonly bool _canEditMusic;
+    private readonly Action? _onViewModeChanged;
+    private readonly Panel _topBar;
+    private readonly Panel _fileBody;
+    private readonly Panel _specialHost;
     private readonly Button _backButton;
     private readonly Label _pathLabel;
+    private readonly Button _toggleButton;
     private readonly Button _refreshButton;
     private readonly Button _uploadButton;
     private readonly Button _newFolderButton;
@@ -43,17 +57,33 @@ internal sealed class NetdiskPage : UserControl
     private bool _uploading;
     private bool _downloading;
     private string _defaultStatus = "";
+    private NetdiskSpecialKind _specialKind = NetdiskSpecialKind.None;
+    private NetdiskSpecialKind _specialControlKind = NetdiskSpecialKind.None;
+    private UserControl? _specialControl;
+    private bool _fileViewForSpecial;
 
-    public NetdiskPage(JtApiClient api, Action onUnauthorized, NetdiskMountManager mounts, bool canEdit = true)
+    public NetdiskPage(
+        JtApiClient api,
+        Action onUnauthorized,
+        NetdiskMountManager mounts,
+        MusicPlayback playback,
+        bool canEdit = true,
+        bool canEditMusic = true,
+        string initialDir = "",
+        Action? onViewModeChanged = null)
     {
         _api = api;
         _onUnauthorized = onUnauthorized;
         _mounts = mounts;
+        _playback = playback;
         _canEdit = canEdit;
+        _canEditMusic = canEditMusic;
+        _onViewModeChanged = onViewModeChanged;
+        _currentDir = (initialDir ?? "").Trim('/');
         BackColor = Theme.Background;
 
         // ---- 顶部路径与操作栏 ----
-        var topBar = new Panel { Dock = DockStyle.Top, Height = 44, BackColor = Theme.Background };
+        _topBar = new Panel { Dock = DockStyle.Top, Height = 44, BackColor = Theme.Background };
         _backButton = Theme.CreateIconButton("\uE72B", "返回上级", "返回上一级文件夹");
         _backButton.Size = new Size(36, 36);
         _backButton.Click += async (_, _) => await NavigateUpAsync();
@@ -66,6 +96,11 @@ internal sealed class NetdiskPage : UserControl
             BackColor = Color.Transparent,
             Text = "网盘",
         };
+        _toggleButton = Theme.CreateButton("网盘视图", ButtonKind.Secondary);
+        _toggleButton.AutoSize = false;
+        _toggleButton.Size = new Size(96, 36);
+        _toggleButton.Visible = false;
+        _toggleButton.Click += (_, _) => ToggleSpecialView();
         _refreshButton = Theme.CreateIconButton(Icons.Refresh, "刷新", "刷新（F5）");
         _refreshButton.Size = new Size(36, 36);
         _refreshButton.Click += async (_, _) => await LoadAsync();
@@ -84,12 +119,12 @@ internal sealed class NetdiskPage : UserControl
         _mountButton.Size = new Size(112, 36);
         _mountButton.Visible = _canEdit;
         _mountButton.Click += (_, _) => ShowMountDialog();
-        topBar.Controls.AddRange(new Control[]
+        _topBar.Controls.AddRange(new Control[]
         {
-            _backButton, _pathLabel, _mountButton, _newFolderButton, _uploadButton, _refreshButton,
+            _backButton, _pathLabel, _mountButton, _newFolderButton, _uploadButton, _toggleButton, _refreshButton,
         });
-        topBar.Resize += (_, _) => LayoutTopBar(topBar);
-        topBar.Layout += (_, _) => LayoutTopBar(topBar);
+        _topBar.Resize += (_, _) => LayoutTopBar(_topBar);
+        _topBar.Layout += (_, _) => LayoutTopBar(_topBar);
 
         // ---- 选中项操作栏 ----
         var actionBar = new Panel { Dock = DockStyle.Top, Height = 46, BackColor = Theme.Background };
@@ -211,15 +246,70 @@ internal sealed class NetdiskPage : UserControl
             _status.Text = _defaultStatus;
         };
 
-        Controls.Add(card);
-        Controls.Add(statusBar);
-        Controls.Add(actionBar);
-        Controls.Add(topBar);
+        _fileBody = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Background };
+        _fileBody.Controls.Add(card);
+        _fileBody.Controls.Add(statusBar);
+        _fileBody.Controls.Add(actionBar);
+        _specialHost = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Background, Visible = false };
 
-        Load += async (_, _) => await LoadAsync();
+        Controls.Add(_fileBody);
+        Controls.Add(_specialHost);
+        Controls.Add(_topBar);
+
+        Load += async (_, _) =>
+        {
+            UpdateSpecialViewState();
+            await LoadAsync();
+            UpdateSpecialViewState();
+        };
     }
 
     internal int ItemCountForSmoke => _entries.Count;
+
+    internal bool IsMusicSpecialViewForSmoke =>
+        SpecialViewActive && _specialKind == NetdiskSpecialKind.Music && _specialControl is MusicPage;
+
+    internal bool IsBooksSpecialViewForSmoke =>
+        SpecialViewActive && _specialKind == NetdiskSpecialKind.Books && _specialControl is BooksPage;
+
+    internal bool IsFileViewForSpecialForSmoke =>
+        _specialKind != NetdiskSpecialKind.None && !SpecialViewActive;
+
+    internal int EmbeddedMusicItemCountForSmoke => (_specialControl as MusicPage)?.ItemCountForSmoke ?? 0;
+
+    internal int EmbeddedBooksItemCountForSmoke => (_specialControl as BooksPage)?.ItemCountForSmoke ?? 0;
+
+    internal int EmbeddedBooksCoverCountForSmoke => (_specialControl as BooksPage)?.CoverCountForSmoke ?? 0;
+
+    internal bool IsMusicViewVisible => SpecialViewActive && _specialKind == NetdiskSpecialKind.Music;
+
+    private bool SpecialViewActive => _specialKind != NetdiskSpecialKind.None && !_fileViewForSpecial;
+
+    private static NetdiskSpecialKind SpecialKindOf(string dir) => dir switch
+    {
+        "音乐" => NetdiskSpecialKind.Music,
+        "书籍" => NetdiskSpecialKind.Books,
+        _ => NetdiskSpecialKind.None,
+    };
+
+    internal void OpenFolder(string dir)
+    {
+        dir = (dir ?? "").Trim('/');
+        if (string.Equals(dir, _currentDir, StringComparison.Ordinal))
+        {
+            if (SpecialKindOf(dir) != NetdiskSpecialKind.None && _fileViewForSpecial)
+            {
+                _fileViewForSpecial = false;
+                UpdateSpecialViewState();
+            }
+            return;
+        }
+        _ = ChangeDirectoryAsync(dir);
+    }
+
+    internal void OpenFolderForSmoke(string dir) => OpenFolder(dir);
+
+    internal void ToggleSpecialViewForSmoke() => ToggleSpecialView();
 
     private NetdiskItem? SelectedItem =>
         _list.SelectedItems.Count > 0 ? _list.SelectedItems[0].Tag as NetdiskItem : null;
@@ -231,6 +321,11 @@ internal sealed class NetdiskPage : UserControl
         const int gap = 8;
         _backButton.SetBounds(0, y, icon, icon);
         var right = topBar.Width;
+        if (_toggleButton.Visible)
+        {
+            _toggleButton.SetBounds(right - 96, y, 96, icon);
+            right -= 96 + gap;
+        }
         var refreshX = right - icon;
         _refreshButton.SetBounds(refreshX, y, icon, icon);
         right = refreshX - gap;
@@ -266,8 +361,94 @@ internal sealed class NetdiskPage : UserControl
     private async Task NavigateUpAsync()
     {
         if (_currentDir.Length == 0) return;
-        _currentDir = ParentOf(_currentDir);
+        await ChangeDirectoryAsync(ParentOf(_currentDir));
+    }
+
+    private async Task ChangeDirectoryAsync(string dir)
+    {
+        dir = (dir ?? "").Trim('/');
+        var changed = !string.Equals(_currentDir, dir, StringComparison.Ordinal);
+        if (changed)
+        {
+            _fileViewForSpecial = false;
+            DisposeSpecialControl();
+            _specialHost.Visible = false;
+            _fileBody.Visible = true;
+            _currentDir = dir;
+        }
         await LoadAsync();
+        UpdateSpecialViewState();
+    }
+
+    private void ToggleSpecialView()
+    {
+        if (_specialKind == NetdiskSpecialKind.None) return;
+        _fileViewForSpecial = !_fileViewForSpecial;
+        UpdateSpecialViewState();
+    }
+
+    private void UpdateSpecialViewState()
+    {
+        if (IsDisposed) return;
+        var kind = SpecialKindOf(_currentDir);
+        if (kind == NetdiskSpecialKind.None) DisposeSpecialControl();
+        _specialKind = kind;
+        var active = kind != NetdiskSpecialKind.None && !_fileViewForSpecial;
+        _pathLabel.Text = PathDisplay();
+        _backButton.Enabled = _currentDir.Length > 0;
+        _toggleButton.Visible = kind != NetdiskSpecialKind.None;
+        if (kind == NetdiskSpecialKind.Music) _toggleButton.Text = active ? "网盘视图" : "音乐视图";
+        else if (kind == NetdiskSpecialKind.Books) _toggleButton.Text = active ? "网盘视图" : "书籍视图";
+        _refreshButton.Visible = !active;
+        _uploadButton.Visible = _canEdit && !active;
+        _newFolderButton.Visible = _canEdit && !active;
+        _mountButton.Visible = _canEdit && !active;
+        if (active && kind != NetdiskSpecialKind.None)
+        {
+            _fileBody.Visible = false;
+            _specialHost.Visible = true;
+            _specialHost.BringToFront();
+            EnsureSpecialControl(kind);
+        }
+        else
+        {
+            _specialHost.Visible = false;
+            _fileBody.Visible = true;
+            _fileBody.BringToFront();
+        }
+        LayoutTopBar(_topBar);
+        _onViewModeChanged?.Invoke();
+    }
+
+    private void EnsureSpecialControl(NetdiskSpecialKind kind)
+    {
+        if (kind == NetdiskSpecialKind.None) return;
+        if (_specialControl != null && _specialControlKind == kind) return;
+        DisposeSpecialControl();
+        UserControl control = kind == NetdiskSpecialKind.Music
+            ? new MusicPage(_api, _onUnauthorized, _playback, canEdit: _canEditMusic)
+            : new BooksPage(_api, _onUnauthorized);
+        control.Dock = DockStyle.Fill;
+        _specialControl = control;
+        _specialControlKind = kind;
+        _specialHost.Controls.Add(control);
+        control.BringToFront();
+    }
+
+    private void DisposeSpecialControl()
+    {
+        if (_specialControl == null) return;
+        try
+        {
+            _specialHost.Controls.Remove(_specialControl);
+            _specialControl.Dispose();
+        }
+        catch
+        {
+            /* 忽略释放失败 */
+        }
+        _specialControl = null;
+        _specialControlKind = NetdiskSpecialKind.None;
     }
 
     private async Task LoadAsync()
@@ -380,8 +561,7 @@ internal sealed class NetdiskPage : UserControl
         if (item == null) return;
         if (item.IsDir)
         {
-            _currentDir = item.Path;
-            await LoadAsync();
+            await ChangeDirectoryAsync(item.Path);
         }
         else
         {
@@ -680,6 +860,7 @@ internal sealed class NetdiskPage : UserControl
     {
         if (disposing)
         {
+            DisposeSpecialControl();
             _statusTimer.Dispose();
             _menu.Dispose();
         }
