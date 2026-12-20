@@ -183,6 +183,18 @@ def register_business_config() -> None:
                     hint="通用对象存储后端，音乐、书库、笔记等模块已接入；baidu: 前缀对象走百度网盘，旧文件仍兼容旧存储",
                 ),
                 ConfigSpec(
+                    key="storage.migration-mode",
+                    label="历史数据迁移方式",
+                    type="select",
+                    default="CLIENT",
+                    options=[
+                        {"value": "CLIENT", "label": "客户端迁移（不占用服务端带宽）"},
+                        {"value": "AUTO", "label": "服务端后台自动迁移"},
+                        {"value": "OFF", "label": "关闭自动迁移"},
+                    ],
+                    hint="CLIENT 由 Android 客户端直接下载旧对象并上传百度网盘（启动时不自动迁移）；AUTO 在服务端后台自动迁移；OFF 全部手动",
+                ),
+                ConfigSpec(
                     key="storage.baidu.app-key",
                     label="百度 AppKey",
                     type="string",

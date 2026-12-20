@@ -8,6 +8,7 @@ _SESSION_FACTORY: Any = None
 
 KEYS = (
     "storage.store-type",
+    "storage.migration-mode",
     "storage.baidu.app-key",
     "storage.baidu.secret-key",
     "storage.baidu.app-name",
@@ -27,6 +28,7 @@ TOKEN_KEYS = (
 
 _ENV_NAMES = {
     "storage.store-type": "SYS_STORAGE_BACKEND",
+    "storage.migration-mode": "SYS_STORAGE_MIGRATION_MODE",
     "storage.baidu.app-key": "SYS_FILE_BAIDU_APP_KEY",
     "storage.baidu.secret-key": "SYS_FILE_BAIDU_SECRET_KEY",
     "storage.baidu.app-name": "SYS_FILE_BAIDU_APP_NAME",
@@ -41,6 +43,7 @@ _LEGACY_ENV_NAMES = {
 
 _DEFAULTS: dict[str, Any] = {
     "storage.store-type": "LEGACY",
+    "storage.migration-mode": "CLIENT",
     "storage.baidu.app-key": "",
     "storage.baidu.secret-key": "",
     "storage.baidu.app-name": "",
@@ -53,6 +56,7 @@ _DEFAULTS: dict[str, Any] = {
 @dataclass(frozen=True)
 class RuntimeStorageConfig:
     store_type: str
+    migration_mode: str
     baidu_app_key: str
     baidu_secret_key: str
     baidu_app_name: str
@@ -107,12 +111,16 @@ def load_runtime_storage_config(settings) -> RuntimeStorageConfig:
     store_type = str(resolved["storage.store-type"] or "LEGACY").strip().upper()
     if store_type != "BAIDU":
         store_type = "LEGACY"
+    migration_mode = str(resolved.get("storage.migration-mode") or "CLIENT").strip().upper()
+    if migration_mode not in {"CLIENT", "AUTO", "OFF"}:
+        migration_mode = "CLIENT"
     try:
         cache_max_mb = max(0, int(resolved["storage.baidu.cache-max-mb"]))
     except (TypeError, ValueError):
         cache_max_mb = 2048
     return RuntimeStorageConfig(
         store_type=store_type,
+        migration_mode=migration_mode,
         baidu_app_key=str(resolved["storage.baidu.app-key"] or "").strip(),
         baidu_secret_key=str(resolved["storage.baidu.secret-key"] or "").strip(),
         baidu_app_name=str(resolved["storage.baidu.app-name"] or "").strip().strip("/"),

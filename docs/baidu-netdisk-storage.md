@@ -37,6 +37,20 @@
   - `GET /api/storage/baidu/oauth/callback`：授权回调，完成后跳回 `/system/config`
   - `POST /api/storage/baidu/clear`：清除已保存的授权令牌
 
+## 历史数据迁移方式（服务端 / Android 客户端）
+
+- 配置项 `storage.migration-mode`（环境变量 `SYS_STORAGE_MIGRATION_MODE`）：
+  - `CLIENT`（默认）：服务端启动时不自动迁移，由 Android 客户端执行临时迁移任务
+  - `AUTO`：服务端启动后后台自动迁移笔记、知识星球、备份
+  - `OFF`：关闭自动迁移（仍可手动调用各模块 `/storage/migrate` 接口）
+- Android 客户端在「设置 → 历史存储迁移（临时）」：手机直接从旧存储下载（S3 预签名 URL，短请求占用服务端流量）并直连百度网盘上传，不经过服务端转发大文件。
+- 接口（需要 `sys-config:update` 权限）：
+  - `POST /api/storage/migration/next`：批量获取待迁移任务（`limit`、`exclude`），返回 `kind`、`oldKey`、`targetKey`、`remotePath`、`downloadUrl`、`accessToken`、`size`、`skipUpload` 等；目标网盘已存在时返回 `skipUpload=true`
+  - `POST /api/storage/migration/complete`：客户端上传完成后由服务端校验网盘文件并更新数据库引用/记录
+  - `POST /api/storage/migration/token`：刷新百度网盘访问令牌
+  - `GET /api/storage/migration/download?key=`：本地旧存储回退下载，支持 `Range`
+- **断点续传**：客户端本地保留 `.part` 下载文件，下载带 `Range` 续传；上传会话状态（`uploadId`、上传域名、分片 md5、已完成分片）持久化在应用私有目录，网络中断/应用重启后跳过已完成分片继续上传；会话失效会自动重建并从头上传该文件。
+
 ## 笔记：图片与附件（通用对象存储，不依赖 S3）
 
 - 笔记图片与附件通过 `services/note_files.py` 走通用对象存储；`storage.store-type: BAIDU` 时写入网盘 `笔记图片` / `笔记附件` 目录，不再调用框架 `SysFile` 物理存储（S3）。

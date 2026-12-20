@@ -66,10 +66,12 @@ def _start_note_storage_migration(app) -> None:
     """百度网盘已配置并授权时，后台自动把历史笔记/知识星球文件从旧存储迁移到网盘（幂等）。"""
     settings = app.state.settings
     try:
-        from jt_workbench.services import note_migration, object_storage, zsxq_migration
+        from jt_workbench.services import note_migration, object_storage, storage_config, zsxq_migration
         from jt_workbench.services.baidu_pan import BaiduBackend
 
         if object_storage.backend_type(settings) != "BAIDU":
+            return
+        if storage_config.load_runtime_storage_config(settings).migration_mode != "AUTO":
             return
         if not BaiduBackend(settings).status().get("authorized"):
             return

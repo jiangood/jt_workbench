@@ -51,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.jt.workbench.BuildConfig
+import com.jt.workbench.StorageMigrationRunner
 import com.jt.workbench.UpdateDownloadService
 import com.jt.workbench.UpdateDownloadTracker
 import com.jt.workbench.data.JtApi
@@ -118,6 +119,9 @@ fun SettingsScreen(
     var installIsError by remember { mutableStateOf(false) }
     var confirmLogout by remember { mutableStateOf(false) }
     val downloadState by UpdateDownloadTracker.state.collectAsState()
+    val migrationState by StorageMigrationRunner.state.collectAsState()
+    val requestTransferNotifications = rememberTransferNotificationRequester()
+    val canMigrate = user.hasPermission("sys-config:update")
     val downloading = downloadState.active || preparingDownload
     val downloadPercent = if (downloadState.active) downloadState.percent else null
     val notifyPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -233,6 +237,62 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+
+            if (canMigrate) {
+                SettingsCard(title = "历史存储迁移（临时）") {
+                    Text(
+                        "使用手机网络直接把旧存储文件下载并上传到百度网盘，不占用服务器带宽；支持断线续传，建议保持应用在前台或允许后台运行。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    val total = migrationState.totalBytes
+                    val bytes = migrationState.progressBytes
+                    if (migrationState.running) {
+                        if (total != null && total > 0L) {
+                            LinearProgressIndicator(
+                                progress = { (bytes.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    if (!migrationState.message.isNullOrBlank()) {
+                        Text(
+                            migrationState.message ?: "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (migrationState.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (migrationState.processed > 0 || migrationState.failed > 0 || migrationState.skipped > 0) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "已处理 ${migrationState.processed} · 跳过 ${migrationState.skipped} · 失败 ${migrationState.failed}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            enabled = !migrationState.running,
+                            onClick = {
+                                requestTransferNotifications()
+                                StorageMigrationRunner.start(context, api)
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text(if (migrationState.done) "重新检查迁移" else "开始迁移") }
+                        if (migrationState.running) {
+                            OutlinedButton(
+                                onClick = { StorageMigrationRunner.stop() },
+                                modifier = Modifier.weight(1f),
+                            ) { Text("停止") }
+                        }
+                    }
+                }
             }
 
             SettingsCard(title = "应用更新") {
