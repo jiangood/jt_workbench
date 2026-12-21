@@ -15,6 +15,10 @@
 - 网盘页：列目录、返回上级、刷新、新建文件夹、上传文件（分片上传）、下载、重命名、删除、文本文件预览；
 - 笔记页：直接从百度网盘 `笔记/.jt/index.json` 和 Markdown 文件读写；目录、加星、回收站、搜索、本机缓存；
 - 加密笔记解锁与保存：兼容逐笔记 `encryptedData` 和整文件 `v1:` AES-GCM 加密格式；
+- 书籍页：直接扫描百度网盘 `书籍/` 目录（EPUB / PDF），支持搜索、多选上传、整本离线缓存与缓存清理；
+- EPUB 阅读器：目录跳转、章节切换、进度滑块、字号/字体/字重/行距/边距/8 套背景主题、自动滚动与阅读进度保存；PDF 阅读器：分页渲染、翻页与进度保存；
+- 阅读进度写入百度网盘 `书籍/.jt/book-progress.json`（兼容旧服务端侧车格式），本机缓存兜底；书籍与整本缓存保存在应用数据目录 `books/`，离线可读；
+- 移动端（Android）界面：底部导航（笔记 / 网盘 / 书籍 / 设置）、安全区适配、文件选择使用 WebView 文件输入并分片/字节上传，网盘与书架均支持离线缓存展示；
 - 版本更新：设置页自动检查 / 手动检查新版本；桌面端使用 Tauri 官方 `tauri-plugin-updater`（签名校验 `latest.json`，Windows 启动 NSIS 安装程序，Linux 自动安装 deb / 替换 AppImage 后重启），Android 打开发布页下载 APK。
 
 ## 百度授权配置
@@ -39,6 +43,13 @@ cargo test --manifest-path src-tauri/Cargo.toml
 npm run tauri build -- --debug --no-bundle
 ```
 
+书籍模块更新与接口：
+
+- `book_list`：扫描网盘 `书籍/` 下的 EPUB / PDF，合并本机缓存状态；
+- `book_get_file` / `book_cache_file` / `book_remove_cache`：下载并校验 EPUB / PDF 到应用数据目录 `books/`，离线时回退已有缓存；
+- `baidu_upload_bytes`：接收前端读取的文件字节上传到网盘（Android WebView 文件选择、Windows 通用）；
+- 进度侧车 `书籍/.jt/book-progress.json` 与旧服务端 `book_progress_store` 兼容，合并时保留 `lastReadAt` 更新的一方。
+
 版本更新与签名：
 
 - 桌面端使用 `tauri-plugin-updater`，配置位于 `src-tauri/tauri.conf.json` 的 `plugins.updater`，默认读取 GitHub Release 最新版的 `latest.json`（`gh-proxy.com` 作为备用地址）；
@@ -61,9 +72,10 @@ npm run tauri android dev
 
 ```text
 client/
-  src/                 # React 页面（设置 / 网盘 / 笔记）
+  src/                 # React 页面（设置 / 网盘 / 笔记 / 书籍）、阅读器与离线缓存
   src-tauri/
-    src/baidu.rs       # 百度 OAuth、令牌刷新、xpan API、分片上传下载
+    src/baidu.rs       # 百度 OAuth、令牌刷新、xpan API、分片上传下载、字节上传
+    src/book.rs        # 书籍列表、EPUB/PDF 缓存校验与离线读取
     src/crypto.rs      # 笔记 AES-GCM + PBKDF2 加解密（兼容服务端 v1 格式）
     src/store.rs       # 本机配置/令牌/缓存存储
     src/update.rs      # Android GitHub Release 版本检查（桌面端走 tauri-plugin-updater）

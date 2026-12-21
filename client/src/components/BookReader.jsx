@@ -1,0 +1,1073 @@
+import React, {useCallback, useEffect, useRef, useState} from 'react';
+import ePub from 'epubjs';
+import * as pdfjsLib from 'pdfjs-dist';
+import PdfWorker from '../pdfWorker.js?worker';
+import {api, errorText} from '../api.js';
+import {Modal} from './Modal.jsx';
+import {
+    DEFAULT_READER_PREFS,
+    READER_AUTO_SCROLL_OPTIONS,
+    READER_FONT_FAMILIES,
+    READER_FONT_WEIGHTS,
+    READER_LINE_HEIGHTS,
+    READER_MARGINS,
+    READER_PREFS_CACHE,
+    READER_THEMES,
+    createReaderCss,
+    marginOf,
+    normalizeReaderPrefs,
+    themeByKey,
+} from '../books.js';
+
+function clamp(n, min, max) {
+    return Math.max(min, Math.min(max, n));
+}
+
+function normalizeHref(href) {
+    return String(href || '').split('#')[0].split('?')[0].replace(/^\.\//, '');
+}
+
+function flattenToc(items, depth = 0, out = []) {
+    for (const item of items || []) {
+        const label = String(item?.label || '').replace(/\s+/g, ' ').trim();
+        const href = String(item?.href || '').trim();
+        if (label && href) out.push({label, href, depth});
+        if (Array.isArray(item?.subitems) && item.subitems.length) {
+            flattenToc(item.subitems, Math.min(4, depth + 1), out);
+        }
+    }
+    return out;
+}
+
+function applyContentsStyle(contents, prefs) {
+    try {
+        const doc = contents?.document;
+        if (!doc) return;
+        const ensure = () => {
+            if (!doc.head) return;
+            let style = doc.getElementById('jt-reader-style');
+            if (!style) {
+                style = doc.createElement('style');
+                style.id = 'jt-reader-style';
+                doc.head.appendChild(style);
+            }
+            style.textContent = createReaderCss(prefs);
+        };
+        if (doc.head) ensure();
+        else doc.addEventListener('DOMContentLoaded', ensure, {once: true});
+    } catch {
+        /* 个别书籍内容页结构异常时不影响阅读 */
+    }
+}
+
+function safeProgress(n) {
+    const value = Number(n);
+    if (!Number.isFinite(value)) return 0;
+    return clamp(Math.round(value), 0, 100);
+}
+
+function progressForLocation(rendition, ebook, location, fallback = 0) {
+    const total = Number(ebook?.spine?.length) || 0;
+    const start = location?.start;
+    if (total <= 0 || !start) return safeProgress(fallback);
+    const spineIndex = clamp(Number.isFinite(Number(start.index)) ? Number(start.index) : 0, 0, total - 1);
+    const container = rendition?.manager?.container;
+    let fraction = 0;
+    if (container) {
+        const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+        if (maxScroll <= 4) {
+            fraction = 1;
+        } else {
+            fraction = clamp(container.scrollTop / maxScroll, 0, 1);
+        }
+    }
+    return safeProgress(((spineIndex + fraction) / total) * 100);
+}
+
+function themeStyle(theme) {
+    return {
+        '--reader-bg': theme.bg,
+        '--reader-fg': theme.fg,
+        '--reader-sub': theme.sub,
+        '--reader-border': theme.border,
+        '--reader-panel': theme.panel,
+    };
+}
+
+function ReaderLoading({text}) {
+    return (
+        <div className="reader-state">
+            <span className="spinner"/>
+            <span>{text}</span>
+        </div>
+    );
+}
+
+function ReaderError({error, onRetry, onClose}) {
+    return (
+        <div className="reader-state reader-error">
+            <div className="reader-error-icon">!</div>
+            <div>{error || '打开书籍失败'}</div>
+            <div className="reader-state-actions">
+                <button className="btn" onClick={onRetry}>重试</button>
+                <button className="btn primary" onClick={onClose}>返回书架</button>
+            </div>
+        </div>
+    );
+}
+
+function ReaderSettingsModal({open, prefs, onChange, onClose}) {
+    const theme = themeByKey(prefs.theme);
+    return (
+        <Modal
+            open={open}
+            title="阅读设置"
+            width={560}
+            onClose={onClose}
+            footer={(
+                <>
+                    <button className="btn" onClick={() => onChange(DEFAULT_READER_PREFS)}>恢复默认</button>
+                    <button className="btn primary" onClick={onClose}>完成</button>
+                </>
+            )}
+        >
+            <div className="reader-settings" style={themeStyle(theme)}>
+                <div className="reader-setting-row reader-setting-row-swatches">
+                    <span className="reader-setting-label">背景</span>
+                    <div className="reader-setting-col">
+                        <div className="reader-swatches">
+                            {READER_THEMES.map((item) => (
+                                <button
+                                    key={item.key}
+                                    className={`reader-swatch ${prefs.theme === item.key ? 'active' : ''}`}
+                                    style={{background: item.bg, borderColor: prefs.theme === item.key ? theme.fg : item.border}}
+                                    title={item.label}
+                                    aria-label={item.label}
+                                    onClick={() => onChange({...prefs, theme: item.key})}
+                                />
+                            ))}
+                        </div>
+                        <span className="reader-swatch-label">{theme.label}</span>
+                    </div>
+                </div>
+                <div className="reader-setting-row">
+                    <span className="reader-setting-label">字号</span>
+                    <div className="reader-setting-controls">
+                        <button
+                            className="reader-pill-btn"
+                            disabled={prefs.fontSize <= 14}
+                            onClick={() => onChange({...prefs, fontSize: clamp(prefs.fontSize - 1, 14, 30)})}
+                        >
+                            A-
+                        </button>
+                        <span className="reader-setting-value">{prefs.fontSize}</span>
+                        <button
+                            className="reader-pill-btn"
+                            disabled={prefs.fontSize >= 30}
+                            onClick={() => onChange({...prefs, fontSize: clamp(prefs.fontSize + 1, 14, 30)})}
+                        >
+                            A+
+                        </button>
+                    </div>
+                </div>
+                <ReaderChoiceRow
+                    label="字体"
+                    options={READER_FONT_FAMILIES.map((item) => ({value: item.key, label: item.label}))}
+                    value={prefs.family}
+                    onChange={(family) => onChange({...prefs, family})}
+                />
+                <ReaderChoiceRow
+                    label="字重"
+                    options={READER_FONT_WEIGHTS.map((item) => ({value: item.value, label: item.label}))}
+                    value={prefs.weight}
+                    onChange={(weight) => onChange({...prefs, weight})}
+                />
+                <ReaderChoiceRow
+                    label="行距"
+                    options={READER_LINE_HEIGHTS.map((item) => ({value: item.value, label: item.label}))}
+                    value={prefs.lineHeight}
+                    onChange={(lineHeight) => onChange({...prefs, lineHeight})}
+                />
+                <ReaderChoiceRow
+                    label="边距"
+                    options={READER_MARGINS.map((item) => ({value: item.key, label: item.label}))}
+                    value={prefs.margin}
+                    onChange={(margin) => onChange({...prefs, margin})}
+                />
+                <ReaderChoiceRow
+                    label="自动滚动"
+                    options={READER_AUTO_SCROLL_OPTIONS}
+                    value={prefs.autoScrollSpeed}
+                    onChange={(autoScrollSpeed) => onChange({...prefs, autoScrollSpeed})}
+                />
+                <p className="field-hint reader-settings-tip">
+                    提示：轻点正文中央显示 / 隐藏工具栏；隐藏后轻点左右两侧可前后翻页。
+                </p>
+            </div>
+        </Modal>
+    );
+}
+
+function ReaderChoiceRow({label, options, value, onChange}) {
+    return (
+        <div className="reader-setting-row">
+            <span className="reader-setting-label">{label}</span>
+            <div className="reader-choice-list">
+                {options.map((item) => (
+                    <button
+                        key={String(item.value)}
+                        className={`reader-choice ${value === item.value ? 'active' : ''}`}
+                        onClick={() => onChange(item.value)}
+                    >
+                        {item.label}
+                    </button>
+                ))}
+            </div>
+        </div>
+    );
+}
+
+function ReaderTocDrawer({open, book, toc, activeHref, progress, onSelect, onClose}) {
+    if (!open) return null;
+    const normalizedActive = normalizeHref(activeHref);
+    return (
+        <div className="reader-drawer-mask" onMouseDown={(e) => {
+            if (e.target === e.currentTarget) onClose();
+        }}>
+            <aside className="reader-drawer">
+                <div className="reader-drawer-head">
+                    <div className="reader-drawer-title">{book.title}</div>
+                    <div className="reader-drawer-sub">目录 · 共 {toc.length} 项 · 已读 {progress}%</div>
+                </div>
+                <div className="reader-drawer-list">
+                    {toc.length === 0 ? (
+                        <div className="reader-drawer-empty">暂无目录</div>
+                    ) : toc.map((item, index) => {
+                        const active = normalizedActive && normalizeHref(item.href) === normalizedActive;
+                        return (
+                            <button
+                                key={`${item.href}-${index}`}
+                                className={`reader-toc-item ${active ? 'active' : ''}`}
+                                style={{paddingLeft: 16 + Math.min(4, item.depth) * 14}}
+                                onClick={() => onSelect(item)}
+                            >
+                                {item.label}
+                            </button>
+                        );
+                    })}
+                </div>
+            </aside>
+        </div>
+    );
+}
+
+function ReaderTopBar({
+    book,
+    chapterTitle,
+    controlsVisible,
+    menuOpen,
+    onToggleMenu,
+    onBack,
+    onOpenToc,
+    onOpenSettings,
+    onCycleTheme,
+    theme,
+}) {
+    return (
+        <div className={`reader-top ${controlsVisible ? '' : 'is-hidden'}`} style={themeStyle(theme)}>
+            <button className="reader-icon-btn" onClick={onBack} aria-label="返回书架">←</button>
+            <div className="reader-title-wrap">
+                <div className="reader-title">{book.title}</div>
+                {chapterTitle ? <div className="reader-subtitle">{chapterTitle}</div> : null}
+            </div>
+            <button className="reader-icon-btn" onClick={onOpenToc} aria-label="目录">☰</button>
+            <div className="reader-menu-wrap">
+                <button className="reader-icon-btn" onClick={onToggleMenu} aria-label="更多">⋯</button>
+                {menuOpen ? (
+                    <>
+                        <div className="reader-menu-mask" onClick={onToggleMenu}/>
+                        <div className="reader-menu">
+                            <button onClick={() => { onToggleMenu(); onOpenSettings(); }}>阅读设置</button>
+                            <button onClick={() => { onToggleMenu(); onCycleTheme(); }}>切换背景</button>
+                        </div>
+                    </>
+                ) : null}
+            </div>
+        </div>
+    );
+}
+
+function ReaderBottomBar({
+    controlsVisible,
+    chapterTitle,
+    chapterIndex,
+    chapterCount,
+    progress,
+    seekValue,
+    seeking,
+    onSeekChange,
+    onSeekCommit,
+    onPrev,
+    onNext,
+    canSeek,
+    theme,
+}) {
+    const displayPercent = safeProgress(seekValue ?? progress);
+    const canPrev = chapterIndex > 0;
+    const canNext = chapterCount > 0 && chapterIndex < chapterCount - 1;
+    return (
+        <div className={`reader-bottom ${controlsVisible ? '' : 'is-hidden'}`} style={themeStyle(theme)}>
+            <div className="reader-bottom-head">
+                <span className="reader-bottom-title">{chapterTitle || '—'}</span>
+                <span className="reader-bottom-percent">{displayPercent}%</span>
+            </div>
+            <input
+                className="reader-slider"
+                type="range"
+                min="0"
+                max="100"
+                step="1"
+                value={displayPercent}
+                disabled={!canSeek}
+                onChange={(e) => onSeekChange(Number(e.target.value))}
+                onPointerUp={onSeekCommit}
+                onTouchEnd={onSeekCommit}
+                onMouseUp={onSeekCommit}
+                onKeyUp={(e) => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) onSeekCommit(); }}
+            />
+            <div className="reader-bottom-row">
+                <button className="reader-pill-btn" disabled={!canPrev} onClick={onPrev}>上一章</button>
+                <span className="reader-chapter-count">
+                    {chapterCount > 0 ? `第 ${chapterIndex + 1} / ${chapterCount} 章` : '—'}
+                </span>
+                <button className="reader-pill-btn" disabled={!canNext} onClick={onNext}>下一章</button>
+            </div>
+            {seeking ? <div className="reader-seeking-hint">松开跳转到 {displayPercent}%</div> : null}
+        </div>
+    );
+}
+
+function useAndroidBack(handler) {
+    const handlerRef = useRef(handler);
+    handlerRef.current = handler;
+    useEffect(() => {
+        let disposed = false;
+        let listener = null;
+        import('@tauri-apps/api/app')
+            .then(({onBackButtonPress}) => onBackButtonPress(() => handlerRef.current?.()))
+            .then((handle) => {
+                if (disposed) handle?.unregister?.();
+                else listener = handle;
+            })
+            .catch(() => {});
+        return () => {
+            disposed = true;
+            listener?.unregister?.();
+        };
+    }, []);
+}
+
+function useReaderPrefs() {
+    const [prefs, setPrefs] = useState(normalizeReaderPrefs(DEFAULT_READER_PREFS));
+    const prefsRef = useRef(prefs);
+    useEffect(() => {
+        prefsRef.current = prefs;
+    }, [prefs]);
+    useEffect(() => {
+        let disposed = false;
+        (async () => {
+            try {
+                const raw = await api.cacheGet(READER_PREFS_CACHE);
+                if (!disposed && raw) setPrefs(normalizeReaderPrefs(JSON.parse(raw)));
+            } catch {
+                /* 读不到设置时使用默认值 */
+            }
+        })();
+        return () => { disposed = true; };
+    }, []);
+    const updatePrefs = useCallback((value) => {
+        const next = normalizeReaderPrefs(value);
+        prefsRef.current = next;
+        setPrefs(next);
+        api.cacheSet(READER_PREFS_CACHE, JSON.stringify(next)).catch(() => {});
+    }, []);
+    return [prefs, prefsRef, updatePrefs];
+}
+
+function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
+    const [prefs, prefsRef, updatePrefs] = useReaderPrefs();
+    const theme = themeByKey(prefs.theme);
+    const [loading, setLoading] = useState(true);
+    const [loadingText, setLoadingText] = useState('正在打开书籍…');
+    const [error, setError] = useState('');
+    const [reloadKey, setReloadKey] = useState(0);
+    const [toc, setToc] = useState([]);
+    const [chapterTitle, setChapterTitle] = useState('');
+    const [chapterIndex, setChapterIndex] = useState(0);
+    const [chapterCount, setChapterCount] = useState(0);
+    const [progress, setProgress] = useState(safeProgress(book.progress));
+    const [activeHref, setActiveHref] = useState('');
+    const [controlsVisible, setControlsVisible] = useState(true);
+    const [tocOpen, setTocOpen] = useState(false);
+    const [settingsOpen, setSettingsOpen] = useState(false);
+    const [menuOpen, setMenuOpen] = useState(false);
+    const [seekValue, setSeekValue] = useState(null);
+    const seekRef = useRef(null);
+    const [notice, setNotice] = useState('');
+
+    const viewerRef = useRef(null);
+    const renditionRef = useRef(null);
+    const ebookRef = useRef(null);
+    const locationsRef = useRef(null);
+    const tocRef = useRef([]);
+    const onProgressRef = useRef(onProgress);
+    const onCacheUpdatedRef = useRef(onCacheUpdated);
+    const lastReportRef = useRef({cfi: '', progress: -1, ts: 0});
+    const initialRef = useRef({
+        progress: safeProgress(book.progress),
+        readCfi: book.readCfi || '',
+        readCfiVersion: book.readCfiVersion || '',
+        status: book.status || 'unread',
+    });
+    const zoneHandlerRef = useRef(null);
+    const autoScrollRef = useRef(0);
+
+    useEffect(() => { onProgressRef.current = onProgress; }, [onProgress]);
+    useEffect(() => { onCacheUpdatedRef.current = onCacheUpdated; }, [onCacheUpdated]);
+    useEffect(() => {
+        if (!notice) return undefined;
+        const timer = window.setTimeout(() => setNotice(''), 2800);
+        return () => window.clearTimeout(timer);
+    }, [notice]);
+
+    const pushProgress = useCallback(({cfi, href, title, pct, force = false}) => {
+        const now = Date.now();
+        const cleanPct = safeProgress(pct);
+        const last = lastReportRef.current;
+        if (!force && last.cfi === (cfi || '') && last.progress === cleanPct && now - last.ts < 900) return;
+        lastReportRef.current = {cfi: cfi || '', progress: cleanPct, ts: now};
+        const patch = {
+            progress: cleanPct,
+            readCfi: cfi || null,
+            readCfiVersion: cfi ? book.version : null,
+            readChapter: title || null,
+            lastReadAt: now,
+        };
+        if (cleanPct >= 99.5) {
+            patch.status = 'read';
+            patch.finishedAt = now;
+        }
+        onProgressRef.current?.(book.r2Key, patch);
+    }, [book.r2Key, book.version]);
+
+    const currentTocTitle = useCallback((href, spineIndex) => {
+        const normalized = normalizeHref(href);
+        const items = tocRef.current || [];
+        const match = items.find((item) => normalizeHref(item.href) === normalized);
+        if (match) return match.label;
+        return spineIndex >= 0 ? `第 ${spineIndex + 1} 章` : book.title;
+    }, [book.title]);
+
+    const updateContentsStyles = useCallback(() => {
+        const rendition = renditionRef.current;
+        if (!rendition) return;
+        try {
+            const contents = rendition.getContents ? rendition.getContents() : [];
+            for (const item of contents) applyContentsStyle(item, prefsRef.current);
+        } catch {
+            /* 忽略样式刷新的瞬时错误 */
+        }
+    }, [prefsRef]);
+
+    useEffect(() => {
+        updateContentsStyles();
+    }, [prefs, updateContentsStyles]);
+
+    const scrollPage = useCallback((direction) => {
+        const rendition = renditionRef.current;
+        if (!rendition) return;
+        const manager = rendition.manager;
+        const container = manager?.container || viewerRef.current;
+        if (!container) return;
+        const page = Math.max(160, (container.clientHeight || window.innerHeight) * 0.82);
+        const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+        if (direction > 0) {
+            if (container.scrollTop < maxScroll - 8) {
+                container.scrollBy({top: page, behavior: 'smooth'});
+            } else {
+                rendition.next();
+            }
+        } else if (container.scrollTop > 8) {
+            container.scrollBy({top: -page, behavior: 'smooth'});
+        } else {
+            rendition.prev();
+        }
+    }, []);
+
+    const goRelative = useCallback((direction) => {
+        const rendition = renditionRef.current;
+        if (!rendition) return;
+        if (direction < 0) rendition.prev();
+        else rendition.next();
+    }, []);
+
+    const jumpToProgress = useCallback(async (value) => {
+        const rendition = renditionRef.current;
+        const ebook = ebookRef.current;
+        if (!rendition || !ebook) return;
+        const pct = safeProgress(value);
+        try {
+            if (locationsRef.current) {
+                const cfi = locationsRef.current.cfiFromPercentage(clamp(pct / 100, 0, 1));
+                if (cfi) {
+                    await rendition.display(cfi);
+                    return;
+                }
+            }
+            const total = ebook.spine?.length || 0;
+            if (total > 0) {
+                const index = clamp(Math.floor((pct / 100) * total), 0, total - 1);
+                await rendition.display(index);
+            }
+        } catch (err) {
+            setNotice(`跳转失败：${errorText(err)}`);
+        }
+    }, []);
+
+    const exitingRef = useRef(false);
+    const closeReader = useCallback(() => {
+        if (exitingRef.current) return;
+        exitingRef.current = true;
+        const last = lastReportRef.current;
+        onProgressRef.current?.(book.r2Key, {
+            progress: safeProgress(progress),
+            readCfi: last.cfi || book.readCfi || null,
+            readCfiVersion: book.version,
+            readChapter: chapterTitle || null,
+            lastReadAt: Date.now(),
+        });
+        onClose?.();
+    }, [book.r2Key, book.version, book.readCfi, chapterTitle, progress, onClose]);
+
+    useAndroidBack(() => {
+        if (settingsOpen) {
+            setSettingsOpen(false);
+            return;
+        }
+        if (tocOpen) {
+            setTocOpen(false);
+            return;
+        }
+        if (menuOpen) {
+            setMenuOpen(false);
+            return;
+        }
+        closeReader();
+    });
+
+    // EPUB 加载、渲染、进度恢复与清理
+    useEffect(() => {
+        let cancelled = false;
+        let rendition = null;
+        let ebook = null;
+        exitingRef.current = false;
+        setLoading(true);
+        setLoadingText('正在加载书籍…');
+        setError('');
+        setToc([]);
+        tocRef.current = [];
+        setChapterTitle('');
+        setChapterIndex(0);
+        setChapterCount(0);
+        setActiveHref('');
+        seekRef.current = null;
+        setSeekValue(null);
+        lastReportRef.current = {cfi: '', progress: -1, ts: 0};
+
+        (async () => {
+            try {
+                const bytes = await api.bookGetFile(book.id, book.path, book.version, book.format);
+                if (cancelled) return;
+                if (!bytes) throw new Error('读取书籍文件失败');
+                const buffer = bytes instanceof ArrayBuffer
+                    ? bytes
+                    : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+                setLoadingText('正在解析 EPUB…');
+                ebook = ePub(buffer, {openAs: 'binary'});
+                await ebook.ready;
+                if (cancelled) return;
+                const navigation = await ebook.loaded.navigation.catch(() => null);
+                if (cancelled) return;
+                const tocItems = flattenToc(navigation?.toc || []);
+                tocRef.current = tocItems;
+                setToc(tocItems);
+                const viewer = viewerRef.current;
+                if (!viewer) throw new Error('阅读区域尚未就绪');
+                viewer.innerHTML = '';
+                rendition = ebook.renderTo(viewer, {
+                    width: '100%',
+                    height: '100%',
+                    flow: 'scrolled-doc',
+                    spread: 'none',
+                    allowScriptedContent: false,
+                });
+                renditionRef.current = rendition;
+                ebookRef.current = ebook;
+
+                rendition.hooks.content.register((contents) => {
+                    if (cancelled) return;
+                    applyContentsStyle(contents, prefsRef.current);
+                    try {
+                        const doc = contents.document;
+                        doc.addEventListener('click', (event) => {
+                            if (cancelled) return;
+                            const selection = doc.defaultView?.getSelection?.()?.toString?.();
+                            if (selection && selection.trim()) return;
+                            if (event.target?.closest?.('a')) return;
+                            const width = doc.documentElement?.clientWidth || contents.window?.innerWidth || window.innerWidth;
+                            const x = event.clientX;
+                            if (x < width * 0.28) zoneHandlerRef.current?.('left');
+                            else if (x > width * 0.72) zoneHandlerRef.current?.('right');
+                            else zoneHandlerRef.current?.('center');
+                        });
+                    } catch {
+                        /* 忽略点击区域绑定失败 */
+                    }
+                });
+
+                setLoadingText('正在定位阅读进度…');
+                try {
+                    await ebook.locations.generate(1200);
+                    locationsRef.current = ebook.locations;
+                } catch {
+                    locationsRef.current = null;
+                }
+                if (cancelled) return;
+
+                rendition.on('relocated', (location) => {
+                    if (cancelled || !location?.start) return;
+                    const start = location.start;
+                    const cfi = start.cfi || '';
+                    const href = start.href || '';
+                    const spineIndex = Number.isFinite(Number(start.index)) ? Number(start.index) : 0;
+                    const total = ebook.spine?.length || 0;
+                    const pct = progressForLocation(rendition, ebook, location, initialRef.current.progress);
+                    const title = currentTocTitle(href, spineIndex);
+                    setProgress(pct);
+                    setChapterIndex(spineIndex);
+                    setChapterCount(total);
+                    setChapterTitle(title);
+                    setActiveHref(href);
+                    pushProgress({cfi, href, title, pct});
+                });
+
+                const initial = initialRef.current;
+                let target = null;
+                if (initial.readCfi && (!initial.readCfiVersion || initial.readCfiVersion === book.version)) {
+                    target = initial.readCfi;
+                } else if (initial.progress > 0 && locationsRef.current) {
+                    try {
+                        target = locationsRef.current.cfiFromPercentage(clamp(initial.progress / 100, 0, 1));
+                    } catch {
+                        target = null;
+                    }
+                }
+                try {
+                    if (target) await rendition.display(target);
+                    else await rendition.display();
+                } catch (displayErr) {
+                    if (target) await rendition.display();
+                    else throw displayErr;
+                }
+                if (cancelled) return;
+                setLoading(false);
+                const firstLocation = rendition.location;
+                const firstPct = firstLocation?.start
+                    ? progressForLocation(rendition, ebook, firstLocation, initial.progress)
+                    : initial.progress;
+                setProgress(firstPct);
+                // 首次打开时确保状态从 unread 变为 reading 并保存最近阅读时间。
+                pushProgress({
+                    cfi: firstLocation?.start?.cfi || initial.readCfi || '',
+                    href: firstLocation?.start?.href || '',
+                    title: currentTocTitle(firstLocation?.start?.href || '', Number(firstLocation?.start?.index) || 0),
+                    pct: firstPct,
+                    force: true,
+                });
+                onCacheUpdatedRef.current?.(book.id);
+            } catch (err) {
+                if (!cancelled) {
+                    setLoading(false);
+                    setError(errorText(err));
+                }
+            }
+        })();
+
+        return () => {
+            cancelled = true;
+            autoScrollRef.current = 0;
+            try { rendition?.destroy(); } catch { /* ignore */ }
+            try { ebook?.destroy(); } catch { /* ignore */ }
+            renditionRef.current = null;
+            ebookRef.current = null;
+            locationsRef.current = null;
+            if (viewerRef.current) viewerRef.current.innerHTML = '';
+        };
+    }, [book.id, book.path, book.version, book.format, reloadKey, currentTocTitle, pushProgress]);
+
+    // 自动滚动：隐藏工具栏后按设置速度滚动
+    useEffect(() => {
+        autoScrollRef.current = 0;
+        if (!prefs.autoScrollSpeed || loading || error) return undefined;
+        if (controlsVisible) return undefined;
+        const speed = prefs.autoScrollSpeed;
+        const pxPerSecond = speed === 1 ? 18 : speed === 2 ? 32 : 56;
+        const timer = window.setInterval(() => {
+            const rendition = renditionRef.current;
+            const ebook = ebookRef.current;
+            if (!rendition || !ebook) return;
+            const container = rendition.manager?.container || viewerRef.current;
+            if (!container) return;
+            const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+            if (container.scrollTop >= maxScroll - 2) {
+                const spineIndex = Number(rendition.location?.start?.index);
+                const total = ebook.spine?.length || 0;
+                if (Number.isFinite(spineIndex) && spineIndex < total - 1) {
+                    rendition.next();
+                    container.scrollTop = 0;
+                } else {
+                    autoScrollRef.current = 0;
+                    updatePrefs({...prefsRef.current, autoScrollSpeed: 0});
+                    setNotice('已读到末尾，自动滚动已关闭');
+                }
+            } else {
+                container.scrollTop += pxPerSecond / 30;
+            }
+        }, 33);
+        return () => window.clearInterval(timer);
+    }, [prefs.autoScrollSpeed, controlsVisible, loading, error, updatePrefs]);
+
+    zoneHandlerRef.current = (zone) => {
+        if (zone === 'center') {
+            setControlsVisible((visible) => !visible);
+            return;
+        }
+        if (zone === 'left') scrollPage(-1);
+        else if (zone === 'right') scrollPage(1);
+    };
+
+    const onSeekChange = (value) => {
+        seekRef.current = value;
+        setSeekValue(value);
+    };
+    const onSeekCommit = () => {
+        if (seekRef.current == null) return;
+        const target = seekRef.current;
+        seekRef.current = null;
+        setSeekValue(null);
+        jumpToProgress(target);
+    };
+
+    const cycleTheme = () => {
+        const index = READER_THEMES.findIndex((item) => item.key === prefs.theme);
+        const next = READER_THEMES[(Math.max(0, index) + 1) % READER_THEMES.length];
+        updatePrefs({...prefs, theme: next.key});
+    };
+
+    const handleTocSelect = async (item) => {
+        setTocOpen(false);
+        const rendition = renditionRef.current;
+        if (!rendition) return;
+        try {
+            await rendition.display(item.href);
+        } catch (err) {
+            setNotice(`打开章节失败：${errorText(err)}`);
+        }
+    };
+
+    const retry = () => {
+        if (error && /EPUB|解析/.test(error)) {
+            api.bookRemoveCache(book.id).catch(() => {});
+        }
+        setReloadKey((key) => key + 1);
+    };
+
+    const openCount = chapterCount;
+    const currentIndex = clamp(chapterIndex, 0, Math.max(0, openCount - 1));
+
+    return (
+        <div className="reader-overlay" style={themeStyle(theme)}>
+            <ReaderTopBar
+                book={book}
+                chapterTitle={chapterTitle}
+                controlsVisible={controlsVisible}
+                menuOpen={menuOpen}
+                onToggleMenu={() => setMenuOpen((v) => !v)}
+                onBack={closeReader}
+                onOpenToc={() => setTocOpen(true)}
+                onOpenSettings={() => setSettingsOpen(true)}
+                onCycleTheme={cycleTheme}
+                theme={theme}
+            />
+            <div className="reader-stage" style={{background: theme.bg}}>
+                <div
+                    ref={viewerRef}
+                    className="reader-viewport"
+                    style={{paddingLeft: marginOf(prefs.margin), paddingRight: marginOf(prefs.margin)}}
+                />
+                {loading ? <ReaderLoading text={loadingText}/> : null}
+                {!loading && error ? <ReaderError error={error} onRetry={retry} onClose={closeReader}/> : null}
+                {notice ? <div className="reader-toast">{notice}</div> : null}
+            </div>
+            <ReaderBottomBar
+                controlsVisible={controlsVisible}
+                chapterTitle={chapterTitle}
+                chapterIndex={currentIndex}
+                chapterCount={openCount}
+                progress={progress}
+                seekValue={seekValue}
+                seeking={seekValue != null}
+                canSeek={!loading && !error}
+                onSeekChange={onSeekChange}
+                onSeekCommit={onSeekCommit}
+                onPrev={() => goRelative(-1)}
+                onNext={() => goRelative(1)}
+                theme={theme}
+            />
+            <ReaderTocDrawer
+                open={tocOpen}
+                book={book}
+                toc={toc}
+                activeHref={activeHref}
+                progress={safeProgress(seekValue ?? progress)}
+                onSelect={handleTocSelect}
+                onClose={() => setTocOpen(false)}
+            />
+            <ReaderSettingsModal
+                open={settingsOpen}
+                prefs={prefs}
+                onChange={updatePrefs}
+                onClose={() => setSettingsOpen(false)}
+            />
+        </div>
+    );
+}
+
+function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
+    const [loading, setLoading] = useState(true);
+    const [loadingText, setLoadingText] = useState('正在打开 PDF…');
+    const [error, setError] = useState('');
+    const [reloadKey, setReloadKey] = useState(0);
+    const [pageIndex, setPageIndex] = useState(0);
+    const [pageCount, setPageCount] = useState(0);
+    const [rendering, setRendering] = useState(false);
+    const canvasRef = useRef(null);
+    const pdfRef = useRef(null);
+    const renderTaskRef = useRef(null);
+    const onProgressRef = useRef(onProgress);
+    const onCacheUpdatedRef = useRef(onCacheUpdated);
+    const lastReportRef = useRef({progress: -1, ts: 0});
+    const initialRef = useRef({progress: safeProgress(book.progress)});
+    const canvasShellRef = useRef(null);
+
+    useEffect(() => { onProgressRef.current = onProgress; }, [onProgress]);
+    useEffect(() => { onCacheUpdatedRef.current = onCacheUpdated; }, [onCacheUpdated]);
+
+    const pushProgress = useCallback((pct, force = false) => {
+        const clean = safeProgress(pct);
+        const now = Date.now();
+        const last = lastReportRef.current;
+        if (!force && last.progress === clean && now - last.ts < 900) return;
+        lastReportRef.current = {progress: clean, ts: now};
+        const patch = {
+            progress: clean,
+            readCfi: null,
+            readCfiVersion: null,
+            readChapter: null,
+            lastReadAt: now,
+        };
+        const total = pdfRef.current?.numPages || 0;
+        if (clean >= 99.5 && total > 1) {
+            patch.status = 'read';
+            patch.finishedAt = now;
+        }
+        onProgressRef.current?.(book.r2Key, patch);
+    }, [book.r2Key]);
+
+    useEffect(() => {
+        let cancelled = false;
+        let pdf = null;
+        let loadingTask = null;
+        let worker = null;
+        setLoading(true);
+        setLoadingText('正在加载 PDF…');
+        setError('');
+        setPageCount(0);
+        setPageIndex(0);
+        lastReportRef.current = {progress: -1, ts: 0};
+
+        (async () => {
+            try {
+                const bytes = await api.bookGetFile(book.id, book.path, book.version, book.format);
+                if (cancelled) return;
+                if (!bytes) throw new Error('读取 PDF 文件失败');
+                const buffer = bytes instanceof ArrayBuffer
+                    ? new Uint8Array(bytes)
+                    : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+                setLoadingText('正在解析 PDF…');
+                worker = new PdfWorker();
+                pdfjsLib.GlobalWorkerOptions.workerPort = worker;
+                loadingTask = pdfjsLib.getDocument({data: buffer});
+                pdf = await loadingTask.promise;
+                if (cancelled) {
+                    pdf.destroy().catch(() => {});
+                    return;
+                }
+                pdfRef.current = pdf;
+                const total = pdf.numPages || 0;
+                setPageCount(total);
+                if (total <= 0) throw new Error('PDF 没有可显示的页面');
+                const startPage = initialRef.current.progress > 0
+                    ? clamp(Math.round((initialRef.current.progress / 100) * (total - 1)), 0, total - 1)
+                    : 0;
+                setPageIndex(startPage);
+                setLoading(false);
+                pushProgress(total <= 1 ? 100 : (startPage / (total - 1)) * 100, true);
+                onCacheUpdatedRef.current?.(book.id);
+            } catch (err) {
+                if (!cancelled) {
+                    setLoading(false);
+                    setError(errorText(err));
+                }
+            }
+        })();
+
+        return () => {
+            cancelled = true;
+            try { renderTaskRef.current?.cancel(); } catch { /* ignore */ }
+            renderTaskRef.current = null;
+            try { pdf?.destroy(); } catch { /* ignore */ }
+            try { loadingTask?.destroy(); } catch { /* ignore */ }
+            try { worker?.terminate(); } catch { /* ignore */ }
+            pdfRef.current = null;
+        };
+    }, [book.id, book.path, book.version, book.format, reloadKey, pushProgress]);
+
+    useEffect(() => {
+        let cancelled = false;
+        const pdf = pdfRef.current;
+        const canvas = canvasRef.current;
+        if (!pdf || !canvas || loading || error || pageCount <= 0) return undefined;
+        (async () => {
+            setRendering(true);
+            try {
+                try { renderTaskRef.current?.cancel(); } catch { /* ignore */ }
+                const page = await pdf.getPage(pageIndex + 1);
+                if (cancelled) return;
+                const baseViewport = page.getViewport({scale: 1});
+                const shellWidth = canvasShellRef.current?.clientWidth || window.innerWidth || 800;
+                const cssWidth = Math.max(240, Math.min(1200, shellWidth - 16));
+                const pixelRatio = Math.min(3, window.devicePixelRatio || 1);
+                const scale = (cssWidth / baseViewport.width) * pixelRatio;
+                const viewport = page.getViewport({scale});
+                const context = canvas.getContext('2d', {alpha: false});
+                canvas.width = Math.max(1, Math.floor(viewport.width));
+                canvas.height = Math.max(1, Math.floor(viewport.height));
+                canvas.style.width = `${cssWidth}px`;
+                canvas.style.height = `${Math.floor(viewport.height / pixelRatio)}px`;
+                const task = page.render({canvasContext: context, viewport});
+                renderTaskRef.current = task;
+                await task.promise;
+                if (!cancelled) setRendering(false);
+            } catch (err) {
+                if (cancelled || err?.name === 'RenderingCancelledException') return;
+                setRendering(false);
+                setError(errorText(err));
+            }
+        })();
+        return () => {
+            cancelled = true;
+            try { renderTaskRef.current?.cancel(); } catch { /* ignore */ }
+        };
+    }, [pageIndex, pageCount, loading, error]);
+
+    const goPage = (nextIndex) => {
+        if (loading || error || pageCount <= 0) return;
+        const index = clamp(nextIndex, 0, pageCount - 1);
+        if (index === pageIndex) return;
+        setPageIndex(index);
+        const pct = pageCount <= 1 ? 100 : (index / (pageCount - 1)) * 100;
+        pushProgress(pct, true);
+    };
+
+    const retry = () => {
+        if (error && /PDF/.test(error)) api.bookRemoveCache(book.id).catch(() => {});
+        setReloadKey((key) => key + 1);
+    };
+
+    useAndroidBack(() => onClose());
+
+    const percent = pageCount <= 1 ? (pageCount === 1 ? 100 : 0) : safeProgress((pageIndex / (pageCount - 1)) * 100);
+
+    return (
+        <div className="reader-overlay pdf-reader">
+            <div className="pdf-topbar">
+                <button className="reader-icon-btn" onClick={onClose} aria-label="返回书架">←</button>
+                <div className="reader-title-wrap">
+                    <div className="reader-title">{book.title}</div>
+                    <div className="reader-subtitle">
+                        {pageCount > 0 ? `PDF · 第 ${pageIndex + 1} / ${pageCount} 页 · ${percent}%` : 'PDF'}
+                    </div>
+                </div>
+                <span className="pdf-top-spacer"/>
+            </div>
+            <div className="pdf-stage" ref={canvasShellRef}>
+                {loading ? <ReaderLoading text={loadingText}/> : null}
+                {!loading && error ? <ReaderError error={error} onRetry={retry} onClose={onClose}/> : null}
+                {!error ? (
+                    <div className={`pdf-canvas-wrap ${rendering || loading ? 'is-rendering' : ''}`}>
+                        <canvas ref={canvasRef} className="pdf-canvas"/>
+                        {rendering && !loading ? <div className="pdf-rendering-hint">正在渲染页面…</div> : null}
+                    </div>
+                ) : null}
+            </div>
+            <div className="reader-bottom pdf-bottom">
+                <div className="reader-bottom-head">
+                    <span className="reader-bottom-title">
+                        {pageCount > 0 ? `第 ${pageIndex + 1} / ${pageCount} 页` : '—'}
+                    </span>
+                    <span className="reader-bottom-percent">{percent}%</span>
+                </div>
+                <input
+                    className="reader-slider"
+                    type="range"
+                    min="0"
+                    max="100"
+                    step="1"
+                    value={percent}
+                    disabled={loading || !!error || pageCount <= 1}
+                    onChange={(e) => {
+                        const value = Number(e.target.value);
+                        const total = pageCount;
+                        if (total <= 0) return;
+                        goPage(Math.round((value / 100) * (total - 1)));
+                    }}
+                />
+                <div className="reader-bottom-row">
+                    <button className="reader-pill-btn" disabled={pageIndex <= 0 || loading} onClick={() => goPage(pageIndex - 1)}>
+                        上一页
+                    </button>
+                    <span className="reader-chapter-count">{pageCount > 0 ? `${pageIndex + 1} / ${pageCount}` : '—'}</span>
+                    <button className="reader-pill-btn" disabled={pageIndex >= pageCount - 1 || loading} onClick={() => goPage(pageIndex + 1)}>
+                        下一页
+                    </button>
+                </div>
+            </div>
+        </div>
+    );
+}
+
+export default function BookReader(props) {
+    const format = String(props.book?.format || 'epub').toLowerCase();
+    return format === 'pdf' ? <PdfReader {...props}/> : <EpubReader {...props}/>;
+}

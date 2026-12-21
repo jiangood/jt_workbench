@@ -1,5 +1,5 @@
-import React, {useCallback, useEffect, useState} from 'react';
-import {open, save} from '@tauri-apps/plugin-dialog';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
+import {save} from '@tauri-apps/plugin-dialog';
 import {api, errorText} from '../api.js';
 import {formatBytes} from '../notes.js';
 import {ConfirmModal, Modal, PromptModal} from '../components/Modal.jsx';
@@ -16,27 +16,53 @@ export default function NetdiskPage({status}) {
     const [dir, setDir] = useState('');
     const [items, setItems] = useState([]);
     const [loading, setLoading] = useState(false);
+    const [offline, setOffline] = useState(false);
     const [busy, setBusy] = useState('');
     const [error, setError] = useState('');
     const [message, setMessage] = useState('');
     const [prompt, setPrompt] = useState(null);
     const [confirm, setConfirm] = useState(null);
     const [preview, setPreview] = useState(null);
+    const [rowMenu, setRowMenu] = useState(null);
+    const inputRef = useRef(null);
 
-    const load = useCallback(async (targetDir = dir) => {
+    const load = useCallback(async (targetDir = '') => {
         if (!status?.authorized) return;
         setLoading(true);
         setError('');
+        const cacheKey = `netdisk_list_${targetDir || '__root__'}`;
+        let hadCache = false;
+        const cached = await api.cacheGet(cacheKey).catch(() => null);
+        if (cached) {
+            try {
+                const parsed = JSON.parse(cached);
+                if (Array.isArray(parsed)) {
+                    setItems(parsed);
+                    hadCache = true;
+                }
+            } catch {
+                /* 忽略损坏的目录缓存 */
+            }
+        }
         try {
             const list = await api.listDir(targetDir);
-            setItems(Array.isArray(list) ? list : []);
+            const normalized = Array.isArray(list) ? list : [];
+            setItems(normalized);
+            setOffline(false);
+            setError('');
+            api.cacheSet(cacheKey, JSON.stringify(normalized)).catch(() => {});
         } catch (err) {
-            setError(errorText(err));
-            setItems([]);
+            if (hadCache) {
+                setOffline(true);
+                setError(`无法访问百度网盘，已加载本机缓存目录：${errorText(err)}`);
+            } else {
+                setItems([]);
+                setError(errorText(err));
+            }
         } finally {
             setLoading(false);
         }
-    }, [dir, status?.authorized]);
+    }, [status?.authorized]);
 
     useEffect(() => {
         load(dir);
@@ -62,6 +88,7 @@ export default function NetdiskPage({status}) {
     const segments = dir ? dir.split('/') : [];
 
     const go = (nextDir) => {
+        setItems([]);
         setDir(nextDir);
         setError('');
     };
@@ -78,11 +105,26 @@ export default function NetdiskPage({status}) {
         }
         if (isTextFile(item.name)) {
             setError('');
+            const cacheKey = `netdisk_text_${item.path}`;
+            if (offline) {
+                const cached = await api.cacheGet(cacheKey).catch(() => null);
+                if (cached != null) {
+                    setPreview({item, text: cached});
+                    return;
+                }
+            }
             try {
                 const text = await api.readText(item.path);
                 setPreview({item, text: text ?? ''});
+                api.cacheSet(cacheKey, text ?? '').catch(() => {});
             } catch (err) {
-                setError(errorText(err));
+                const cached = await api.cacheGet(cacheKey).catch(() => null);
+                if (cached != null) {
+                    setOffline(true);
+                    setPreview({item, text: cached});
+                } else {
+                    setError(errorText(err));
+                }
             }
         }
     };
@@ -102,25 +144,42 @@ export default function NetdiskPage({status}) {
         }
     };
 
-    const pickAndUpload = async () => {
+    const pickAndUpload = () => {
+        if (busy) return;
         setError('');
         setMessage('');
+        if (inputRef.current) {
+            inputRef.current.value = '';
+            inputRef.current.click();
+        }
+    };
+
+    const handleUploadInput = async (event) => {
+        const files = Array.from(event.target.files || []);
+        event.target.value = '';
+        if (!files.length) return;
+        setBusy('upload');
+        let ok = 0;
+        let failed = 0;
+        let firstError = '';
         try {
-            const selected = await open({multiple: true, title: '选择要上传的文件'});
-            if (!selected) return;
-            const paths = Array.isArray(selected) ? selected : [selected];
-            if (!paths.length) return;
-            setBusy('upload');
-            let ok = 0;
-            for (const path of paths) {
-                setBusy(`upload:${path}`);
-                await api.uploadLocalFile(dir, path);
-                ok++;
+            for (let i = 0; i < files.length; i++) {
+                const file = files[i];
+                setBusy(`upload:${i + 1}/${files.length}`);
+                try {
+                    await api.uploadFileBytes(dir, file);
+                    ok += 1;
+                } catch (err) {
+                    failed += 1;
+                    if (!firstError) firstError = errorText(err);
+                }
             }
-            setMessage(`已上传 ${ok} 个文件`);
-            await load(dir);
-        } catch (err) {
-            setError(errorText(err));
+            if (ok > 0) {
+                setMessage(failed > 0 ? `已上传 ${ok} 个文件，失败 ${failed} 个${firstError ? `（${firstError}）` : ''}` : `已上传 ${ok} 个文件`);
+                await load(dir);
+            } else {
+                setError(`上传失败：${firstError || '未知错误'}`);
+            }
         } finally {
             setBusy('');
         }
@@ -179,6 +238,7 @@ export default function NetdiskPage({status}) {
                 </div>
             </div>
 
+            {offline ? <div className="banner warn">离线缓存模式：当前目录 / 预览内容来自本机缓存，联网后可刷新同步网盘。</div> : null}
             {error ? <div className="banner error">{error}</div> : null}
             {message ? <div className="banner info">{message}</div> : null}
 
@@ -202,12 +262,19 @@ export default function NetdiskPage({status}) {
                     <button className="btn" onClick={() => load(dir)} disabled={loading}>刷新</button>
                     <button className="btn" onClick={createFolder} disabled={!!busy}>新建文件夹</button>
                     <button className="btn primary" onClick={pickAndUpload} disabled={!!busy}>
-                        {String(busy).startsWith('upload') ? '上传中…' : '上传文件'}
+                        {String(busy).startsWith('upload') ? (busy === 'upload' ? '上传中…' : `上传 ${String(busy).slice(7)}…`) : '上传文件'}
                     </button>
                 </div>
             </div>
+            <input
+                ref={inputRef}
+                type="file"
+                multiple
+                className="hidden-file-input"
+                onChange={handleUploadInput}
+            />
 
-            <div className="card flush">
+            <div className="card flush netdisk-table-card">
                 <table className="table">
                     <thead>
                     <tr>
@@ -245,8 +312,27 @@ export default function NetdiskPage({status}) {
                                             {busy === `download:${item.path}` ? '下载中…' : '下载'}
                                         </button>
                                     ) : null}
-                                    <button className="link-btn" onClick={() => renameItem(item)}>重命名</button>
-                                    <button className="link-btn danger" onClick={() => deleteItem(item)}>删除</button>
+                                    <div className="row-menu-wrap">
+                                        <button
+                                            className="link-btn row-more-btn"
+                                            aria-label={`${item.name} 的更多操作`}
+                                            onClick={() => setRowMenu(rowMenu?.path === item.path ? null : item)}
+                                        >
+                                            ⋯
+                                        </button>
+                                        {rowMenu?.path === item.path ? (
+                                            <div className="row-menu">
+                                                <button onClick={() => {
+                                                    setRowMenu(null);
+                                                    renameItem(item);
+                                                }}>重命名</button>
+                                                <button className="danger" onClick={() => {
+                                                    setRowMenu(null);
+                                                    deleteItem(item);
+                                                }}>删除</button>
+                                            </div>
+                                        ) : null}
+                                    </div>
                                 </div>
                             </td>
                         </tr>
@@ -254,6 +340,10 @@ export default function NetdiskPage({status}) {
                     </tbody>
                 </table>
             </div>
+
+            {rowMenu ? (
+                <div className="row-menu-mask" onClick={() => setRowMenu(null)}/>
+            ) : null}
 
             <PromptModal
                 open={!!prompt}

@@ -77,7 +77,7 @@ fn missing_fields(cfg: &AppConfig, _need_redirect: bool) -> Vec<&'static str> {
     missing
 }
 
-fn ensure_config(app: &AppHandle, need_redirect: bool) -> Result<AppConfig, String> {
+pub(crate) fn ensure_config(app: &AppHandle, need_redirect: bool) -> Result<AppConfig, String> {
     let cfg = store::load_config(app)?;
     let missing = missing_fields(&cfg, need_redirect);
     if !missing.is_empty() {
@@ -304,7 +304,7 @@ fn check_ok(what: &str, payload: &Value, allow: &[i64]) -> Result<(), String> {
     }
 }
 
-fn normalize_rel(input: &str, allow_empty: bool) -> Result<String, String> {
+pub(crate) fn normalize_rel(input: &str, allow_empty: bool) -> Result<String, String> {
     let raw = input.trim().replace('\\', "/");
     if raw.contains('\0') {
         return Err("非法文件路径".into());
@@ -327,7 +327,7 @@ fn normalize_rel(input: &str, allow_empty: bool) -> Result<String, String> {
     Ok(parts.join("/"))
 }
 
-fn validate_name(name: &str) -> Result<String, String> {
+pub(crate) fn validate_name(name: &str) -> Result<String, String> {
     let value = name.trim();
     if value.is_empty() || value == "." || value == ".." {
         return Err("名称不能为空".into());
@@ -346,7 +346,7 @@ fn validate_name(name: &str) -> Result<String, String> {
     Ok(value.to_string())
 }
 
-fn remote_path(cfg: &AppConfig, rel: &str) -> Result<String, String> {
+pub(crate) fn remote_path(cfg: &AppConfig, rel: &str) -> Result<String, String> {
     let rel = normalize_rel(rel, false)?;
     Ok(format!("{}/{}", root_path(cfg), rel))
 }
@@ -753,7 +753,7 @@ async fn api_call_form(
     Err(format!("百度网盘{what}失败：授权刷新后仍无法请求"))
 }
 
-async fn stat_remote(
+pub(crate) async fn stat_remote(
     app: &AppHandle,
     cfg: &AppConfig,
     remote: &str,
@@ -1070,7 +1070,7 @@ async fn upload_block(
     Err("百度网盘上传分片失败：授权刷新后仍无法上传".into())
 }
 
-async fn save_bytes_remote(
+pub(crate) async fn save_bytes_remote(
     app: &AppHandle,
     cfg: &AppConfig,
     rel: &str,
@@ -1162,7 +1162,7 @@ async fn save_bytes_remote(
     Ok(())
 }
 
-async fn read_bytes_remote(
+pub(crate) async fn read_bytes_remote(
     app: &AppHandle,
     cfg: &AppConfig,
     rel: &str,
@@ -1435,6 +1435,47 @@ pub async fn baidu_upload_local_file(
         "name": name,
         "isDir": false,
         "size": bytes.len(),
+        "mtime": now.timestamp_millis(),
+        "updateTime": now.format("%Y-%m-%d %H:%M:%S").to_string(),
+    }))
+}
+
+#[tauri::command]
+pub async fn baidu_upload_bytes(
+    app: AppHandle,
+    dir: String,
+    name: String,
+    data_base64: String,
+    overwrite: Option<bool>,
+) -> Result<Value, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+    let cfg = ensure_config(&app, false)?;
+    let parent = normalize_rel(&dir, true)?;
+    let file_name = validate_name(&name)?;
+    let target = if parent.is_empty() {
+        file_name.clone()
+    } else {
+        format!("{parent}/{file_name}")
+    };
+    let remote = remote_path(&cfg, &target)?;
+    let overwrite = overwrite.unwrap_or(false);
+    if !overwrite && stat_remote(&app, &cfg, &remote, false).await?.is_some() {
+        return Err(format!(
+            "已存在同名文件「{file_name}」，不允许重复上传，请修改文件名"
+        ));
+    }
+    let bytes = STANDARD
+        .decode(data_base64.trim())
+        .map_err(|_| "上传数据格式错误".to_string())?;
+    let size = bytes.len();
+    save_bytes_remote(&app, &cfg, &target, &bytes).await?;
+    let now = Local::now();
+    Ok(json!({
+        "path": target,
+        "name": file_name,
+        "isDir": false,
+        "size": size,
         "mtime": now.timestamp_millis(),
         "updateTime": now.format("%Y-%m-%d %H:%M:%S").to_string(),
     }))

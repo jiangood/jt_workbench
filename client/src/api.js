@@ -16,8 +16,23 @@ export const api = {
     remove: (paths) => invoke('baidu_delete', {paths}),
     uploadLocalFile: (dir, localPath, overwrite = false) =>
         invoke('baidu_upload_local_file', {dir, localPath, overwrite}),
+    uploadFileBytes: async (dir, file, overwrite = false) => {
+        const dataBase64 = await blobToBase64(file);
+        return invoke('baidu_upload_bytes', {
+            dir,
+            name: file?.name || '未命名文件',
+            dataBase64,
+            overwrite,
+        });
+    },
     downloadToFile: (path, targetPath) =>
         invoke('baidu_download_to_file', {path, targetPath}),
+    bookList: () => invoke('book_list'),
+    bookGetFile: (id, path, version, format) =>
+        invoke('book_get_file', {id, path, version, format}),
+    bookCacheFile: (id, path, version, format) =>
+        invoke('book_cache_file', {id, path, version, format}),
+    bookRemoveCache: (id) => invoke('book_remove_cache', {id}),
     cacheGet: (key) => invoke('cache_get', {key}),
     cacheSet: (key, value) => invoke('cache_set', {key, value}),
     encrypt: (plain, password) => invoke('crypto_encrypt', {plain, password}),
@@ -32,4 +47,17 @@ export function errorText(err) {
     if (err instanceof Error) return err.message || String(err);
     if (typeof err === 'object' && err.message) return String(err.message);
     return String(err);
+}
+
+export function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+            const result = String(reader.result || '');
+            const comma = result.indexOf(',');
+            resolve(comma >= 0 ? result.slice(comma + 1) : result);
+        };
+        reader.onerror = () => reject(reader.error || new Error('读取文件失败'));
+        reader.readAsDataURL(blob);
+    });
 }

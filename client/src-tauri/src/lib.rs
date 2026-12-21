@@ -1,4 +1,5 @@
 mod baidu;
+mod book;
 mod crypto;
 mod http;
 mod store;
@@ -67,7 +68,12 @@ pub fn run() {
             baidu::baidu_rename,
             baidu::baidu_delete,
             baidu::baidu_upload_local_file,
+            baidu::baidu_upload_bytes,
             baidu::baidu_download_to_file,
+            book::book_list,
+            book::book_get_file,
+            book::book_cache_file,
+            book::book_remove_cache,
             update::check_update,
         ])
         .run(tauri::generate_context!())

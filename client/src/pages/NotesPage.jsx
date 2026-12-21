@@ -88,6 +88,19 @@ export default function NotesPage({status}) {
         if (!status?.authorized) return;
         setLoading(true);
         setError('');
+        let cached = null;
+        try {
+            cached = await api.cacheGet('notes_index');
+        } catch {
+            /* 忽略本机缓存读取失败 */
+        }
+        if (cached) {
+            try {
+                setIndex(normalizeIndex(JSON.parse(cached)));
+            } catch {
+                cached = null;
+            }
+        }
         try {
             const raw = await api.readText('笔记/.jt/index.json');
             let next;
@@ -100,18 +113,13 @@ export default function NotesPage({status}) {
             }
             setIndex(next);
             setOffline(false);
+            setError('');
             await cacheWrite('notes_index', JSON.stringify(next));
         } catch (err) {
-            try {
-                const cached = await api.cacheGet('notes_index');
-                if (cached) {
-                    setIndex(normalizeIndex(JSON.parse(cached)));
-                    setOffline(true);
-                    setError(`无法访问百度网盘，已加载本机缓存列表：${errorText(err)}`);
-                } else {
-                    setError(errorText(err));
-                }
-            } catch (cacheErr) {
+            if (cached) {
+                setOffline(true);
+                setError(`无法访问百度网盘，已加载本机缓存列表：${errorText(err)}`);
+            } else {
                 setError(errorText(err));
             }
         } finally {

@@ -3,11 +3,15 @@ import {api, errorText} from './api.js';
 import SettingsPage from './pages/SettingsPage.jsx';
 import NotesPage from './pages/NotesPage.jsx';
 import NetdiskPage from './pages/NetdiskPage.jsx';
+import BooksPage from './pages/BooksPage.jsx';
 
 const PAGES = [
     {key: 'notes', label: '笔记', icon: '✎'},
     {key: 'netdisk', label: '网盘', icon: '☁'},
+    {key: 'books', label: '书籍', icon: '▤'},
 ];
+
+const MOBILE_PAGES = [...PAGES, {key: 'settings', label: '设置', icon: '⚙'}];
 
 export default function App() {
     const [status, setStatus] = useState(null);
@@ -42,6 +46,13 @@ export default function App() {
             </div>
         );
     }
+
+    const renderPage = () => {
+        if (page === 'settings') return <SettingsPage status={status} onStatus={setStatus}/>;
+        if (page === 'netdisk') return <NetdiskPage status={status}/>;
+        if (page === 'books') return <BooksPage status={status}/>;
+        return <NotesPage status={status}/>;
+    };
 
     return (
         <div className="app-shell">
@@ -84,15 +95,40 @@ export default function App() {
                 </div>
             </aside>
 
+            <header className="mobile-header">
+                <div className="brand">
+                    <div className="brand-mark">JT</div>
+                    <div>
+                        <div className="brand-title">个人工作台</div>
+                        <div className="brand-sub">本地客户端</div>
+                    </div>
+                </div>
+                <button
+                    className="mobile-connection"
+                    onClick={() => setPage('settings')}
+                    aria-label={status.authorized ? '百度网盘已连接' : '尚未授权'}
+                >
+                    <span className={`status-dot ${status.authorized ? 'ok' : ''}`}/>
+                    <span>{status.authorized ? '已连接' : '未授权'}</span>
+                </button>
+            </header>
+
             <div className="main-area">
-                {page === 'settings' ? (
-                    <SettingsPage status={status} onStatus={setStatus}/>
-                ) : page === 'netdisk' ? (
-                    <NetdiskPage status={status}/>
-                ) : (
-                    <NotesPage status={status}/>
-                )}
+                {renderPage()}
             </div>
+
+            <nav className="mobile-nav">
+                {MOBILE_PAGES.map((item) => (
+                    <button
+                        key={item.key}
+                        className={`mobile-nav-item ${page === item.key ? 'active' : ''}`}
+                        onClick={() => setPage(item.key)}
+                    >
+                        <span className="mobile-nav-icon">{item.icon}</span>
+                        <span>{item.label}</span>
+                    </button>
+                ))}
+            </nav>
         </div>
     );
 }
