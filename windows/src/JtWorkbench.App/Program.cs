@@ -46,7 +46,10 @@ internal static class Program
         }
 
         var store = new SessionStore();
-        var api = new JtApiClient(apiBase) { SessionToken = store.Load() };
+        var cacheDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "JtWorkbench");
+        Directory.CreateDirectory(cacheDir);
+        var notesCachePath = Path.Combine(cacheDir, "notes-cache.db");
+        var api = new JtApiClient(apiBase, noteCachePath: notesCachePath) { SessionToken = store.Load() };
 
         while (true)
         {

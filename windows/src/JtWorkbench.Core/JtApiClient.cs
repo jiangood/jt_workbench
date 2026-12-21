@@ -14,15 +14,20 @@ public sealed class JtApiClient
     private readonly HttpClient _downloadHttp;
     private readonly HttpClient _uploadHttp;
     private readonly HttpClient _directHttp;
+    private readonly NoteLocalStore? _noteStore;
     private readonly string _baseUrl;
 
     public string? SessionToken { get; set; }
 
     public string BaseUrl => _baseUrl;
 
-    public JtApiClient(string baseUrl, HttpMessageHandler? handler = null)
+    public JtApiClient(string baseUrl, HttpMessageHandler? handler = null, string? noteCachePath = null)
     {
         _baseUrl = (baseUrl ?? "").Trim().TrimEnd('/');
+        if (!string.IsNullOrWhiteSpace(noteCachePath))
+        {
+            try { _noteStore = new NoteLocalStore(noteCachePath!); } catch { _noteStore = null; }
+        }
         handler ??= new HttpClientHandler
         {
             UseCookies = false,
@@ -205,56 +210,124 @@ public sealed class JtApiClient
 
     public async Task<List<NoteFolder>> GetNoteFoldersAsync(CancellationToken ct = default)
     {
-        var root = await GetJsonAsync("note/folders", null, ct).ConfigureAwait(false);
-        var result = new List<NoteFolder>();
-        foreach (var item in root["data"] as JArray ?? new JArray())
+        if (await TrySyncNotesFromNetdiskAsync(ct).ConfigureAwait(false))
         {
-            if (item is not JObject o) continue;
-            result.Add(new NoteFolder
-            {
-                Id = o.Value<string>("id") ?? "",
-                Name = BlankTo(o.Value<string>("name"), "未命名文件夹"),
-            });
+            return _noteStore!.Folders();
         }
-        return result;
+        try
+        {
+            var root = await GetJsonAsync("note/folders", null, ct).ConfigureAwait(false);
+            var result = new List<NoteFolder>();
+            foreach (var item in root["data"] as JArray ?? new JArray())
+            {
+                if (item is not JObject o) continue;
+                result.Add(new NoteFolder
+                {
+                    Id = o.Value<string>("id") ?? "",
+                    Name = BlankTo(o.Value<string>("name"), "未命名文件夹"),
+                });
+            }
+            _noteStore?.ReplaceFolders(result);
+            return result;
+        }
+        catch (ApiException)
+        {
+            var cached = _noteStore?.Folders();
+            if (cached != null && (cached.Count > 0 || _noteStore!.HasSnapshot())) return cached;
+            throw;
+        }
     }
 
     public async Task CreateFolderAsync(string name, string? parentId = null, CancellationToken ct = default)
     {
         var body = new JObject { ["name"] = name.Trim() };
         if (!string.IsNullOrWhiteSpace(parentId)) body["parentId"] = parentId;
-        await PostJsonAsync("note/folders", body, null, ct).ConfigureAwait(false);
+        var root = await PostJsonAsync("note/folders", body, null, ct).ConfigureAwait(false);
+        if (_noteStore != null && root["data"] is JObject data)
+        {
+            var id = (data.Value<string>("id") ?? "").Trim();
+            if (!string.IsNullOrEmpty(id))
+            {
+                var list = _noteStore.Folders();
+                if (list.All(f => f.Id != id))
+                {
+                    list.Add(new NoteFolder { Id = id, Name = BlankTo(data.Value<string>("name"), name.Trim()) });
+                    _noteStore.ReplaceFolders(list);
+                }
+            }
+        }
     }
 
     public async Task UpdateFolderAsync(string id, string name, CancellationToken ct = default)
     {
         await PostJsonAsync("note/folders/update", new JObject { ["id"] = id, ["name"] = name.Trim() }, null, ct).ConfigureAwait(false);
+        if (_noteStore != null)
+        {
+            var list = _noteStore.Folders();
+            foreach (var folder in list)
+            {
+                if (folder.Id == id) folder.Name = BlankTo(name.Trim(), "未命名文件夹");
+            }
+            _noteStore.ReplaceFolders(list);
+        }
     }
 
     public async Task DeleteFolderAsync(string id, CancellationToken ct = default)
     {
         using var request = NewRequest(HttpMethod.Delete, "note/folders/" + Uri.EscapeDataString(id));
         await SendForJsonAsync(request, ct).ConfigureAwait(false);
+        _noteStore?.DeleteFolder(id);
     }
 
     public async Task<List<NoteItem>> GetNotesAsync(bool trash = false, bool starred = false, string? keyword = null, string? folderId = null, CancellationToken ct = default)
     {
-        var query = "page=1&size=100&sort=updateTime,desc";
-        if (trash) query += "&trash=true";
-        if (starred) query += "&starred=true";
-        if (!string.IsNullOrWhiteSpace(folderId)) query += "&folderId=" + Uri.EscapeDataString(folderId!);
-        var body = new JObject();
-        if (!string.IsNullOrWhiteSpace(keyword)) body["keyword"] = keyword!.Trim();
-        var root = await PostJsonAsync("note/page", body, query, ct).ConfigureAwait(false);
-        var arr = (root["data"] as JObject)?["content"] as JArray ?? new JArray();
-        return ParseNotes(arr);
+        if (await TrySyncNotesFromNetdiskAsync(ct).ConfigureAwait(false))
+        {
+            return _noteStore!.QueryNotes(trash, starred, keyword, folderId);
+        }
+        try
+        {
+            var query = "page=1&size=100&sort=updateTime,desc";
+            if (trash) query += "&trash=true";
+            if (starred) query += "&starred=true";
+            if (!string.IsNullOrWhiteSpace(folderId)) query += "&folderId=" + Uri.EscapeDataString(folderId!);
+            var body = new JObject();
+            if (!string.IsNullOrWhiteSpace(keyword)) body["keyword"] = keyword!.Trim();
+            var root = await PostJsonAsync("note/page", body, query, ct).ConfigureAwait(false);
+            var arr = (root["data"] as JObject)?["content"] as JArray ?? new JArray();
+            return ParseNotes(arr);
+        }
+        catch (ApiException)
+        {
+            var cached = _noteStore?.QueryNotes(trash, starred, keyword, folderId);
+            if (cached != null && (cached.Count > 0 || _noteStore!.HasSnapshot())) return cached;
+            throw;
+        }
     }
 
     public async Task<NoteItem?> GetNoteInfoAsync(string id, CancellationToken ct = default)
     {
-        var root = await GetJsonAsync("note/info/" + Uri.EscapeDataString(id), null, ct).ConfigureAwait(false);
-        var data = root["data"] as JObject;
-        return data == null ? null : ParseNote(data);
+        var cached = _noteStore?.GetNote(id);
+        if (cached != null && (cached.Content != null || cached.Encrypted)) return cached;
+        if (await TrySyncNotesFromNetdiskAsync(ct).ConfigureAwait(false))
+        {
+            cached = _noteStore?.GetNote(id);
+            if (cached != null) return cached;
+        }
+        try
+        {
+            var root = await GetJsonAsync("note/info/" + Uri.EscapeDataString(id), null, ct).ConfigureAwait(false);
+            var data = root["data"] as JObject;
+            var note = data == null ? null : ParseNote(data);
+            if (note != null) _noteStore?.UpsertNote(note);
+            return note;
+        }
+        catch (ApiException)
+        {
+            var fallback = _noteStore?.GetNote(id);
+            if (fallback != null) return fallback;
+            throw;
+        }
     }
 
     public async Task<NoteItem?> UnlockNoteAsync(string id, string password, CancellationToken ct = default)
@@ -278,20 +351,34 @@ public sealed class JtApiClient
         var path = string.IsNullOrEmpty(id) ? "note/create" : "note/update";
         var root = await PostJsonAsync(path, body, null, ct).ConfigureAwait(false);
         var data = root["data"] as JObject ?? throw new ApiException("保存笔记失败");
-        return ParseNote(data);
+        var saved = ParseNote(data);
+        _noteStore?.UpsertNote(saved);
+        return saved;
     }
 
-    public Task DeleteNoteAsync(string id, CancellationToken ct = default) =>
-        PostJsonAsync("note/delete", new JObject { ["id"] = id }, null, ct);
+    public async Task DeleteNoteAsync(string id, CancellationToken ct = default)
+    {
+        await PostJsonAsync("note/delete", new JObject { ["id"] = id }, null, ct).ConfigureAwait(false);
+        _noteStore?.MarkDeleted(id, null);
+    }
 
-    public Task RestoreNoteAsync(string id, CancellationToken ct = default) =>
-        PostJsonAsync("note/restore", new JObject { ["id"] = id }, null, ct);
+    public async Task RestoreNoteAsync(string id, CancellationToken ct = default)
+    {
+        await PostJsonAsync("note/restore", new JObject { ["id"] = id }, null, ct).ConfigureAwait(false);
+        _noteStore?.Restore(id);
+    }
 
-    public Task PurgeNoteAsync(string id, CancellationToken ct = default) =>
-        PostJsonAsync("note/purge", new JObject { ["id"] = id }, null, ct);
+    public async Task PurgeNoteAsync(string id, CancellationToken ct = default)
+    {
+        await PostJsonAsync("note/purge", new JObject { ["id"] = id }, null, ct).ConfigureAwait(false);
+        _noteStore?.Purge(id);
+    }
 
-    public Task StarNoteAsync(string id, bool starred, CancellationToken ct = default) =>
-        PostJsonAsync("note/star", new JObject { ["id"] = id, ["starred"] = starred }, null, ct);
+    public async Task StarNoteAsync(string id, bool starred, CancellationToken ct = default)
+    {
+        await PostJsonAsync("note/star", new JObject { ["id"] = id, ["starred"] = starred }, null, ct).ConfigureAwait(false);
+        _noteStore?.SetStarred(id, starred);
+    }
 
     private static List<NoteItem> ParseNotes(JArray arr)
     {
@@ -314,6 +401,7 @@ public sealed class JtApiClient
         Starred = o.Value<bool?>("starred") ?? false,
         DeletedAt = o.Value<string>("deletedAt"),
         UpdateTime = o.Value<string>("updateTime"),
+        CreateTime = o.Value<string>("createTime"),
     };
 
     // ---------------- Reminders ----------------
@@ -917,6 +1005,174 @@ public sealed class JtApiClient
         {
             return null;
         }
+    }
+
+    /// <summary>下载百度票据指向的 dlink 原始字节（不带工作台 Cookie）；失败返回 null。</summary>
+    private async Task<byte[]?> DownloadBaiduTicketBytesAsync(JObject ticket, CancellationToken ct)
+    {
+        var url = ticket.Value<string>("url")?.Trim();
+        if (string.IsNullOrWhiteSpace(url)) return null;
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        var headers = ticket["headers"] as JObject;
+        var userAgent = "pan.baidu.com";
+        if (headers != null)
+        {
+            foreach (var property in headers.Properties())
+            {
+                if (string.Equals(property.Name, "Host", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(property.Name, "Content-Length", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                var value = property.Value?.ToString();
+                if (string.IsNullOrEmpty(value)) continue;
+                if (string.Equals(property.Name, "User-Agent", StringComparison.OrdinalIgnoreCase))
+                {
+                    userAgent = value!;
+                    continue;
+                }
+                request.Headers.TryAddWithoutValidation(property.Name, value);
+            }
+        }
+        request.Headers.TryAddWithoutValidation("User-Agent", userAgent);
+        try
+        {
+            using var response = await _directHttp.SendAsync(request, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode) return null;
+            return await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private async Task<(JObject? Meta, string? Content)?> TryFetchNetdiskNoteFileAsync(string fileKey, CancellationToken ct)
+    {
+        var ticket = await TryGetBaiduTicketAsync(new JObject
+        {
+            ["area"] = "netdisk",
+            ["key"] = fileKey,
+        }, ct).ConfigureAwait(false);
+        if (ticket == null) return null;
+        var bytes = await DownloadBaiduTicketBytesAsync(ticket, ct).ConfigureAwait(false);
+        if (bytes == null) return null;
+        var text = Encoding.UTF8.GetString(bytes);
+        if (text.StartsWith("v1:", StringComparison.Ordinal)) return (null, null);
+        var lineEnd = text.IndexOf('\n');
+        var firstLine = lineEnd >= 0 ? text.Substring(0, lineEnd) : text;
+        var content = lineEnd >= 0 ? text.Substring(lineEnd + 1) : "";
+        const string prefix = "<!-- jt-note-meta: ";
+        const string suffix = " -->";
+        if (firstLine.StartsWith(prefix, StringComparison.Ordinal) &&
+            firstLine.EndsWith(suffix, StringComparison.Ordinal))
+        {
+            try
+            {
+                var encoded = firstLine.Substring(prefix.Length, firstLine.Length - prefix.Length - suffix.Length);
+                var json = Encoding.UTF8.GetString(Convert.FromBase64String(encoded));
+                return (JObject.Parse(json), content);
+            }
+            catch
+            {
+                return (null, content);
+            }
+        }
+        return (null, content);
+    }
+
+    /// <summary>从网盘「笔记/.jt/index.json + *.md」同步到本地 SQLite；失败返回 false 以回退后端 API/本地缓存。</summary>
+    private async Task<bool> TrySyncNotesFromNetdiskAsync(CancellationToken ct)
+    {
+        var store = _noteStore;
+        if (store == null) return false;
+        var indexTicket = await TryGetBaiduTicketAsync(new JObject
+        {
+            ["area"] = "netdisk",
+            ["path"] = "笔记/.jt/index.json",
+        }, ct).ConfigureAwait(false);
+        if (indexTicket == null) return false;
+        var indexBytes = await DownloadBaiduTicketBytesAsync(indexTicket, ct).ConfigureAwait(false);
+        if (indexBytes == null) return false;
+        JObject index;
+        try { index = JObject.Parse(Encoding.UTF8.GetString(indexBytes)); }
+        catch { return false; }
+        var updatedAt = index["updatedAt"]?.ToString();
+        if (!string.IsNullOrWhiteSpace(updatedAt) && store.IndexUpdatedAt() == updatedAt && store.HasSnapshot()) return true;
+
+        var folders = new List<NoteFolder>();
+        var folderNames = new Dictionary<string, string>();
+        if (index["folders"] is JArray foldersArr)
+        {
+            foreach (var token in foldersArr)
+            {
+                if (token is not JObject o) continue;
+                var id = (o.Value<string>("id") ?? "").Trim();
+                if (string.IsNullOrEmpty(id)) continue;
+                var name = o.Value<string>("name");
+                if (string.IsNullOrWhiteSpace(name)) name = "未命名文件夹";
+                folders.Add(new NoteFolder { Id = id, Name = name! });
+                folderNames[id] = name!;
+            }
+        }
+        var notes = new List<NoteItem>();
+        if (index["notes"] is JObject notesObj)
+        {
+            foreach (var property in notesObj.Properties())
+            {
+                if (property.Value is not JObject meta) continue;
+                var noteId = (meta.Value<string>("id") ?? "").Trim();
+                if (string.IsNullOrEmpty(noteId)) noteId = property.Name;
+                var fileKey = (meta.Value<string>("file") ?? "").Trim();
+                var encryptedData = meta.Value<string>("encryptedData");
+                var encrypted = (meta.Value<bool?>("encrypted") ?? false) || !string.IsNullOrWhiteSpace(encryptedData);
+                var updateTime = meta.Value<string>("updateTime");
+                string? content = null;
+                if (!string.IsNullOrEmpty(fileKey) && !encrypted)
+                {
+                    var cached = store.GetNote(noteId);
+                    if (cached != null && cached.UpdateTime == updateTime && cached.Content != null)
+                    {
+                        content = cached.Content;
+                    }
+                    else
+                    {
+                        var parsed = await TryFetchNetdiskNoteFileAsync(fileKey, ct).ConfigureAwait(false);
+                        if (parsed == null) return false;
+                        if (parsed.Value.Meta == null && parsed.Value.Content == null)
+                        {
+                            // 外层 v1 密文无法本地解密：标记加密，打开时走后端解锁 API
+                            encrypted = true;
+                        }
+                        else
+                        {
+                            content = parsed.Value.Content;
+                        }
+                    }
+                }
+                var folderId = meta.Value<string>("folderId");
+                if (string.IsNullOrWhiteSpace(folderId)) folderId = null;
+                notes.Add(new NoteItem
+                {
+                    Id = noteId,
+                    Title = BlankTo(meta.Value<string>("title"), "无标题笔记"),
+                    Content = content,
+                    FolderId = folderId,
+                    FolderName = folderId != null && folderNames.TryGetValue(folderId, out var folderName) ? folderName : null,
+                    Encrypted = encrypted,
+                    Starred = meta.Value<bool?>("starred") ?? false,
+                    DeletedAt = meta.Value<string>("deletedAt"),
+                    UpdateTime = updateTime,
+                    CreateTime = meta.Value<string>("createTime"),
+                });
+            }
+        }
+        store.ReplaceSnapshot(folders, notes, updatedAt);
+        return true;
     }
 
     /// <summary>获取通用百度网盘下载票据；接口不存在/不支持时返回 null 以回退后端代理下载。</summary>

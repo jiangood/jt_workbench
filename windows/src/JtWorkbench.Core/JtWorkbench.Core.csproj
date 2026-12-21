@@ -5,6 +5,7 @@
     <AssemblyName>JtWorkbench.Core</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
     <PackageReference Include="VersOne.Epub" Version="3.3.6" />
     <PackageReference Include="Markdig" Version="1.6.0" />

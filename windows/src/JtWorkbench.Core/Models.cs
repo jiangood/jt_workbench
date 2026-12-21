@@ -76,6 +76,7 @@ public sealed class NoteItem
     public bool Starred { get; set; }
     public string? DeletedAt { get; set; }
     public string? UpdateTime { get; set; }
+    public string? CreateTime { get; set; }
 }
 
 public sealed class ReminderItem

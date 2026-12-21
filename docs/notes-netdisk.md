@@ -26,6 +26,13 @@
 - 当前无加密笔记时可放心迁移；若以后存在逐笔记加密（`encryptedData`），导出时会原样保留密文，外层 `note.encrypt-password` 可再包一层加密。
 - 读前同步：`/api/note/page`、`/info`、`/unlock`、`/folders` 读取前会检查网盘索引 `mtime/size`（`refresh_if_changed`），检测到其他端修改时先强制从网盘重新拉取索引与文件（绕过本地缓存）再更新本地缓存表，随后正常查询。
 
+## 客户端 SQLite（Android/Windows 已实现本地缓存）
+
+- Android：`data/NoteLocalStore.kt`（SQLiteOpenHelper，库 `jt_notes_cache.db`）；`JtApi` 读取笔记时先通过百度票据拉取 `笔记/.jt/index.json` 与 `.md` 写入本地库，按标题/正文做本地 LIKE 搜索与离线打开；网盘/后端均不可用时回退 SQLite 缓存。
+- Windows：`JtWorkbench.Core/NoteLocalStore.cs`（Microsoft.Data.Sqlite，默认 `%LOCALAPPDATA%\\JtWorkbench\\notes-cache.db`）；`JtApiClient` 同样先同步网盘索引/文件，失败回退后端 API，再失败回退 SQLite 缓存。
+- 写操作（新建/编辑/删除/加星/文件夹）仍走现有后端 API（后端负责网盘同步），成功后同步更新本地 SQLite；离线写暂不支持。
+- 加密笔记（逐笔记密文或 `note.encrypt-password` 外层 `v1:` 密文）本地不解密，标记为加密并在打开时回退后端解锁 API。
+
 ## 客户端 SQLite 能解决什么
 
 可以，但定位应是**可从网盘重建的本地派生缓存/索引**，不是新的真源（真源仍是网盘「笔记」文件 + 索引）：

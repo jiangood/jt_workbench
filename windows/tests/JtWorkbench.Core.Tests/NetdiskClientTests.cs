@@ -138,6 +138,118 @@ public class NetdiskClientTests
     }
 
     [Fact]
+    public async Task SyncsNotesFromNetdiskIntoLocalSqliteAndSupportsOfflineSearch()
+    {
+        var reqs = new List<string>();
+        var online = true;
+        var indexJson = new JObject
+        {
+            ["v"] = 1,
+            ["updatedAt"] = 1000,
+            ["folders"] = new JArray(new JObject { ["id"] = "f1", ["name"] = "工作" }),
+            ["notes"] = new JObject
+            {
+                ["n1"] = new JObject
+                {
+                    ["id"] = "n1",
+                    ["title"] = "测试笔记",
+                    ["folderId"] = "f1",
+                    ["starred"] = true,
+                    ["updateTime"] = "2026-12-21T10:00:00",
+                    ["createTime"] = "2026-12-21T09:00:00",
+                    ["file"] = "baidu:笔记/工作/测试笔记-n1.md",
+                    ["encrypted"] = false,
+                },
+                ["n2"] = new JObject
+                {
+                    ["id"] = "n2",
+                    ["title"] = "另一篇",
+                    ["starred"] = false,
+                    ["updateTime"] = "2026-12-21T08:00:00",
+                    ["file"] = "baidu:笔记/另一篇-n2.md",
+                    ["encrypted"] = false,
+                },
+            },
+        };
+        var marker = "<!-- jt-note-meta: " + Convert.ToBase64String(Encoding.UTF8.GetBytes("{}")) + " -->\n";
+        var handler = new FakeHandler(request =>
+        {
+            var uri = request.RequestUri!;
+            reqs.Add(uri.Host + uri.AbsolutePath);
+            if (!online)
+            {
+                if (uri.Host == "example.test") return Json("{\"success\":false,\"code\":500,\"message\":\"offline\"}");
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            }
+            if (uri.AbsolutePath.EndsWith("/api/storage/baidu/ticket"))
+            {
+                var body = JObject.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+                var key = body.Value<string>("key") ?? "";
+                var pathValue = body.Value<string>("path") ?? "";
+                var url = pathValue == "笔记/.jt/index.json"
+                    ? "https://download.test/index"
+                    : (key.Contains("n1") ? "https://download.test/note1" : "https://download.test/note2");
+                return Json(new JObject
+                {
+                    ["success"] = true,
+                    ["code"] = 200,
+                    ["data"] = new JObject
+                    {
+                        ["supported"] = true,
+                        ["url"] = url,
+                        ["headers"] = new JObject { ["User-Agent"] = "pan.baidu.com" },
+                        ["size"] = 100,
+                    },
+                }.ToString());
+            }
+            if (uri.Host == "download.test")
+            {
+                if (uri.AbsolutePath == "/index") return Text(indexJson.ToString());
+                if (uri.AbsolutePath == "/note1") return Text(marker + "这是一篇可搜索的正文 关键内容");
+                return Text(marker + "其他内容");
+            }
+            return Json("{\"success\":false,\"code\":404,\"message\":\"not found\"}");
+        });
+        var tempDir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "jt-note-cache-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            var dbPath = Path.Combine(tempDir, "notes.db");
+            var api = new JtApiClient("https://example.test", handler, noteCachePath: dbPath) { SessionToken = "tok" };
+            var folders = await api.GetNoteFoldersAsync();
+            Assert.Single(folders);
+            Assert.Equal("工作", folders[0].Name);
+            var all = await api.GetNotesAsync();
+            Assert.Equal(2, all.Count);
+            Assert.Contains(all, x => x.Id == "n1" && x.Content != null && x.Content.Contains("关键内容") && x.FolderName == "工作");
+            var search = await api.GetNotesAsync(keyword: "关键");
+            Assert.Single(search);
+            Assert.Equal("n1", search[0].Id);
+            var starred = await api.GetNotesAsync(starred: true);
+            Assert.Single(starred);
+            Assert.Equal("n1", starred[0].Id);
+            Assert.True(File.Exists(dbPath));
+            Assert.Contains(reqs, r => r.StartsWith("download.test/"));
+            Assert.DoesNotContain(reqs, r => r.EndsWith("/api/note/page"));
+            Assert.DoesNotContain(reqs, r => r.EndsWith("/api/note/folders"));
+
+            // 离线：直连/后端均失败时走 SQLite 缓存搜索与打开
+            online = false;
+            var offlineSearch = await api.GetNotesAsync(keyword: "关键");
+            Assert.Single(offlineSearch);
+            Assert.Equal("n1", offlineSearch[0].Id);
+            var info = await api.GetNoteInfoAsync("n1");
+            Assert.NotNull(info);
+            Assert.Contains("关键内容", info!.Content ?? "");
+            var offlineFolders = await api.GetNoteFoldersAsync();
+            Assert.Single(offlineFolders);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
     public async Task UploadsDirectlyToBaiduViaGenericSessionWithoutCookie()
     {
         var payload = Encoding.UTF8.GetBytes("0123456789");
@@ -292,5 +404,10 @@ public class NetdiskClientTests
     private static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK)
     {
         Content = new StringContent(body, Encoding.UTF8, "application/json"),
+    };
+
+    private static HttpResponseMessage Text(string body) => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent(body, Encoding.UTF8, "text/plain"),
     };
 }

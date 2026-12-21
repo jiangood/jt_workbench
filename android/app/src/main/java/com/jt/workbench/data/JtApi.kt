@@ -44,6 +44,7 @@ object PasswordCodec {
 class JtApi(
     private val tokenStore: TokenStore,
     val baseUrl: String = BuildConfig.API_BASE.trimEnd('/'),
+    private val noteStore: NoteLocalStore? = null,
 ) {
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val apiHost = baseUrl.toHttpUrl().host.lowercase()
@@ -185,11 +186,164 @@ class JtApi(
 
     // ---------------- Notes ----------------
 
+    /** 下载百度票据指向的 dlink 原始字节（不带工作台 Cookie）。 */
+    private suspend fun downloadTicketBytes(ticket: JSONObject): ByteArray? {
+        val downloadUrl = ticket.optString("url").trim()
+        if (downloadUrl.isEmpty()) return null
+        val headers = ticket.optJSONObject("headers")
+        val builder = Request.Builder().url(downloadUrl).get()
+        builder.header("User-Agent", musicTicketHeader(headers, "User-Agent") ?: "pan.baidu.com")
+        if (headers != null) {
+            val keys = headers.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                if (key.equals("User-Agent", ignoreCase = true) ||
+                    key.equals("Host", ignoreCase = true) ||
+                    key.equals("Content-Length", ignoreCase = true)
+                ) {
+                    continue
+                }
+                val value = headers.optString(key)
+                if (value.isNotEmpty()) builder.header(key, value)
+            }
+        }
+        return try {
+            baiduClient.newCall(builder.build()).execute().use { response ->
+                if (!response.isSuccessful) null else response.body?.bytes()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private suspend fun fetchNetdiskIndex(): JSONObject? {
+        val ticket = fetchBaiduDownloadTicket(
+            JSONObject().put("area", "netdisk").put("path", "笔记/.jt/index.json"),
+        ) ?: return null
+        val bytes = downloadTicketBytes(ticket) ?: return null
+        return runCatching { JSONObject(String(bytes, Charsets.UTF_8)) }.getOrNull()
+    }
+
+    /** 解析单个网盘 Markdown：首行 base64 JSON 元数据 + 正文；外层 v1 密文无法本地解密时返回 null。 */
+    private suspend fun fetchNetdiskNoteContent(fileKey: String): Pair<JSONObject?, String?>? {
+        val ticket = fetchBaiduDownloadTicket(
+            JSONObject().put("area", "netdisk").put("key", fileKey),
+        ) ?: return null
+        val bytes = downloadTicketBytes(ticket) ?: return null
+        val text = String(bytes, Charsets.UTF_8)
+        if (text.startsWith("v1:")) return null
+        val lineEnd = text.indexOf('\n')
+        val firstLine = if (lineEnd >= 0) text.substring(0, lineEnd) else text
+        val content = if (lineEnd >= 0) text.substring(lineEnd + 1) else ""
+        val prefix = "<!-- jt-note-meta: "
+        val suffix = " -->"
+        val meta = if (firstLine.startsWith(prefix) && firstLine.endsWith(suffix)) {
+            runCatching {
+                val encoded = firstLine.substring(prefix.length, firstLine.length - suffix.length)
+                val decoded = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
+                JSONObject(String(decoded, Charsets.UTF_8))
+            }.getOrNull()
+        } else {
+            null
+        }
+        return Pair(meta, content)
+    }
+
+    private fun noteAttachmentsFromNames(value: String?): List<Attachment> {
+        if (value.isNullOrBlank()) return emptyList()
+        return value.split(",").mapNotNull { raw ->
+            val objectName = raw.trim()
+            if (objectName.isEmpty()) null else Attachment(
+                objectName = objectName,
+                name = objectName.substringAfterLast('/'),
+                size = null,
+            )
+        }
+    }
+
+    /**
+     * 从百度网盘「笔记/.jt/index.json + *.md」同步到本地 SQLite 缓存。
+     * 索引未变化时直接复用；任何网络失败返回 false 由调用方回退后端 API 或本地缓存。
+     */
+    private suspend fun syncNotesFromNetdisk(): Boolean {
+        val store = noteStore ?: return false
+        val index = fetchNetdiskIndex() ?: return false
+        val updatedAt = if (index.isNull("updatedAt")) null else index.optString("updatedAt")
+        if (updatedAt != null && store.indexUpdatedAt() == updatedAt && store.hasSnapshot()) return true
+
+        val folders = mutableListOf<NoteFolder>()
+        val folderNames = mutableMapOf<String, String>()
+        index.optJSONArray("folders")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id").trim()
+                if (id.isEmpty()) continue
+                val name = o.optString("name").ifBlank { "未命名文件夹" }
+                folders.add(NoteFolder(id, name))
+                folderNames[id] = name
+            }
+        }
+        val notesObj = index.optJSONObject("notes") ?: JSONObject()
+        val notes = mutableListOf<NoteItem>()
+        val keys = notesObj.keys()
+        while (keys.hasNext()) {
+            val keyId = keys.next()
+            val meta = notesObj.optJSONObject(keyId) ?: continue
+            val noteId = meta.optString("id").ifBlank { keyId }
+            val fileKey = meta.optString("file").trim()
+            val encryptedData = if (meta.isNull("encryptedData")) null else meta.optString("encryptedData")
+            var encrypted = meta.optBoolean("encrypted", false) || !encryptedData.isNullOrBlank()
+            val updateTime = if (meta.isNull("updateTime")) null else meta.optString("updateTime")
+            var content: String? = null
+            if (fileKey.isNotEmpty() && !encrypted) {
+                val existing = store.note(noteId)
+                if (existing != null && existing.updateTime == updateTime && existing.content != null) {
+                    content = existing.content
+                } else {
+                    val parsed = fetchNetdiskNoteContent(fileKey) ?: return false
+                    val fileMeta = parsed.first
+                    content = parsed.second
+                    if (fileMeta == null && content == null) encrypted = true
+                }
+            }
+            val folderId = if (meta.isNull("folderId")) null else meta.optString("folderId").takeIf { it.isNotBlank() }
+            notes.add(
+                NoteItem(
+                    id = noteId,
+                    title = meta.optString("title").ifBlank { "无标题笔记" },
+                    content = content,
+                    folderId = folderId,
+                    folderName = folderId?.let { folderNames[it] },
+                    encrypted = encrypted,
+                    starred = meta.optBoolean("starred", false),
+                    deletedAt = if (meta.isNull("deletedAt")) null else meta.optString("deletedAt"),
+                    updateTime = updateTime,
+                    createTime = if (meta.isNull("createTime")) null else meta.optString("createTime"),
+                    attachments = noteAttachmentsFromNames(if (meta.isNull("attachments")) null else meta.optString("attachments")),
+                )
+            )
+        }
+        store.replaceSnapshot(folders, notes, updatedAt)
+        return true
+    }
+
     suspend fun noteFolders(): List<NoteFolder> {
-        val arr = getJson("note/folders").optJSONArray("data") ?: JSONArray()
-        return (0 until arr.length()).map { i ->
-            val item = arr.getJSONObject(i)
-            NoteFolder(item.optString("id"), item.optString("name").ifBlank { "未命名文件夹" })
+        if (syncNotesFromNetdisk()) return noteStore?.folders() ?: emptyList()
+        return try {
+            val arr = getJson("note/folders").optJSONArray("data") ?: JSONArray()
+            (0 until arr.length()).map { i ->
+                val item = arr.getJSONObject(i)
+                NoteFolder(item.optString("id"), item.optString("name").ifBlank { "未命名文件夹" })
+            }.also { noteStore?.replaceFolders(it) }
+        } catch (e: UnauthorizedException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val cached = noteStore?.folders()
+            if (!cached.isNullOrEmpty() || noteStore?.hasSnapshot() == true) cached ?: emptyList() else throw e
         }
     }
 
@@ -199,18 +353,31 @@ class JtApi(
         keyword: String? = null,
         folderId: String? = null,
     ): List<NoteItem> {
-        val query = mutableMapOf(
-            "page" to "1",
-            "size" to "100",
-            "sort" to "updateTime,desc",
-        )
-        if (trash) query["trash"] = "true"
-        if (starred) query["starred"] = "true"
-        if (!folderId.isNullOrBlank()) query["folderId"] = folderId
-        val body = JSONObject()
-        if (!keyword.isNullOrBlank()) body.put("keyword", keyword.trim())
-        val data = postJson("note/page", body, query).optJSONObject("data")
-        return parseNotes(data?.optJSONArray("content"))
+        if (syncNotesFromNetdisk()) {
+            return noteStore?.queryNotes(trash, starred, keyword, folderId) ?: emptyList()
+        }
+        return try {
+            val query = mutableMapOf(
+                "page" to "1",
+                "size" to "100",
+                "sort" to "updateTime,desc",
+            )
+            if (trash) query["trash"] = "true"
+            if (starred) query["starred"] = "true"
+            if (!folderId.isNullOrBlank()) query["folderId"] = folderId
+            val body = JSONObject()
+            if (!keyword.isNullOrBlank()) body.put("keyword", keyword.trim())
+            val data = postJson("note/page", body, query).optJSONObject("data")
+            parseNotes(data?.optJSONArray("content"))
+        } catch (e: UnauthorizedException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val store = noteStore
+            val cached = store?.queryNotes(trash, starred, keyword, folderId)
+            if (store != null && cached != null && (cached.isNotEmpty() || store.hasSnapshot())) cached else throw e
+        }
     }
 
     private fun parseNotes(arr: JSONArray?): List<NoteItem> {
@@ -234,17 +401,28 @@ class JtApi(
     }
 
     suspend fun createFolder(name: String) {
-        postJson("note/folders", JSONObject().put("name", name.trim()))
+        val created = postJson("note/folders", JSONObject().put("name", name.trim()))
+        val data = created.optJSONObject("data")
+        val folders = noteStore?.folders()?.toMutableList()
+        if (folders != null && data != null) {
+            folders.add(NoteFolder(data.optString("id"), data.optString("name").ifBlank { "未命名文件夹" }))
+            noteStore.replaceFolders(folders)
+        }
     }
 
     suspend fun updateFolder(id: String, name: String) {
         postJson("note/folders/update", JSONObject().put("id", id).put("name", name.trim()))
+        val folders = noteStore?.folders()?.map {
+            if (it.id == id) NoteFolder(it.id, name.trim().ifBlank { "未命名文件夹" }) else it
+        }
+        if (folders != null) noteStore.replaceFolders(folders)
     }
 
     suspend fun deleteFolder(id: String) {
         withContext(Dispatchers.IO) {
             execute(Request.Builder().url(url("note/folders/$id")).delete().build())
         }
+        noteStore?.deleteFolder(id)
     }
 
     private fun parseAttachments(arr: JSONArray?): List<Attachment> {
@@ -262,8 +440,23 @@ class JtApi(
     }
 
     suspend fun noteInfo(id: String): NoteItem? {
-        val data = getJson("note/info/$id").optJSONObject("data") ?: return null
-        return parseNotes(JSONArray().put(data)).firstOrNull()
+        noteStore?.note(id)?.let { cached ->
+            if (cached.content != null || cached.encrypted) return cached
+        }
+        if (syncNotesFromNetdisk()) {
+            noteStore?.note(id)?.let { return it }
+        }
+        return try {
+            val data = getJson("note/info/$id").optJSONObject("data") ?: return null
+            parseNotes(JSONArray().put(data)).firstOrNull()?.also { noteStore?.upsertNote(it) }
+        } catch (e: UnauthorizedException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val cached = noteStore?.note(id)
+            if (cached != null) cached else throw e
+        }
     }
 
     suspend fun saveNote(
@@ -284,7 +477,7 @@ class JtApi(
         if (!id.isNullOrBlank()) body.put("id", id)
         val data = postJson(path, body).optJSONObject("data")
             ?: throw ApiException("保存笔记失败")
-        return parseNotes(JSONArray().put(data)).first()
+        return parseNotes(JSONArray().put(data)).first().also { noteStore?.upsertNote(it) }
     }
 
     suspend fun unlockNote(id: String, password: String): NoteItem? {
@@ -293,11 +486,24 @@ class JtApi(
         return parseNotes(JSONArray().put(data)).firstOrNull()
     }
 
-    suspend fun deleteNote(id: String) { postJson("note/delete", JSONObject().put("id", id)) }
-    suspend fun restoreNote(id: String) { postJson("note/restore", JSONObject().put("id", id)) }
-    suspend fun purgeNote(id: String) { postJson("note/purge", JSONObject().put("id", id)) }
+    suspend fun deleteNote(id: String) {
+        postJson("note/delete", JSONObject().put("id", id))
+        noteStore?.markDeleted(id, java.time.Instant.now().toString())
+    }
+
+    suspend fun restoreNote(id: String) {
+        postJson("note/restore", JSONObject().put("id", id))
+        noteStore?.restore(id)
+    }
+
+    suspend fun purgeNote(id: String) {
+        postJson("note/purge", JSONObject().put("id", id))
+        noteStore?.purge(id)
+    }
+
     suspend fun starNote(id: String, starred: Boolean) {
         postJson("note/star", JSONObject().put("id", id).put("starred", starred))
+        noteStore?.setStarred(id, starred)
     }
 
     // ---------------- Reminders ----------------

@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import com.jt.workbench.data.ApiException
 import com.jt.workbench.data.BaiduMusicRepository
 import com.jt.workbench.data.JtApi
+import com.jt.workbench.data.NoteLocalStore
 import com.jt.workbench.data.TokenStore
 import com.jt.workbench.data.UnauthorizedException
 import com.jt.workbench.data.UserInfo
@@ -73,7 +74,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val tokenStore = TokenStore(applicationContext)
-        val api = JtApi(tokenStore)
+        val api = JtApi(tokenStore, noteStore = NoteLocalStore(applicationContext))
         val musicRepository = BaiduMusicRepository(api)
         MusicPlayback.initialize(applicationContext, musicRepository)
         setContent {
