@@ -1,4 +1,5 @@
 import React, {useEffect, useRef, useState} from 'react';
+import {useAndroidBack} from '../useAndroidBack.js';
 
 export function Modal({open, title, onClose, children, footer, width = 460}) {
     const boxRef = useRef(null);
@@ -10,6 +11,10 @@ export function Modal({open, title, onClose, children, footer, width = 460}) {
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
     }, [open, onClose]);
+    useAndroidBack(() => {
+        onClose?.();
+        return true;
+    }, {enabled: open, priority: 100});
     if (!open) return null;
     return (
         <div className="modal-mask" onMouseDown={(e) => {

@@ -78,20 +78,16 @@ export default function NotesPage({status}) {
     };
 
     useAndroidBack(() => {
-        if (confirm) {
-            setConfirm(null);
-            return;
+        if (draft) {
+            closeEditor();
+            return true;
         }
-        if (prompt) {
-            setPrompt(null);
-            return;
+        if (view !== VIEW_ALL) {
+            setView(VIEW_ALL);
+            return true;
         }
-        if (unlock) {
-            setUnlock(null);
-            return;
-        }
-        if (draft) closeEditor();
-    });
+        return false;
+    }, {enabled: !!draft || view !== VIEW_ALL});
 
     useEffect(() => {
         if (!message) return undefined;

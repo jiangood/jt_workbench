@@ -3,6 +3,7 @@ import {save} from '@tauri-apps/plugin-dialog';
 import {api, errorText} from '../api.js';
 import {formatBytes} from '../notes.js';
 import {ConfirmModal, Modal, PromptModal} from '../components/Modal.jsx';
+import {useAndroidBack} from '../useAndroidBack.js';
 
 const TEXT_EXTS = new Set(['md', 'txt', 'json', 'lrc', 'csv', 'log', 'yml', 'yaml', 'xml', 'html', 'js', 'ts', 'css']);
 
@@ -74,17 +75,6 @@ export default function NetdiskPage({status}) {
         return () => window.clearTimeout(timer);
     }, [message]);
 
-    if (!status?.authorized) {
-        return (
-            <div className="page-pad">
-                <div className="empty-panel">
-                    <h2>网盘管理</h2>
-                    <p>请先在「设置」中填写百度网盘应用配置并完成授权。</p>
-                </div>
-            </div>
-        );
-    }
-
     const segments = dir ? dir.split('/') : [];
 
     const go = (nextDir) => {
@@ -97,6 +87,29 @@ export default function NetdiskPage({status}) {
         if (!dir) return;
         go(segments.slice(0, -1).join('/'));
     };
+
+    useAndroidBack(() => {
+        if (rowMenu) {
+            setRowMenu(null);
+            return true;
+        }
+        if (dir) {
+            goUp();
+            return true;
+        }
+        return false;
+    }, {enabled: !!rowMenu || !!dir});
+
+    if (!status?.authorized) {
+        return (
+            <div className="page-pad">
+                <div className="empty-panel">
+                    <h2>网盘管理</h2>
+                    <p>请先在「设置」中填写百度网盘应用配置并完成授权。</p>
+                </div>
+            </div>
+        );
+    }
 
     const openItem = async (item) => {
         if (item.isDir) {

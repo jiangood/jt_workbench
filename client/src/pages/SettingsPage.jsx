@@ -5,6 +5,7 @@ import {api, errorText} from '../api.js';
 import {ConfirmModal, Modal} from '../components/Modal.jsx';
 import {formatBytes} from '../notes.js';
 import {clearAutoCacheQueue, useMusicSelector} from '../musicPlayer.js';
+import {useAndroidBack} from '../useAndroidBack.js';
 
 const DEFAULT_APP_NAME = '个人工作台';
 const RELEASES_URL = 'https://github.com/jiangood/jt_workbench/releases/latest';
@@ -418,6 +419,12 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
         setBusy('');
         setMessage('已取消授权等待');
     };
+
+    useAndroidBack(() => {
+        if (!device) return false;
+        cancelOAuthWait();
+        return true;
+    }, {enabled: !!device});
 
     const doLogout = async () => {
         setBusy('logout');

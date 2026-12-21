@@ -21,6 +21,7 @@ import {
 import {ConfirmModal} from '../components/Modal.jsx';
 import MusicArtwork from '../components/MusicArtwork.jsx';
 import MusicIcon from '../components/MusicIcons.jsx';
+import {useAndroidBack} from '../useAndroidBack.js';
 
 export default function MusicPage({status, onOpenPlayer}) {
     const [tracks, setTracks] = useState([]);
@@ -299,6 +300,18 @@ export default function MusicPage({status, onOpenPlayer}) {
             },
         });
     };
+
+    useAndroidBack(() => {
+        if (headerMenuOpen) {
+            setHeaderMenuOpen(false);
+            return true;
+        }
+        if (menuTrackId) {
+            setMenuTrackId('');
+            return true;
+        }
+        return false;
+    }, {enabled: headerMenuOpen || !!menuTrackId});
 
     if (!status?.authorized) {
         return (

@@ -4,6 +4,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import PdfWorker from '../pdfWorker.js?worker';
 import {api, errorText} from '../api.js';
 import {Modal} from './Modal.jsx';
+import {useAndroidBack} from '../useAndroidBack.js';
 import {
     DEFAULT_READER_PREFS,
     READER_AUTO_SCROLL_OPTIONS,
@@ -347,26 +348,6 @@ function ReaderBottomBar({
     );
 }
 
-function useAndroidBack(handler) {
-    const handlerRef = useRef(handler);
-    handlerRef.current = handler;
-    useEffect(() => {
-        let disposed = false;
-        let listener = null;
-        import('@tauri-apps/api/app')
-            .then(({onBackButtonPress}) => onBackButtonPress(() => handlerRef.current?.()))
-            .then((handle) => {
-                if (disposed) handle?.unregister?.();
-                else listener = handle;
-            })
-            .catch(() => {});
-        return () => {
-            disposed = true;
-            listener?.unregister?.();
-        };
-    }, []);
-}
-
 function useReaderPrefs() {
     const [prefs, setPrefs] = useState(normalizeReaderPrefs(DEFAULT_READER_PREFS));
     const prefsRef = useRef(prefs);
@@ -552,18 +533,19 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     useAndroidBack(() => {
         if (settingsOpen) {
             setSettingsOpen(false);
-            return;
+            return true;
         }
         if (tocOpen) {
             setTocOpen(false);
-            return;
+            return true;
         }
         if (menuOpen) {
             setMenuOpen(false);
-            return;
+            return true;
         }
         closeReader();
-    });
+        return true;
+    }, {priority: 50});
 
     // EPUB 加载、渲染、进度恢复与清理
     useEffect(() => {
@@ -1147,7 +1129,10 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
         setReloadKey((key) => key + 1);
     };
 
-    useAndroidBack(() => onClose());
+    useAndroidBack(() => {
+        onClose();
+        return true;
+    }, {priority: 50});
 
     const percent = pageCount <= 1 ? (pageCount === 1 ? 100 : 0) : safeProgress((pageIndex / (pageCount - 1)) * 100);
     const pixelRatio = typeof window !== 'undefined' ? Math.min(3, window.devicePixelRatio || 1) : 1;

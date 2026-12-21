@@ -17,6 +17,7 @@ import {
 } from '../books.js';
 import {ConfirmModal} from '../components/Modal.jsx';
 import BookReader from '../components/BookReader.jsx';
+import {useAndroidBack} from '../useAndroidBack.js';
 
 function isSupportedBook(file) {
     const name = String(file?.name || '');
@@ -204,6 +205,14 @@ export default function BooksPage({status}) {
         setReadingBook(null);
         void writeProgressRemote();
     };
+
+    useAndroidBack(() => {
+        if (menuBookId) {
+            setMenuBookId('');
+            return true;
+        }
+        return false;
+    }, {enabled: !!menuBookId});
 
     const handleReaderProgress = (key, patch) => {
         updateProgress(key, {...patch, bookId: readingBook?.id});

@@ -63,18 +63,19 @@ export default function NowPlayingPlayer({onClose}) {
     useAndroidBack(() => {
         if (showQueue) {
             setShowQueue(false);
-            return;
+            return true;
         }
         if (showSpeed) {
             setShowSpeed(false);
-            return;
+            return true;
         }
         if (showSleep) {
             setShowSleep(false);
-            return;
+            return true;
         }
         onClose();
-    });
+        return true;
+    }, {priority: 50});
 
     if (!track) return null;
 
