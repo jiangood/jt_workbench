@@ -8,6 +8,7 @@
     "core:default",
     "dialog:default",
     "opener:default",
+    "android-installer:default",
     "music-service:default"
   ]
 }

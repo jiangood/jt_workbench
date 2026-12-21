@@ -16,7 +16,8 @@
     "epubjs": "^0.3.93",
     "pdfjs-dist": "^4.10.38",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "tauri-plugin-android-installer-api": "^0.1.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.13.1",

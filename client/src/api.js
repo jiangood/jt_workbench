@@ -60,7 +60,6 @@ export const api = {
     checkUpdate: () => invoke('check_update'),
     downloadAndroidUpdate: (url, expectedSize) =>
         invoke('download_android_update', {url, expectedSize: expectedSize || null}),
-    installAndroidUpdate: (path) => invoke('install_android_update', {path}),
     restartApp: () => invoke('restart_app'),
 };
 

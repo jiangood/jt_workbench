@@ -21,7 +21,7 @@
 - 音乐页：直接扫描百度网盘 `音乐/` 目录（支持 MP3/FLAC/WAV/M4A/OGG 等），搜索、自动缓存曲库音频与同名 `.lrc` 歌词、本机缓存统计与清理（总容量上限 2GB，超出按最久未用自动清理，清理时可保留正在播放曲目）、不支持格式提示（如 APE/WMA 在当前 WebView 无法解码时标出 ⚠）、自动搜索歌词与自动编辑曲目元数据（写回 `.meta.json` 旁车，不改写音频标签）；
 - 音乐播放：全局播放器在切换页面时继续播放，底部迷你播放条（含关闭按钮，停止播放并关闭播放条）+ 全屏播放页，支持播放队列、上一首/下一首、随机、顺序/列表循环/单曲循环、倍速、睡眠定时、歌词滚动/点击跳转与进度滑块；未缓存歌曲优先在线流式播放，通过 `jtaudio://` 协议（Windows/Android 为 `http://jtaudio.localhost`）按 HTTP Range 从百度网盘分片透传（1MB/段），同时后台继续缓存到本地；本机缓存同样走 `jtaudio` Range 播放，协议失败回退字节 Blob；Android 端由原生前台服务提供通知栏/锁屏媒体控制、WakeLock 与后台保活；
 - 移动端（Android）界面：底部导航（笔记 / 网盘 / 书籍 / 音乐 / 设置）、安全区适配、文件选择使用 WebView 文件输入并分片/字节上传，网盘、书架与音乐曲库均支持离线缓存展示；
-- 版本更新：设置页自动检查 / 手动检查新版本；桌面端使用 Tauri 官方 `tauri-plugin-updater`（签名校验 `latest.json`，Windows 启动 NSIS 安装程序，Linux 自动安装 deb / 替换 AppImage 后重启），Android 打开发布页下载 APK。
+- 版本更新：设置页自动检查 / 手动检查新版本；桌面端使用 Tauri 官方 `tauri-plugin-updater`（签名校验 `latest.json`，Windows 启动 NSIS 安装程序，Linux 自动安装 deb / 替换 AppImage 后重启），Android 在应用内下载 APK 并通过 `tauri-plugin-android-installer` 调起系统安装程序覆盖升级。
 
 ## 百度授权配置
 
@@ -68,7 +68,7 @@ npm run tauri build -- --debug --no-bundle
 - 桌面端使用 `tauri-plugin-updater`，配置位于 `src-tauri/tauri.conf.json` 的 `plugins.updater`，默认读取 GitHub Release 最新版的 `latest.json`（`gh-proxy.com` 作为备用地址）；
 - 更新包签名使用仓库 secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，对应公钥写入 `tauri.conf.json`；**请勿随意更换密钥**，否则已安装客户端将无法验证后续更新；
 - `.github/workflows/clients.yml` 构建 Windows / Linux 安装包时生成 `.sig` 签名，`manifest` 作业通过 `client/scripts/make-update-manifest.mjs` 汇总为 `latest.json` 并附加到 Release；
-- Android 不支持 Tauri Updater，设置页检查 GitHub Release 后在应用内下载 APK（`update-download-progress` 进度事件，支持 GitHub 与 gh-proxy 镜像回退，校验文件大小），再通过原生 `UpdateInstallerPlugin` + FileProvider 调起系统安装程序覆盖升级（首次需允许「安装未知应用」）。
+- Android 不支持 Tauri Updater：设置页检查 GitHub Release 后由 Rust 在应用内下载 APK（`update-download-progress` 进度事件，支持 GitHub 与 gh-proxy 镜像回退，校验文件大小），再通过社区插件 `tauri-plugin-android-installer` 调起系统安装程序覆盖升级（首次需允许「安装未知应用」）。
 
 发布打包：
 
@@ -95,7 +95,7 @@ client/
     src/music_online.rs # LRCLIB / 网易云歌词与曲目信息匹配
     src/crypto.rs      # 笔记 AES-GCM + PBKDF2 加解密（兼容服务端 v1 格式）
     src/store.rs       # 本机配置/令牌/缓存存储
-    src/update.rs      # Android GitHub Release 版本检查（桌面端走 tauri-plugin-updater）
+    src/update.rs      # Android GitHub Release 版本检查与 APK 下载（桌面端走 tauri-plugin-updater，安装走 tauri-plugin-android-installer）
     src/lib.rs         # Tauri 命令与插件注册
     tauri.conf.json    # 含 updater 公钥与 latest.json endpoints
   scripts/

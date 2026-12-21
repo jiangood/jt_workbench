@@ -24,24 +24,6 @@ const MIRROR_PREFIX: &str = "https://gh-proxy.com/";
 #[allow(dead_code)]
 const ANDROID_UPDATE_FILE: &str = "jt-workbench-update.apk";
 
-#[cfg(target_os = "android")]
-static INSTALLER_HANDLE: OnceLock<tauri::plugin::PluginHandle<tauri::Wry>> = OnceLock::new();
-
-/// Android 应用内安装插件（下载在 Rust 侧完成，系统安装由 Kotlin 插件触发）。
-pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
-    tauri::plugin::Builder::new("android_update_installer")
-        .setup(|_app, _api| {
-            #[cfg(target_os = "android")]
-            {
-                let handle =
-                    _api.register_android_plugin("com.jt.workbench", "UpdateInstallerPlugin")?;
-                let _ = INSTALLER_HANDLE.set(handle);
-            }
-            Ok(())
-        })
-        .build()
-}
-
 fn update_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
@@ -340,25 +322,6 @@ pub async fn download_android_update(
             }
         }
         Err(last_err)
-    }
-}
-
-#[tauri::command]
-pub async fn install_android_update(path: String) -> Result<Value, String> {
-    #[cfg(target_os = "android")]
-    {
-        let handle = INSTALLER_HANDLE
-            .get()
-            .ok_or_else(|| "Android 安装服务尚未初始化".to_string())?;
-        handle
-            .run_mobile_plugin_async::<Value>("install", json!({ "path": path }))
-            .await
-            .map_err(|e| format!("启动系统安装程序失败：{e}"))
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        let _ = path;
-        Err("仅 Android 支持应用内安装更新".into())
     }
 }
 

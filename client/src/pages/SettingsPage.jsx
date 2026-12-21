@@ -1,5 +1,6 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {check as checkDesktopUpdate} from '@tauri-apps/plugin-updater';
+import {canInstall, install as installAndroidApk, requestInstallPermission} from 'tauri-plugin-android-installer-api';
 import {api, errorText} from '../api.js';
 import {ConfirmModal} from '../components/Modal.jsx';
 
@@ -197,16 +198,19 @@ export default function SettingsPage({status, onStatus}) {
                 androidApkRef.current = {key: cacheKey, path: apkPath};
             }
             setUpdateBusy('installing');
-            const result = await api.installAndroidUpdate(apkPath);
+            if (!(await canInstall())) {
+                await requestInstallPermission();
+                if (!(await canInstall())) {
+                    setUpdateBusy('');
+                    setUpdateProgress(null);
+                    setUpdateMessage('未授予「安装未知应用」权限，授权后再次点击「下载并安装」继续。');
+                    return;
+                }
+            }
+            await installAndroidApk(apkPath);
             setUpdateBusy('');
             setUpdateProgress(null);
-            if (result?.needsPermission) {
-                setUpdateMessage('请在系统设置中允许「安装未知应用」，返回后再次点击「下载并安装」继续。');
-            } else if (result?.started) {
-                setUpdateMessage('已下载完成并启动系统安装程序，请确认安装以完成升级。');
-            } else {
-                setUpdateError('未能启动系统安装程序，请重试');
-            }
+            setUpdateMessage('已下载完成并启动系统安装程序，请确认安装以完成升级。');
         } catch (err) {
             androidApkRef.current = null;
             setUpdateBusy('');
