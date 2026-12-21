@@ -1,66 +1,69 @@
-# 桌面与 Android 统一客户端（Tauri 2）
+# jt-workbench 跨端客户端（Tauri 2 + React + Vite）
 
-`client/` 是 Windows 桌面端与 Android 端共用的 Tauri 2 客户端：
+面向 Linux / Windows / Android 的个人客户端，**不依赖工作台服务端**，数据以百度网盘为中心：
 
-- 前端构建产物 `web/dist` 由 Tauri 内嵌，运行时由 `https://tauri.localhost` 提供，不再从远端加载 JS/CSS/字体；
-- 接口、附件、下载仍直连线上服务（构建期 `JT_API_BASE`，默认 `https://jt.soulsoup.cn`），不再起本地反向代理；
-- 页面脚本前注入 `window.__OPEN_ADMIN_API_BASE__`，open-admin 前端据此把 `HttpClient`、`UrlContext`、附件与下载地址指向线上源站；
-- 后端 `application-prod.yml` 已配置 `sys.allowed-origins: [https://jt.soulsoup.cn, https://tauri.localhost]` 与 `server.session.cookie.same-site: none`（自动 `Secure`）。
+- 无用户、角色、机构、菜单权限、任务日志等后台功能；
+- 无登录账号体系，每台设备直接完成百度网盘 OAuth 授权；
+- 百度应用配置、令牌保存在本机应用数据目录（配置文件 0600 权限）；
+- 网盘、笔记正文与索引直接调用百度网盘 xpan API；
+- 笔记保留本机缓存，可在网盘不可用时查看已同步内容；
+- 需要后端的功能（定时任务等）后续统一改为客户端按钮手动触发。
 
-## 结构
+## 第一阶段已实现
+
+- 设置页：百度 AppKey / SecretKey / 产品名称 / 回调地址配置，本机授权、手动回调授权、清除授权；
+- 网盘页：列目录、返回上级、刷新、新建文件夹、上传文件（分片上传）、下载、重命名、删除、文本文件预览；
+- 笔记页：直接从百度网盘 `笔记/.jt/index.json` 和 Markdown 文件读写；目录、加星、回收站、搜索、本机缓存；
+- 加密笔记解锁与保存：兼容逐笔记 `encryptedData` 和整文件 `v1:` AES-GCM 加密格式。
+
+## 百度授权配置
+
+1. 在百度网盘开放平台创建应用，获取 AppKey / SecretKey，并填写产品名称（对应网盘 `/apps/<产品名称>`）；
+2. 在开放平台登记回调地址，例如：`http://127.0.0.1:17890/callback`；
+3. 启动客户端，进入「设置」填写并保存；
+4. 点击「开始百度授权」，浏览器完成授权后自动回调本机完成授权；
+   - 若使用其他回调地址，可在「设置」里点击「打开授权页」，把回调后的完整 URL 或 code 粘贴回客户端完成授权。
+
+## 开发与构建
+
+前置：Node.js 22+、Rust stable（Linux 需 WebKitGTK 4.1 开发库）。
+
+```bash
+cd client
+npm install --registry=https://registry.npmmirror.com
+npm run dev            # Quasar/Vite 开发服务，127.0.0.1:1420
+npm run tauri dev      # 启动桌面客户端（会自动拉起 npm run dev）
+
+npm run build          # 构建前端 dist
+cargo test --manifest-path src-tauri/Cargo.toml
+npm run tauri build -- --debug --no-bundle
+```
+
+发布打包：
+
+```bash
+# Linux / Windows 当前平台
+npm run tauri build
+
+# Android（需要 Android SDK / NDK，后续阶段补齐）
+npm run tauri android init
+npm run tauri android dev
+```
+
+## 目录
 
 ```text
 client/
-  src-tauri/                  # Tauri 应用（Rust）
-    src/lib.rs                # 启动与插件注册
-    plugins/jt-shell/         # 自建插件：JS 桥 + Android 原生能力
-      bridge.js               # 注入脚本：运行时 API 地址、听书/下载桥、链接处理
-      src/lib.rs              # Rust 命令与 mobile_call 转发
-      android/                # 复用的 Kotlin 原生能力（TTS/更新/下载/文件预览）
-    gen/android/              # Tauri Android 工程（已提交，含签名配置）
-  scripts/set-version.mjs     # CI 同步版本号到 client/web
+  src/                 # React 页面（设置 / 网盘 / 笔记）
+  src-tauri/
+    src/baidu.rs       # 百度 OAuth、令牌刷新、xpan API、分片上传下载
+    src/crypto.rs      # 笔记 AES-GCM + PBKDF2 加解密（兼容服务端 v1 格式）
+    src/store.rs       # 本机配置/令牌/缓存存储
+    src/lib.rs         # Tauri 命令注册
+    tauri.conf.json
 ```
 
-## 本地构建
+## 说明
 
-前置条件：
-
-- Rust stable（含 Windows 目标；Android 还需 `rustup target add aarch64-linux-android`）
-- Node.js 24
-- Android：JDK 21、Android SDK 36、NDK 30（`ANDROID_HOME`、`ANDROID_NDK_HOME`/`NDK_HOME`、`JAVA_HOME`）
-- Windows：WebView2 Runtime（Win11 自带）
-
-```bash
-# 依赖（web 前端 + client CLI）
-cd web && npm ci
-cd ../client && npm ci
-
-# Windows 安装包（NSIS）
-cd client
-npm run tauri build -- --ci --bundles nsis
-
-# Android release APK（仅 arm64-v8a）
-cd client
-npx tauri android build --ci --apk --target aarch64
-```
-
-Android 签名读取 `client/src-tauri/gen/android/keystore.properties`（CI 由 secrets 生成，本文件不入库）：
-
-```properties
-storeFile=/absolute/path/to/jtworkbench.jks
-storePassword=...
-keyAlias=jtworkbench
-keyPassword=...
-```
-
-包名固定 `com.jt.workbench`，签名与旧版 Android 客户端相同，可直接覆盖安装旧 APK；`versionCode` 由版本号按 `major*1000000 + minor*1000 + patch` 计算。
-
-## 两端能力
-
-- Windows：内嵌前端、系统浏览器打开外链、WebView2 下载/选文件、单窗口；更新检测使用 Tauri Updater（签名校验 `latest.json`，启动 6 秒后静默检查，首页右上角「检查更新」可手动检查）；发现新版本时弹窗确认后打开 GitHub Release 发布页面，由用户自行下载安装包并安装。
-- Android：本地 WebView 加载内嵌前端；Kotlin 插件提供听书（前台服务/媒体音量/通知栏/音量增强）、`DownloadManager` 直链下载、blob 分块保存到下载目录、`/file` 预览与系统应用打开、外链跳转、GitHub Release 自动更新（`dataSync` 前台服务后台下载，通知栏进度/取消，最小化或锁屏不中断，校验 SHA-256 后提示安装）、POST 通知权限、第三方 Cookie 允许（跨源登录必需）。
-- 第三方 Cookie：`JtShellPlugin.load()` 中显式 `CookieManager.setAcceptThirdPartyCookies(webView, true)`；`https://tauri.localhost` → `https://jt.soulsoup.cn` 的会话 Cookie 依赖此设置。
-
-## CI
-
-`.github/workflows/clients.yml`：push `v*` tag 时并行构建 Windows 安装包和 Android APK，并附加到同一 GitHub Release；`workflow_dispatch` 可手动出包（不附加 Release）。构建前由 `client/scripts/set-version.mjs` 从 tag / `pom.xml` 同步版本号。Windows 更新签名依赖仓库 secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，对应公钥已写入 `src-tauri/tauri.conf.json`；私钥务必离线备份。
+- 原 `windows/`、`android/` 原生客户端与 `python/` 服务端仍保留在仓库中，待跨端客户端功能补齐后再下线；
+- 旧版 `client/` 的 WebView 嵌入服务端方案已被本目录替代。

@@ -15,37 +15,36 @@ val tauriProperties = Properties().apply {
     }
 }
 
-val keystorePropsFile = rootProject.file("keystore.properties")
-val keystoreProps = Properties().apply {
-    if (keystorePropsFile.isFile) {
-        FileInputStream(keystorePropsFile).use { load(it) }
-    }
-}
-
 android {
-    compileSdk = 36
+    compileSdk = 37
     namespace = "com.jt.workbench"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "com.jt.workbench"
-        minSdk = 36
-        targetSdk = 36
+        minSdk = 24
+        targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }
     signingConfigs {
-        if (keystoreProps.getProperty("storeFile") != null) {
+        val keystorePropsFile = rootProject.file("keystore.properties")
+        if (keystorePropsFile.isFile) {
+            val keystoreProps = Properties()
+            FileInputStream(keystorePropsFile).use { keystoreProps.load(it) }
+            val storePwd = keystoreProps.getProperty("storePassword")
+                ?: keystoreProps.getProperty("password") ?: ""
+            val keyPwd = keystoreProps.getProperty("keyPassword")
+                ?: keystoreProps.getProperty("password") ?: ""
             create("release") {
-                storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
-                storePassword = keystoreProps.getProperty("storePassword")
-                keyAlias = keystoreProps.getProperty("keyAlias")
-                keyPassword = keystoreProps.getProperty("keyPassword")
+                storeFile = file(keystoreProps.getProperty("storeFile") ?: "")
+                storePassword = storePwd
+                keyAlias = keystoreProps.getProperty("keyAlias") ?: ""
+                keyPassword = keyPwd
             }
         }
     }
     buildTypes {
         getByName("debug") {
-            applicationIdSuffix = ".debug"
             manifestPlaceholders["usesCleartextTraffic"] = "true"
             isDebuggable = true
             isJniDebuggable = true

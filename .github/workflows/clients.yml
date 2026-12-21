@@ -1,6 +1,6 @@
 name: clients
 
-# 原生客户端：Windows（C# WinForms .NET Framework 4.8）+ Android（Kotlin + Jetpack Compose）。
+# 跨端客户端（Tauri 2 + React）：Linux / Windows 桌面端与 Android。
 # push v* tag 时构建并附加到 release.yml 创建的 GitHub Release；也可 workflow_dispatch 手动出包。
 on:
   push:
@@ -9,11 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "版本号（留空则读取 tag 或 web/package.json，例如 2.2.7）"
-        required: false
-        type: string
-      app_url:
-        description: "服务地址（留空则读取仓库变量 APP_URL）"
+        description: "版本号（留空则读取 tag 或 VERSION，例如 2.4.0）"
         required: false
         type: string
 
@@ -25,35 +21,15 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  APP_URL: ${{ inputs.app_url || vars.APP_URL || 'https://jt.soulsoup.cn' }}
   NPM_REGISTRY: https://registry.npmmirror.com
 
 jobs:
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 45
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
-      - name: Setup .NET 8
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '8.0.x'
-
-      - name: Ensure Inno Setup
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ -x "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" ] || [ -x "/c/Program Files/Inno Setup 6/ISCC.exe" ]; then
-            exit 0
-          fi
-          choco install innosetup -y --no-progress
-
       - name: Resolve version
         id: version
         shell: bash
@@ -66,26 +42,62 @@ jobs:
           elif [ -n "${INPUT_VERSION:-}" ]; then
             VERSION="$INPUT_VERSION"
           else
-            VERSION=$(node -e "const fs=require('fs');const v=JSON.parse(fs.readFileSync('web/package.json','utf8')).version;if(!v)process.exit(1);console.log(v)")
+            VERSION=$(tr -d '[:space:]' < VERSION)
           fi
-          node client/scripts/set-version.mjs "$VERSION"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid version: $VERSION"
+            exit 1
+          fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
+  windows:
+    needs: resolve
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client/src-tauri -> target
+
+      - name: Install dependencies
+        working-directory: client
+        run: npm ci --registry=${{ env.NPM_REGISTRY }}
+
       - name: Build Windows installer
+        working-directory: client
+        shell: bash
+        run: npm run tauri build -- --bundles nsis
+
+      - name: Collect artifacts
         shell: bash
         run: |
           set -euo pipefail
-          SKIP_ANDROID=1 VERSION="${{ steps.version.outputs.version }}" ./scripts/build.sh
-          test -f "dist/jt-workbench-${{ steps.version.outputs.version }}-windows-x64-setup.exe"
+          mkdir -p dist
+          setup=$(find client/src-tauri/target/release/bundle/nsis -maxdepth 1 -name '*-setup.exe' | head -1)
+          test -n "$setup"
+          cp "$setup" "dist/jt-workbench-${VERSION}-windows-x64-setup.exe"
+          (cd dist && sha256sum "jt-workbench-${VERSION}-windows-x64-setup.exe" > "jt-workbench-${VERSION}-windows-x64-setup.exe.sha256")
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: jt-workbench-windows-${{ steps.version.outputs.version }}
+          name: jt-workbench-windows-${{ needs.resolve.outputs.version }}
           path: |
-            dist/jt-workbench-*-windows-x64-setup.exe
-            dist/jt-workbench-*-windows-x64-setup.exe.sha256
-            dist/SHA256SUMS.txt
+            dist/jt-workbench-${{ needs.resolve.outputs.version }}-windows-x64-setup.exe
+            dist/jt-workbench-${{ needs.resolve.outputs.version }}-windows-x64-setup.exe.sha256
           if-no-files-found: error
 
       - name: Attach to GitHub Release
@@ -95,19 +107,106 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          TAG="v${{ steps.version.outputs.version }}"
+          TAG="v${VERSION}"
           for _ in $(seq 1 80); do
             if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then break; fi
             sleep 15
           done
           if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes "桌面与 Android 客户端"
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes "跨端客户端 v${VERSION}"
           fi
-          gh release upload "$TAG" "dist/jt-workbench-${{ steps.version.outputs.version }}-windows-x64-setup.exe" "dist/jt-workbench-${{ steps.version.outputs.version }}-windows-x64-setup.exe.sha256" -R "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" \
+            "dist/jt-workbench-${VERSION}-windows-x64-setup.exe" \
+            "dist/jt-workbench-${VERSION}-windows-x64-setup.exe.sha256" \
+            -R "$GITHUB_REPOSITORY" --clobber
+
+  linux:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client/src-tauri -> target
+
+      - name: Install dependencies
+        working-directory: client
+        run: npm ci --registry=${{ env.NPM_REGISTRY }}
+
+      - name: Build Linux packages
+        working-directory: client
+        run: |
+          set -euo pipefail
+          npm run tauri build -- --bundles deb
+          npm run tauri build -- --bundles appimage || echo "AppImage 构建失败，仅发布 deb"
+
+      - name: Collect artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          deb=$(find client/src-tauri/target/release/bundle/deb -maxdepth 1 -name '*.deb' | head -1)
+          test -n "$deb"
+          cp "$deb" "dist/jt-workbench-${VERSION}-linux-x64.deb"
+          files=("jt-workbench-${VERSION}-linux-x64.deb")
+          appimage=$(find client/src-tauri/target/release/bundle/appimage -maxdepth 1 -name '*.AppImage' | head -1 || true)
+          if [ -n "$appimage" ]; then
+            cp "$appimage" "dist/jt-workbench-${VERSION}-linux-x64.AppImage"
+            files+=("jt-workbench-${VERSION}-linux-x64.AppImage")
+          fi
+          (cd dist && sha256sum "${files[@]}" > "jt-workbench-${VERSION}-linux-x64.sha256")
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: jt-workbench-linux-${{ needs.resolve.outputs.version }}
+          path: |
+            dist/jt-workbench-${{ needs.resolve.outputs.version }}-linux-x64*
+          if-no-files-found: error
+
+      - name: Attach to GitHub Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="v${VERSION}"
+          for _ in $(seq 1 80); do
+            if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then break; fi
+            sleep 15
+          done
+          if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes "跨端客户端 v${VERSION}"
+          fi
+          files=("dist/jt-workbench-${VERSION}-linux-x64.deb" "dist/jt-workbench-${VERSION}-linux-x64.sha256")
+          if [ -f "dist/jt-workbench-${VERSION}-linux-x64.AppImage" ]; then
+            files+=("dist/jt-workbench-${VERSION}-linux-x64.AppImage")
+          fi
+          gh release upload "$TAG" "${files[@]}" -R "$GITHUB_REPOSITORY" --clobber
 
   android:
+    needs: resolve
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
+    env:
+      VERSION: ${{ needs.resolve.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -116,6 +215,16 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client/src-tauri -> target
+
       - name: Setup JDK 21
         uses: actions/setup-java@v4
         with:
@@ -123,28 +232,21 @@ jobs:
           java-version: '21'
           cache: gradle
 
-      - name: Setup Android SDK
+      - name: Setup Android SDK + NDK
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          SDKMANAGER="$(command -v sdkmanager || true)"
-          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
-            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | head -1)"
-          fi
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | head -1)"
           test -x "$SDKMANAGER"
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-36" "build-tools;36.0.0" "platform-tools" >/dev/null
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37.0" "build-tools;37.0.0" "platform-tools" "ndk;28.2.13676358" >/dev/null
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$SDK_ROOT/ndk/28.2.13676358" >> "$GITHUB_ENV"
 
-      - name: Cache Gradle
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: gradle-${{ runner.os }}-
+      - name: Install dependencies
+        working-directory: client
+        run: npm ci --registry=${{ env.NPM_REGISTRY }}
 
       - name: Restore signing keystore
         env:
@@ -157,53 +259,33 @@ jobs:
           test -n "$ANDROID_KEYSTORE_BASE64"
           KEYSTORE="$RUNNER_TEMP/jtworkbench.jks"
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
-          mkdir -p android/keystore
-          cat > android/keystore/keystore.properties <<EOF2
+          chmod 600 "$KEYSTORE"
+          cat > "client/src-tauri/gen/android/keystore.properties" <<EOF2
           storeFile=$KEYSTORE
           storePassword=$ANDROID_KEYSTORE_PASSWORD
           keyAlias=$ANDROID_KEY_ALIAS
           keyPassword=$ANDROID_KEY_PASSWORD
           EOF2
-          chmod 600 android/keystore/keystore.properties "$KEYSTORE"
-
-      - name: Resolve version
-        id: version
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
-            VERSION="${GITHUB_REF_NAME#v}"
-          elif [ -n "${INPUT_VERSION:-}" ]; then
-            VERSION="$INPUT_VERSION"
-          else
-            VERSION=$(node -e "const fs=require('fs');const v=JSON.parse(fs.readFileSync('web/package.json','utf8')).version;if(!v)process.exit(1);console.log(v)")
-          fi
-          node client/scripts/set-version.mjs "$VERSION"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
-      - name: Android unit tests
-        run: |
-          set -euo pipefail
-          cd android
-          ./gradlew :app:testDebugUnitTest --console=plain
+          chmod 600 "client/src-tauri/gen/android/keystore.properties"
 
       - name: Build Android APK
-        env:
-          ANDROID_ONLINE: '1'
+        working-directory: client
         run: |
           set -euo pipefail
-          VERSION="${{ steps.version.outputs.version }}" ./scripts/build-android.sh
-          cd dist
-          sha256sum "jt-workbench-${{ steps.version.outputs.version }}.apk" > "jt-workbench-${{ steps.version.outputs.version }}.apk.sha256"
+          npm run tauri android build -- --apk --target aarch64
+          apk=$(find src-tauri/gen/android/app/build/outputs/apk -maxdepth 3 -name '*.apk' ! -name '*unsigned*' | head -1)
+          test -n "$apk"
+          mkdir -p ../dist
+          cp "$apk" "../dist/jt-workbench-${VERSION}-android-arm64.apk"
+          (cd ../dist && sha256sum "jt-workbench-${VERSION}-android-arm64.apk" > "jt-workbench-${VERSION}-android-arm64.apk.sha256")
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: jt-workbench-android-${{ steps.version.outputs.version }}
+          name: jt-workbench-android-${{ needs.resolve.outputs.version }}
           path: |
-            dist/jt-workbench-*.apk
-            dist/jt-workbench-*.apk.sha256
+            dist/jt-workbench-${{ needs.resolve.outputs.version }}-android-arm64.apk
+            dist/jt-workbench-${{ needs.resolve.outputs.version }}-android-arm64.apk.sha256
           if-no-files-found: error
 
       - name: Attach to GitHub Release
@@ -212,12 +294,15 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          TAG="v${{ steps.version.outputs.version }}"
+          TAG="v${VERSION}"
           for _ in $(seq 1 80); do
             if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then break; fi
             sleep 15
           done
           if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes "桌面与 Android 客户端"
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes "跨端客户端 v${VERSION}"
           fi
-          gh release upload "$TAG" "dist/jt-workbench-${{ steps.version.outputs.version }}.apk" "dist/jt-workbench-${{ steps.version.outputs.version }}.apk.sha256" -R "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" \
+            "dist/jt-workbench-${VERSION}-android-arm64.apk" \
+            "dist/jt-workbench-${VERSION}-android-arm64.apk.sha256" \
+            -R "$GITHUB_REPOSITORY" --clobber

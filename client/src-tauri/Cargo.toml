@@ -1,10 +1,10 @@
 [package]
 name = "jt-workbench-client"
-version = "2.3.36"
-description = "JT Workbench client"
+version = "2.4.0"
+description = "JT Workbench personal client (Baidu Netdisk centered, no server)"
 authors = ["jiangood"]
-edition = "2024"
-rust-version = "1.92"
+edition = "2021"
+rust-version = "1.77"
 
 [lib]
 name = "jt_workbench_client_lib"
@@ -14,11 +14,20 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
 tauri = { version = "2", features = [] }
-tauri-plugin-jt-shell = { path = "plugins/jt-shell" }
-
-[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-tauri-plugin-updater = "2"
 tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "multipart", "form", "query"] }
+tokio = { version = "1", features = ["sync"] }
+url = "2"
+chrono = "0.4"
+base64 = "0.21"
+md-5 = "0.10"
+aes-gcm = "0.10"
+pbkdf2 = "0.12"
+sha2 = "0.10"
+getrandom = "0.2"
+uuid = { version = "1", features = ["v4"] }
+hex = "0.4"

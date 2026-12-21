@@ -14,9 +14,9 @@
 | `web/` | 前端（Vite + React 19 + antd 6） |
 | `android/` | Android 原生客户端（Kotlin + Jetpack Compose，无 WebView；Markdown 用 Markwon，EPUB 解析用 jsoup） |
 | `windows/` | Windows 原生客户端（C# / .NET Framework 4.8 WinForms，无 WebView；EPUB 用 VersOne.Epub + HtmlRenderer.WinForms，Markdown 用 Markdig） |
-| `client/` | 旧 Tauri 2 客户端（保留归档，发布已切换到原生客户端） |
+| `client/` | 跨端客户端（Tauri 2 + React + Vite，Linux / Windows / Android；无服务端、无账号体系，数据以百度网盘为中心） |
 | `deploy/` | 部署基座：`docker-compose.yml`（app 服务）与部署说明；Dockerfile 位于仓库根目录 |
-| `.github/workflows/` | 发布工作流：`release.yml`（Docker 构建校验 + GHCR 镜像发布 + GitHub Release） |
+| `.github/workflows/` | 发布工作流：`release.yml`（Docker 构建校验 + GHCR 镜像发布 + GitHub Release）、`clients.yml`（跨端客户端 Linux / Windows / Android 安装包） |
 | `docs/` | 项目与框架文档（`docs/open-admin/` 与业务文档） |
 
 ## 本地开发与验证

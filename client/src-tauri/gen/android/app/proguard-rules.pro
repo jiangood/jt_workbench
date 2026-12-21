@@ -19,6 +19,3 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
-# JT shell plugin + TTS service are instantiated by Tauri/Gradle reflection
--keep class com.jt.workbench.** { *; }
--keep class app.tauri.** { *; }

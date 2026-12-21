@@ -1,14 +1,16 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "jt-workbench",
-  "version": "2.3.36",
+  "version": "2.4.0",
   "identifier": "com.jt.workbench",
   "build": {
-    "frontendDist": "../../web/dist",
-    "beforeBuildCommand": "npm --prefix ../web run build"
+    "frontendDist": "../dist",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build"
   },
   "app": {
-    "withGlobalTauri": true,
+    "withGlobalTauri": false,
     "windows": [
       {
         "label": "main",
@@ -18,19 +20,16 @@
         "minWidth": 900,
         "minHeight": 600,
         "resizable": true,
-        "fullscreen": false,
-        "useHttpsScheme": true
+        "fullscreen": false
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline' data: blob: https://jt.soulsoup.cn; img-src 'self' data: blob: https://jt.soulsoup.cn; font-src 'self' data: blob: https://jt.soulsoup.cn; media-src 'self' blob: data: https://jt.soulsoup.cn; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost https://jt.soulsoup.cn; frame-src 'self' https://jt.soulsoup.cn; object-src 'none'; base-uri 'self' https://jt.soulsoup.cn"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src ipc: http://ipc.localhost"
     }
   },
   "bundle": {
     "active": true,
-    "targets": [
-      "nsis"
-    ],
+    "targets": "all",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -39,17 +38,7 @@
       "icons/icon.ico"
     ],
     "android": {
-      "minSdkVersion": 36,
-      "debugApplicationIdSuffix": ".debug"
-    },
-    "createUpdaterArtifacts": true
-  },
-  "plugins": {
-    "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA1N0FGRUM3ODE2MTFDREUKUldUZUhHR0J4LzU2QmNhUkQrUGlHbEhJMnJrZS9BME8xU2JtU3FwRW1GdjZnL3ZYUm5IR0VDUjUK",
-      "endpoints": [
-        "https://github.com/jiangood/jt_workbench/releases/latest/download/latest.json"
-      ]
+      "minSdkVersion": 24
     }
   }
 }
