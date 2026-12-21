@@ -4,6 +4,7 @@ mod crypto;
 mod http;
 mod music;
 mod music_online;
+mod music_service;
 mod store;
 mod update;
 
@@ -46,12 +47,17 @@ fn restart_app(app: tauri::AppHandle) {
 pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init());
+        .plugin(tauri_plugin_opener::init())
+        .plugin(music_service::init());
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     builder
-        .register_uri_scheme_protocol("jtaudio", |ctx, request| {
-            music::handle_audio_protocol(ctx.app_handle(), request)
+        .register_asynchronous_uri_scheme_protocol("jtaudio", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let response = music::handle_audio_protocol(app, request).await;
+                responder.respond(response);
+            });
         })
         .setup(|app| {
             // 高 DPI / 小屏幕下限制初始窗口不超过屏幕工作区，避免窗口底部超出可见范围。
@@ -108,11 +114,17 @@ pub fn run() {
             book::book_remove_cache,
             music::music_list,
             music::music_cache_file,
+            music::music_cache_stats,
+            music::music_cache_clear,
             music::music_remove_cache,
+            music::music_stream_open,
+            music::music_stream_close,
             music::music_get_lrc,
             music::music_cached_bytes,
             music::music_auto_lyrics,
             music::music_auto_metadata,
+            music_service::music_service_sync,
+            music_service::music_service_stop,
             update::check_update,
         ])
         .run(tauri::generate_context!())

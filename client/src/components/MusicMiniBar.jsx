@@ -1,5 +1,5 @@
 import React from 'react';
-import {playSibling, togglePlayPause, useMusicPlayer} from '../musicPlayer.js';
+import {playSibling, stopAndClear, togglePlayPause, useMusicPlayer} from '../musicPlayer.js';
 import {currentLyricIndex, formatClock, trackSubtitle} from '../music.js';
 import MusicArtwork from './MusicArtwork.jsx';
 import MusicIcon from './MusicIcons.jsx';
@@ -19,7 +19,9 @@ export default function MusicMiniBar({onOpen, hidden = false}) {
         : state.isBuffering
             ? '缓冲中…'
             : (track.artist || '未知歌手');
-    const displaySubtitle = state.isPreparing || state.isBuffering ? statusText : subtitle;
+    const displaySubtitle = state.playerError
+        ? state.playerError
+        : (state.isPreparing || state.isBuffering ? statusText : subtitle);
     const timeText = state.durationMs > 0 ? `${formatClock(state.positionMs)} / ${formatClock(state.durationMs)}` : '';
 
     return (
@@ -45,7 +47,7 @@ export default function MusicMiniBar({onOpen, hidden = false}) {
                         <span className="music-mini-title">{track.title || '未命名音乐'}</span>
                         {timeText ? <span className="music-mini-time">{timeText}</span> : null}
                     </div>
-                    <div className={`music-mini-sub ${lines.length && index >= 0 && !state.isPreparing && !state.isBuffering ? 'is-lyric' : ''}`}>
+                    <div className={`music-mini-sub ${lines.length && index >= 0 && !state.isPreparing && !state.isBuffering && !state.playerError ? 'is-lyric' : ''}`}>
                         {displaySubtitle || '未知歌手'}
                     </div>
                 </div>
@@ -68,6 +70,15 @@ export default function MusicMiniBar({onOpen, hidden = false}) {
                     }}
                     aria-label="下一首"
                 ><MusicIcon name="next" size={18}/></button>
+                <button
+                    className="music-mini-btn music-mini-close"
+                    onClick={(event) => {
+                        event.stopPropagation();
+                        stopAndClear();
+                    }}
+                    aria-label="关闭播放"
+                    title="停止播放并关闭播放条"
+                >×</button>
             </div>
         </div>
     );

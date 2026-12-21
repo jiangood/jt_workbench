@@ -3,6 +3,7 @@ import {api, errorText} from './api.js';
 import {
     MUSIC_PREFS_CACHE,
     extensionOf,
+    formatSupportInfo,
     mimeForTrack,
     normalizePlayerPrefs,
     parseLrc,
@@ -16,6 +17,7 @@ const initialState = {
     isPlaying: false,
     isBuffering: false,
     isPreparing: false,
+    isStreaming: false,
     downloadProgress: null,
     positionMs: 0,
     durationMs: 0,
@@ -46,6 +48,7 @@ function setState(patch) {
     const next = typeof patch === 'function' ? patch(state) : patch;
     state = {...state, ...next};
     listeners.forEach((listener) => listener());
+    syncSystemPlayback();
 }
 
 export function useMusicPlayer() {
@@ -76,11 +79,16 @@ let blobUrl = null;
 let sourceSeq = 0;
 let playSeq = 0;
 let activeFilename = null;
+let activeSourceKind = null;
+let activeStreamToken = null;
 let fallbackTried = false;
 let pendingSeekMs = null;
 let tickHandle = null;
 let prefsLoaded = false;
 let progressListenerReady = false;
+let serviceListenerReady = false;
+let serviceSignature = '';
+let serviceCommandChain = Promise.resolve();
 let shuffleOrder = [];
 let sleepDeadline = null;
 let sleepInterval = null;
@@ -174,10 +182,83 @@ function setupProgressListener() {
         .catch(() => {});
 }
 
+function enqueueServiceCall(call) {
+    serviceCommandChain = serviceCommandChain.then(call).catch(() => {});
+}
+
+function syncSystemPlayback(force = false) {
+    const track = state.currentTrack;
+    if (!track) {
+        if (force || serviceSignature) {
+            serviceSignature = '';
+            enqueueServiceCall(() => api.musicServiceStop());
+        }
+        return;
+    }
+    const payload = {
+        title: track.title || '未命名音乐',
+        artist: track.artist || '',
+        album: track.album || '',
+        playing: !!state.isPlaying && !state.isPreparing,
+        durationMs: Math.round(state.durationMs || 0),
+        positionMs: Math.round(state.positionMs || 0),
+        speed: Number(state.playbackSpeed) || 1,
+    };
+    const positionKey = payload.playing ? '' : Math.round(payload.positionMs / 1000);
+    const signature = [
+        track.id || '',
+        payload.title,
+        payload.artist,
+        payload.album,
+        payload.playing ? '1' : '0',
+        payload.durationMs,
+        positionKey,
+        payload.speed,
+    ].join('|');
+    if (!force && signature === serviceSignature) return;
+    serviceSignature = signature;
+    enqueueServiceCall(() => api.musicServiceSync(payload));
+}
+
+function setupServiceControlListener() {
+    if (serviceListenerReady || typeof window === 'undefined') return;
+    serviceListenerReady = true;
+    import('@tauri-apps/api/core')
+        .then(({addPluginListener}) => addPluginListener('music-service', 'music-control', (payload) => {
+            const action = String(payload?.action || '');
+            if (action === 'play') {
+                if (!state.isPlaying && state.currentTrack) togglePlayPause();
+            } else if (action === 'pause') {
+                if (state.isPlaying) togglePlayPause();
+            } else if (action === 'toggle') {
+                togglePlayPause();
+            } else if (action === 'prev') {
+                playSibling(-1);
+            } else if (action === 'next') {
+                playSibling(1);
+            } else if (action === 'stop') {
+                stopAndClear();
+            } else if (action.startsWith('seek:')) {
+                const ms = Number(action.slice(5));
+                if (Number.isFinite(ms)) seekTo(ms);
+            }
+        }))
+        .catch(() => {});
+}
+
 export function initMusicPlayer() {
     ensurePrefs();
     ensureTicker();
     setupProgressListener();
+    setupServiceControlListener();
+}
+
+function closeStreamSession() {
+    if (activeStreamToken) {
+        const token = activeStreamToken;
+        activeStreamToken = null;
+        api.musicStreamClose(token).catch(() => {});
+    }
 }
 
 function applySpeed() {
@@ -234,23 +315,54 @@ function updateCacheInfo(id, info) {
     setState({cacheInfo: {...state.cacheInfo, [id]: clean}});
 }
 
+function playbackErrorReason(track) {
+    try {
+        const code = audio?.error?.code;
+        if (code === 3 || code === 4) {
+            return formatSupportInfo(track?.format || extensionOf(track?.filename)).hint
+                || '音频格式不支持或文件损坏';
+        }
+    } catch {
+        /* ignore */
+    }
+    return '';
+}
+
 function handleAudioError() {
     const track = state.currentTrack;
     if (!track) return;
+    if (activeSourceKind === 'stream') {
+        activeSourceKind = 'failed';
+        closeStreamSession();
+        const seq = playSeq;
+        setState({
+            isPlaying: false,
+            isBuffering: false,
+            isStreaming: false,
+            notice: '在线播放失败，正在下载到本地后播放…',
+        });
+        void startDownloadAndPlay(track, seq).then(() => {
+            if (seq === playSeq) syncSystemPlayback();
+        });
+        return;
+    }
+    if (activeSourceKind === 'failed') return;
     if (!fallbackTried) {
         fallbackTried = true;
         const seq = playSeq;
         const filename = activeFilename;
-        if (filename) {
+        if (filename && activeSourceKind === 'local') {
             void loadBlobFallback(track, filename, seq);
             return;
         }
     }
+    const reason = playbackErrorReason(track);
     setState({
         isPlaying: false,
         isBuffering: false,
         isPreparing: false,
-        playerError: '播放失败：音频格式不支持或文件损坏',
+        isStreaming: false,
+        playerError: reason ? `播放失败：${reason}` : '播放失败：音频格式不支持或文件损坏',
     });
 }
 
@@ -446,6 +558,8 @@ function startAudioWithBlob(track, filename, seq, bytes) {
     const blob = new Blob([array], {type: mimeForTrack(track, filename)});
     revokeBlobUrl();
     blobUrl = URL.createObjectURL(blob);
+    activeSourceKind = 'blob';
+    activeFilename = filename;
     const player = ensureAudio();
     const mySeq = ++sourceSeq;
     player.onerror = () => {
@@ -505,6 +619,7 @@ function playAudioSource(track, info, seq) {
     const format = info?.cachedFormat || track.format || extensionOf(track.filename) || 'mp3';
     const filename = info?.cachedFilename || `${track.id}.${format}`;
     activeFilename = filename;
+    activeSourceKind = 'local';
     fallbackTried = false;
     try {
         player.pause();
@@ -561,6 +676,132 @@ function playAudioSource(track, info, seq) {
     }
 }
 
+function playStreamSource(track, url, seq) {
+    const player = ensureAudio();
+    activeSourceKind = 'stream';
+    activeFilename = null;
+    fallbackTried = true;
+    try {
+        player.pause();
+    } catch {
+        /* ignore */
+    }
+    try {
+        player.currentTime = 0;
+    } catch {
+        /* ignore */
+    }
+    const mySeq = ++sourceSeq;
+    player.onerror = () => {
+        if (mySeq !== sourceSeq) return;
+        handleAudioError();
+    };
+    player.src = url;
+    applySpeed();
+    try {
+        player.load();
+    } catch {
+        /* ignore */
+    }
+    const promise = player.play();
+    if (promise && promise.catch) {
+        promise.catch((err) => {
+            if (seq !== playSeq || mySeq !== sourceSeq) return;
+            if (err?.name === 'AbortError') return;
+            if (err?.name === 'NotAllowedError') {
+                setState({
+                    isBuffering: false,
+                    isPreparing: false,
+                    isPlaying: false,
+                    notice: '点击播放按钮开始播放',
+                });
+                return;
+            }
+            handleAudioError();
+        });
+    }
+}
+
+async function startDownloadAndPlay(track, seq) {
+    if (seq !== playSeq || state.currentTrack?.id !== track.id) return;
+    const expectedSize = Number(track.size) || 0;
+    setState({
+        isPreparing: true,
+        isStreaming: false,
+        isBuffering: false,
+        downloadProgress: {received: 0, total: expectedSize, percent: expectedSize > 0 ? 0 : null},
+    });
+    try {
+        const keepIds = state.currentTrack?.id ? [state.currentTrack.id] : [];
+        const result = await api.musicCacheFile(
+            track.id,
+            track.path,
+            track.version,
+            track.format,
+            keepIds,
+        );
+        if (seq !== playSeq) return;
+        if (!result || Number(result.cachedSize || 0) <= 0) {
+            throw new Error(result?.error || '无法读取音乐文件');
+        }
+        updateCacheInfo(track.id, result);
+        applyEvictedIds(result);
+        if (result.offline) {
+            setState({
+                notice: `无法从百度网盘更新，正在播放本地缓存${result.error ? `（${result.error}）` : ''}`,
+            });
+        }
+        setState({isPreparing: false, isStreaming: false, downloadProgress: null});
+        playAudioSource(track, result, seq);
+        enqueueAutoCache(state.queue, track.id);
+    } catch (err) {
+        if (seq !== playSeq) return;
+        setState({
+            isPreparing: false,
+            isStreaming: false,
+            isBuffering: false,
+            isPlaying: false,
+            downloadProgress: null,
+            playerError: `无法播放：${errorText(err)}`,
+        });
+    }
+}
+
+async function startStreamAndPlay(track, seq, queue) {
+    const support = formatSupportInfo(track.format || extensionOf(track.filename));
+    if (support.supported === false) {
+        setState({
+            isPlaying: false,
+            isBuffering: false,
+            isPreparing: false,
+            isStreaming: false,
+            playerError: `无法播放：${support.hint}`,
+        });
+        return;
+    }
+    try {
+        const stream = await api.musicStreamOpen(track.id, track.path, track.version, track.format);
+        if (seq !== playSeq || state.currentTrack?.id !== track.id) {
+            if (stream?.token) api.musicStreamClose(stream.token).catch(() => {});
+            return;
+        }
+        const url = stream?.filename ? buildProtocolUrl(stream.filename) : null;
+        if (!url) {
+            // 非 Tauri 自定义协议环境：回退整文件缓存播放
+            void startDownloadAndPlay(track, seq);
+            return;
+        }
+        activeStreamToken = stream.token;
+        setState({isPreparing: false, isStreaming: true, isBuffering: true});
+        playStreamSource(track, url, seq);
+        enqueueAutoCache(queue, track.id);
+    } catch (err) {
+        if (seq !== playSeq) return;
+        setState({notice: `在线播放不可用，正在下载到本地后播放：${errorText(err)}`});
+        await startDownloadAndPlay(track, seq);
+    }
+}
+
 async function loadLyrics(track, seq) {
     if (!track?.hasLrc) return;
     const path = track.lrcPath || sidecarPath(track.filename, '.lrc');
@@ -588,6 +829,8 @@ async function startTrack(track, {tracks: nextTracks, restartShuffle = false} = 
         else syncShuffleOrder(queue, track.id);
     }
     revokeBlobUrl();
+    closeStreamSession();
+    activeSourceKind = null;
     if (audio) {
         try {
             audio.pause();
@@ -601,6 +844,7 @@ async function startTrack(track, {tracks: nextTracks, restartShuffle = false} = 
         isPlaying: false,
         isBuffering: true,
         isPreparing: false,
+        isStreaming: false,
         downloadProgress: null,
         positionMs: 0,
         durationMs: initialDuration > 0 ? initialDuration : 0,
@@ -616,36 +860,7 @@ async function startTrack(track, {tracks: nextTracks, restartShuffle = false} = 
         enqueueAutoCache(queue, track.id, {skipCurrentIfCached: true});
         return;
     }
-    const expectedSize = Number(track.size) || 0;
-    setState({
-        isPreparing: true,
-        downloadProgress: {received: 0, total: expectedSize, percent: expectedSize > 0 ? 0 : null},
-    });
-    try {
-        const result = await api.musicCacheFile(track.id, track.path, track.version, track.format);
-        if (seq !== playSeq) return;
-        if (!result || Number(result.cachedSize || 0) <= 0) {
-            throw new Error(result?.error || '无法读取音乐文件');
-        }
-        updateCacheInfo(track.id, result);
-        if (result.offline) {
-            setState({
-                notice: `无法从百度网盘更新，正在播放本地缓存${result.error ? `（${result.error}）` : ''}`,
-            });
-        }
-        setState({isPreparing: false, downloadProgress: null});
-        playAudioSource(track, {...info, ...result}, seq);
-        enqueueAutoCache(queue, track.id);
-    } catch (err) {
-        if (seq !== playSeq) return;
-        setState({
-            isPreparing: false,
-            isBuffering: false,
-            isPlaying: false,
-            downloadProgress: null,
-            playerError: `无法播放：${errorText(err)}`,
-        });
-    }
+    await startStreamAndPlay(track, seq, queue);
 }
 
 export function playTrack(track, tracks) {
@@ -659,9 +874,12 @@ export function togglePlayPause() {
     if (!audio) return;
     clearNotice();
     if (!audio.src) {
-        const info = trackCacheInfo(state.currentTrack, state.cacheInfo);
+        const track = state.currentTrack;
+        const info = trackCacheInfo(track, state.cacheInfo);
         if (Number(info.cachedSize || 0) > 0) {
-            playAudioSource(state.currentTrack, info, ++playSeq);
+            playAudioSource(track, info, ++playSeq);
+        } else {
+            void startTrack(track, {tracks: state.queue, restartShuffle: false});
         }
         return;
     }
@@ -714,6 +932,7 @@ export function seekTo(ms) {
         pendingSeekMs = target;
     }
     setState({positionMs: target});
+    syncSystemPlayback(true);
 }
 
 export function toggleShuffle() {
@@ -740,6 +959,7 @@ export function updatePlaybackSpeed(speed) {
     const value = Math.min(2.5, Math.max(0.5, Number(speed) || 1));
     setState({playbackSpeed: value});
     applySpeed();
+    syncSystemPlayback(true);
     persistPrefs();
 }
 
@@ -795,6 +1015,9 @@ function stopInternal(clearQueue) {
     playSeq += 1;
     sourceSeq += 1;
     clearSleepTimerInternal();
+    closeStreamSession();
+    activeSourceKind = null;
+    activeFilename = null;
     if (audio) {
         try {
             audio.pause();
@@ -817,6 +1040,7 @@ function stopInternal(clearQueue) {
         isPlaying: false,
         isBuffering: false,
         isPreparing: false,
+        isStreaming: false,
         downloadProgress: null,
         positionMs: 0,
         durationMs: 0,
@@ -836,6 +1060,34 @@ export function stopAndClear() {
 
 export function releaseMusicPlayer() {
     stopInternal(true);
+}
+
+export function clearAutoCacheQueue() {
+    autoPending.clear();
+}
+
+function applyEvictedIds(result) {
+    const evicted = Array.isArray(result?.evictedIds) ? result.evictedIds : [];
+    if (evicted.length) markCachesRemoved(evicted);
+}
+
+export function markCachesRemoved(ids) {
+    const list = Array.isArray(ids) ? ids.filter(Boolean) : [];
+    if (!list.length) return;
+    const next = {...state.cacheInfo};
+    for (const id of list) {
+        next[id] = {
+            cachedSize: 0,
+            cachedVersion: null,
+            cachedAt: null,
+            cacheStale: false,
+            cachedFilename: null,
+            cachedFormat: null,
+            lyricCached: false,
+            lyricCachedVersion: null,
+        };
+    }
+    setState({cacheInfo: next});
 }
 
 export async function removeTrackCache(track) {
@@ -865,7 +1117,7 @@ async function runAutoCache() {
             const [id, track] = first;
             autoPending.delete(id);
             if (!track) continue;
-            if (id === state.currentTrack?.id && (state.isPreparing || state.isBuffering) && !Number(trackCacheInfo(track, state.cacheInfo).cachedSize)) {
+            if (id === state.currentTrack?.id && state.isPreparing && !Number(trackCacheInfo(track, state.cacheInfo).cachedSize)) {
                 continue;
             }
             const info = trackCacheInfo(track, state.cacheInfo);
@@ -890,12 +1142,20 @@ async function runAutoCache() {
                     // 正在播放旧缓存，避免覆盖正在读取的本地文件。
                     continue;
                 }
-                const result = await api.musicCacheFile(track.id, track.path, track.version, track.format);
+                const keepIds = state.currentTrack?.id ? [state.currentTrack.id] : [];
+                const result = await api.musicCacheFile(
+                    track.id,
+                    track.path,
+                    track.version,
+                    track.format,
+                    keepIds,
+                );
                 if (result?.offline || !result || Number(result.cachedSize || 0) <= 0) {
                     throw new Error(result?.error || '缓存失败');
                 }
                 const merged = {...info, ...result};
                 updateCacheInfo(track.id, merged);
+                applyEvictedIds(result);
                 if (track.hasLrc) {
                     const path = track.lrcPath || sidecarPath(track.filename, '.lrc');
                     if (path) {

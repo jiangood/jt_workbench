@@ -2558,6 +2558,14 @@ p {
     background: var(--panel-soft);
 }
 
+.music-header-menu button.danger {
+    color: #b83a2e;
+}
+
+.music-header-menu button.danger:hover:not(:disabled) {
+    background: rgba(184, 58, 46, 0.08);
+}
+
 .music-menu-mask {
     position: fixed;
     inset: 0;
@@ -2701,6 +2709,12 @@ p {
     font-size: 10px;
     line-height: 17px;
     color: #55675c;
+}
+
+.music-format-tag.is-warn {
+    border-color: rgba(184, 58, 46, 0.35);
+    background: rgba(184, 58, 46, 0.08);
+    color: #b83a2e;
 }
 
 .music-row-actions {
@@ -2909,6 +2923,16 @@ p {
 
 .music-mini-btn:hover:not(:disabled) {
     background: var(--panel-soft);
+}
+
+.music-mini-btn.music-mini-close {
+    font-size: 20px;
+    line-height: 1;
+    color: var(--muted);
+}
+
+.music-mini-btn.music-mini-close:hover:not(:disabled) {
+    color: var(--text);
 }
 
 .app-shell.has-mini .main-area {

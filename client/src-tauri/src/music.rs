@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tauri::http::{Request, Response};
 use tauri::{AppHandle, Emitter};
@@ -18,6 +19,30 @@ const KEY_PREFIX: &str = "baidu:音乐/";
 const AUDIO_EXTS: [&str; 11] = [
     "mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "wma", "ape", "aif", "aiff",
 ];
+const STREAM_CHUNK_SIZE: u64 = 1024 * 1024;
+const STREAM_SESSION_TTL_MS: i64 = 6 * 60 * 60 * 1000;
+const CACHE_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+struct StreamSession {
+    id: String,
+    path: String,
+    format: String,
+    dlink: String,
+    size: u64,
+    last_used_ms: i64,
+}
+
+fn stream_sessions() -> &'static Mutex<HashMap<String, StreamSession>> {
+    static SESSIONS: OnceLock<Mutex<HashMap<String, StreamSession>>> = OnceLock::new();
+    SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cleanup_stream_sessions(now_ms: i64) {
+    if let Ok(mut sessions) = stream_sessions().lock() {
+        sessions.retain(|_, session| now_ms - session.last_used_ms <= STREAM_SESSION_TTL_MS);
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -249,6 +274,66 @@ fn find_audio_cache(dir: &Path, id: &str) -> Option<(PathBuf, String, u64)> {
         }
     }
     None
+}
+
+fn prune_audio_cache(dir: &Path, keep_ids: &[String]) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<(String, PathBuf, u64, i64)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let ext = extension_of(&name);
+        if !is_audio_ext(&ext) {
+            continue;
+        }
+        let Some(id) = name.split('.').next().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() || meta.len() == 0 {
+            continue;
+        }
+        let cached_at = read_json_file::<AudioCacheMeta>(&dir.join(format!("{id}.audio.json")))
+            .map(|m| m.cached_at)
+            .filter(|value| *value > 0)
+            .unwrap_or_else(|| {
+                meta.modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0)
+            });
+        files.push((id.to_string(), entry.path(), meta.len(), cached_at));
+    }
+    let mut remaining: u64 = files.iter().map(|(_, _, size, _)| *size).sum();
+    if remaining <= CACHE_MAX_BYTES {
+        return Vec::new();
+    }
+    files.sort_by_key(|(_, _, _, cached_at)| *cached_at);
+    let mut evicted = Vec::new();
+    for (id, path, size, _) in files {
+        if remaining <= CACHE_MAX_BYTES {
+            break;
+        }
+        if keep_ids.iter().any(|keep| keep == &id) {
+            continue;
+        }
+        if fs::remove_file(&path).is_ok() {
+            remaining = remaining.saturating_sub(size);
+            evicted.push(id.clone());
+        }
+        for suffix in ["audio.json", "lrc", "lrc.json"] {
+            let sidecar = dir.join(format!("{id}.{suffix}"));
+            if sidecar.is_file() {
+                let _ = fs::remove_file(sidecar);
+            }
+        }
+    }
+    evicted
 }
 
 fn cache_snapshot(
@@ -653,6 +738,29 @@ pub async fn music_list(app: AppHandle) -> Result<Value, String> {
     Ok(Value::Array(rows.into_iter().map(|r| r.value).collect()))
 }
 
+fn validate_track_request(
+    id: &str,
+    path: &str,
+    version: &str,
+    format: Option<&str>,
+) -> Result<(String, String), String> {
+    let id = safe_id(id)?;
+    let (rel, ext) = validate_music_path(path)?;
+    if let Some(fmt) = format.map(str::trim).filter(|s| !s.is_empty()) {
+        if fmt.to_ascii_lowercase() != ext {
+            return Err("音乐格式与文件扩展名不一致".into());
+        }
+    }
+    let key = format!("{KEY_PREFIX}{}", rel.trim_start_matches(&format!("{MUSIC_DIR}/")));
+    if music_id_for_key(&key) != id {
+        return Err("音乐 ID 不匹配".into());
+    }
+    if version.trim().is_empty() {
+        return Err("音乐版本无效".into());
+    }
+    Ok((id, ext))
+}
+
 fn cached_current(app: &AppHandle, id: &str, ext: &str, version: &str) -> bool {
     let Ok(dir) = cache_dir(app) else {
         return false;
@@ -676,22 +784,11 @@ pub async fn music_cache_file(
     path: String,
     version: String,
     format: Option<String>,
+    keep_ids: Option<Vec<String>>,
 ) -> Result<Value, String> {
-    let id = safe_id(&id)?;
-    let (rel, ext) = validate_music_path(&path)?;
-    if let Some(fmt) = format.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        if fmt.to_ascii_lowercase() != ext {
-            return Err("音乐格式与文件扩展名不一致".into());
-        }
-    }
-    let key = format!("{KEY_PREFIX}{}", rel.trim_start_matches(&format!("{MUSIC_DIR}/")));
-    if music_id_for_key(&key) != id {
-        return Err("音乐 ID 不匹配".into());
-    }
+    let (id, ext) = validate_track_request(&id, &path, &version, format.as_deref())?;
+    let rel = validate_music_path(&path)?.0;
     let version = version.trim().to_string();
-    if version.is_empty() {
-        return Err("音乐版本无效".into());
-    }
     if cached_current(&app, &id, &ext, &version) {
         return Ok(cache_response(&app, &id, &version, &ext, false, None));
     }
@@ -784,7 +881,20 @@ pub async fn music_cache_file(
                     "done": true,
                 }),
             );
-            Ok(cache_response(&app, &id, &version, &ext, false, None))
+            let mut keep: Vec<String> = keep_ids
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|value| safe_id(&value).ok())
+                .collect();
+            keep.push(id.clone());
+            let evicted = prune_audio_cache(&dir, &keep);
+            let mut response = cache_response(&app, &id, &version, &ext, false, None);
+            if !evicted.is_empty() {
+                if let Some(obj) = response.as_object_mut() {
+                    obj.insert("evictedIds".into(), json!(evicted));
+                }
+            }
+            Ok(response)
         }
         Ok(None) => {
             let _ = fs::remove_file(&temp);
@@ -839,6 +949,140 @@ pub fn music_remove_cache(app: AppHandle, id: String) -> Result<(), String> {
                 let _ = fs::remove_file(entry.path());
             }
         }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn music_cache_stats(app: AppHandle) -> Result<Value, String> {
+    let dir = cache_dir(&app)?;
+    let mut audio_bytes = 0u64;
+    let mut audio_count = 0u64;
+    let mut lyric_count = 0u64;
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            if name.to_lowercase().ends_with(".lrc") {
+                lyric_count += 1;
+            } else if is_audio_ext(&extension_of(&name)) && meta.len() > 0 {
+                audio_count += 1;
+                audio_bytes += meta.len();
+            }
+        }
+    }
+    Ok(json!({
+        "audioBytes": audio_bytes,
+        "audioCount": audio_count,
+        "lyricCount": lyric_count,
+    }))
+}
+
+#[tauri::command]
+pub fn music_cache_clear(app: AppHandle, keep_id: Option<String>) -> Result<Value, String> {
+    let keep = keep_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(safe_id)
+        .transpose()?;
+    let dir = cache_dir(&app)?;
+    let mut removed_ids = std::collections::HashSet::new();
+    let mut removed_bytes = 0u64;
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            if name.starts_with('.') {
+                // 清理中断下载遗留的临时文件
+                let _ = fs::remove_file(&path);
+                continue;
+            }
+            let track_id = name.split('.').next().unwrap_or("");
+            if keep.as_deref() == Some(track_id) {
+                continue;
+            }
+            let is_cache_entry = is_audio_ext(&extension_of(&name))
+                || name.ends_with(".lrc")
+                || name.ends_with(".audio.json")
+                || name.ends_with(".lrc.json");
+            if !is_cache_entry {
+                continue;
+            }
+            if fs::remove_file(&path).is_ok() {
+                removed_bytes += meta.len();
+                if !track_id.is_empty() {
+                    removed_ids.insert(track_id.to_string());
+                }
+            }
+        }
+    }
+    Ok(json!({
+        "removedCount": removed_ids.len(),
+        "removedBytes": removed_bytes,
+        "keptId": keep,
+    }))
+}
+
+#[tauri::command]
+pub async fn music_stream_open(
+    app: AppHandle,
+    id: String,
+    path: String,
+    version: String,
+    format: Option<String>,
+) -> Result<Value, String> {
+    let (id, ext) = validate_track_request(&id, &path, &version, format.as_deref())?;
+    let rel = validate_music_path(&path)?.0;
+    let cfg = baidu::ensure_config(&app, false)?;
+    let Some((dlink, size)) = baidu::resolve_dlink(&app, &cfg, &rel).await? else {
+        return Err(format!("百度网盘音乐不存在：{rel}"));
+    };
+    if size == 0 {
+        return Err("音乐文件为空".into());
+    }
+    let now = now_millis();
+    cleanup_stream_sessions(now);
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    if let Ok(mut sessions) = stream_sessions().lock() {
+        sessions.insert(
+            token.clone(),
+            StreamSession {
+                id,
+                path: rel,
+                format: ext.clone(),
+                dlink,
+                size,
+                last_used_ms: now,
+            },
+        );
+    }
+    Ok(json!({
+        "token": token,
+        "filename": format!("stream-{token}.{ext}"),
+        "size": size,
+        "format": ext,
+    }))
+}
+
+#[tauri::command]
+pub fn music_stream_close(token: String) -> Result<(), String> {
+    let token = token.trim();
+    if token.is_empty() {
+        return Ok(());
+    }
+    if let Ok(mut sessions) = stream_sessions().lock() {
+        sessions.remove(token);
     }
     Ok(())
 }
@@ -995,8 +1239,127 @@ fn not_found_response() -> Response<Vec<u8>> {
     protocol_response(404, "text/plain; charset=utf-8", Vec::new(), b"Not Found".to_vec())
 }
 
-/// 供 WebView 音频元素直接读取本地缓存文件，支持单段 HTTP Range。
-pub fn handle_audio_protocol(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
+fn text_response(status: u16, message: &str) -> Response<Vec<u8>> {
+    protocol_response(
+        status,
+        "text/plain; charset=utf-8",
+        Vec::new(),
+        message.as_bytes().to_vec(),
+    )
+}
+
+/// 在线流式播放：按浏览器 Range 请求从百度网盘拉取 1MB 片段并透传。
+async fn handle_stream_protocol(
+    app: &AppHandle,
+    raw_name: &str,
+    request: &Request<Vec<u8>>,
+) -> Response<Vec<u8>> {
+    let Some(stem) = raw_name.strip_suffix(&format!(".{}", extension_of(raw_name))) else {
+        return not_found_response();
+    };
+    let token = match stem.strip_prefix("stream-") {
+        Some(value)
+            if !value.is_empty()
+                && value
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') =>
+        {
+            value
+        }
+        _ => return not_found_response(),
+    };
+    let session = {
+        let Ok(mut sessions) = stream_sessions().lock() else {
+            return not_found_response();
+        };
+        let Some(session) = sessions.get(token).cloned() else {
+            return not_found_response();
+        };
+        if let Some(current) = sessions.get_mut(token) {
+            current.last_used_ms = now_millis();
+        }
+        session
+    };
+    let total = session.size;
+    if total == 0 {
+        return not_found_response();
+    }
+    let range_header = request
+        .headers()
+        .get("range")
+        .and_then(|value| value.to_str().ok());
+    let requested = match parse_byte_range(range_header, total) {
+        Ok(value) => value,
+        Err(()) => {
+            return protocol_response(
+                416,
+                "text/plain; charset=utf-8",
+                vec![("Content-Range", format!("bytes */{total}"))],
+                Vec::new(),
+            );
+        }
+    };
+    let (start, requested_end) = match requested {
+        Some((start, end)) => (start, end),
+        None => (0, total - 1),
+    };
+    let end = requested_end.min(start.saturating_add(STREAM_CHUNK_SIZE - 1));
+    let mut result = match baidu::fetch_remote_range(app, &session.dlink, start, end, false).await {
+        Ok(value) => value,
+        Err(err) => return text_response(502, &err),
+    };
+    if result.status == 401 || result.status == 403 {
+        // 直链或令牌过期：重新解析直链并强制刷新令牌后重试一次
+        let mut retry_dlink = session.dlink.clone();
+        if let Ok(cfg) = baidu::ensure_config(app, false) {
+            if let Ok(Some((fresh_dlink, _))) =
+                baidu::resolve_dlink(app, &cfg, &session.path).await
+            {
+                retry_dlink = fresh_dlink;
+                if let Ok(mut sessions) = stream_sessions().lock() {
+                    if let Some(current) = sessions.get_mut(token) {
+                        current.dlink = retry_dlink.clone();
+                    }
+                }
+            }
+        }
+        result = match baidu::fetch_remote_range(app, &retry_dlink, start, end, true).await {
+            Ok(value) => value,
+            Err(err) => return text_response(502, &err),
+        };
+    }
+    if result.status == 401 || result.status == 403 {
+        return text_response(502, "百度网盘音频流授权已失效，请重新授权");
+    }
+    if result.status >= 400 {
+        return text_response(502, &format!("百度网盘音频流请求失败：HTTP {}", result.status));
+    }
+    if result.status == 200 && start > 0 {
+        return text_response(502, "百度网盘未按 Range 返回音频片段");
+    }
+    if result.bytes.is_empty() {
+        return text_response(502, "百度网盘返回空音频片段");
+    }
+    let bytes = result.bytes;
+    let actual_end = start.saturating_add(bytes.len() as u64).saturating_sub(1);
+    let length = bytes.len() as u64;
+    let mime = mime_for_filename(&session.path);
+    let mut extra = vec![("Content-Length", length.to_string())];
+    let status = if start == 0 && length == total {
+        200
+    } else {
+        extra.push((
+            "Content-Range",
+            format!("bytes {start}-{actual_end}/{total}"),
+        ));
+        206
+    };
+    let _ = (&session.id, &session.format);
+    protocol_response(status, mime, extra, bytes)
+}
+
+/// 供 WebView 音频元素直接读取本地缓存或在线流式音频，支持单段 HTTP Range。
+pub async fn handle_audio_protocol(app: AppHandle, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
     let raw_name = request.uri().path().trim_start_matches('/');
     if raw_name.is_empty()
         || raw_name.len() > 160
@@ -1008,6 +1371,18 @@ pub fn handle_audio_protocol(app: &AppHandle, request: Request<Vec<u8>>) -> Resp
     {
         return not_found_response();
     }
+    if raw_name.starts_with("stream-") {
+        return handle_stream_protocol(&app, raw_name, &request).await;
+    }
+    let raw_name = raw_name.to_string();
+    handle_local_audio_protocol(&app, &raw_name, &request)
+}
+
+fn handle_local_audio_protocol(
+    app: &AppHandle,
+    raw_name: &str,
+    request: &Request<Vec<u8>>,
+) -> Response<Vec<u8>> {
     let Ok(dir) = cache_dir(app) else {
         return not_found_response();
     };

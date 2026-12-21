@@ -1302,6 +1302,93 @@ where
     Err("百度网盘下载失败：授权刷新后仍无法下载".into())
 }
 
+/// 解析网盘文件下载直链与大小（用于音乐在线流式播放）。
+pub(crate) async fn resolve_dlink(
+    app: &AppHandle,
+    cfg: &AppConfig,
+    rel: &str,
+) -> Result<Option<(String, u64)>, String> {
+    let remote = remote_path(cfg, rel)?;
+    let Some(meta) = stat_remote(app, cfg, &remote, true).await? else {
+        return Ok(None);
+    };
+    let dlink = meta
+        .get("dlink")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if dlink.is_empty() {
+        return Err(format!("百度网盘未返回下载地址：{rel}"));
+    }
+    let size = meta.get("size").and_then(json_u64).unwrap_or(0);
+    Ok(Some((dlink, size)))
+}
+
+pub(crate) struct RemoteRange {
+    pub status: u16,
+    pub bytes: Vec<u8>,
+}
+
+/// 按字节区间向百度网盘请求音频片段，供 `jtaudio` 在线流式协议透传。
+pub(crate) async fn fetch_remote_range(
+    app: &AppHandle,
+    dlink: &str,
+    start: u64,
+    end: u64,
+    force_token_refresh: bool,
+) -> Result<RemoteRange, String> {
+    let token = ensure_access_token(app, force_token_refresh).await?;
+    let mut url = Url::parse(dlink).map_err(|e| format!("下载地址无效：{e}"))?;
+    let pairs: Vec<(String, String)> = url
+        .query_pairs()
+        .filter(|(key, _)| key != "access_token")
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    url.set_query(None);
+    {
+        let mut query = url.query_pairs_mut();
+        for (key, value) in pairs {
+            query.append_pair(&key, &value);
+        }
+        query.append_pair("access_token", &token);
+    }
+    let expected = end.saturating_sub(start).saturating_add(1);
+    let mut resp = http_client()
+        .get(url)
+        .header("User-Agent", USER_AGENT)
+        .header("Accept-Encoding", "identity")
+        .header("Range", format!("bytes={start}-{end}"))
+        .send()
+        .await
+        .map_err(|e| format!("百度网盘音频流请求失败：网络错误（{e}）"))?;
+    let status = resp.status().as_u16();
+    if status >= 400 {
+        return Ok(RemoteRange {
+            status,
+            bytes: Vec::new(),
+        });
+    }
+    let mut bytes = Vec::with_capacity(expected.min(4 * 1024 * 1024) as usize);
+    while (bytes.len() as u64) < expected {
+        let chunk = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("百度网盘音频流读取失败：网络错误（{e}）"))?;
+        let Some(chunk) = chunk else { break };
+        if chunk.is_empty() {
+            continue;
+        }
+        let need = expected as usize - bytes.len();
+        if chunk.len() > need {
+            bytes.extend_from_slice(&chunk[..need]);
+            break;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(RemoteRange { status, bytes })
+}
+
 #[tauri::command]
 pub async fn baidu_read_text(app: AppHandle, path: String) -> Result<Option<String>, String> {
     let cfg = ensure_config(&app, false)?;

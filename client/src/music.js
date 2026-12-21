@@ -67,6 +67,39 @@ export function mimeForTrack(track, filename) {
     return MIME_TYPES[ext] || 'application/octet-stream';
 }
 
+const FORMAT_SUPPORT_CACHE = new Map();
+
+export function formatSupportInfo(value) {
+    const format = extensionOf(value || '').toLowerCase();
+    if (!format) return {supported: null, hint: ''};
+    if (FORMAT_SUPPORT_CACHE.has(format)) return FORMAT_SUPPORT_CACHE.get(format);
+    let supported = null;
+    try {
+        if (typeof document !== 'undefined') {
+            const audio = document.createElement('audio');
+            if (typeof audio.canPlayType === 'function') {
+                const mime = MIME_TYPES[format] || '';
+                const answer = mime ? audio.canPlayType(mime) : '';
+                supported = answer !== '';
+            }
+        }
+    } catch {
+        supported = null;
+    }
+    const label = format.toUpperCase();
+    let hint = '';
+    if (supported === false) {
+        hint = `当前设备可能不支持 ${label} 格式，建议转为 MP3/FLAC 后播放`;
+    }
+    const info = {supported, hint};
+    FORMAT_SUPPORT_CACHE.set(format, info);
+    return info;
+}
+
+export function formatUnsupported(value) {
+    return formatSupportInfo(value).supported === false;
+}
+
 export function trackSubtitle(track) {
     const parts = [track?.artist, track?.album]
         .map((value) => String(value || '').trim())

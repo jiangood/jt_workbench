@@ -34,13 +34,21 @@ export const api = {
         invoke('book_cache_file', {id, path, version, format}),
     bookRemoveCache: (id) => invoke('book_remove_cache', {id}),
     musicList: () => invoke('music_list'),
-    musicCacheFile: (id, path, version, format) =>
-        invoke('music_cache_file', {id, path, version, format}),
+    musicCacheFile: (id, path, version, format, keepIds = []) =>
+        invoke('music_cache_file', {id, path, version, format, keepIds}),
+    musicCacheStats: () => invoke('music_cache_stats'),
+    musicCacheClear: (keepId = null) =>
+        invoke('music_cache_clear', {keepId: keepId || null}),
     musicRemoveCache: (id) => invoke('music_remove_cache', {id}),
+    musicStreamOpen: (id, path, version, format) =>
+        invoke('music_stream_open', {id, path, version, format}),
+    musicStreamClose: (token) => invoke('music_stream_close', {token}),
     musicGetLrc: (id, path, version) =>
         invoke('music_get_lrc', {id, path, version}),
     musicCachedBytes: (id, filename) =>
         invoke('music_cached_bytes', {id, filename}),
+    musicServiceSync: (payload) => invoke('music_service_sync', payload),
+    musicServiceStop: () => invoke('music_service_stop'),
     musicAutoLyrics: (id, overwrite = false) =>
         invoke('music_auto_lyrics', {id: id || null, overwrite: !!overwrite}),
     musicAutoMetadata: (id, overwrite = false, writeLyrics = true) =>

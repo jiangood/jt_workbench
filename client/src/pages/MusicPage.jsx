@@ -5,11 +5,14 @@ import {
     MUSIC_DIR,
     MUSIC_LIST_CACHE,
     formatDurationSeconds,
+    formatSupportInfo,
     trackCacheInfo,
     trackSubtitle,
 } from '../music.js';
 import {
+    clearAutoCacheQueue,
     enqueueAutoCache,
+    markCachesRemoved,
     playTrack,
     removeTrackCache,
     togglePlayPause,
@@ -31,13 +34,16 @@ export default function MusicPage({status, onOpenPlayer}) {
     const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
     const [autoRunning, setAutoRunning] = useState(false);
     const [autoText, setAutoText] = useState('');
+    const [cacheStats, setCacheStats] = useState({audioBytes: 0, audioCount: 0, lyricCount: 0});
     const [confirm, setConfirm] = useState(null);
     const messageTimerRef = useRef(null);
 
     const currentTrack = useMusicSelector((value) => value.currentTrack);
     const isPlaying = useMusicSelector((value) => value.isPlaying);
     const isPreparing = useMusicSelector((value) => value.isPreparing);
+    const isStreaming = useMusicSelector((value) => value.isStreaming);
     const isBuffering = useMusicSelector((value) => value.isBuffering);
+    const playerError = useMusicSelector((value) => value.playerError);
     const downloadProgress = useMusicSelector((value) => value.downloadProgress);
     const cacheInfo = useMusicSelector((value) => value.cacheInfo);
 
@@ -91,10 +97,25 @@ export default function MusicPage({status, onOpenPlayer}) {
         };
     }, [status?.authorized]);
 
+    const refreshCacheStats = useCallback(async () => {
+        if (!status?.authorized) return;
+        try {
+            const stats = await api.musicCacheStats();
+            setCacheStats({
+                audioBytes: Number(stats?.audioBytes) || 0,
+                audioCount: Number(stats?.audioCount) || 0,
+                lyricCount: Number(stats?.lyricCount) || 0,
+            });
+        } catch {
+            /* 统计失败不影响曲库浏览 */
+        }
+    }, [status?.authorized]);
+
     const load = useCallback(async () => {
         if (!status?.authorized) return;
         setLoading(true);
         setError('');
+        void refreshCacheStats();
         let hadCached = false;
         try {
             const cachedList = await api.cacheGet(MUSIC_LIST_CACHE).catch(() => null);
@@ -234,8 +255,47 @@ export default function MusicPage({status, onOpenPlayer}) {
             danger: true,
             action: async () => {
                 await removeTrackCache(track);
+                void refreshCacheStats();
                 setConfirm(null);
                 showMessage(`已删除《${track.title || '未命名音乐'}》的本地缓存`);
+            },
+        });
+    };
+
+    const askClearCache = () => {
+        setHeaderMenuOpen(false);
+        const keepId = currentTrack?.id || null;
+        const keepLabel = currentTrack?.title ? `《${currentTrack.title}》` : '';
+        setConfirm({
+            title: '清理本地缓存',
+            message: `将删除本机已缓存的音乐与歌词${formatBytes(cacheStats.audioBytes) !== '0 B' ? `（约 ${formatBytes(cacheStats.audioBytes)}）` : ''}${keepId ? `，保留正在播放的${keepLabel || '曲目'}` : ''}。删除后仍可在线播放。`,
+            confirmText: '清理',
+            danger: true,
+            action: async () => {
+                const result = await api.musicCacheClear(keepId);
+                clearAutoCacheQueue();
+                const clearedIds = mergedTracks
+                    .filter((track) => track.id !== keepId)
+                    .map((track) => track.id);
+                markCachesRemoved(clearedIds);
+                setTracks((previous) => previous.map((track) => (
+                    track.id === keepId
+                        ? track
+                        : {
+                            ...track,
+                            cachedSize: 0,
+                            cachedVersion: null,
+                            cachedAt: null,
+                            cacheStale: false,
+                            cachedFilename: null,
+                            cachedFormat: track.format || null,
+                            lyricCached: false,
+                            lyricCachedVersion: null,
+                        }
+                )));
+                setConfirm(null);
+                await refreshCacheStats();
+                showMessage(`已清理本地缓存，释放 ${formatBytes(Number(result?.removedBytes) || 0)}`);
             },
         });
     };
@@ -283,6 +343,13 @@ export default function MusicPage({status, onOpenPlayer}) {
                                 <button onClick={() => runAuto('metadata', null)} disabled={autoRunning || !mergedTracks.length}>
                                     自动编辑全部元数据
                                 </button>
+                                <button
+                                    className="danger"
+                                    onClick={askClearCache}
+                                    disabled={autoRunning || (!cacheStats.audioCount && !cacheStats.lyricCount && !cachedCount)}
+                                >
+                                    清理本地缓存{cacheStats.audioBytes > 0 ? `（${formatBytes(cacheStats.audioBytes)}）` : ''}
+                                </button>
                             </div>
                         ) : null}
                     </div>
@@ -307,6 +374,7 @@ export default function MusicPage({status, onOpenPlayer}) {
                 </div>
                 <div className="music-summary muted small">
                     共 {mergedTracks.length} 首 · 已缓存 {cachedCount} 首
+                    {cacheStats.audioBytes > 0 ? ` · 占用 ${formatBytes(cacheStats.audioBytes)}` : ''}
                 </div>
             </div>
 
@@ -351,7 +419,9 @@ export default function MusicPage({status, onOpenPlayer}) {
                         const stale = cached && !!info.cacheStale;
                         const current = currentTrack?.id === track.id;
                         const preparing = current && isPreparing;
+                        const streaming = current && isStreaming && !isPreparing;
                         const playing = current && isPlaying && !isPreparing;
+                        const formatInfo = formatSupportInfo(track.format || track.filename);
                         const menuOpen = menuTrackId === track.id;
                         const progressPercent = current && isPreparing
                             ? (downloadProgress?.percent ?? 0)
@@ -382,14 +452,25 @@ export default function MusicPage({status, onOpenPlayer}) {
                                     <div className="music-row-title-line">
                                         <span className="music-row-title">{track.title || '未命名音乐'}</span>
                                         {current ? (
-                                            <span className="music-current-tag">
-                                                {preparing ? `缓存中${progressPercent != null ? ` ${progressPercent}%` : ''}` : playing ? '播放中' : isBuffering ? '缓冲中' : '已暂停'}
+                                            <span className="music-current-tag" title={current && playerError ? playerError : undefined}>
+                                                {preparing
+                                                    ? `缓存中${progressPercent != null ? ` ${progressPercent}%` : ''}`
+                                                    : current && playerError
+                                                        ? '无法播放'
+                                                        : streaming
+                                                            ? (playing ? '在线播放' : isBuffering ? '在线缓冲中' : '在线播放已暂停')
+                                                            : playing ? '播放中' : isBuffering ? '缓冲中' : '已暂停'}
                                             </span>
                                         ) : null}
                                     </div>
                                     <div className="music-row-sub">{trackSubtitle(track)}</div>
                                     <div className="music-row-meta">
-                                        <span className="music-format-tag">{String(track.format || 'audio').toUpperCase()}</span>
+                                        <span
+                                            className={`music-format-tag ${formatInfo.supported === false ? 'is-warn' : ''}`.trim()}
+                                            title={formatInfo.hint || undefined}
+                                        >
+                                            {String(track.format || 'audio').toUpperCase()}{formatInfo.supported === false ? ' ⚠' : ''}
+                                        </span>
                                         {Number(track.duration) > 0 ? <span>{formatDurationSeconds(track.duration)}</span> : null}
                                         <span>{cached ? (stale ? '有新版本' : `已缓存 ${formatBytes(info.cachedSize)}`) : '未缓存'}</span>
                                         {cached && track.hasLrc ? <span>{info.lyricCached ? '歌词已缓存' : '歌词待缓存'}</span> : null}

@@ -94,9 +94,11 @@ export default function NowPlayingPlayer({onClose}) {
     const notice = state.playerError || state.notice;
     const statusText = isPreparing
         ? `正在缓存${state.downloadProgress?.percent != null ? ` ${state.downloadProgress.percent}%` : '…'}`
-        : state.isBuffering
-            ? '缓冲中…'
-            : '本地播放';
+        : state.isStreaming
+            ? (state.isBuffering ? '在线缓冲中…' : '在线播放')
+            : state.isBuffering
+                ? '缓冲中…'
+                : '本地播放';
 
     const onSeekInput = (value) => {
         seekRef.current = value;
