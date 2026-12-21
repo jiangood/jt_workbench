@@ -9,11 +9,33 @@ import FolderAddOutlined from '@ant-design/icons/FolderAddOutlined'
 import FolderOutlined from '@ant-design/icons/FolderOutlined'
 import ReloadOutlined from '@ant-design/icons/ReloadOutlined'
 import UploadOutlined from '@ant-design/icons/UploadOutlined'
-import {Breadcrumb, Button, Dropdown, Empty, Input, Modal, Space, Table, Tooltip, Typography, message} from 'antd'
+import {Breadcrumb, Button, Dropdown, Empty, Input, Modal, Space, Table, Tooltip, message} from 'antd'
 import React from 'react'
 import {HttpClient, Page, PermUtils, apiUrl} from '@jiangood/open-admin'
 
 export const pageMeta = {title: '网盘'}
+
+const AUDIO_EXTS = new Set(['mp3', 'wav', 'flac', 'm4a', 'aac', 'ogg', 'opus', 'wma', 'ape'])
+const VIDEO_EXTS = new Set(['mp4', 'webm', 'mov', 'm4v'])
+const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'avif'])
+const TEXT_EXTS = new Set(['txt', 'md', 'markdown', 'json', 'xml', 'csv', 'log', 'yml', 'yaml', 'ini', 'conf', 'py', 'js', 'ts', 'jsx', 'tsx', 'html', 'css', 'sh', 'bat', 'properties'])
+
+function fileExt(name) {
+    const value = String(name || '').trim()
+    const idx = value.lastIndexOf('.')
+    if (idx < 0 || idx === value.length - 1) return ''
+    return value.slice(idx + 1).toLowerCase()
+}
+
+function fileKind(name) {
+    const ext = fileExt(name)
+    if (AUDIO_EXTS.has(ext)) return 'audio'
+    if (VIDEO_EXTS.has(ext)) return 'video'
+    if (IMAGE_EXTS.has(ext)) return 'image'
+    if (ext === 'pdf') return 'pdf'
+    if (TEXT_EXTS.has(ext)) return 'text'
+    return 'file'
+}
 
 function formatSize(bytes) {
     const value = Number(bytes) || 0
@@ -42,6 +64,7 @@ export default class NetdiskPage extends React.Component {
         nameModal: null,
         nameValue: '',
         deleting: null,
+        previewItem: null,
     }
 
     loadSeq = 0
@@ -150,15 +173,40 @@ export default class NetdiskPage extends React.Component {
         })
     }
 
+    fileUrl = (item, inline = false) => {
+        if (!item?.path) return ''
+        const base = apiUrl(`/netdisk/download?path=${encodeURIComponent(item.path)}`)
+        return inline ? `${base}&inline=true` : base
+    }
+
     downloadItem = item => {
         if (!item || item.isDir) return
         const link = document.createElement('a')
-        link.href = apiUrl(`/netdisk/download?path=${encodeURIComponent(item.path)}`)
+        link.href = this.fileUrl(item, false)
         link.rel = 'noreferrer'
         link.style.display = 'none'
         document.body.appendChild(link)
         link.click()
         link.remove()
+    }
+
+    openItem = item => {
+        if (!item) return
+        if (item.isDir) {
+            this.enterDir(item.path)
+            return
+        }
+        const kind = fileKind(item.name)
+        if (kind === 'audio' || kind === 'video') {
+            this.setState({previewItem: item})
+            return
+        }
+        if (kind === 'image' || kind === 'pdf' || kind === 'text') {
+            window.open(this.fileUrl(item, true), '_blank', 'noopener,noreferrer')
+            return
+        }
+        // 其他类型默认下载
+        this.downloadItem(item)
     }
 
     pickFiles = () => {
@@ -230,11 +278,14 @@ export default class NetdiskPage extends React.Component {
     }
 
     renderRowActions = item => {
+        const kind = item?.isDir ? 'dir' : fileKind(item?.name)
+        const openLabel = item?.isDir ? '打开' : (kind === 'audio' ? '播放' : (kind === 'video' || kind === 'image' || kind === 'pdf' || kind === 'text' ? '查看' : '打开'))
         const menuItems = [
-            item.isDir
-                ? {key: 'open', icon: <FolderOutlined />, label: '打开'}
-                : {key: 'download', icon: <DownloadOutlined />, label: '下载'},
+            {key: 'open', icon: item?.isDir ? <FolderOutlined /> : <FileOutlined />, label: openLabel},
         ]
+        if (!item?.isDir) {
+            menuItems.push({key: 'download', icon: <DownloadOutlined />, label: '下载'})
+        }
         if (this.canEdit) {
             menuItems.push(
                 {type: 'divider', key: 'divider'},
@@ -244,7 +295,7 @@ export default class NetdiskPage extends React.Component {
         }
         const onClick = ({key, domEvent}) => {
             domEvent.stopPropagation()
-            if (key === 'open') this.enterDir(item.path)
+            if (key === 'open') this.openItem(item)
             else if (key === 'download') this.downloadItem(item)
             else if (key === 'rename') this.openNameModal('rename', item)
             else if (key === 'delete') this.confirmDelete(item)
@@ -257,7 +308,9 @@ export default class NetdiskPage extends React.Component {
     }
 
     render() {
-        const {dir, items, loading, uploading, nameModal, nameValue} = this.state
+        const {dir, items, loading, uploading, nameModal, nameValue, previewItem} = this.state
+        const previewKind = previewItem ? fileKind(previewItem.name) : null
+        const previewUrl = previewItem ? this.fileUrl(previewItem, true) : ''
         const columns = [
             {
                 title: '名称',
@@ -265,9 +318,7 @@ export default class NetdiskPage extends React.Component {
                 render: (_, item) => (
                     <Space>
                         {item.isDir ? <FolderOutlined style={{color: '#c98a1e'}} /> : <FileOutlined />}
-                        {item.isDir
-                            ? <a onClick={() => this.enterDir(item.path)}>{item.name}</a>
-                            : <span>{item.name}</span>}
+                        <a onClick={() => this.openItem(item)}>{item.name}</a>
                     </Space>
                 ),
             },
@@ -344,6 +395,25 @@ export default class NetdiskPage extends React.Component {
                         placeholder={nameModal?.type === 'rename' ? '输入新名称' : '输入文件夹名称'}
                         maxLength={160}
                     />
+                </Modal>
+                <Modal
+                    open={!!previewItem}
+                    title={previewItem?.name || '预览'}
+                    footer={previewItem ? <Button icon={<DownloadOutlined />} onClick={() => this.downloadItem(previewItem)}>下载</Button> : null}
+                    onCancel={() => this.setState({previewItem: null})}
+                    destroyOnHidden
+                    width={previewKind === 'video' ? 860 : 560}
+                >
+                    {previewKind === 'audio' && previewUrl && (
+                        <audio controls autoPlay preload="metadata" src={previewUrl} style={{width: '100%'}}>
+                            当前浏览器不支持音频播放。
+                        </audio>
+                    )}
+                    {previewKind === 'video' && previewUrl && (
+                        <video controls autoPlay preload="metadata" src={previewUrl} style={{width: '100%', maxHeight: '70vh'}}>
+                            当前浏览器不支持视频播放。
+                        </video>
+                    )}
                 </Modal>
             </Page>
         )
