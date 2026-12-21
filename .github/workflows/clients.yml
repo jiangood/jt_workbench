@@ -79,6 +79,9 @@ jobs:
       - name: Build Windows installer
         working-directory: client
         shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm run tauri build -- --bundles nsis
 
       - name: Collect artifacts
@@ -88,7 +91,9 @@ jobs:
           mkdir -p dist
           setup=$(find client/src-tauri/target/release/bundle/nsis -maxdepth 1 -name '*-setup.exe' | head -1)
           test -n "$setup"
+          test -f "${setup}.sig"
           cp "$setup" "dist/jt-workbench-${VERSION}-windows-x64-setup.exe"
+          cp "${setup}.sig" "dist/jt-workbench-${VERSION}-windows-x64-setup.exe.sig"
           (cd dist && sha256sum "jt-workbench-${VERSION}-windows-x64-setup.exe" > "jt-workbench-${VERSION}-windows-x64-setup.exe.sha256")
 
       - name: Upload workflow artifacts
@@ -97,6 +102,7 @@ jobs:
           name: jt-workbench-windows-${{ needs.resolve.outputs.version }}
           path: |
             dist/jt-workbench-${{ needs.resolve.outputs.version }}-windows-x64-setup.exe
+            dist/jt-workbench-${{ needs.resolve.outputs.version }}-windows-x64-setup.exe.sig
             dist/jt-workbench-${{ needs.resolve.outputs.version }}-windows-x64-setup.exe.sha256
           if-no-files-found: error
 
@@ -117,6 +123,7 @@ jobs:
           fi
           gh release upload "$TAG" \
             "dist/jt-workbench-${VERSION}-windows-x64-setup.exe" \
+            "dist/jt-workbench-${VERSION}-windows-x64-setup.exe.sig" \
             "dist/jt-workbench-${VERSION}-windows-x64-setup.exe.sha256" \
             -R "$GITHUB_REPOSITORY" --clobber
 
@@ -153,6 +160,9 @@ jobs:
 
       - name: Build Linux packages
         working-directory: client
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           npm run tauri build -- --bundles deb
@@ -164,14 +174,23 @@ jobs:
           mkdir -p dist
           deb=$(find client/src-tauri/target/release/bundle/deb -maxdepth 1 -name '*.deb' | head -1)
           test -n "$deb"
+          test -f "${deb}.sig"
           cp "$deb" "dist/jt-workbench-${VERSION}-linux-x64.deb"
+          cp "${deb}.sig" "dist/jt-workbench-${VERSION}-linux-x64.deb.sig"
           files=("jt-workbench-${VERSION}-linux-x64.deb")
+          release_files=("jt-workbench-${VERSION}-linux-x64.deb" "jt-workbench-${VERSION}-linux-x64.deb.sig")
           appimage=$(find client/src-tauri/target/release/bundle/appimage -maxdepth 1 -name '*.AppImage' | head -1 || true)
           if [ -n "$appimage" ]; then
             cp "$appimage" "dist/jt-workbench-${VERSION}-linux-x64.AppImage"
             files+=("jt-workbench-${VERSION}-linux-x64.AppImage")
+            release_files+=("jt-workbench-${VERSION}-linux-x64.AppImage")
+            if [ -f "${appimage}.sig" ]; then
+              cp "${appimage}.sig" "dist/jt-workbench-${VERSION}-linux-x64.AppImage.sig"
+              release_files+=("jt-workbench-${VERSION}-linux-x64.AppImage.sig")
+            fi
           fi
           (cd dist && sha256sum "${files[@]}" > "jt-workbench-${VERSION}-linux-x64.sha256")
+          printf '%s\n' "${release_files[@]}" > dist/release-files.txt
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
@@ -195,10 +214,12 @@ jobs:
           if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes "跨端客户端 v${VERSION}"
           fi
-          files=("dist/jt-workbench-${VERSION}-linux-x64.deb" "dist/jt-workbench-${VERSION}-linux-x64.sha256")
-          if [ -f "dist/jt-workbench-${VERSION}-linux-x64.AppImage" ]; then
-            files+=("dist/jt-workbench-${VERSION}-linux-x64.AppImage")
-          fi
+          files=()
+          while IFS= read -r name; do
+            test -n "$name"
+            files+=("dist/$name")
+          done < dist/release-files.txt
+          files+=("dist/jt-workbench-${VERSION}-linux-x64.sha256")
           gh release upload "$TAG" "${files[@]}" -R "$GITHUB_REPOSITORY" --clobber
 
   android:
@@ -306,3 +327,63 @@ jobs:
             "dist/jt-workbench-${VERSION}-android-arm64.apk" \
             "dist/jt-workbench-${VERSION}-android-arm64.apk.sha256" \
             -R "$GITHUB_REPOSITORY" --clobber
+
+  manifest:
+    needs: [resolve, windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Download Windows updater artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: jt-workbench-windows-${{ needs.resolve.outputs.version }}
+          path: update-dist/windows
+
+      - name: Download Linux updater artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: jt-workbench-linux-${{ needs.resolve.outputs.version }}
+          path: update-dist/linux
+
+      - name: Generate updater manifest (latest.json)
+        shell: bash
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          args=(--version "$VERSION" --repo "$REPO" --out "update-dist/latest.json")
+          win="update-dist/windows/jt-workbench-${VERSION}-windows-x64-setup.exe"
+          if [ -f "$win" ]; then args+=(--windows-setup "$win"); fi
+          deb="update-dist/linux/jt-workbench-${VERSION}-linux-x64.deb"
+          if [ -f "$deb" ]; then args+=(--linux-deb "$deb"); fi
+          appimage="update-dist/linux/jt-workbench-${VERSION}-linux-x64.AppImage"
+          if [ -f "$appimage" ]; then args+=(--linux-appimage "$appimage"); fi
+          node client/scripts/make-update-manifest.mjs "${args[@]}"
+
+      - name: Upload updater manifest artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jt-workbench-update-manifest-${{ needs.resolve.outputs.version }}
+          path: update-dist/latest.json
+          if-no-files-found: error
+
+      - name: Attach latest.json to GitHub Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="v${{ needs.resolve.outputs.version }}"
+          for _ in $(seq 1 80); do
+            if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then break; fi
+            sleep 15
+          done
+          gh release upload "$TAG" update-dist/latest.json -R "$GITHUB_REPOSITORY" --clobber

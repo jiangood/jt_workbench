@@ -28,8 +28,7 @@ const NOT_FOUND_ERROR_CODES: [i64; 3] = [-9, 12, 31066];
 fn http_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .user_agent(USER_AGENT)
+        crate::http::client_builder(USER_AGENT)
             .connect_timeout(Duration::from_secs(20))
             .timeout(Duration::from_secs(180))
             .build()
@@ -189,14 +188,20 @@ pub fn baidu_logout(app: AppHandle) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub fn open_external(app: AppHandle, url: String) -> Result<(), String> {
-    let trimmed = url.trim();
+pub async fn open_external(app: AppHandle, url: String) -> Result<(), String> {
+    let trimmed = url.trim().to_string();
     if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
         return Err("仅支持打开 http/https 链接".into());
     }
-    app.opener()
-        .open_url(trimmed, None::<&str>)
-        .map_err(|e| format!("打开浏览器失败：{e}"))
+    // On Android/iOS the opener call blocks while the native plugin handles it on the
+    // UI thread, so this command must stay async to avoid deadlocking the main thread.
+    tauri::async_runtime::spawn_blocking(move || {
+        app.opener()
+            .open_url(trimmed, None::<&str>)
+            .map_err(|e| format!("打开浏览器失败：{e}"))
+    })
+    .await
+    .map_err(|e| format!("打开浏览器失败：{e}"))?
 }
 
 fn oauth_error_of(payload: &Value) -> Option<String> {
@@ -549,6 +554,7 @@ pub async fn baidu_oauth_start(app: AppHandle) -> Result<Value, String> {
             ("client_id", cfg.app_key.as_str()),
             ("scope", OAUTH_SCOPE),
         ])
+        .timeout(Duration::from_secs(30))
         .send()
         .await
         .map_err(|e| format!("获取百度设备码失败：网络错误（{e}）"))?;
@@ -607,7 +613,6 @@ pub async fn baidu_oauth_start(app: AppHandle) -> Result<Value, String> {
             interval,
         });
     }
-    let _ = app.opener().open_url(&auth_url, None::<&str>);
     Ok(json!({
         "userCode": user_code,
         "verificationUrl": verification_url,

@@ -1,6 +1,8 @@
 mod baidu;
 mod crypto;
+mod http;
 mod store;
+mod update;
 
 use serde_json::json;
 
@@ -16,19 +18,38 @@ fn crypto_decrypt(stored: String, password: String) -> Result<String, String> {
 
 #[tauri::command]
 fn app_info() -> serde_json::Value {
+    let platform = if cfg!(target_os = "android") {
+        "android"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
     json!({
         "name": "jt-workbench",
         "version": env!("CARGO_PKG_VERSION"),
+        "platform": platform,
     })
+}
+
+#[tauri::command]
+fn restart_app(app: tauri::AppHandle) {
+    app.restart();
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_opener::init());
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    builder
         .invoke_handler(tauri::generate_handler![
             app_info,
+            restart_app,
             crypto_encrypt,
             crypto_decrypt,
             store::cache_get,
@@ -47,6 +68,7 @@ pub fn run() {
             baidu::baidu_delete,
             baidu::baidu_upload_local_file,
             baidu::baidu_download_to_file,
+            update::check_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running jt-workbench client");

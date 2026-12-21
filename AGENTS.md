@@ -9,10 +9,10 @@
 - `web/`：前端（Vite + React 19 + antd 6，`@jiangood/open-admin`/vite-plugin；页面 `web/src/pages/`）
 - `android/`：Android 原生客户端（Kotlin + Jetpack Compose，无 WebView；Markwon + jsoup；Keystore 加密持久化长期登录令牌）
 - `windows/`：Windows 原生客户端（C# WinForms .NET Framework 4.8；Core `net48;net8.0` + xUnit；VersOne.Epub + HtmlRenderer.WinForms + Markdig；DPAPI 持久化长期登录令牌）
-- `client/`：跨端客户端（Tauri 2 + React + Vite，Linux / Windows / Android；无服务端、无账号/角色/机构/权限，数据以百度网盘为中心）
+- `client/`：跨端客户端（Tauri 2 + React + Vite，Linux / Windows / Android；无服务端、无账号/角色/机构/权限，数据以百度网盘为中心；桌面端内置 Tauri Updater 自动更新，Android 浏览器下载 APK）
 - `deploy/`：Docker Compose 基座（`docker-compose.yml`、`README.md`）；仓库根 `Dockerfile` 为多阶段构建（Vite 构建前端 + Python 运行后端）
 - `docs/`：项目文档与框架文档（`docs/open-admin/`、`docs/zsxq-sync.md`）
-- `.github/workflows/`：`release.yml`（Docker 多阶段构建：前端构建 + Python 后端依赖安装；触发：push `v*` tag / `workflow_dispatch`，仅推送 `:latest` 至 GitHub Container Registry amd64，并创建 GitHub Release）、`clients.yml`（Windows 安装包 + Android APK）
+- `.github/workflows/`：`release.yml`（Docker 多阶段构建：前端构建 + Python 后端依赖安装；触发：push `v*` tag / `workflow_dispatch`，仅推送 `:latest` 至 GitHub Container Registry amd64，并创建 GitHub Release）、`clients.yml`（Windows / Linux / Android 安装包、更新签名与 `latest.json` 清单）
 - R2 bucket 为 `jt-workbench`（`zll-*` 属于另一个项目，勿混用）
 - 参考旧项目：`D:\ws\workbench`（只读）
 

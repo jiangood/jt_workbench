@@ -1,6 +1,7 @@
 import {invoke} from '@tauri-apps/api/core';
 
 export const api = {
+    appInfo: () => invoke('app_info'),
     status: () => invoke('baidu_status'),
     saveConfig: (payload) => invoke('save_config', {payload}),
     oauthStart: () => invoke('baidu_oauth_start'),
@@ -21,6 +22,8 @@ export const api = {
     cacheSet: (key, value) => invoke('cache_set', {key, value}),
     encrypt: (plain, password) => invoke('crypto_encrypt', {plain, password}),
     decrypt: (stored, password) => invoke('crypto_decrypt', {stored, password}),
+    checkUpdate: () => invoke('check_update'),
+    restartApp: () => invoke('restart_app'),
 };
 
 export function errorText(err) {

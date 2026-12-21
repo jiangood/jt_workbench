@@ -1,8 +1,46 @@
 import React, {useEffect, useRef, useState} from 'react';
+import {check as checkDesktopUpdate} from '@tauri-apps/plugin-updater';
 import {api, errorText} from '../api.js';
 import {ConfirmModal} from '../components/Modal.jsx';
 
 const DEFAULT_APP_NAME = '个人工作台';
+const RELEASES_URL = 'https://github.com/jiangood/jt_workbench/releases/latest';
+let updateCheckCache = null;
+let pendingUpdateHandle = null;
+
+function normalizeDesktopUpdate(update, platform, currentVersion) {
+    if (!update) {
+        return {
+            currentVersion,
+            latestVersion: currentVersion,
+            hasUpdate: false,
+            notes: '',
+            publishedAt: '',
+            htmlUrl: RELEASES_URL,
+            platform,
+            asset: null,
+            manualInstall: false,
+        };
+    }
+    return {
+        currentVersion,
+        latestVersion: update.version,
+        hasUpdate: true,
+        notes: update.body || '',
+        publishedAt: update.date || '',
+        htmlUrl: `https://github.com/jiangood/jt_workbench/releases/tag/v${update.version}`,
+        platform,
+        asset: {name: '', size: 0, downloadUrl: ''},
+        manualInstall: false,
+    };
+}
+
+function formatBytes(value) {
+    const size = Number(value) || 0;
+    if (size < 1024) return `${size} B`;
+    if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+    return `${(size / 1024 / 1024).toFixed(1)} MB`;
+}
 
 export default function SettingsPage({status, onStatus}) {
     const [form, setForm] = useState({
@@ -17,6 +55,12 @@ export default function SettingsPage({status, onStatus}) {
     const [logoutOpen, setLogoutOpen] = useState(false);
     const pollTimerRef = useRef(null);
     const pollActiveRef = useRef(false);
+    const [appMeta, setAppMeta] = useState({version: '', platform: ''});
+    const [updateInfo, setUpdateInfo] = useState(updateCheckCache);
+    const [updateBusy, setUpdateBusy] = useState('');
+    const [updateError, setUpdateError] = useState('');
+    const [updateMessage, setUpdateMessage] = useState('');
+    const [updateProgress, setUpdateProgress] = useState(null);
 
     const readonlyAppName = status?.appName || DEFAULT_APP_NAME;
 
@@ -36,6 +80,130 @@ export default function SettingsPage({status, onStatus}) {
     }, [status?.appKey]);
 
     useEffect(() => () => stopPolling(), []);
+
+    useEffect(() => {
+        let disposed = false;
+        (async () => {
+            let meta = {version: '', platform: 'linux'};
+            try {
+                const info = await api.appInfo();
+                meta = {
+                    version: info?.version || '',
+                    platform: info?.platform || 'linux',
+                };
+            } catch {
+                // ignore app info error
+            }
+            if (disposed) return;
+            setAppMeta(meta);
+            if (updateCheckCache) {
+                setUpdateInfo(updateCheckCache);
+                return;
+            }
+            try {
+                let result;
+                if (meta.platform === 'android') {
+                    result = await api.checkUpdate();
+                } else {
+                    const found = await checkDesktopUpdate();
+                    pendingUpdateHandle = found || null;
+                    result = normalizeDesktopUpdate(found, meta.platform, meta.version);
+                }
+                if (disposed) return;
+                updateCheckCache = result;
+                setUpdateInfo(result);
+            } catch {
+                // 自动检查失败保持静默，用户可手动点击检查更新
+            }
+        })();
+        return () => {
+            disposed = true;
+        };
+    }, []);
+
+    const checkUpdate = async () => {
+        setUpdateBusy('checking');
+        setUpdateError('');
+        setUpdateMessage('');
+        try {
+            const platform = appMeta.platform || 'linux';
+            let result;
+            if (platform === 'android') {
+                result = await api.checkUpdate();
+            } else {
+                const found = await checkDesktopUpdate();
+                pendingUpdateHandle = found || null;
+                result = normalizeDesktopUpdate(found, platform, appMeta.version || '');
+            }
+            updateCheckCache = result;
+            setUpdateInfo(result);
+        } catch (err) {
+            setUpdateError(`检查更新失败：${errorText(err)}`);
+        } finally {
+            setUpdateBusy('');
+        }
+    };
+
+    const installUpdate = async () => {
+        if (appMeta.platform === 'android') {
+            openUpdateDownload();
+            return;
+        }
+        const pending = pendingUpdateHandle;
+        if (!pending) {
+            setUpdateError('更新信息已失效，请重新检查更新');
+            return;
+        }
+        setUpdateBusy('downloading');
+        setUpdateError('');
+        setUpdateMessage('');
+        let total = Number(updateInfo?.asset?.size || 0);
+        let downloaded = 0;
+        setUpdateProgress({downloaded: 0, total, percent: 0});
+        try {
+            await pending.downloadAndInstall((event) => {
+                if (!event) return;
+                if (event.event === 'Started') {
+                    total = Number(event.data?.contentLength || total || 0);
+                    setUpdateProgress({downloaded: 0, total, percent: 0});
+                } else if (event.event === 'Progress') {
+                    downloaded += Number(event.data?.chunkLength || 0);
+                    const percent = total > 0 ? Math.min(100, (downloaded / total) * 100) : 0;
+                    setUpdateProgress({downloaded, total, percent});
+                } else if (event.event === 'Finished') {
+                    setUpdateBusy('installing');
+                    setUpdateProgress({
+                        downloaded: total || downloaded,
+                        total: total || downloaded,
+                        percent: 100,
+                    });
+                }
+            });
+            if (appMeta.platform === 'linux') {
+                updateCheckCache = null;
+                setUpdateMessage('更新已安装，正在重启应用…');
+                window.setTimeout(() => {
+                    api.restartApp().catch(() => {});
+                }, 600);
+            } else {
+                updateCheckCache = null;
+                setUpdateMessage('更新已安装，应用即将重启');
+            }
+            setUpdateBusy('');
+        } catch (err) {
+            setUpdateError(`更新失败：${errorText(err)}`);
+            setUpdateBusy('');
+            setUpdateProgress(null);
+        }
+    };
+
+    const openUpdateDownload = () => {
+        const url = updateInfo?.asset?.downloadUrl || updateInfo?.htmlUrl;
+        if (!url) return;
+        api.openExternal(url).catch((err) => setUpdateError(errorText(err)));
+    };
+
+    const currentVersion = updateInfo?.currentVersion || appMeta.version || '—';
 
     const update = (key) => (event) => {
         setForm((prev) => ({...prev, [key]: event.target.value}));
@@ -72,6 +240,14 @@ export default function SettingsPage({status, onStatus}) {
             setDevice(result);
             setBusy('waiting');
             setMessage('请用手机百度/网盘扫码，或在浏览器授权页输入用户码完成授权');
+            if (result?.authUrl) {
+                const authUrl = result.authUrl;
+                window.setTimeout(() => {
+                    api.openExternal(authUrl).catch((err) => {
+                        setError(`自动打开授权页失败，请点击「打开授权页」：${errorText(err)}`);
+                    });
+                }, 50);
+            }
             const intervalMs = Math.max(5, Number(result?.interval || 5)) * 1000;
             pollActiveRef.current = true;
             const tick = async () => {
@@ -235,6 +411,81 @@ export default function SettingsPage({status, onStatus}) {
                     <p className="muted">
                         尚未完成授权。点击上方「开始百度授权」，用手机百度/网盘扫码，或在打开的授权页输入用户码即可完成授权。
                     </p>
+                )}
+            </section>
+
+            <section className="card">
+                <div className="section-head">
+                    <div>
+                        <h3>版本更新</h3>
+                        <p className="muted small">当前版本 v{currentVersion}</p>
+                    </div>
+                    <button className="btn" onClick={checkUpdate} disabled={!!updateBusy}>
+                        {updateBusy === 'checking' ? '检查中…' : '检查更新'}
+                    </button>
+                </div>
+                {updateError ? <div className="banner error">{updateError}</div> : null}
+                {updateMessage ? <div className="banner info">{updateMessage}</div> : null}
+                {!updateInfo ? (
+                    <p className="muted small">
+                        {updateBusy === 'checking' ? '正在检查最新版本…' : '点击「检查更新」从 GitHub Releases 获取最新版本。'}
+                    </p>
+                ) : updateInfo.hasUpdate ? (
+                    <div className="update-box">
+                        <div className="update-title">
+                            发现新版本 <strong>v{updateInfo.latestVersion}</strong>
+                            {updateInfo.publishedAt ? (
+                                <span className="muted small"> · 发布于 {String(updateInfo.publishedAt).slice(0, 10)}</span>
+                            ) : null}
+                        </div>
+                        {updateInfo.notes ? <pre className="release-notes">{updateInfo.notes}</pre> : null}
+                        {updateBusy === 'downloading' || updateBusy === 'installing' ? (
+                            <div className="update-progress">
+                                <div className="progress-track">
+                                    <div
+                                        className="progress-fill"
+                                        style={{width: `${Math.max(0, Math.min(100, Number(updateProgress?.percent || 0)))}%`}}
+                                    />
+                                </div>
+                                <div className="field-hint">
+                                    {updateBusy === 'installing'
+                                        ? '下载完成，正在启动安装程序…'
+                                        : updateProgress
+                                            ? `正在下载 ${formatBytes(updateProgress.downloaded)} / ${formatBytes(updateProgress.total)}（${Number(updateProgress.percent || 0).toFixed(0)}%）`
+                                            : '正在连接下载服务器…'}
+                                </div>
+                            </div>
+                        ) : null}
+                        <div className="actions">
+                            {updateInfo.platform === 'android' ? (
+                                <button className="btn primary" onClick={openUpdateDownload} disabled={!!updateBusy}>
+                                    浏览器下载 APK
+                                </button>
+                            ) : updateInfo.asset ? (
+                                <button className="btn primary" onClick={installUpdate} disabled={!!updateBusy}>
+                                    {updateBusy === 'downloading'
+                                        ? '下载中…'
+                                        : updateBusy === 'installing'
+                                            ? '启动安装中…'
+                                            : '下载并安装'}
+                                </button>
+                            ) : (
+                                <span className="field-hint">当前平台暂无自动安装包</span>
+                            )}
+                            {updateInfo.htmlUrl ? (
+                                <button className="btn" onClick={() => api.openExternal(updateInfo.htmlUrl)}>
+                                    打开发布页
+                                </button>
+                            ) : null}
+                        </div>
+                        {updateInfo.platform === 'android' ? (
+                            <p className="field-hint" style={{marginTop: 8}}>
+                                将在浏览器下载 APK，下载完成后点击安装包完成覆盖升级。
+                            </p>
+                        ) : null}
+                    </div>
+                ) : (
+                    <p className="muted small">当前已是最新版本（v{updateInfo.currentVersion}）。</p>
                 )}
             </section>
 

@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "jt-workbench",
-  "version": "2.5.0",
+  "version": "2.5.1",
   "identifier": "com.jt.workbench",
   "build": {
     "frontendDist": "../dist",
@@ -37,8 +37,21 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "createUpdaterArtifacts": true,
     "android": {
       "minSdkVersion": 24
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA1N0FGRUM3ODE2MTFDREUKUldUZUhHR0J4LzU2QmNhUkQrUGlHbEhJMnJrZS9BME8xU2JtU3FwRW1GdjZnL3ZYUm5IR0VDUjUK",
+      "endpoints": [
+        "https://github.com/jiangood/jt_workbench/releases/latest/download/latest.json",
+        "https://gh-proxy.com/https://github.com/jiangood/jt_workbench/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }

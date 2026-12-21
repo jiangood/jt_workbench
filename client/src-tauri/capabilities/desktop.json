@@ -1,0 +1,15 @@
+{
+  "identifier": "desktop",
+  "description": "Desktop-only capability for JT Workbench client",
+  "windows": [
+    "main"
+  ],
+  "platforms": [
+    "linux",
+    "macOS",
+    "windows"
+  ],
+  "permissions": [
+    "updater:default"
+  ]
+}
