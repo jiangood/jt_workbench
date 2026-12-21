@@ -18,7 +18,9 @@
 - 书籍页：直接扫描百度网盘 `书籍/` 目录（EPUB / PDF），支持搜索、多选上传、整本离线缓存与缓存清理；
 - EPUB 阅读器：目录跳转、章节切换、进度滑块、字号/字体/字重/行距/边距/8 套背景主题、自动滚动与阅读进度保存；PDF 阅读器：分页渲染、翻页与进度保存；
 - 阅读进度写入百度网盘 `书籍/.jt/book-progress.json`（兼容旧服务端侧车格式），本机缓存兜底；书籍与整本缓存保存在应用数据目录 `books/`，离线可读；
-- 移动端（Android）界面：底部导航（笔记 / 网盘 / 书籍 / 设置）、安全区适配、文件选择使用 WebView 文件输入并分片/字节上传，网盘与书架均支持离线缓存展示；
+- 音乐页：直接扫描百度网盘 `音乐/` 目录（支持 MP3/FLAC/WAV/M4A/OGG 等），搜索、自动缓存曲库音频与同名 `.lrc` 歌词、本机缓存清理、自动搜索歌词与自动编辑曲目元数据（写回 `.meta.json` 旁车，不改写音频标签）；
+- 音乐播放：全局播放器在切换页面时继续播放，底部迷你播放条 + 全屏播放页，支持播放队列、上一首/下一首、随机、顺序/列表循环/单曲循环、倍速、睡眠定时、歌词滚动/点击跳转与进度滑块；本地缓存通过自定义 `jtaudio://` 协议（Windows/Android 为 `http://jtaudio.localhost`）支持 HTTP Range，失败回退字节 Blob 播放；
+- 移动端（Android）界面：底部导航（笔记 / 网盘 / 书籍 / 音乐 / 设置）、安全区适配、文件选择使用 WebView 文件输入并分片/字节上传，网盘、书架与音乐曲库均支持离线缓存展示；
 - 版本更新：设置页自动检查 / 手动检查新版本；桌面端使用 Tauri 官方 `tauri-plugin-updater`（签名校验 `latest.json`，Windows 启动 NSIS 安装程序，Linux 自动安装 deb / 替换 AppImage 后重启），Android 打开发布页下载 APK。
 
 ## 百度授权配置
@@ -42,6 +44,14 @@ npm run build          # 构建前端 dist
 cargo test --manifest-path src-tauri/Cargo.toml
 npm run tauri build -- --debug --no-bundle
 ```
+
+音乐模块接口与缓存：
+
+- `music_list`：扫描网盘 `音乐/` 与同名 `.lrc` / `.meta.json`，合并本机缓存状态；
+- `music_cache_file` / `music_remove_cache`：流式下载音频到应用数据目录 `music/`（逐块发送 `music-cache-progress` 进度事件），离线时回退已有缓存；
+- `music_get_lrc` / `music_cached_bytes`：读取并缓存同名歌词（UTF-8 / GB18030 / BIG5 解码），`music_cached_bytes` 作为自定义协议不可用时的 Blob 回退；
+- `music_auto_lyrics` / `music_auto_metadata`：在线搜索歌词与曲目信息（LRCLIB 优先、网易云兜底），写回网盘同名 `.lrc` / `.meta.json`；
+- 播放器偏好保存在本机缓存 `music_player_prefs`，播放逻辑位于 `src/musicPlayer.js`（单例 HTMLAudio + Media Session 尽力适配）。
 
 书籍模块更新与接口：
 
@@ -72,10 +82,14 @@ npm run tauri android dev
 
 ```text
 client/
-  src/                 # React 页面（设置 / 网盘 / 笔记 / 书籍）、阅读器与离线缓存
+  src/                 # React 页面（设置 / 网盘 / 笔记 / 书籍 / 音乐）、阅读器/播放器与离线缓存
+    src/musicPlayer.js # 音乐全局播放器、自动缓存队列、歌词/睡眠定时
+    src/music.js       # 曲库常量、LRC 解析与时间格式
   src-tauri/
-    src/baidu.rs       # 百度 OAuth、令牌刷新、xpan API、分片上传下载、字节上传
+    src/baidu.rs       # 百度 OAuth、令牌刷新、xpan API、分片上传下载、字节上传、流式下载
     src/book.rs        # 书籍列表、EPUB/PDF 缓存校验与离线读取
+    src/music.rs       # 音乐列表、缓存、歌词、自动任务与 jtaudio Range 协议
+    src/music_online.rs # LRCLIB / 网易云歌词与曲目信息匹配
     src/crypto.rs      # 笔记 AES-GCM + PBKDF2 加解密（兼容服务端 v1 格式）
     src/store.rs       # 本机配置/令牌/缓存存储
     src/update.rs      # Android GitHub Release 版本检查（桌面端走 tauri-plugin-updater）
@@ -88,4 +102,5 @@ client/
 ## 说明
 
 - 原 `windows/`、`android/` 原生客户端与 `python/` 服务端仍保留在仓库中，待跨端客户端功能补齐后再下线；
+- 音乐播放基于 WebView HTMLAudio，暂未接入 Android 原生前台服务/通知栏媒体控制；切到后台或锁屏时继续播放取决于系统 WebView 音频策略；
 - 旧版 `client/` 的 WebView 嵌入服务端方案已被本目录替代。

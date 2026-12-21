@@ -1,0 +1,454 @@
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {api, errorText} from '../api.js';
+import {formatBytes} from '../notes.js';
+import {
+    MUSIC_DIR,
+    MUSIC_LIST_CACHE,
+    formatDurationSeconds,
+    trackCacheInfo,
+    trackSubtitle,
+} from '../music.js';
+import {
+    enqueueAutoCache,
+    playTrack,
+    removeTrackCache,
+    togglePlayPause,
+    useMusicSelector,
+} from '../musicPlayer.js';
+import {ConfirmModal} from '../components/Modal.jsx';
+import MusicArtwork from '../components/MusicArtwork.jsx';
+import MusicIcon from '../components/MusicIcons.jsx';
+
+export default function MusicPage({status, onOpenPlayer}) {
+    const [tracks, setTracks] = useState([]);
+    const [loading, setLoading] = useState(false);
+    const [offline, setOffline] = useState(false);
+    const [error, setError] = useState('');
+    const [message, setMessage] = useState('');
+    const [messageKind, setMessageKind] = useState('info');
+    const [keyword, setKeyword] = useState('');
+    const [menuTrackId, setMenuTrackId] = useState('');
+    const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
+    const [autoRunning, setAutoRunning] = useState(false);
+    const [autoText, setAutoText] = useState('');
+    const [confirm, setConfirm] = useState(null);
+    const messageTimerRef = useRef(null);
+
+    const currentTrack = useMusicSelector((value) => value.currentTrack);
+    const isPlaying = useMusicSelector((value) => value.isPlaying);
+    const isPreparing = useMusicSelector((value) => value.isPreparing);
+    const isBuffering = useMusicSelector((value) => value.isBuffering);
+    const downloadProgress = useMusicSelector((value) => value.downloadProgress);
+    const cacheInfo = useMusicSelector((value) => value.cacheInfo);
+
+    useEffect(() => () => {
+        if (messageTimerRef.current) window.clearTimeout(messageTimerRef.current);
+    }, []);
+
+    const showMessage = useCallback((text, kind = 'info') => {
+        if (messageTimerRef.current) {
+            window.clearTimeout(messageTimerRef.current);
+            messageTimerRef.current = null;
+        }
+        setMessage(text);
+        setMessageKind(kind);
+        if (text) {
+            messageTimerRef.current = window.setTimeout(() => {
+                setMessage('');
+                messageTimerRef.current = null;
+            }, 7000);
+        }
+    }, []);
+
+    useEffect(() => {
+        if (!status?.authorized) return undefined;
+        let disposed = false;
+        let unlisten = null;
+        import('@tauri-apps/api/event')
+            .then(({listen}) => listen('music-auto-progress', (event) => {
+                if (disposed) return;
+                const payload = event?.payload;
+                if (!payload) return;
+                const label = payload.kind === 'metadata' ? '自动编辑元数据' : '自动搜索歌词';
+                const done = Number(payload.done) || 0;
+                const total = Number(payload.total) || 0;
+                const title = payload.title ? `：${payload.title}` : '';
+                setAutoText(`正在${label}（${done}/${total}）${title}`);
+            }))
+            .then((handle) => {
+                if (disposed) handle?.();
+                else unlisten = handle;
+            })
+            .catch(() => {});
+        return () => {
+            disposed = true;
+            try {
+                const result = unlisten?.();
+                if (result && typeof result.catch === 'function') result.catch(() => {});
+            } catch {
+                /* ignore */
+            }
+        };
+    }, [status?.authorized]);
+
+    const load = useCallback(async () => {
+        if (!status?.authorized) return;
+        setLoading(true);
+        setError('');
+        let hadCached = false;
+        try {
+            const cachedList = await api.cacheGet(MUSIC_LIST_CACHE).catch(() => null);
+            if (cachedList) {
+                try {
+                    const parsed = JSON.parse(cachedList);
+                    if (Array.isArray(parsed)) {
+                        setTracks(parsed);
+                        hadCached = parsed.length > 0;
+                    }
+                } catch {
+                    /* 忽略损坏的曲库缓存 */
+                }
+            }
+            try {
+                const listed = await api.musicList();
+                const raw = Array.isArray(listed) ? listed : [];
+                setTracks(raw);
+                await api.cacheSet(MUSIC_LIST_CACHE, JSON.stringify(raw)).catch(() => {});
+                setOffline(false);
+                setError('');
+                enqueueAutoCache(raw, currentTrack?.id || null);
+            } catch (err) {
+                if (hadCached) {
+                    setOffline(true);
+                    setError(`无法访问百度网盘，已加载本机缓存曲库：${errorText(err)}`);
+                } else {
+                    setTracks([]);
+                    setError(errorText(err));
+                }
+            }
+        } finally {
+            setLoading(false);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [status?.authorized, currentTrack?.id]);
+
+    useEffect(() => {
+        if (status?.authorized) {
+            load();
+        } else {
+            setTracks([]);
+            setError('');
+            setOffline(false);
+            setMenuTrackId('');
+            setHeaderMenuOpen(false);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [status?.authorized]);
+
+    const mergedTracks = useMemo(
+        () => (tracks || []).map((track) => {
+            const override = cacheInfo?.[track.id];
+            return override ? {...track, ...override} : track;
+        }),
+        [tracks, cacheInfo],
+    );
+
+    const visibleTracks = useMemo(() => {
+        const kw = keyword.trim().toLowerCase();
+        if (!kw) return mergedTracks;
+        return mergedTracks.filter((track) => {
+            const haystack = `${track.title || ''} ${track.artist || ''} ${track.album || ''} ${track.filename || ''}`.toLowerCase();
+            return haystack.includes(kw);
+        });
+    }, [mergedTracks, keyword]);
+
+    const cachedCount = useMemo(
+        () => mergedTracks.filter((track) => {
+            const info = trackCacheInfo(track, cacheInfo);
+            return Number(info.cachedSize || 0) > 0;
+        }).length,
+        [mergedTracks, cacheInfo],
+    );
+
+    const handleRowClick = (track) => {
+        setMenuTrackId('');
+        if (currentTrack?.id === track.id) {
+            onOpenPlayer?.();
+        } else {
+            playTrack(track, mergedTracks);
+        }
+    };
+
+    const handlePlayButton = (track) => {
+        setMenuTrackId('');
+        if (currentTrack?.id === track.id) {
+            togglePlayPause();
+        } else {
+            playTrack(track, mergedTracks);
+        }
+    };
+
+    const runAuto = async (kind, target) => {
+        if (autoRunning) return;
+        setMenuTrackId('');
+        setHeaderMenuOpen(false);
+        setAutoRunning(true);
+        setMessage('');
+        const label = kind === 'metadata' ? '自动编辑元数据' : '自动搜索歌词';
+        const subject = target ? `《${target.title || '未命名音乐'}》` : '全部曲库';
+        setAutoText(`正在${label}：${subject}，请稍候…`);
+        try {
+            const result = kind === 'metadata'
+                ? await api.musicAutoMetadata(target?.id || null, !!target, true)
+                : await api.musicAutoLyrics(target?.id || null, !!target);
+            const total = Number(result?.total) || 0;
+            const success = Number(result?.success) || 0;
+            const skipped = Number(result?.skipped) || 0;
+            const failed = Number(result?.failed) || 0;
+            let summary = `${label}完成（共 ${total} 首）：成功 ${success} 首`;
+            if (skipped) summary += `，跳过 ${skipped} 首`;
+            if (failed) summary += `，失败 ${failed} 首`;
+            const failures = Array.isArray(result?.failures) ? result.failures : [];
+            if (failures.length) {
+                const detail = failures.slice(0, 2).map((item) => `${item.title || '未知曲目'}：${item.message || '失败'}`).join('；');
+                summary += `（${detail}${failures.length > 2 ? '…' : ''}）`;
+            }
+            showMessage(summary, failed > 0 && success === 0 ? 'error' : (failed > 0 ? 'warn' : 'info'));
+            if (success > 0) {
+                await load();
+            }
+        } catch (err) {
+            showMessage(`${label}失败：${errorText(err)}`, 'error');
+        } finally {
+            setAutoRunning(false);
+            setAutoText('');
+        }
+    };
+
+    const askRemoveCache = (track) => {
+        setMenuTrackId('');
+        setConfirm({
+            title: '删除本地缓存',
+            message: `确定删除《${track.title || '未命名音乐'}》的本地缓存吗？删除后仍可在线播放。`,
+            confirmText: '删除',
+            danger: true,
+            action: async () => {
+                await removeTrackCache(track);
+                setConfirm(null);
+                showMessage(`已删除《${track.title || '未命名音乐'}》的本地缓存`);
+            },
+        });
+    };
+
+    if (!status?.authorized) {
+        return (
+            <div className="page-pad">
+                <div className="empty-panel">
+                    <h2>音乐</h2>
+                    <p>请先在「设置」中填写百度网盘应用配置并完成授权。</p>
+                </div>
+            </div>
+        );
+    }
+
+    const rootPath = status?.rootPath || '/apps/个人工作台';
+
+    return (
+        <div className="page-pad music-page">
+            <div className="page-header music-header">
+                <div>
+                    <h2>音乐</h2>
+                    <p className="muted">
+                        直接读取百度网盘 <code>{rootPath}/{MUSIC_DIR}</code> 目录，支持在线缓存、歌词同步与睡眠定时。
+                    </p>
+                </div>
+                <div className="music-header-actions">
+                    <button className="btn" onClick={load} disabled={loading || autoRunning}>
+                        {loading ? '刷新中…' : '刷新'}
+                    </button>
+                    <div className="music-header-menu-wrap">
+                        <button
+                            className="btn"
+                            onClick={() => setHeaderMenuOpen((value) => !value)}
+                            disabled={autoRunning}
+                            aria-label="更多操作"
+                        >
+                            更多 ⋯
+                        </button>
+                        {headerMenuOpen ? (
+                            <div className="music-header-menu">
+                                <button onClick={() => runAuto('lyrics', null)} disabled={autoRunning || !mergedTracks.length}>
+                                    自动匹配全部歌词
+                                </button>
+                                <button onClick={() => runAuto('metadata', null)} disabled={autoRunning || !mergedTracks.length}>
+                                    自动编辑全部元数据
+                                </button>
+                            </div>
+                        ) : null}
+                    </div>
+                </div>
+            </div>
+
+            {headerMenuOpen ? <div className="music-menu-mask" onClick={() => setHeaderMenuOpen(false)}/> : null}
+
+            <div className="music-toolbar">
+                <div className="music-search books-search">
+                    <span className="books-search-icon" aria-hidden="true">⌕</span>
+                    <input
+                        className="input"
+                        value={keyword}
+                        onChange={(event) => setKeyword(event.target.value)}
+                        placeholder="搜索歌名、歌手或专辑"
+                        aria-label="搜索歌名、歌手或专辑"
+                    />
+                    {keyword ? (
+                        <button className="books-search-clear" onClick={() => setKeyword('')} aria-label="清空搜索">×</button>
+                    ) : null}
+                </div>
+                <div className="music-summary muted small">
+                    共 {mergedTracks.length} 首 · 已缓存 {cachedCount} 首
+                </div>
+            </div>
+
+            {offline ? <div className="banner warn">离线缓存模式：曲库列表与已缓存歌曲来自本机，联网后可刷新同步网盘。</div> : null}
+            {error ? <div className="banner error">{error}</div> : null}
+            {autoRunning ? (
+                <div className="banner info music-auto-banner">
+                    <span className="spinner small"/>
+                    <span>{autoText || '正在自动处理曲库，请稍候…'}</span>
+                </div>
+            ) : null}
+            {message ? <div className={`banner ${messageKind}`}>{message}</div> : null}
+
+            {loading && mergedTracks.length === 0 ? (
+                <div className="books-empty card">
+                    <span className="spinner"/>
+                    <div className="books-empty-title">正在加载音乐…</div>
+                </div>
+            ) : visibleTracks.length === 0 ? (
+                <div className="books-empty card">
+                    {keyword.trim() ? (
+                        <>
+                            <div className="books-empty-icon">⌕</div>
+                            <div className="books-empty-title">没有找到匹配的音乐</div>
+                            <div className="muted small">换个关键词试试，或清空搜索条件</div>
+                            <button className="btn primary" onClick={() => setKeyword('')}>清空搜索</button>
+                        </>
+                    ) : (
+                        <>
+                            <div className="books-empty-icon">♫</div>
+                            <div className="books-empty-title">音乐库为空</div>
+                            <div className="muted small">请在「网盘」中上传音频文件到「音乐」目录，或直接在百度网盘 App 中增删文件</div>
+                            <button className="btn primary" onClick={load} disabled={loading}>刷新</button>
+                        </>
+                    )}
+                </div>
+            ) : (
+                <div className="music-list card flush">
+                    {visibleTracks.map((track) => {
+                        const info = trackCacheInfo(track, cacheInfo);
+                        const cached = Number(info.cachedSize || 0) > 0;
+                        const stale = cached && !!info.cacheStale;
+                        const current = currentTrack?.id === track.id;
+                        const preparing = current && isPreparing;
+                        const playing = current && isPlaying && !isPreparing;
+                        const menuOpen = menuTrackId === track.id;
+                        const progressPercent = current && isPreparing
+                            ? (downloadProgress?.percent ?? 0)
+                            : null;
+                        return (
+                            <div
+                                key={track.id}
+                                className={`music-row ${current ? 'is-current' : ''}`}
+                                role="button"
+                                tabIndex={0}
+                                onClick={() => handleRowClick(track)}
+                                onKeyDown={(event) => {
+                                    if (event.key === 'Enter' || event.key === ' ') {
+                                        event.preventDefault();
+                                        handleRowClick(track);
+                                    }
+                                }}
+                            >
+                                <div className="music-row-art">
+                                    <MusicArtwork track={track} size="row"/>
+                                    {current ? (
+                                        <span className="music-current-badge" aria-hidden="true">
+                                            <MusicIcon name={playing ? 'note' : 'pause'} size={10}/>
+                                        </span>
+                                    ) : null}
+                                </div>
+                                <div className="music-row-main">
+                                    <div className="music-row-title-line">
+                                        <span className="music-row-title">{track.title || '未命名音乐'}</span>
+                                        {current ? (
+                                            <span className="music-current-tag">
+                                                {preparing ? `缓存中${progressPercent != null ? ` ${progressPercent}%` : ''}` : playing ? '播放中' : isBuffering ? '缓冲中' : '已暂停'}
+                                            </span>
+                                        ) : null}
+                                    </div>
+                                    <div className="music-row-sub">{trackSubtitle(track)}</div>
+                                    <div className="music-row-meta">
+                                        <span className="music-format-tag">{String(track.format || 'audio').toUpperCase()}</span>
+                                        {Number(track.duration) > 0 ? <span>{formatDurationSeconds(track.duration)}</span> : null}
+                                        <span>{cached ? (stale ? '有新版本' : `已缓存 ${formatBytes(info.cachedSize)}`) : '未缓存'}</span>
+                                        {cached && track.hasLrc ? <span>{info.lyricCached ? '歌词已缓存' : '歌词待缓存'}</span> : null}
+                                    </div>
+                                </div>
+                                <div className="music-row-actions" onClick={(event) => event.stopPropagation()}>
+                                    <button
+                                        className="music-row-play"
+                                        onClick={() => handlePlayButton(track)}
+                                        disabled={preparing}
+                                        aria-label={playing ? '暂停' : '播放'}
+                                    >
+                                        {preparing ? <span className="spinner small"/> : <MusicIcon name={playing ? 'pause' : 'play'} size={17}/>}
+                                    </button>
+                                    <button
+                                        className="music-row-more"
+                                        onClick={() => setMenuTrackId(menuOpen ? '' : track.id)}
+                                        aria-label="歌曲操作"
+                                    >⋯</button>
+                                    {menuOpen ? (
+                                        <div className="music-row-menu" onClick={(event) => event.stopPropagation()}>
+                                            <button onClick={() => runAuto('lyrics', track)} disabled={autoRunning}>
+                                                自动搜索歌词
+                                            </button>
+                                            <button onClick={() => runAuto('metadata', track)} disabled={autoRunning}>
+                                                自动编辑元数据
+                                            </button>
+                                            {cached ? (
+                                                <button className="danger" onClick={() => askRemoveCache(track)}>
+                                                    删除本地缓存
+                                                </button>
+                                            ) : null}
+                                        </div>
+                                    ) : null}
+                                </div>
+                            </div>
+                        );
+                    })}
+                </div>
+            )}
+
+            {menuTrackId ? <div className="music-menu-mask" onClick={() => setMenuTrackId('')}/> : null}
+
+            <ConfirmModal
+                open={!!confirm}
+                title={confirm?.title}
+                message={confirm?.message}
+                confirmText={confirm?.confirmText}
+                danger={!!confirm?.danger}
+                onCancel={() => setConfirm(null)}
+                onConfirm={async () => {
+                    try {
+                        await confirm.action();
+                    } catch (err) {
+                        setConfirm(null);
+                        showMessage(`操作失败：${errorText(err)}`, 'error');
+                    }
+                }}
+            />
+        </div>
+    );
+}

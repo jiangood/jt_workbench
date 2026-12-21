@@ -1,0 +1,180 @@
+export const MUSIC_DIR = '音乐';
+export const MUSIC_LIST_CACHE = 'music_list';
+export const MUSIC_PREFS_CACHE = 'music_player_prefs';
+
+export const AUDIO_EXTS = [
+    'mp3', 'flac', 'wav', 'm4a', 'aac', 'ogg', 'opus', 'wma', 'ape', 'aif', 'aiff',
+];
+
+export const MIME_TYPES = {
+    mp3: 'audio/mpeg',
+    flac: 'audio/flac',
+    wav: 'audio/wav',
+    m4a: 'audio/mp4',
+    aac: 'audio/aac',
+    ogg: 'audio/ogg',
+    opus: 'audio/ogg',
+    wma: 'audio/x-ms-wma',
+    ape: 'audio/x-ape',
+    aif: 'audio/aiff',
+    aiff: 'audio/aiff',
+};
+
+export const PLAYBACK_SPEEDS = [0.75, 1.0, 1.25, 1.5, 2.0];
+export const REPEAT_MODES = ['off', 'all', 'one'];
+export const REPEAT_LABELS = {
+    off: '顺序播放',
+    all: '列表循环',
+    one: '单曲循环',
+};
+
+export function clampNumber(value, min, max) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return min;
+    return Math.min(max, Math.max(min, n));
+}
+
+export function formatClock(ms) {
+    const total = Math.floor(Math.max(0, Number(ms) || 0) / 1000);
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    const p = (n) => String(n).padStart(2, '0');
+    return h > 0 ? `${h}:${p(m)}:${p(s)}` : `${m}:${p(s)}`;
+}
+
+export function formatDurationSeconds(seconds) {
+    const value = Number(seconds);
+    if (!Number.isFinite(value) || value <= 0) return '--:--';
+    return formatClock(value * 1000);
+}
+
+export function formatSpeed(speed) {
+    const value = Number(speed) || 1;
+    if (Math.abs(value - 1) < 0.001) return '1.0';
+    return String(Number(value.toFixed(2))).replace(/^0\./, '.');
+}
+
+export function extensionOf(value) {
+    const text = String(value || '').trim();
+    const dot = text.lastIndexOf('.');
+    if (dot < 0) return text.toLowerCase();
+    return text.slice(dot + 1).toLowerCase();
+}
+
+export function mimeForTrack(track, filename) {
+    const ext = extensionOf(filename || track?.format || track?.filename);
+    return MIME_TYPES[ext] || 'application/octet-stream';
+}
+
+export function trackSubtitle(track) {
+    const parts = [track?.artist, track?.album]
+        .map((value) => String(value || '').trim())
+        .filter(Boolean);
+    return parts.length ? parts.join(' · ') : '未知歌手';
+}
+
+export function trackCacheInfo(track, cacheOverrides) {
+    const override = cacheOverrides?.[track?.id];
+    const base = {
+        cachedSize: Number(track?.cachedSize || 0),
+        cachedVersion: track?.cachedVersion || null,
+        cachedAt: track?.cachedAt || null,
+        cacheStale: !!track?.cacheStale,
+        cachedFilename: track?.cachedFilename || null,
+        cachedFormat: track?.cachedFormat || track?.format || extensionOf(track?.filename) || null,
+        lyricCached: !!track?.lyricCached,
+        lyricCachedVersion: track?.lyricCachedVersion || null,
+    };
+    if (!override) return base;
+    return {...base, ...override};
+}
+
+export function normalizePlayerPrefs(value) {
+    let data = value;
+    if (typeof value === 'string') {
+        try {
+            data = JSON.parse(value);
+        } catch {
+            data = {};
+        }
+    }
+    if (!data || typeof data !== 'object') data = {};
+    const repeatMode = REPEAT_MODES.includes(data.repeatMode) ? data.repeatMode : 'off';
+    const rawSpeed = Number(data.playbackSpeed);
+    const playbackSpeed = Number.isFinite(rawSpeed) && rawSpeed > 0
+        ? clampNumber(Math.round(rawSpeed * 100) / 100, 0.5, 2.5)
+        : 1;
+    return {
+        repeatMode,
+        shuffle: !!data.shuffle,
+        playbackSpeed,
+    };
+}
+
+const TIME_TAG = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
+
+export function parseLrc(content) {
+    const lines = [];
+    for (const raw of String(content || '').split(/\r?\n/)) {
+        const matches = [];
+        TIME_TAG.lastIndex = 0;
+        let match;
+        while ((match = TIME_TAG.exec(raw)) !== null) {
+            matches.push({match, lastIndex: TIME_TAG.lastIndex});
+        }
+        if (!matches.length) continue;
+        const last = matches[matches.length - 1];
+        const text = raw.slice(last.lastIndex).trim();
+        if (!text) continue;
+        for (const entry of matches) {
+            const minutes = Number(entry.match[1]) || 0;
+            const seconds = Number(entry.match[2]) || 0;
+            const fracRaw = entry.match[3] || '';
+            let millis = 0;
+            if (fracRaw.length === 1) millis = Number(fracRaw) * 100;
+            else if (fracRaw.length === 2) millis = Number(fracRaw) * 10;
+            else if (fracRaw.length >= 3) millis = Number(fracRaw.slice(0, 3));
+            lines.push({
+                timeMs: (minutes * 60 + seconds) * 1000 + (Number.isFinite(millis) ? millis : 0),
+                text,
+            });
+        }
+    }
+    lines.sort((a, b) => a.timeMs - b.timeMs);
+    return lines;
+}
+
+export function currentLyricIndex(lines, positionMs) {
+    if (!Array.isArray(lines) || !lines.length) return -1;
+    let low = 0;
+    let high = lines.length - 1;
+    let result = -1;
+    while (low <= high) {
+        const mid = (low + high) >> 1;
+        if (lines[mid].timeMs <= positionMs) {
+            result = mid;
+            low = mid + 1;
+        } else {
+            high = mid - 1;
+        }
+    }
+    return result;
+}
+
+export function sidecarPath(filename, suffix) {
+    const name = String(filename || '').trim();
+    if (!name) return '';
+    const dot = name.lastIndexOf('.');
+    const stem = dot > 0 ? name.slice(0, dot) : name;
+    return `${MUSIC_DIR}/${stem}${suffix}`;
+}
+
+export function artworkVariant(track) {
+    const text = String(track?.id || track?.title || 'music');
+    let hash = 0;
+    for (let i = 0; i < text.length; i += 1) {
+        hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0;
+    }
+    return Math.abs(hash) % 4;
+}

@@ -1,0 +1,74 @@
+import React from 'react';
+import {playSibling, togglePlayPause, useMusicPlayer} from '../musicPlayer.js';
+import {currentLyricIndex, formatClock, trackSubtitle} from '../music.js';
+import MusicArtwork from './MusicArtwork.jsx';
+import MusicIcon from './MusicIcons.jsx';
+
+export default function MusicMiniBar({onOpen, hidden = false}) {
+    const state = useMusicPlayer();
+    const track = state.currentTrack;
+    if (!track) return null;
+    const lines = state.lyricLines || [];
+    const index = lines.length ? currentLyricIndex(lines, state.positionMs) : -1;
+    const subtitle = lines.length && index >= 0 ? lines[index].text : trackSubtitle(track);
+    const progress = state.durationMs > 0
+        ? Math.min(100, Math.max(0, (state.positionMs / state.durationMs) * 100))
+        : (state.isPreparing ? (state.downloadProgress?.percent || 0) : 0);
+    const statusText = state.isPreparing
+        ? `正在缓存${state.downloadProgress?.percent != null ? ` ${state.downloadProgress.percent}%` : '…'}`
+        : state.isBuffering
+            ? '缓冲中…'
+            : (track.artist || '未知歌手');
+    const displaySubtitle = state.isPreparing || state.isBuffering ? statusText : subtitle;
+    const timeText = state.durationMs > 0 ? `${formatClock(state.positionMs)} / ${formatClock(state.durationMs)}` : '';
+
+    return (
+        <div className={`music-mini ${hidden ? 'is-hidden' : ''}`.trim()} role="region" aria-label="正在播放">
+            <div className="music-mini-progress">
+                <div style={{width: `${progress}%`}}/>
+            </div>
+            <div
+                className="music-mini-body"
+                role="button"
+                tabIndex={0}
+                onClick={onOpen}
+                onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        onOpen?.();
+                    }
+                }}
+            >
+                <MusicArtwork track={track} size="sm"/>
+                <div className="music-mini-info">
+                    <div className="music-mini-title-row">
+                        <span className="music-mini-title">{track.title || '未命名音乐'}</span>
+                        {timeText ? <span className="music-mini-time">{timeText}</span> : null}
+                    </div>
+                    <div className={`music-mini-sub ${lines.length && index >= 0 && !state.isPreparing && !state.isBuffering ? 'is-lyric' : ''}`}>
+                        {displaySubtitle || '未知歌手'}
+                    </div>
+                </div>
+                <button
+                    className="music-mini-btn"
+                    onClick={(event) => {
+                        event.stopPropagation();
+                        togglePlayPause();
+                    }}
+                    aria-label={state.isPlaying ? '暂停' : '播放'}
+                    disabled={state.isPreparing}
+                >
+                    {state.isPreparing ? <span className="spinner small"/> : <MusicIcon name={state.isPlaying ? 'pause' : 'play'} size={18}/>}
+                </button>
+                <button
+                    className="music-mini-btn"
+                    onClick={(event) => {
+                        event.stopPropagation();
+                        playSibling(1);
+                    }}
+                    aria-label="下一首"
+                ><MusicIcon name="next" size={18}/></button>
+            </div>
+        </div>
+    );
+}

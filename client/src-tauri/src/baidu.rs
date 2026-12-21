@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1214,6 +1215,89 @@ pub(crate) async fn read_bytes_remote(
             }
         }
         return Ok(Some(bytes.to_vec()));
+    }
+    Err("百度网盘下载失败：授权刷新后仍无法下载".into())
+}
+
+/// 将网盘文件流式下载到本地临时文件，逐块回调进度并校验大小。
+pub(crate) async fn download_remote_to_file<F>(
+    app: &AppHandle,
+    cfg: &AppConfig,
+    rel: &str,
+    target: &Path,
+    mut on_progress: F,
+) -> Result<Option<u64>, String>
+where
+    F: FnMut(u64, Option<u64>),
+{
+    let remote = remote_path(cfg, rel)?;
+    let Some(meta) = stat_remote(app, cfg, &remote, true).await? else {
+        return Ok(None);
+    };
+    let dlink = meta
+        .get("dlink")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if dlink.is_empty() {
+        return Err(format!("百度网盘未返回下载地址：{rel}"));
+    }
+    let expected = meta.get("size").and_then(json_u64);
+    for attempt in 0..2 {
+        let token = ensure_access_token(app, attempt > 0).await?;
+        let mut url = Url::parse(&dlink).map_err(|e| format!("下载地址无效：{e}"))?;
+        let has_token = url.query_pairs().any(|(key, _)| key == "access_token");
+        if !has_token {
+            url.query_pairs_mut().append_pair("access_token", &token);
+        }
+        let resp = http_client()
+            .get(url)
+            .header("User-Agent", USER_AGENT)
+            .header("Accept-Encoding", "identity")
+            .send()
+            .await
+            .map_err(|e| format!("百度网盘下载失败：网络错误（{e}）"))?;
+        let status = resp.status().as_u16();
+        if status == 401 || status == 403 {
+            if attempt == 0 {
+                continue;
+            }
+            return Err("百度网盘下载失败：授权已失效".into());
+        }
+        if status >= 400 {
+            return Err(format!("百度网盘下载失败：HTTP {status}"));
+        }
+        let total = expected.or_else(|| resp.content_length()).filter(|s| *s > 0);
+        let mut resp = resp;
+        let mut file = fs::File::create(target)
+            .map_err(|e| format!("创建缓存临时文件失败：{e}"))?;
+        let mut received: u64 = 0;
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("百度网盘下载失败：网络错误（{e}）"))?
+        {
+            if chunk.is_empty() {
+                continue;
+            }
+            file.write_all(&chunk)
+                .map_err(|e| format!("写入缓存临时文件失败：{e}"))?;
+            received += chunk.len() as u64;
+            on_progress(received, total);
+        }
+        file.flush()
+            .map_err(|e| format!("写入缓存临时文件失败：{e}"))?;
+        drop(file);
+        if let Some(size) = expected {
+            if received != size {
+                return Err("百度网盘下载校验失败：文件大小不一致".into());
+            }
+        }
+        if received == 0 {
+            return Err("下载的文件为空".into());
+        }
+        return Ok(Some(received));
     }
     Err("百度网盘下载失败：授权刷新后仍无法下载".into())
 }

@@ -4,11 +4,16 @@ import SettingsPage from './pages/SettingsPage.jsx';
 import NotesPage from './pages/NotesPage.jsx';
 import NetdiskPage from './pages/NetdiskPage.jsx';
 import BooksPage from './pages/BooksPage.jsx';
+import MusicPage from './pages/MusicPage.jsx';
+import MusicMiniBar from './components/MusicMiniBar.jsx';
+import NowPlayingPlayer from './components/NowPlayingPlayer.jsx';
+import {initMusicPlayer, releaseMusicPlayer, useMusicSelector} from './musicPlayer.js';
 
 const PAGES = [
     {key: 'notes', label: '笔记', icon: '✎'},
     {key: 'netdisk', label: '网盘', icon: '☁'},
     {key: 'books', label: '书籍', icon: '▤'},
+    {key: 'music', label: '音乐', icon: '♫'},
 ];
 
 const MOBILE_PAGES = [...PAGES, {key: 'settings', label: '设置', icon: '⚙'}];
@@ -17,6 +22,23 @@ export default function App() {
     const [status, setStatus] = useState(null);
     const [page, setPage] = useState('settings');
     const [bootError, setBootError] = useState('');
+    const [playerOpen, setPlayerOpen] = useState(false);
+    const activeTrackId = useMusicSelector((value) => value.currentTrack?.id || null);
+
+    useEffect(() => {
+        initMusicPlayer();
+    }, []);
+
+    useEffect(() => {
+        if (status && !status.authorized) {
+            releaseMusicPlayer();
+            setPlayerOpen(false);
+        }
+    }, [status?.authorized]);
+
+    useEffect(() => {
+        if (!activeTrackId) setPlayerOpen(false);
+    }, [activeTrackId]);
 
     useEffect(() => {
         let disposed = false;
@@ -51,11 +73,12 @@ export default function App() {
         if (page === 'settings') return <SettingsPage status={status} onStatus={setStatus}/>;
         if (page === 'netdisk') return <NetdiskPage status={status}/>;
         if (page === 'books') return <BooksPage status={status}/>;
+        if (page === 'music') return <MusicPage status={status} onOpenPlayer={() => setPlayerOpen(true)}/>;
         return <NotesPage status={status}/>;
     };
 
     return (
-        <div className="app-shell">
+        <div className={`app-shell ${activeTrackId ? 'has-mini' : ''}`.trim()}>
             <aside className="sidebar">
                 <div className="brand">
                     <div className="brand-mark">JT</div>
@@ -117,6 +140,13 @@ export default function App() {
                 {renderPage()}
             </div>
 
+            <MusicMiniBar
+                hidden={playerOpen}
+                onOpen={() => {
+                    if (activeTrackId) setPlayerOpen(true);
+                }}
+            />
+
             <nav className="mobile-nav">
                 {MOBILE_PAGES.map((item) => (
                     <button
@@ -129,6 +159,10 @@ export default function App() {
                     </button>
                 ))}
             </nav>
+
+            {playerOpen && activeTrackId ? (
+                <NowPlayingPlayer onClose={() => setPlayerOpen(false)}/>
+            ) : null}
         </div>
     );
 }

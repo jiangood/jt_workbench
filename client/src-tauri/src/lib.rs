@@ -2,6 +2,8 @@ mod baidu;
 mod book;
 mod crypto;
 mod http;
+mod music;
+mod music_online;
 mod store;
 mod update;
 
@@ -48,6 +50,9 @@ pub fn run() {
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     builder
+        .register_uri_scheme_protocol("jtaudio", |ctx, request| {
+            music::handle_audio_protocol(ctx.app_handle(), request)
+        })
         .setup(|app| {
             // 高 DPI / 小屏幕下限制初始窗口不超过屏幕工作区，避免窗口底部超出可见范围。
             #[cfg(desktop)]
@@ -101,6 +106,13 @@ pub fn run() {
             book::book_get_file,
             book::book_cache_file,
             book::book_remove_cache,
+            music::music_list,
+            music::music_cache_file,
+            music::music_remove_cache,
+            music::music_get_lrc,
+            music::music_cached_bytes,
+            music::music_auto_lyrics,
+            music::music_auto_metadata,
             update::check_update,
         ])
         .run(tauri::generate_context!())

@@ -33,6 +33,18 @@ export const api = {
     bookCacheFile: (id, path, version, format) =>
         invoke('book_cache_file', {id, path, version, format}),
     bookRemoveCache: (id) => invoke('book_remove_cache', {id}),
+    musicList: () => invoke('music_list'),
+    musicCacheFile: (id, path, version, format) =>
+        invoke('music_cache_file', {id, path, version, format}),
+    musicRemoveCache: (id) => invoke('music_remove_cache', {id}),
+    musicGetLrc: (id, path, version) =>
+        invoke('music_get_lrc', {id, path, version}),
+    musicCachedBytes: (id, filename) =>
+        invoke('music_cached_bytes', {id, filename}),
+    musicAutoLyrics: (id, overwrite = false) =>
+        invoke('music_auto_lyrics', {id: id || null, overwrite: !!overwrite}),
+    musicAutoMetadata: (id, overwrite = false, writeLyrics = true) =>
+        invoke('music_auto_metadata', {id: id || null, overwrite: !!overwrite, writeLyrics: !!writeLyrics}),
     cacheGet: (key) => invoke('cache_get', {key}),
     cacheSet: (key, value) => invoke('cache_set', {key, value}),
     encrypt: (plain, password) => invoke('crypto_encrypt', {plain, password}),

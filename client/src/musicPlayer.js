@@ -1,0 +1,963 @@
+import {useRef, useSyncExternalStore} from 'react';
+import {api, errorText} from './api.js';
+import {
+    MUSIC_PREFS_CACHE,
+    extensionOf,
+    mimeForTrack,
+    normalizePlayerPrefs,
+    parseLrc,
+    sidecarPath,
+    trackCacheInfo,
+} from './music.js';
+
+const initialState = {
+    queue: [],
+    currentTrack: null,
+    isPlaying: false,
+    isBuffering: false,
+    isPreparing: false,
+    downloadProgress: null,
+    positionMs: 0,
+    durationMs: 0,
+    lyricLines: [],
+    playerError: null,
+    notice: null,
+    repeatMode: 'off',
+    shuffleEnabled: false,
+    playbackSpeed: 1,
+    sleepTimerRemainingMs: null,
+    sleepTimerAfterCurrent: false,
+    cacheInfo: {},
+};
+
+let state = initialState;
+const listeners = new Set();
+
+function getState() {
+    return state;
+}
+
+function subscribe(listener) {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+}
+
+function setState(patch) {
+    const next = typeof patch === 'function' ? patch(state) : patch;
+    state = {...state, ...next};
+    listeners.forEach((listener) => listener());
+}
+
+export function useMusicPlayer() {
+    return useSyncExternalStore(subscribe, getState, getState);
+}
+
+export function useMusicSelector(selector, equality = Object.is) {
+    const selectorRef = useRef(selector);
+    selectorRef.current = selector;
+    const cacheRef = useRef({state: null, value: null, ready: false});
+    const getSnapshot = () => {
+        if (cacheRef.current.ready && cacheRef.current.state === state) {
+            return cacheRef.current.value;
+        }
+        const next = selectorRef.current(state);
+        if (cacheRef.current.ready && equality(cacheRef.current.value, next)) {
+            cacheRef.current.state = state;
+            return cacheRef.current.value;
+        }
+        cacheRef.current = {state, value: next, ready: true};
+        return next;
+    };
+    return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+let audio = null;
+let blobUrl = null;
+let sourceSeq = 0;
+let playSeq = 0;
+let activeFilename = null;
+let fallbackTried = false;
+let pendingSeekMs = null;
+let tickHandle = null;
+let prefsLoaded = false;
+let progressListenerReady = false;
+let shuffleOrder = [];
+let sleepDeadline = null;
+let sleepInterval = null;
+let autoRunning = false;
+const autoPending = new Map();
+
+function buildProtocolUrl(filename) {
+    try {
+        const internals = window.__TAURI_INTERNALS__;
+        if (internals && typeof internals.convertFileSrc === 'function') {
+            return internals.convertFileSrc(filename, 'jtaudio');
+        }
+    } catch {
+        /* 回退到字节 URL */
+    }
+    return null;
+}
+
+function revokeBlobUrl() {
+    if (!blobUrl) return;
+    try {
+        URL.revokeObjectURL(blobUrl);
+    } catch {
+        /* ignore */
+    }
+    blobUrl = null;
+}
+
+function clearNotice() {
+    setState({notice: null, playerError: null});
+}
+
+export {clearNotice};
+
+function ensureTicker() {
+    if (tickHandle || typeof window === 'undefined') return;
+    tickHandle = window.setInterval(() => {
+        if (!audio || !state.currentTrack) return;
+        const pos = Math.max(0, Math.round((audio.currentTime || 0) * 1000));
+        const dur = Number.isFinite(audio.duration) && audio.duration > 0
+            ? Math.round(audio.duration * 1000)
+            : state.durationMs;
+        if (Math.abs(pos - state.positionMs) > 40 || dur !== state.durationMs) {
+            setState({positionMs: pos, durationMs: dur});
+        }
+    }, 250);
+}
+
+function ensurePrefs() {
+    if (prefsLoaded) return;
+    prefsLoaded = true;
+    api.cacheGet(MUSIC_PREFS_CACHE).then((raw) => {
+        if (!raw) return;
+        const prefs = normalizePlayerPrefs(raw);
+        setState({
+            repeatMode: prefs.repeatMode,
+            shuffleEnabled: prefs.shuffle,
+            playbackSpeed: prefs.playbackSpeed,
+        });
+        applySpeed();
+    }).catch(() => {});
+}
+
+function persistPrefs() {
+    const prefs = {
+        repeatMode: state.repeatMode,
+        shuffle: state.shuffleEnabled,
+        playbackSpeed: state.playbackSpeed,
+    };
+    api.cacheSet(MUSIC_PREFS_CACHE, JSON.stringify(prefs)).catch(() => {});
+}
+
+function setupProgressListener() {
+    if (progressListenerReady || typeof window === 'undefined') return;
+    progressListenerReady = true;
+    import('@tauri-apps/api/event')
+        .then(({listen}) => listen('music-cache-progress', (event) => {
+            const payload = event?.payload;
+            if (!payload || !state.currentTrack || payload.id !== state.currentTrack.id) return;
+            if (payload.done) {
+                setState({downloadProgress: null});
+                return;
+            }
+            const total = Number(payload.total) || 0;
+            const received = Number(payload.received) || 0;
+            const percent = total > 0
+                ? Math.min(100, Math.max(0, Math.round((received / total) * 100)))
+                : (payload.percent != null ? Math.max(0, Math.min(100, Number(payload.percent))) : null);
+            setState({downloadProgress: {received, total, percent}});
+        }).catch(() => {}))
+        .catch(() => {});
+}
+
+export function initMusicPlayer() {
+    ensurePrefs();
+    ensureTicker();
+    setupProgressListener();
+}
+
+function applySpeed() {
+    if (!audio) return;
+    try {
+        audio.defaultPlaybackRate = state.playbackSpeed;
+        audio.playbackRate = state.playbackSpeed;
+    } catch {
+        /* ignore */
+    }
+}
+
+function syncMediaSession() {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    try {
+        const track = state.currentTrack;
+        if (!track) {
+            navigator.mediaSession.metadata = null;
+            navigator.mediaSession.playbackState = 'none';
+            return;
+        }
+        if (typeof MediaMetadata !== 'undefined') {
+            navigator.mediaSession.metadata = new MediaMetadata({
+                title: track.title || '未命名音乐',
+                artist: track.artist || '',
+                album: track.album || '',
+            });
+        }
+        navigator.mediaSession.playbackState = state.isPlaying ? 'playing' : 'paused';
+        navigator.mediaSession.setActionHandler('play', () => togglePlayPause());
+        navigator.mediaSession.setActionHandler('pause', () => togglePlayPause());
+        navigator.mediaSession.setActionHandler('previoustrack', () => playSibling(-1));
+        navigator.mediaSession.setActionHandler('nexttrack', () => playSibling(1));
+        navigator.mediaSession.setActionHandler('seekto', (details) => {
+            if (details && details.seekTime != null) seekTo(details.seekTime * 1000);
+        });
+    } catch {
+        /* 忽略浏览器不支持的部分 */
+    }
+}
+
+function updateCacheInfo(id, info) {
+    if (!id || !info) return;
+    const clean = {
+        cachedSize: Number(info.cachedSize) || 0,
+        cachedVersion: info.cachedVersion ?? null,
+        cachedAt: info.cachedAt ?? null,
+        cacheStale: !!info.cacheStale,
+        cachedFilename: info.cachedFilename ?? null,
+        cachedFormat: info.cachedFormat ?? null,
+        lyricCached: !!info.lyricCached,
+        lyricCachedVersion: info.lyricCachedVersion ?? null,
+    };
+    setState({cacheInfo: {...state.cacheInfo, [id]: clean}});
+}
+
+function handleAudioError() {
+    const track = state.currentTrack;
+    if (!track) return;
+    if (!fallbackTried) {
+        fallbackTried = true;
+        const seq = playSeq;
+        const filename = activeFilename;
+        if (filename) {
+            void loadBlobFallback(track, filename, seq);
+            return;
+        }
+    }
+    setState({
+        isPlaying: false,
+        isBuffering: false,
+        isPreparing: false,
+        playerError: '播放失败：音频格式不支持或文件损坏',
+    });
+}
+
+function ensureAudio() {
+    if (audio) return audio;
+    audio = new Audio();
+    audio.preload = 'auto';
+    audio.addEventListener('loadedmetadata', () => {
+        if (!audio) return;
+        if (Number.isFinite(audio.duration) && audio.duration > 0) {
+            setState({durationMs: Math.round(audio.duration * 1000)});
+        }
+        if (pendingSeekMs != null) {
+            try {
+                audio.currentTime = pendingSeekMs / 1000;
+            } catch {
+                /* ignore */
+            }
+            pendingSeekMs = null;
+        }
+    });
+    audio.addEventListener('durationchange', () => {
+        if (!audio) return;
+        if (Number.isFinite(audio.duration) && audio.duration > 0) {
+            setState({durationMs: Math.round(audio.duration * 1000)});
+        }
+    });
+    audio.addEventListener('play', () => {
+        setState({isPlaying: true, notice: null, playerError: null});
+        syncMediaSession();
+    });
+    audio.addEventListener('playing', () => {
+        setState({isPlaying: true, isBuffering: false});
+        syncMediaSession();
+    });
+    audio.addEventListener('pause', () => {
+        if (state.isPlaying) setState({isPlaying: false});
+        syncMediaSession();
+    });
+    audio.addEventListener('waiting', () => {
+        if (state.currentTrack) setState({isBuffering: true});
+    });
+    audio.addEventListener('canplay', () => {
+        if (state.isBuffering && !state.isPreparing) setState({isBuffering: false});
+    });
+    audio.addEventListener('seeked', () => {
+        if (audio) setState({positionMs: Math.max(0, Math.round((audio.currentTime || 0) * 1000))});
+    });
+    audio.addEventListener('ended', handleEnded);
+    return audio;
+}
+
+function resetShuffleOrder(currentId, tracks) {
+    const ids = (tracks || state.queue).filter((track) => track?.id).map((track) => track.id);
+    if (!ids.length) {
+        shuffleOrder = [];
+        return;
+    }
+    if (!ids.includes(currentId)) {
+        const shuffled = [...ids];
+        for (let i = shuffled.length - 1; i > 0; i -= 1) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+        }
+        shuffleOrder = shuffled;
+        return;
+    }
+    const rest = ids.filter((id) => id !== currentId);
+    for (let i = rest.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [rest[i], rest[j]] = [rest[j], rest[i]];
+    }
+    shuffleOrder = [currentId, ...rest];
+}
+
+function syncShuffleOrder(tracks, currentId) {
+    const ids = (tracks || state.queue).filter((track) => track?.id).map((track) => track.id);
+    if (!ids.length) {
+        shuffleOrder = [];
+        return;
+    }
+    const existing = shuffleOrder.filter((id) => ids.includes(id));
+    const missing = ids.filter((id) => !existing.includes(id));
+    for (let i = missing.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [missing[i], missing[j]] = [missing[j], missing[i]];
+    }
+    const current = currentId || state.currentTrack?.id;
+    if (current && ids.includes(current) && !existing.includes(current)) {
+        shuffleOrder = [current, ...existing, ...missing];
+    } else {
+        shuffleOrder = [...existing, ...missing];
+    }
+}
+
+function navigate(direction, auto = false) {
+    const tracks = state.queue || [];
+    const current = state.currentTrack;
+    if (!current || !tracks.length) return false;
+    let candidate = null;
+    if (state.shuffleEnabled) {
+        syncShuffleOrder(tracks, current.id);
+        const ids = shuffleOrder;
+        if (!ids.length) return false;
+        const index = ids.indexOf(current.id);
+        if (index < 0) {
+            candidate = tracks.find((track) => track.id === ids[0]) || null;
+        } else {
+            const total = ids.length;
+            let cursor = index;
+            for (let step = 0; step < total; step += 1) {
+                if (direction > 0) {
+                    cursor += 1;
+                    if (cursor >= total) {
+                        if (auto && state.repeatMode !== 'all') return false;
+                        cursor = 0;
+                    }
+                } else {
+                    cursor = (cursor - 1 + total) % total;
+                }
+                const found = tracks.find((track) => track.id === ids[cursor]);
+                if (found) {
+                    candidate = found;
+                    break;
+                }
+            }
+        }
+    } else {
+        const index = tracks.findIndex((track) => track.id === current.id);
+        if (index < 0) return false;
+        const total = tracks.length;
+        let cursor = index;
+        for (let step = 0; step < total; step += 1) {
+            if (direction > 0) {
+                cursor += 1;
+                if (cursor >= total) {
+                    if (auto && state.repeatMode !== 'all') return false;
+                    cursor = 0;
+                }
+            } else {
+                cursor = (cursor - 1 + total) % total;
+            }
+            if (tracks[cursor]) {
+                candidate = tracks[cursor];
+                break;
+            }
+        }
+    }
+    if (!candidate) return false;
+    void startTrack(candidate, {tracks, restartShuffle: false});
+    return true;
+}
+
+function handleEnded() {
+    if (!state.currentTrack) return;
+    if (state.sleepTimerAfterCurrent) {
+        clearSleepTimerInternal();
+        setState({
+            isPlaying: false,
+            isBuffering: false,
+            positionMs: state.durationMs,
+            sleepTimerAfterCurrent: false,
+            sleepTimerRemainingMs: null,
+            notice: '本曲播放结束，睡眠定时已停止',
+        });
+        syncMediaSession();
+        return;
+    }
+    if (state.repeatMode === 'one') {
+        if (audio) {
+            try {
+                audio.currentTime = 0;
+            } catch {
+                /* ignore */
+            }
+            const promise = audio.play();
+            if (promise && promise.catch) promise.catch(() => {});
+        }
+        return;
+    }
+    const advanced = navigate(1, true);
+    if (!advanced) {
+        setState({isPlaying: false, isBuffering: false, positionMs: state.durationMs});
+        syncMediaSession();
+    }
+}
+
+function startAudioWithBlob(track, filename, seq, bytes) {
+    if (seq !== playSeq || state.currentTrack?.id !== track.id) return;
+    const array = bytes instanceof ArrayBuffer
+        ? new Uint8Array(bytes)
+        : new Uint8Array(bytes.buffer ? bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) : bytes);
+    const blob = new Blob([array], {type: mimeForTrack(track, filename)});
+    revokeBlobUrl();
+    blobUrl = URL.createObjectURL(blob);
+    const player = ensureAudio();
+    const mySeq = ++sourceSeq;
+    player.onerror = () => {
+        if (mySeq !== sourceSeq) return;
+        handleAudioError();
+    };
+    player.src = blobUrl;
+    applySpeed();
+    try {
+        player.load();
+    } catch {
+        /* ignore */
+    }
+    const promise = player.play();
+    if (promise && promise.catch) {
+        promise.catch((err) => {
+            if (seq !== playSeq || mySeq !== sourceSeq) return;
+            if (err?.name === 'AbortError') return;
+            if (err?.name === 'NotAllowedError') {
+                setState({
+                    isBuffering: false,
+                    isPreparing: false,
+                    isPlaying: false,
+                    notice: '点击播放按钮开始播放',
+                });
+                return;
+            }
+            setState({
+                isBuffering: false,
+                isPreparing: false,
+                isPlaying: false,
+                playerError: `播放失败：${err?.message || '未知错误'}`,
+            });
+        });
+    }
+}
+
+async function loadBlobFallback(track, filename, seq) {
+    try {
+        const bytes = await api.musicCachedBytes(track.id, filename);
+        if (seq !== playSeq || state.currentTrack?.id !== track.id) return;
+        startAudioWithBlob(track, filename, seq, bytes);
+        setState({isPreparing: false, isBuffering: false});
+    } catch (err) {
+        if (seq !== playSeq) return;
+        setState({
+            isPlaying: false,
+            isPreparing: false,
+            isBuffering: false,
+            playerError: `播放失败：${errorText(err)}`,
+        });
+    }
+}
+
+function playAudioSource(track, info, seq) {
+    const player = ensureAudio();
+    const format = info?.cachedFormat || track.format || extensionOf(track.filename) || 'mp3';
+    const filename = info?.cachedFilename || `${track.id}.${format}`;
+    activeFilename = filename;
+    fallbackTried = false;
+    try {
+        player.pause();
+    } catch {
+        /* ignore */
+    }
+    try {
+        player.currentTime = 0;
+    } catch {
+        /* ignore */
+    }
+    const protocolUrl = buildProtocolUrl(filename);
+    if (!protocolUrl) {
+        void loadBlobFallback(track, filename, seq);
+        return;
+    }
+    const mySeq = ++sourceSeq;
+    player.onerror = () => {
+        if (mySeq !== sourceSeq) return;
+        handleAudioError();
+    };
+    player.src = protocolUrl;
+    applySpeed();
+    try {
+        player.load();
+    } catch {
+        /* ignore */
+    }
+    const promise = player.play();
+    if (promise && promise.catch) {
+        promise.catch((err) => {
+            if (seq !== playSeq || mySeq !== sourceSeq) return;
+            if (err?.name === 'AbortError') return;
+            if (err?.name === 'NotAllowedError') {
+                setState({
+                    isBuffering: false,
+                    isPreparing: false,
+                    isPlaying: false,
+                    notice: '点击播放按钮开始播放',
+                });
+                return;
+            }
+            if (err?.name === 'NotSupportedError') {
+                handleAudioError();
+                return;
+            }
+            setState({
+                isBuffering: false,
+                isPreparing: false,
+                isPlaying: false,
+                playerError: `播放失败：${err?.message || '未知错误'}`,
+            });
+        });
+    }
+}
+
+async function loadLyrics(track, seq) {
+    if (!track?.hasLrc) return;
+    const path = track.lrcPath || sidecarPath(track.filename, '.lrc');
+    if (!path) return;
+    try {
+        const text = await api.musicGetLrc(track.id, path, track.lrcVersion || '');
+        if (seq !== playSeq) return;
+        setState({lyricLines: parseLrc(text || '')});
+    } catch {
+        if (seq !== playSeq) return;
+        setState({lyricLines: []});
+    }
+}
+
+async function startTrack(track, {tracks: nextTracks, restartShuffle = false} = {}) {
+    if (!track?.id) return;
+    initMusicPlayer();
+    const seq = ++playSeq;
+    const queue = Array.isArray(nextTracks) ? nextTracks : state.queue;
+    if (Array.isArray(nextTracks)) {
+        setState({queue: nextTracks});
+    }
+    if (state.shuffleEnabled) {
+        if (restartShuffle) resetShuffleOrder(track.id, queue);
+        else syncShuffleOrder(queue, track.id);
+    }
+    revokeBlobUrl();
+    if (audio) {
+        try {
+            audio.pause();
+        } catch {
+            /* ignore */
+        }
+    }
+    const initialDuration = Math.round(Number(track.duration || 0) * 1000);
+    setState({
+        currentTrack: track,
+        isPlaying: false,
+        isBuffering: true,
+        isPreparing: false,
+        downloadProgress: null,
+        positionMs: 0,
+        durationMs: initialDuration > 0 ? initialDuration : 0,
+        lyricLines: [],
+        playerError: null,
+        notice: null,
+    });
+    syncMediaSession();
+    void loadLyrics(track, seq);
+    const info = trackCacheInfo(track, state.cacheInfo);
+    if (Number(info.cachedSize || 0) > 0) {
+        playAudioSource(track, info, seq);
+        enqueueAutoCache(queue, track.id, {skipCurrentIfCached: true});
+        return;
+    }
+    const expectedSize = Number(track.size) || 0;
+    setState({
+        isPreparing: true,
+        downloadProgress: {received: 0, total: expectedSize, percent: expectedSize > 0 ? 0 : null},
+    });
+    try {
+        const result = await api.musicCacheFile(track.id, track.path, track.version, track.format);
+        if (seq !== playSeq) return;
+        if (!result || Number(result.cachedSize || 0) <= 0) {
+            throw new Error(result?.error || '无法读取音乐文件');
+        }
+        updateCacheInfo(track.id, result);
+        if (result.offline) {
+            setState({
+                notice: `无法从百度网盘更新，正在播放本地缓存${result.error ? `（${result.error}）` : ''}`,
+            });
+        }
+        setState({isPreparing: false, downloadProgress: null});
+        playAudioSource(track, {...info, ...result}, seq);
+        enqueueAutoCache(queue, track.id);
+    } catch (err) {
+        if (seq !== playSeq) return;
+        setState({
+            isPreparing: false,
+            isBuffering: false,
+            isPlaying: false,
+            downloadProgress: null,
+            playerError: `无法播放：${errorText(err)}`,
+        });
+    }
+}
+
+export function playTrack(track, tracks) {
+    const queue = Array.isArray(tracks) ? tracks : state.queue;
+    return startTrack(track, {tracks: queue, restartShuffle: true});
+}
+
+export function togglePlayPause() {
+    if (!state.currentTrack || state.isPreparing) return;
+    ensureAudio();
+    if (!audio) return;
+    clearNotice();
+    if (!audio.src) {
+        const info = trackCacheInfo(state.currentTrack, state.cacheInfo);
+        if (Number(info.cachedSize || 0) > 0) {
+            playAudioSource(state.currentTrack, info, ++playSeq);
+        }
+        return;
+    }
+    if (audio.paused || audio.ended) {
+        if (audio.ended || (state.durationMs > 0 && state.positionMs >= state.durationMs - 80)) {
+            try {
+                audio.currentTime = 0;
+            } catch {
+                /* ignore */
+            }
+        }
+        const promise = audio.play();
+        if (promise && promise.catch) {
+            promise.catch((err) => {
+                if (err?.name === 'AbortError') return;
+                if (err?.name === 'NotAllowedError') {
+                    setState({notice: '点击播放按钮开始播放'});
+                } else {
+                    setState({notice: `播放失败：${err?.message || '未知错误'}`});
+                }
+            });
+        }
+    } else {
+        audio.pause();
+        setState({isPlaying: false});
+    }
+}
+
+export function playSibling(offset) {
+    const direction = offset > 0 ? 1 : -1;
+    const played = navigate(direction, false);
+    if (!played) setState({notice: '没有其他可播放的歌曲'});
+    return played;
+}
+
+export function seekTo(ms) {
+    const value = Math.max(0, Number(ms) || 0);
+    if (!audio || !state.currentTrack || !audio.src) {
+        pendingSeekMs = value;
+        setState({positionMs: value});
+        return;
+    }
+    const upper = state.durationMs > 0
+        ? state.durationMs
+        : (Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration * 1000 : value);
+    const target = Math.min(value, Math.max(0, upper));
+    try {
+        audio.currentTime = target / 1000;
+    } catch {
+        pendingSeekMs = target;
+    }
+    setState({positionMs: target});
+}
+
+export function toggleShuffle() {
+    const shuffleEnabled = !state.shuffleEnabled;
+    setState({shuffleEnabled});
+    if (shuffleEnabled) {
+        const currentId = state.currentTrack?.id;
+        if (currentId) resetShuffleOrder(currentId, state.queue);
+    } else {
+        shuffleOrder = [];
+    }
+    persistPrefs();
+}
+
+export function cycleRepeatMode() {
+    const order = ['off', 'all', 'one'];
+    const index = order.indexOf(state.repeatMode);
+    const repeatMode = order[(index + 1) % order.length];
+    setState({repeatMode});
+    persistPrefs();
+}
+
+export function updatePlaybackSpeed(speed) {
+    const value = Math.min(2.5, Math.max(0.5, Number(speed) || 1));
+    setState({playbackSpeed: value});
+    applySpeed();
+    persistPrefs();
+}
+
+function clearSleepTimerInternal() {
+    if (sleepInterval) {
+        clearInterval(sleepInterval);
+        sleepInterval = null;
+    }
+    sleepDeadline = null;
+}
+
+export function setSleepTimer(minutes) {
+    clearSleepTimerInternal();
+    const total = Math.max(1, Math.round(Number(minutes) || 0)) * 60000;
+    sleepDeadline = Date.now() + total;
+    setState({sleepTimerRemainingMs: total, sleepTimerAfterCurrent: false});
+    sleepInterval = setInterval(() => {
+        if (!sleepDeadline) return;
+        const left = sleepDeadline - Date.now();
+        if (left <= 0) {
+            clearSleepTimerInternal();
+            if (audio) {
+                try {
+                    audio.pause();
+                } catch {
+                    /* ignore */
+                }
+            }
+            setState({
+                sleepTimerRemainingMs: null,
+                sleepTimerAfterCurrent: false,
+                isPlaying: false,
+                notice: '睡眠定时结束，已暂停播放',
+            });
+            syncMediaSession();
+            return;
+        }
+        setState({sleepTimerRemainingMs: left});
+    }, 500);
+}
+
+export function stopAfterCurrentTrack() {
+    clearSleepTimerInternal();
+    setState({sleepTimerRemainingMs: null, sleepTimerAfterCurrent: true});
+}
+
+export function clearSleepTimer() {
+    clearSleepTimerInternal();
+    setState({sleepTimerRemainingMs: null, sleepTimerAfterCurrent: false});
+}
+
+function stopInternal(clearQueue) {
+    playSeq += 1;
+    sourceSeq += 1;
+    clearSleepTimerInternal();
+    if (audio) {
+        try {
+            audio.pause();
+        } catch {
+            /* ignore */
+        }
+        try {
+            audio.removeAttribute('src');
+            audio.load();
+        } catch {
+            /* ignore */
+        }
+    }
+    revokeBlobUrl();
+    shuffleOrder = [];
+    autoPending.clear();
+    setState({
+        currentTrack: null,
+        queue: clearQueue ? [] : state.queue,
+        isPlaying: false,
+        isBuffering: false,
+        isPreparing: false,
+        downloadProgress: null,
+        positionMs: 0,
+        durationMs: 0,
+        lyricLines: [],
+        playerError: null,
+        notice: null,
+        sleepTimerRemainingMs: null,
+        sleepTimerAfterCurrent: false,
+        ...(clearQueue ? {cacheInfo: {}} : {}),
+    });
+    syncMediaSession();
+}
+
+export function stopAndClear() {
+    stopInternal(false);
+}
+
+export function releaseMusicPlayer() {
+    stopInternal(true);
+}
+
+export async function removeTrackCache(track) {
+    if (!track?.id) return null;
+    await api.musicRemoveCache(track.id);
+    const nextInfo = {
+        cachedSize: 0,
+        cachedVersion: null,
+        cachedAt: null,
+        cacheStale: false,
+        cachedFilename: null,
+        cachedFormat: track.format || null,
+        lyricCached: false,
+        lyricCachedVersion: null,
+    };
+    setState({cacheInfo: {...state.cacheInfo, [track.id]: nextInfo}});
+    if (state.currentTrack?.id === track.id) stopInternal(false);
+    return nextInfo;
+}
+
+async function runAutoCache() {
+    let failures = 0;
+    try {
+        while (autoPending.size) {
+            const first = autoPending.entries().next().value;
+            if (!first) break;
+            const [id, track] = first;
+            autoPending.delete(id);
+            if (!track) continue;
+            if (id === state.currentTrack?.id && (state.isPreparing || state.isBuffering) && !Number(trackCacheInfo(track, state.cacheInfo).cachedSize)) {
+                continue;
+            }
+            const info = trackCacheInfo(track, state.cacheInfo);
+            try {
+                const hasAudio = Number(info.cachedSize || 0) > 0;
+                if (hasAudio && !info.cacheStale) {
+                    if (track.hasLrc && !info.lyricCached && (
+                        track.lrcPath || sidecarPath(track.filename, '.lrc')
+                    )) {
+                        const path = track.lrcPath || sidecarPath(track.filename, '.lrc');
+                        await api.musicGetLrc(track.id, path, track.lrcVersion || '');
+                        updateCacheInfo(track.id, {
+                            ...info,
+                            lyricCached: true,
+                            lyricCachedVersion: track.lrcVersion || null,
+                        });
+                    }
+                    failures = 0;
+                    continue;
+                }
+                if (hasAudio && id === state.currentTrack?.id) {
+                    // 正在播放旧缓存，避免覆盖正在读取的本地文件。
+                    continue;
+                }
+                const result = await api.musicCacheFile(track.id, track.path, track.version, track.format);
+                if (result?.offline || !result || Number(result.cachedSize || 0) <= 0) {
+                    throw new Error(result?.error || '缓存失败');
+                }
+                const merged = {...info, ...result};
+                updateCacheInfo(track.id, merged);
+                if (track.hasLrc) {
+                    const path = track.lrcPath || sidecarPath(track.filename, '.lrc');
+                    if (path) {
+                        try {
+                            await api.musicGetLrc(track.id, path, track.lrcVersion || '');
+                            updateCacheInfo(track.id, {
+                                ...merged,
+                                lyricCached: true,
+                                lyricCachedVersion: track.lrcVersion || null,
+                            });
+                        } catch {
+                            /* 歌词缓存失败不影响离线音频 */
+                        }
+                    }
+                }
+                failures = 0;
+            } catch (err) {
+                failures += 1;
+                if (failures >= 2) {
+                    autoPending.clear();
+                    break;
+                }
+                // 单个文件失败时继续队列中的下一首
+                void errorText(err);
+            }
+            await new Promise((resolve) => window.setTimeout(resolve, 30));
+        }
+    } finally {
+        autoRunning = false;
+        if (autoPending.size) {
+            autoRunning = true;
+            void runAutoCache();
+        }
+    }
+}
+
+export function enqueueAutoCache(tracks, priorityId = null, options = {}) {
+    if (!Array.isArray(tracks) || !tracks.length) return;
+    const eligible = (track) => {
+        if (!track?.id || !track.path || !track.version) return false;
+        const info = trackCacheInfo(track, state.cacheInfo);
+        const hasAudio = Number(info.cachedSize || 0) > 0;
+        if (hasAudio && !info.cacheStale && (!track.hasLrc || info.lyricCached)) return false;
+        if (options.skipCurrentIfCached && hasAudio && state.currentTrack?.id === track.id) return false;
+        return true;
+    };
+    const ordered = [];
+    if (priorityId) {
+        const priority = tracks.find((track) => track.id === priorityId);
+        if (priority && eligible(priority)) ordered.push(priority);
+    }
+    for (const track of tracks) {
+        if (priorityId && track.id === priorityId) continue;
+        if (eligible(track)) ordered.push(track);
+    }
+    autoPending.clear();
+    for (const track of ordered) {
+        autoPending.set(track.id, track);
+    }
+    if (!autoRunning && autoPending.size) {
+        autoRunning = true;
+        void runAutoCache();
+    }
+}
+
