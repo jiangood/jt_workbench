@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import mimetypes
 import threading
 import urllib.parse
@@ -23,9 +24,24 @@ from open_admin.core.tasklog import TaskLogContext, finish_task, start_task
 from open_admin.models import uuid7
 from jt_workbench.models import Note, NoteFolder, NoteState
 from jt_workbench.services import note as note_service
-from jt_workbench.services import note_files, note_migration, object_storage, storage_migration
+from jt_workbench.services import note_files, note_migration, note_netdisk, object_storage, storage_migration
 
 router = APIRouter(prefix="/note", dependencies=[Depends(get_current_user)])
+logger = logging.getLogger(__name__)
+
+
+def _sync_note_netdisk(settings, db, note_id: str | None) -> None:
+    try:
+        note_netdisk.sync_note(settings, db, note_id)
+    except Exception:
+        logger.exception("同步笔记到百度网盘失败：%s", note_id)
+
+
+def _sync_notes_netdisk(settings, db) -> None:
+    try:
+        note_netdisk.sync_all(settings, db)
+    except Exception:
+        logger.exception("同步全部笔记到百度网盘失败")
 
 
 def _as_bool(value) -> bool:
@@ -251,11 +267,37 @@ async def migrate_storage(request: Request, db: DbSession, _perm=Depends(require
     return ok({"logId": log_id}, msg="已开始笔记文件迁移，可在后台任务中查看进度")
 
 
+@router.post("/netdisk/sync")
+async def sync_netdisk(request: Request, db: DbSession, _perm=Depends(require_perm("note:edit"))):
+    """把所有笔记导出到百度网盘「笔记」目录（Markdown + 索引；可幂等重复执行）。"""
+    settings = request.app.state.settings
+    if object_storage.backend_type(settings) != "BAIDU":
+        raise BusinessException("请先将「系统参数 → 存储设置 → 默认存储后端」切换为 BAIDU")
+    result = note_netdisk.sync_all(settings, db)
+    write_log(db, "笔记-导出网盘", f"导出笔记到网盘（{result.get('written', 0)} 篇）", request=request)
+    return ok(result)
+
+
+@router.post("/netdisk/import")
+async def import_netdisk(request: Request, db: DbSession, _perm=Depends(require_perm("note:edit"))):
+    """从百度网盘「笔记」目录索引 + Markdown 文件恢复/更新后端缓存（默认仅 upsert）。"""
+    settings = request.app.state.settings
+    if object_storage.backend_type(settings) != "BAIDU":
+        raise BusinessException("请先将「系统参数 → 存储设置 → 默认存储后端」切换为 BAIDU")
+    payload = await request.json() if request.headers.get("content-type") else {}
+    payload = payload if isinstance(payload, dict) else {}
+    replace = bool(payload.get("replace"))
+    result = note_netdisk.import_all(settings, db, replace=replace)
+    write_log(db, "笔记-从网盘恢复", f"从网盘恢复笔记（{result.get('notes', 0)} 篇）", request=request, params=payload)
+    return ok(result)
+
+
 @router.post("/create")
 async def create(request: Request, db: DbSession, _perm=Depends(require_perm("note:edit"))):
     payload = await request.json()
     payload = payload if isinstance(payload, dict) else {}
     saved = note_service.create(db, payload, request.app.state.settings)
+    _sync_note_netdisk(request.app.state.settings, db, saved.get("id"))
     write_log(db, "笔记-创建", f"创建笔记「{saved.get('title') or ''}」", request=request, params=payload)
     return ok(saved)
 
@@ -267,6 +309,7 @@ async def update(request: Request, db: DbSession, _perm=Depends(require_perm("no
     saved = note_service.update(db, payload, request.app.state.settings)
     if saved is None:
         return ok(None)
+    _sync_note_netdisk(request.app.state.settings, db, saved.get("id"))
     write_log(db, "笔记-更新", f"更新笔记「{saved.get('title') or ''}」", request=request, params=payload)
     return ok(saved)
 
@@ -276,6 +319,7 @@ async def delete(request: Request, db: DbSession, _perm=Depends(require_perm("no
     payload = await request.json() if request.headers.get("content-type") else {}
     payload = payload if isinstance(payload, dict) else {}
     note_service.delete(db, payload.get("id"))
+    _sync_note_netdisk(request.app.state.settings, db, payload.get("id"))
     write_log(db, "笔记-删除", f"笔记移入回收站 {payload.get('id') or ''}", request=request, params=payload)
     return ok()
 
@@ -287,6 +331,7 @@ async def restore(request: Request, db: DbSession, _perm=Depends(require_perm("n
     restored = note_service.restore(db, payload.get("id"))
     if restored is None:
         return ok(None)
+    _sync_note_netdisk(request.app.state.settings, db, restored.get("id"))
     write_log(db, "笔记-恢复", f"恢复笔记「{restored.get('title') or ''}」", request=request, params=payload)
     return ok(restored)
 
@@ -297,6 +342,7 @@ async def purge(request: Request, db: DbSession, _perm=Depends(require_perm("not
     payload = payload if isinstance(payload, dict) else {}
     note_id = payload.get("id")
     note_service.purge(db, note_id, request.app.state.settings)
+    _sync_note_netdisk(request.app.state.settings, db, note_id)
     write_log(db, "笔记-彻底删除", f"彻底删除笔记 {note_id or ''}", request=request, params=payload)
     return ok()
 
@@ -304,6 +350,7 @@ async def purge(request: Request, db: DbSession, _perm=Depends(require_perm("not
 @router.post("/trash/clear")
 async def clear_trash(request: Request, db: DbSession, _perm=Depends(require_perm("note:edit"))):
     count = note_service.clear_trash(db, request.app.state.settings)
+    _sync_notes_netdisk(request.app.state.settings, db)
     write_log(db, "笔记-清空回收站", f"清空回收站（{count} 篇）", request=request)
     return ok({"count": count})
 
@@ -314,6 +361,8 @@ async def star(request: Request, db: DbSession, _perm=Depends(require_perm("note
     payload = payload if isinstance(payload, dict) else {}
     starred = payload.get("starred")
     data = note_service.set_star(db, payload.get("id"), None if starred is None else bool(starred))
+    if data is not None:
+        _sync_note_netdisk(request.app.state.settings, db, data.get("id"))
     return ok(data)
 
 
@@ -335,6 +384,7 @@ async def create_folder(request: Request, db: DbSession, _perm=Depends(require_p
     )
     db.add(row)
     db.flush()
+    _sync_notes_netdisk(request.app.state.settings, db)
     return ok(note_service.serialize_folder(row))
 
 
@@ -351,11 +401,12 @@ async def update_folder(request: Request, db: DbSession, _perm=Depends(require_p
             if payload.get("seq") is not None:
                 row.seq = payload.get("seq")
             db.flush()
+            _sync_notes_netdisk(request.app.state.settings, db)
     return ok()
 
 
 @router.delete("/folders/{folder_id}")
-def delete_folder(folder_id: str, db: DbSession, _perm=Depends(require_perm("note:edit"))):
+def delete_folder(folder_id: str, request: Request, db: DbSession, _perm=Depends(require_perm("note:edit"))):
     row = db.get(NoteFolder, folder_id)
     if row is not None:
         # 目录下的笔记变为未分类，子目录提升为根目录
@@ -367,4 +418,5 @@ def delete_folder(folder_id: str, db: DbSession, _perm=Depends(require_perm("not
             child.parent_id = None
         db.delete(row)
         db.flush()
+        _sync_notes_netdisk(request.app.state.settings, db)
     return ok()

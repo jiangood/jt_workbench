@@ -6,6 +6,25 @@ from open_admin import ConfigGroupDef, ConfigSpec, register_config_group
 def register_business_config() -> None:
     register_config_group(
         ConfigGroupDef(
+            code="note",
+            label="笔记",
+            description="笔记同步到百度网盘（Markdown + 索引）相关配置",
+            seq=50,
+            items=[
+                ConfigSpec(
+                    key="note.encrypt-password",
+                    label="网盘笔记文件加密密码",
+                    type="string",
+                    default=None,
+                    secret=True,
+                    hint="配置后写入网盘「笔记」目录的正文文件使用该密码 AES-GCM 加密（v1: 前缀）；留空则写明文 Markdown",
+                ),
+            ],
+        ),
+        replace=True,
+    )
+    register_config_group(
+        ConfigGroupDef(
             code="zsxq",
             label="知识星球",
             description="知识星球同步与历史回填作业参数",

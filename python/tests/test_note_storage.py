@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import json
 from open_admin.core.files import save_physical
 from open_admin.models import SysFile, uuid7
 from sqlalchemy import select
 
-from jt_workbench.models import Note
+from jt_workbench.models import Note, NoteFolder, NoteState
 from jt_workbench.services import baidu_pan
-from jt_workbench.services import note_migration
+from jt_workbench.services import note_migration, note_netdisk
 from test_music_baidu_storage import FakeBaidu, _build_client, _set_token
 
 import httpx
@@ -179,5 +180,118 @@ def test_migrate_legacy_note_files_to_baidu(fake_baidu, tmp_path):
         with app.state.session_factory() as db:
             again = note_migration.migrate_legacy_note_files(settings, db, _Logger())
             assert "没有需要迁移" in again
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_note_netdisk_export_markdown_index_and_password(fake_baidu, tmp_path):
+    app, client = _build_client(tmp_path)
+    try:
+        _set_token(client)
+        folder = client.post("/api/note/folders", json={"name": "工作"}).json()["data"]
+        note = client.post(
+            "/api/note/create",
+            json={
+                "title": "网盘笔记",
+                "content": "# 正文\n内容",
+                "folderId": folder["id"],
+                "encrypted": False,
+            },
+        ).json()["data"]
+        expected_path = f"/apps/music-test-app/笔记/工作/网盘笔记-{note['id'][:8]}.md"
+        assert expected_path in fake_baidu.files
+        raw = fake_baidu.files[expected_path].decode("utf-8")
+        assert raw.startswith("<!-- jt-note-meta: ")
+        assert "# 正文\n内容" in raw
+        index_path = "/apps/music-test-app/笔记/.jt/index.json"
+        index = json.loads(fake_baidu.files[index_path])
+        meta = index["notes"][note["id"]]
+        assert meta["title"] == "网盘笔记"
+        assert meta["file"] == f"baidu:笔记/工作/网盘笔记-{note['id'][:8]}.md"
+        assert [f["name"] for f in index["folders"]] == ["工作"]
+
+        client.post(
+            "/api/note/update",
+            json={
+                "id": note["id"],
+                "title": "改名笔记",
+                "content": "新内容",
+                "folderId": folder["id"],
+                "attachments": "",
+                "encrypted": False,
+            },
+        )
+        new_path = f"/apps/music-test-app/笔记/工作/改名笔记-{note['id'][:8]}.md"
+        assert new_path in fake_baidu.files and expected_path not in fake_baidu.files
+        client.post("/api/note/star", json={"id": note["id"], "starred": True})
+        index = json.loads(fake_baidu.files[index_path])
+        assert index["notes"][note["id"]]["starred"] is True
+
+        with app.state.session_factory() as db:
+            from open_admin.core.config_specs import ConfigService
+
+            ConfigService(db, app.state.settings).update({"note.encrypt-password": "secret-pass"})
+            db.commit()
+        note2 = client.post(
+            "/api/note/create",
+            json={"title": "加密导出", "content": "机密内容", "encrypted": False},
+        ).json()["data"]
+        encrypted_path = f"/apps/music-test-app/笔记/加密导出-{note2['id'][:8]}.md"
+        encrypted_raw = fake_baidu.files[encrypted_path].decode("utf-8")
+        assert encrypted_raw.startswith("v1:")
+        from jt_workbench.services.note_crypto import decrypt
+
+        outer = json.loads(decrypt(encrypted_raw, "secret-pass"))
+        assert outer["content"] == "机密内容"
+        assert outer["meta"]["id"] == note2["id"]
+
+        client.post("/api/note/delete", json={"id": note["id"]})
+        client.post("/api/note/purge", json={"id": note["id"]})
+        client.post("/api/note/delete", json={"id": note2["id"]})
+        client.post("/api/note/purge", json={"id": note2["id"]})
+        client.delete(f"/api/note/folders/{folder['id']}")
+        assert not any(path.startswith("/apps/music-test-app/笔记/") for path in fake_baidu.files)
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_note_netdisk_import_restores_db_cache(fake_baidu, tmp_path):
+    app, client = _build_client(tmp_path)
+    try:
+        _set_token(client)
+        folder = client.post("/api/note/folders", json={"name": "资料"}).json()["data"]
+        note = client.post(
+            "/api/note/create",
+            json={
+                "title": "可恢复笔记",
+                "content": "网盘里的正文",
+                "folderId": folder["id"],
+                "encrypted": False,
+            },
+        ).json()["data"]
+        client.post("/api/note/star", json={"id": note["id"], "starred": True})
+
+        # 模拟本地缓存丢失（迁移/新库），网盘文件 + 索引仍在
+        with app.state.session_factory() as db:
+            for row in db.execute(select(NoteState)).scalars().all():
+                db.delete(row)
+            for row in db.execute(select(Note)).scalars().all():
+                db.delete(row)
+            for row in db.execute(select(NoteFolder)).scalars().all():
+                db.delete(row)
+            db.commit()
+        assert client.get(f"/api/note/info/{note['id']}").json()["data"] is None
+
+        with app.state.session_factory() as db:
+            result = note_netdisk.import_all(app.state.settings, db)
+            db.commit()
+        assert result["notes"] == 1
+        assert result["folders"] == 1
+        info = client.get(f"/api/note/info/{note['id']}").json()["data"]
+        assert info["title"] == "可恢复笔记"
+        assert info["content"] == "网盘里的正文"
+        assert info["folderId"] == folder["id"]
+        assert info["folderName"] == "资料"
+        assert info["starred"] is True
     finally:
         client.__exit__(None, None, None)

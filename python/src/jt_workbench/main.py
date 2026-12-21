@@ -136,6 +136,36 @@ def _start_note_storage_migration(app) -> None:
     threading.Thread(target=worker, name="storage-migrate", daemon=True).start()
 
 
+def _start_note_netdisk_export(app) -> None:
+    """百度网盘已配置并授权时，后台把所有笔记导出为网盘「笔记」目录（Markdown + 索引）。"""
+    settings = app.state.settings
+    try:
+        from jt_workbench.services import note_netdisk, object_storage
+        from jt_workbench.services.baidu_pan import BaiduBackend
+
+        if object_storage.backend_type(settings) != "BAIDU":
+            return
+        if not BaiduBackend(settings).status().get("authorized"):
+            return
+    except Exception:
+        return
+    session_factory = app.state.session_factory
+    logger = logging.getLogger(__name__)
+
+    def worker():
+        try:
+            with session_factory() as db:
+                imported = note_netdisk.import_all(settings, db)
+                db.commit()
+                result = note_netdisk.sync_all(settings, db)
+                db.commit()
+                logger.info("自动同步笔记到百度网盘完成：import=%s export=%s", imported, result)
+        except Exception:
+            logger.exception("自动同步笔记到百度网盘失败")
+
+    threading.Thread(target=worker, name="note-netdisk-sync", daemon=True).start()
+
+
 def _mount_spa(app) -> None:
     configured = os.environ.get("JT_WEB_DIST")
     if configured:
@@ -200,4 +230,5 @@ def build_app(settings: Settings | None = None):
     _cleanup_legacy_jobs(app)
     _mount_spa(app)
     _start_note_storage_migration(app)
+    _start_note_netdisk_export(app)
     return app
