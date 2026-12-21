@@ -318,7 +318,7 @@ export default function MusicPage({status, onOpenPlayer}) {
             <div className="page-header music-header">
                 <div>
                     <h2>音乐</h2>
-                    <p className="muted">
+                    <p className="muted music-header-desc">
                         直接读取百度网盘 <code>{rootPath}/{MUSIC_DIR}</code> 目录，支持在线缓存、歌词同步与睡眠定时。
                     </p>
                 </div>
@@ -473,7 +473,19 @@ export default function MusicPage({status, onOpenPlayer}) {
                                         </span>
                                         {Number(track.duration) > 0 ? <span>{formatDurationSeconds(track.duration)}</span> : null}
                                         <span>{cached ? (stale ? '有新版本' : `已缓存 ${formatBytes(info.cachedSize)}`) : '未缓存'}</span>
-                                        {cached && track.hasLrc ? <span>{info.lyricCached ? '歌词已缓存' : '歌词待缓存'}</span> : null}
+                                        {cached && track.hasLrc ? (
+                                            <span
+                                                className={`music-meta-lyric ${info.lyricCached ? 'is-cached' : ''}`.trim()}
+                                                title={info.lyricCached ? '歌词已缓存' : '歌词待缓存'}
+                                            >
+                                                <span className="music-meta-lyric-full">
+                                                    {info.lyricCached ? '歌词已缓存' : '歌词待缓存'}
+                                                </span>
+                                                <span className="music-meta-lyric-short">
+                                                    {info.lyricCached ? '词✓' : '词…'}
+                                                </span>
+                                            </span>
+                                        ) : null}
                                     </div>
                                 </div>
                                 <div className="music-row-actions" onClick={(event) => event.stopPropagation()}>

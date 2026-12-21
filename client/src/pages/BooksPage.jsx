@@ -367,7 +367,7 @@ export default function BooksPage({status}) {
             <div className="page-header books-header">
                 <div>
                     <h2>书籍</h2>
-                    <p className="muted">直接读取百度网盘 <code>{status.rootPath || '/apps/个人工作台'}/书籍</code> 目录，支持 EPUB 在线阅读与 PDF 分页阅读。</p>
+                    <p className="muted books-header-desc">直接读取百度网盘 <code>{status.rootPath || '/apps/个人工作台'}/书籍</code> 目录，支持 EPUB 在线阅读与 PDF 分页阅读。</p>
                 </div>
                 <div className="books-header-actions">
                     <button className="btn" onClick={load} disabled={loading || uploading}>
