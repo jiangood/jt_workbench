@@ -361,7 +361,7 @@ export default function MusicPage({status, onOpenPlayer}) {
                                     onClick={askClearCache}
                                     disabled={autoRunning || (!cacheStats.audioCount && !cacheStats.lyricCount && !cachedCount)}
                                 >
-                                    清理本地缓存{cacheStats.audioBytes > 0 ? `（${formatBytes(cacheStats.audioBytes)}）` : ''}
+                                    清理本地缓存{`（${cachedCount} 首${cacheStats.audioBytes > 0 ? ` · ${formatBytes(cacheStats.audioBytes)}` : ''}）`}
                                 </button>
                             </div>
                         ) : null}
@@ -386,8 +386,7 @@ export default function MusicPage({status, onOpenPlayer}) {
                     ) : null}
                 </div>
                 <div className="music-summary muted small">
-                    共 {mergedTracks.length} 首 · 已缓存 {cachedCount} 首
-                    {cacheStats.audioBytes > 0 ? ` · 占用 ${formatBytes(cacheStats.audioBytes)}` : ''}
+                    共 {mergedTracks.length} 首
                 </div>
             </div>
 
@@ -485,20 +484,6 @@ export default function MusicPage({status, onOpenPlayer}) {
                                             {String(track.format || 'audio').toUpperCase()}{formatInfo.supported === false ? ' ⚠' : ''}
                                         </span>
                                         {Number(track.duration) > 0 ? <span>{formatDurationSeconds(track.duration)}</span> : null}
-                                        <span>{cached ? (stale ? '有新版本' : `已缓存 ${formatBytes(info.cachedSize)}`) : '未缓存'}</span>
-                                        {cached && track.hasLrc ? (
-                                            <span
-                                                className={`music-meta-lyric ${info.lyricCached ? 'is-cached' : ''}`.trim()}
-                                                title={info.lyricCached ? '歌词已缓存' : '歌词待缓存'}
-                                            >
-                                                <span className="music-meta-lyric-full">
-                                                    {info.lyricCached ? '歌词已缓存' : '歌词待缓存'}
-                                                </span>
-                                                <span className="music-meta-lyric-short">
-                                                    {info.lyricCached ? '词✓' : '词…'}
-                                                </span>
-                                            </span>
-                                        ) : null}
                                     </div>
                                 </div>
                                 <div className="music-row-actions" onClick={(event) => event.stopPropagation()}>
@@ -517,6 +502,14 @@ export default function MusicPage({status, onOpenPlayer}) {
                                     >⋯</button>
                                     {menuOpen ? (
                                         <div className="music-row-menu" onClick={(event) => event.stopPropagation()}>
+                                            {cached ? (
+                                                <div className="music-row-menu-info">
+                                                    <span>{stale ? `已缓存 ${formatBytes(info.cachedSize)} · 有新版本` : `已缓存 ${formatBytes(info.cachedSize)}`}</span>
+                                                    {track.hasLrc ? (
+                                                        <span>{info.lyricCached ? '歌词已缓存' : '歌词未缓存'}</span>
+                                                    ) : null}
+                                                </div>
+                                            ) : null}
                                             <button onClick={() => runAuto('lyrics', track)} disabled={autoRunning}>
                                                 自动搜索歌词
                                             </button>

@@ -3015,15 +3015,6 @@ p {
     margin-top: 3px;
 }
 
-.music-meta-lyric-short {
-    display: none;
-}
-
-.music-meta-lyric.is-cached .music-meta-lyric-short {
-    color: var(--accent);
-    font-weight: 600;
-}
-
 .music-format-tag {
     border: 1px solid var(--border);
     background: var(--panel-soft);
@@ -3084,6 +3075,19 @@ p {
     border: 1px solid var(--border);
     border-radius: 10px;
     box-shadow: var(--shadow);
+}
+
+.music-row-menu-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 10px 7px;
+    margin-bottom: 3px;
+    border-bottom: 1px solid var(--border);
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.4;
+    white-space: nowrap;
 }
 
 .music-row-menu button {
@@ -3888,14 +3892,6 @@ p {
     .music-current-tag {
         font-size: 10px;
         padding: 1px 6px;
-    }
-
-    .music-meta-lyric-full {
-        display: none;
-    }
-
-    .music-meta-lyric-short {
-        display: inline;
     }
 
     .music-row-actions {
