@@ -2245,13 +2245,43 @@ class JtApi(
 
     // ---------------- ZSXQ ----------------
 
+    private fun JSONObject.optNullableString(name: String): String? =
+        if (isNull(name)) null else optString(name).ifBlank { null }
+
+    private fun JSONObject.optNullableBool(name: String): Boolean? =
+        if (isNull(name)) null else optBoolean(name, false)
+
+    private fun parseZsxqTopic(o: JSONObject): ZsxqTopicItem = ZsxqTopicItem(
+        id = o.optString("id"),
+        topicId = o.optString("topicId"),
+        groupId = o.optNullableString("groupId"),
+        author = o.optNullableString("author"),
+        digest = o.optNullableString("digest"),
+        articleTitle = o.optNullableString("articleTitle"),
+        articleContent = o.optNullableString("articleContent"),
+        sourceCreateTime = o.optNullableString("sourceCreateTime"),
+        type = o.optNullableString("type"),
+        images = o.optNullableString("images"),
+        articleUrl = o.optNullableString("articleUrl"),
+        cover = o.optNullableString("cover"),
+        digested = o.optNullableBool("digested") ?: false,
+        likesCount = if (o.isNull("likesCount")) 0 else o.optInt("likesCount", 0),
+        commentCount = if (o.isNull("commentCount")) 0 else o.optInt("commentCount", 0),
+        hasOwnerComment = o.optNullableBool("hasOwnerComment") ?: false,
+        questionee = o.optNullableString("questionee"),
+        questionText = o.optNullableString("questionText"),
+        answerOwner = o.optNullableString("answerOwner"),
+        answerText = o.optNullableString("answerText"),
+        answered = o.optNullableBool("answered") ?: false,
+    )
+
     suspend fun zsxqTopics(
         page: Int = 1,
         size: Int = 20,
         keyword: String? = null,
         ownerOnly: Boolean = false,
         columnId: String? = null,
-    ): List<ZsxqTopicItem> {
+    ): ZsxqPageResult {
         val body = JSONObject()
         if (!keyword.isNullOrBlank()) body.put("keyword", keyword.trim())
         if (ownerOnly) body.put("ownerOnly", true)
@@ -2262,21 +2292,19 @@ class JtApi(
             mapOf("page" to page.toString(), "size" to size.toString()),
         ).optJSONObject("data")
         val arr = data?.optJSONArray("content") ?: JSONArray()
-        return (0 until arr.length()).mapNotNull { i ->
-            val o = arr.optJSONObject(i) ?: return@mapNotNull null
-            ZsxqTopicItem(
-                id = o.optString("id"),
-                topicId = o.optString("topicId"),
-                groupId = o.optString("groupId").ifBlank { null },
-                author = o.optString("author").ifBlank { null },
-                digest = o.optString("digest").ifBlank { null },
-                articleTitle = o.optString("articleTitle").ifBlank { null },
-                articleContent = o.optString("articleContent").ifBlank { null },
-                sourceCreateTime = o.optString("sourceCreateTime").ifBlank { null },
-                type = o.optString("type").ifBlank { null },
-                images = o.optString("images").ifBlank { null },
-            )
+        val items = (0 until arr.length()).mapNotNull { i ->
+            arr.optJSONObject(i)?.let(::parseZsxqTopic)
         }
+        val totalElements = data?.let { if (it.isNull("totalElements")) null else it.optInt("totalElements", items.size) }
+        val totalPages = data?.let { if (it.isNull("totalPages")) null else it.optInt("totalPages", 0) }
+        val currentNumber = data?.let { if (it.isNull("number")) page - 1 else it.optInt("number", page - 1) } ?: (page - 1)
+        val pageSize = data?.let { if (it.isNull("size")) size else it.optInt("size", size) } ?: size
+        val hasMore = when {
+            totalPages != null && totalPages > 0 -> currentNumber + 1 < totalPages
+            totalElements != null && pageSize > 0 -> (currentNumber + 1) * pageSize < totalElements
+            else -> items.size >= size
+        }
+        return ZsxqPageResult(items = items, hasMore = hasMore)
     }
 
     suspend fun zsxqColumns(): List<ZsxqColumnItem> {
@@ -2286,11 +2314,11 @@ class JtApi(
             ZsxqColumnItem(
                 id = o.optString("id"),
                 columnId = o.optString("columnId"),
-                groupId = o.optString("groupId").ifBlank { null },
-                name = o.optString("name").ifBlank { o.optString("columnId") },
-                description = o.optString("description").ifBlank { null },
-                topicsCount = o.optInt("topicsCount", 0),
-                coverUrl = o.optString("coverUrl").ifBlank { null },
+                groupId = o.optNullableString("groupId"),
+                name = o.optNullableString("name") ?: o.optNullableString("columnId") ?: "",
+                description = o.optNullableString("description"),
+                topicsCount = if (o.isNull("topicsCount")) 0 else o.optInt("topicsCount", 0),
+                coverUrl = o.optNullableString("coverUrl"),
             )
         }
     }
@@ -2302,8 +2330,8 @@ class JtApi(
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
             ZsxqColumnTocItem(
                 id = o.optString("id"),
-                title = o.optString("title").ifBlank { null },
-                sourceCreateTime = o.optString("sourceCreateTime").ifBlank { null },
+                title = o.optNullableString("title"),
+                sourceCreateTime = o.optNullableString("sourceCreateTime"),
             )
         }
     }
@@ -2311,17 +2339,83 @@ class JtApi(
     suspend fun zsxqTopicInfo(topicRowId: String): ZsxqTopicItem? {
         val o = getJson("zsxq/info/${java.net.URLEncoder.encode(topicRowId, "UTF-8")}")
             .optJSONObject("data") ?: return null
-        return ZsxqTopicItem(
-            id = o.optString("id"),
-            topicId = o.optString("topicId"),
-            groupId = o.optString("groupId").ifBlank { null },
-            author = o.optString("author").ifBlank { null },
-            digest = o.optString("digest").ifBlank { null },
-            articleTitle = o.optString("articleTitle").ifBlank { null },
-            articleContent = o.optString("articleContent").ifBlank { null },
-            sourceCreateTime = o.optString("sourceCreateTime").ifBlank { null },
-            type = o.optString("type").ifBlank { null },
-            images = o.optString("images").ifBlank { null },
-        )
+        return parseZsxqTopic(o)
+    }
+
+    suspend fun zsxqComments(topicIds: List<String>): Map<String, List<ZsxqCommentItem>> {
+        val ids = topicIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (ids.isEmpty()) return emptyMap()
+        val data = getJson("zsxq/comments", mapOf("topicIds" to ids.joinToString(","))).optJSONObject("data")
+            ?: return emptyMap()
+        val result = LinkedHashMap<String, List<ZsxqCommentItem>>()
+        val keys = data.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val arr = data.optJSONArray(key) ?: continue
+            val list = (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val imageList = when {
+                    o.isNull("images") -> emptyList()
+                    o.optJSONArray("images") != null -> {
+                        val imagesArr = o.optJSONArray("images")!!
+                        (0 until imagesArr.length()).mapNotNull { idx ->
+                            imagesArr.optString(idx).trim().takeIf { it.isNotEmpty() && !it.equals("null", true) }
+                        }
+                    }
+                    else -> ZsxqContent.parseImageList(o.optString("images"))
+                }
+                ZsxqCommentItem(
+                    id = o.optString("id"),
+                    parent = o.optNullableString("parent"),
+                    replyTo = o.optNullableString("replyTo"),
+                    author = o.optNullableString("author"),
+                    text = o.optNullableString("text"),
+                    images = imageList,
+                    time = o.optNullableString("time"),
+                    owner = o.optNullableBool("owner") ?: false,
+                )
+            }
+            result[key] = list
+        }
+        return result
+    }
+
+    suspend fun zsxqFiles(topicIds: List<String>): Map<String, List<ZsxqFileItem>> {
+        val ids = topicIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (ids.isEmpty()) return emptyMap()
+        val data = getJson("zsxq/files", mapOf("topicIds" to ids.joinToString(","))).optJSONObject("data")
+            ?: return emptyMap()
+        val result = LinkedHashMap<String, List<ZsxqFileItem>>()
+        val keys = data.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val arr = data.optJSONArray(key) ?: continue
+            result[key] = (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                ZsxqFileItem(
+                    fileId = o.optString("fileId"),
+                    name = o.optNullableString("name"),
+                    size = if (o.isNull("size")) null else o.optLong("size"),
+                    contentType = o.optNullableString("contentType"),
+                    stored = o.optNullableBool("stored") ?: false,
+                )
+            }
+        }
+        return result
+    }
+
+    suspend fun downloadZsxqFile(topicId: String, fileId: String, target: File): File = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url(url("zsxq/file", mapOf("topicId" to topicId, "fileId" to fileId)))
+            .get()
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (response.code == 401) throw UnauthorizedException()
+            if (!response.isSuccessful) throw ApiException("下载附件失败（HTTP ${response.code}）")
+            val bytes = response.body?.bytes() ?: throw ApiException("下载附件失败")
+            target.parentFile?.mkdirs()
+            target.writeBytes(bytes)
+            target
+        }
     }
 }

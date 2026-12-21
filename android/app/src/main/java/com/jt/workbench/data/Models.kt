@@ -173,6 +173,11 @@ data class MusicAutoResult(
     val updatedItem: MusicItem? = null,
 )
 
+data class ZsxqPageResult(
+    val items: List<ZsxqTopicItem>,
+    val hasMore: Boolean,
+)
+
 data class ZsxqTopicItem(
     val id: String,
     val topicId: String,
@@ -184,6 +189,17 @@ data class ZsxqTopicItem(
     val sourceCreateTime: String?,
     val type: String?,
     val images: String? = null,
+    val articleUrl: String? = null,
+    val cover: String? = null,
+    val digested: Boolean = false,
+    val likesCount: Int = 0,
+    val commentCount: Int = 0,
+    val hasOwnerComment: Boolean = false,
+    val questionee: String? = null,
+    val questionText: String? = null,
+    val answerOwner: String? = null,
+    val answerText: String? = null,
+    val answered: Boolean = false,
 )
 
 data class ZsxqColumnItem(
@@ -200,4 +216,23 @@ data class ZsxqColumnTocItem(
     val id: String,
     val title: String?,
     val sourceCreateTime: String?,
+)
+
+data class ZsxqCommentItem(
+    val id: String,
+    val parent: String?,
+    val replyTo: String?,
+    val author: String?,
+    val text: String?,
+    val images: List<String> = emptyList(),
+    val time: String?,
+    val owner: Boolean = false,
+)
+
+data class ZsxqFileItem(
+    val fileId: String,
+    val name: String?,
+    val size: Long?,
+    val contentType: String?,
+    val stored: Boolean = false,
 )

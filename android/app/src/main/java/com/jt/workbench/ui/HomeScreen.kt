@@ -73,7 +73,7 @@ private val functionItems = listOf(
 )
 
 @Composable
-private fun FunctionArea(onOpen: (HomeSection) -> Unit) {
+private fun FunctionArea(items: List<FunctionItem>, onOpen: (HomeSection) -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -99,7 +99,7 @@ private fun FunctionArea(onOpen: (HomeSection) -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                functionItems.forEach { item ->
+                items.forEach { item ->
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -203,7 +203,12 @@ fun HomeScreen(
             ) {
                 when (section) {
                     HomeSection.HOME -> Column(modifier = Modifier.fillMaxSize()) {
-                        FunctionArea(onOpen = { openSection(it) })
+                        FunctionArea(
+                            items = functionItems.filter {
+                                it.section != HomeSection.ZSXQ || user.hasPermission("zsxq:read")
+                            },
+                            onOpen = { openSection(it) },
+                        )
                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                             NetdiskScreen(
                                 api = api,
