@@ -6,11 +6,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 use url::Url;
@@ -66,7 +64,7 @@ fn root_path(cfg: &AppConfig) -> String {
     format!("/apps/{}", cfg.app_name.trim_matches('/'))
 }
 
-fn missing_fields(cfg: &AppConfig, need_redirect: bool) -> Vec<&'static str> {
+fn missing_fields(cfg: &AppConfig, _need_redirect: bool) -> Vec<&'static str> {
     let mut missing = Vec::new();
     if cfg.app_key.trim().is_empty() {
         missing.push("百度 AppKey");
@@ -76,9 +74,6 @@ fn missing_fields(cfg: &AppConfig, need_redirect: bool) -> Vec<&'static str> {
     }
     if cfg.app_name.trim().is_empty() {
         missing.push("百度产品名称");
-    }
-    if need_redirect && cfg.redirect_uri.trim().is_empty() {
-        missing.push("授权回调地址");
     }
     missing
 }
@@ -128,7 +123,6 @@ fn status_value(app: &AppHandle) -> Result<Value, String> {
         "hasSecretKey": !cfg.secret_key.trim().is_empty(),
         "appName": app_name,
         "rootPath": if app_name.is_empty() { Value::Null } else { json!(format!("/apps/{app_name}")) },
-        "redirectUri": cfg.redirect_uri,
         "authorized": authorized,
         "expiresAt": expires_at,
         "expired": expired,
@@ -381,16 +375,23 @@ async fn response_json(resp: reqwest::Response) -> (u16, Value) {
     (status, payload)
 }
 
-fn build_auth_url(cfg: &AppConfig, state: &str) -> Result<String, String> {
-    let mut url = Url::parse(&format!("{AUTH_BASE}/oauth/2.0/authorize"))
-        .map_err(|e| format!("生成授权地址失败：{e}"))?;
-    url.query_pairs_mut()
-        .append_pair("response_type", "code")
-        .append_pair("client_id", &cfg.app_key)
-        .append_pair("redirect_uri", &cfg.redirect_uri)
-        .append_pair("scope", OAUTH_SCOPE)
-        .append_pair("state", state);
-    Ok(url.to_string())
+#[derive(Clone)]
+struct PendingDevice {
+    device_code: String,
+    app_key: String,
+    expires_at: f64,
+    interval: u64,
+}
+
+fn pending_device() -> &'static Mutex<Option<PendingDevice>> {
+    static PENDING: OnceLock<Mutex<Option<PendingDevice>>> = OnceLock::new();
+    PENDING.get_or_init(|| Mutex::new(None))
+}
+
+fn clear_pending_device() {
+    if let Ok(mut guard) = pending_device().lock() {
+        *guard = None;
+    }
 }
 
 fn build_token(
@@ -457,33 +458,36 @@ async fn refresh_token_locked(
     if refresh_token.is_empty() {
         return Err("百度网盘授权已过期，请重新授权".into());
     }
-    let body = json!({
-        "client_id": cfg.app_key,
-        "client_secret": cfg.secret_key,
-        "refresh_token": refresh_token,
-    });
     let resp = http_client()
-        .post(format!("{API_BASE}/xpan/oauth/refreshtoken"))
-        .json(&body)
+        .get(format!("{AUTH_BASE}/oauth/2.0/token"))
+        .query(&[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token.as_str()),
+            ("client_id", cfg.app_key.as_str()),
+            ("client_secret", cfg.secret_key.as_str()),
+        ])
         .send()
         .await
         .map_err(|e| format!("百度网盘授权刷新失败：网络错误（{e}）"))?;
     let (mut status, mut payload) = response_json(resp).await;
-    if status == 404 || status == 405 {
-        let resp = http_client()
-            .get(format!("{AUTH_BASE}/oauth/2.0/token"))
-            .query(&[
-                ("grant_type", "refresh_token"),
-                ("refresh_token", refresh_token.as_str()),
-                ("client_id", cfg.app_key.as_str()),
-                ("client_secret", cfg.secret_key.as_str()),
-            ])
+    if status >= 400 || payload.get("access_token").and_then(|v| v.as_str()).is_none() {
+        let body = json!({
+            "client_id": cfg.app_key,
+            "client_secret": cfg.secret_key,
+            "refresh_token": refresh_token,
+        });
+        if let Ok(resp) = http_client()
+            .post(format!("{API_BASE}/xpan/oauth/refreshtoken"))
+            .json(&body)
             .send()
             .await
-            .map_err(|e| format!("百度网盘授权刷新失败：网络错误（{e}）"))?;
-        let (s, p) = response_json(resp).await;
-        status = s;
-        payload = p;
+        {
+            let (s, p) = response_json(resp).await;
+            if s < 400 && p.get("access_token").and_then(|v| v.as_str()).is_some() {
+                status = s;
+                payload = p;
+            }
+        }
     }
     if status >= 400 || payload.get("access_token").and_then(|v| v.as_str()).is_none() {
         let detail = oauth_error_of(&payload).unwrap_or_else(|| fmt_status(status));
@@ -517,208 +521,165 @@ async fn ensure_access_token(app: &AppHandle, force: bool) -> Result<String, Str
     Ok(token.access_token)
 }
 
-async fn exchange_code(app: &AppHandle, cfg: &AppConfig, code: &str) -> Result<(), String> {
+fn device_auth_url(verification_url: &str, user_code: &str) -> String {
+    let base = verification_url.trim();
+    let base = if base.is_empty() {
+        "https://openapi.baidu.com/device"
+    } else {
+        base
+    };
+    match Url::parse(base) {
+        Ok(mut url) => {
+            url.query_pairs_mut()
+                .append_pair("display", "mobile")
+                .append_pair("code", user_code);
+            url.to_string()
+        }
+        Err(_) => format!("{base}?display=mobile&code={user_code}"),
+    }
+}
+
+#[tauri::command]
+pub async fn baidu_oauth_start(app: AppHandle) -> Result<Value, String> {
+    let cfg = ensure_config(&app, false)?;
     let resp = http_client()
-        .get(format!("{AUTH_BASE}/oauth/2.0/token"))
+        .get(format!("{AUTH_BASE}/oauth/2.0/device/code"))
         .query(&[
-            ("grant_type", "authorization_code"),
-            ("code", code),
+            ("response_type", "device_code"),
             ("client_id", cfg.app_key.as_str()),
-            ("client_secret", cfg.secret_key.as_str()),
-            ("redirect_uri", cfg.redirect_uri.as_str()),
+            ("scope", OAUTH_SCOPE),
         ])
         .send()
         .await
-        .map_err(|e| format!("百度网盘授权失败：网络错误（{e}）"))?;
+        .map_err(|e| format!("获取百度设备码失败：网络错误（{e}）"))?;
     let (status, payload) = response_json(resp).await;
-    if status >= 400 || payload.get("access_token").and_then(|v| v.as_str()).is_none() {
+    let device_code = payload
+        .get("device_code")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if status >= 400 || device_code.is_empty() {
         let detail = oauth_error_of(&payload).unwrap_or_else(|| fmt_status(status));
-        return Err(format!("百度网盘授权失败：{detail}"));
+        return Err(format!("获取百度设备码失败：{detail}"));
     }
-    let token = build_token(cfg, &payload, None)?;
-    store::save_token(app, &token)
+    let user_code = payload
+        .get("user_code")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if user_code.is_empty() {
+        return Err("百度未返回用户码".into());
+    }
+    let verification_url = payload
+        .get("verification_url")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("https://openapi.baidu.com/device")
+        .to_string();
+    let qrcode_url = payload
+        .get("qrcode_url")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let expires_in = payload
+        .get("expires_in")
+        .and_then(json_u64)
+        .unwrap_or(300)
+        .max(30);
+    let interval = payload
+        .get("interval")
+        .and_then(json_u64)
+        .unwrap_or(5)
+        .max(5);
+    let auth_url = device_auth_url(&verification_url, &user_code);
+    {
+        let mut guard = pending_device()
+            .lock()
+            .map_err(|_| "设备码状态锁定失败".to_string())?;
+        *guard = Some(PendingDevice {
+            device_code,
+            app_key: cfg.app_key.clone(),
+            expires_at: now_secs() + expires_in as f64,
+            interval,
+        });
+    }
+    let _ = app.opener().open_url(&auth_url, None::<&str>);
+    Ok(json!({
+        "userCode": user_code,
+        "verificationUrl": verification_url,
+        "qrcodeUrl": qrcode_url,
+        "authUrl": auth_url,
+        "expiresIn": expires_in,
+        "interval": interval,
+    }))
 }
 
-fn looks_loopback(redirect_uri: &str) -> bool {
-    Url::parse(redirect_uri)
-        .ok()
-        .map(|url| {
-            url.scheme() == "http"
-                && matches!(url.host_str(), Some("127.0.0.1") | Some("localhost"))
-        })
+#[tauri::command]
+pub async fn baidu_oauth_poll(app: AppHandle) -> Result<Value, String> {
+    let cfg = ensure_config(&app, false)?;
+    let pending = {
+        let guard = pending_device()
+            .lock()
+            .map_err(|_| "设备码状态锁定失败".to_string())?;
+        match guard.clone() {
+            Some(item) => item,
+            None => return Err("请先点击“开始百度授权”获取设备码".into()),
+        }
+    };
+    if pending.app_key != cfg.app_key {
+        clear_pending_device();
+        return Err("应用配置已变更，请重新开始授权".into());
+    }
+    if now_secs() > pending.expires_at {
+        clear_pending_device();
+        return Err("授权已过期，请重新开始授权".into());
+    }
+    let resp = http_client()
+        .get(format!("{AUTH_BASE}/oauth/2.0/token"))
+        .query(&[
+            ("grant_type", "device_token"),
+            ("code", pending.device_code.as_str()),
+            ("client_id", cfg.app_key.as_str()),
+            ("client_secret", cfg.secret_key.as_str()),
+        ])
+        .send()
+        .await
+        .map_err(|e| format!("百度网盘授权轮询失败：网络错误（{e}）"))?;
+    let (_status, payload) = response_json(resp).await;
+    if payload
+        .get("access_token")
+        .and_then(|v| v.as_str())
+        .map(|s| !s.trim().is_empty())
         .unwrap_or(false)
-}
-
-fn write_http_response(stream: &mut TcpStream, status: u16, body: &str) {
-    let reason = if status == 200 { "OK" } else { "ERROR" };
-    let response = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.as_bytes().len()
-    );
-    let _ = stream.write_all(response.as_bytes());
-    let _ = stream.flush();
-}
-
-fn capture_oauth_code(
-    app: &AppHandle,
-    redirect_uri: &str,
-    expected_state: &str,
-    auth_url: &str,
-) -> Result<String, String> {
-    let url = Url::parse(redirect_uri).map_err(|e| format!("授权回调地址无效：{e}"))?;
-    if url.scheme() != "http" {
-        return Err("本机回调授权需要 http://127.0.0.1:<端口>/callback 形式的回调地址".into());
+    {
+        let token = build_token(&cfg, &payload, None)?;
+        store::save_token(&app, &token)?;
+        clear_pending_device();
+        let mut result = status_value(&app)?;
+        result["status"] = json!("ok");
+        return Ok(result);
     }
-    let host = url.host_str().unwrap_or("");
-    if host != "127.0.0.1" && host != "localhost" {
-        return Err("授权回调地址不是本机地址，请使用手动授权".into());
+    let err = oauth_error_of(&payload).unwrap_or_default();
+    let lower = err.to_lowercase();
+    let pending_error = err.is_empty()
+        || lower.contains("pending")
+        || lower.contains("slow")
+        || lower.contains("wait")
+        || lower.contains("未授权");
+    if pending_error {
+        let mut result = json!({
+            "status": "pending",
+            "interval": pending.interval,
+        });
+        result["expiresIn"] = json!((pending.expires_at - now_secs()).max(0.0).ceil() as i64);
+        return Ok(result);
     }
-    let port = url.port().unwrap_or(80);
-    let listener = TcpListener::bind(("127.0.0.1", port))
-        .map_err(|e| format!("监听本机回调端口 {port} 失败：{e}"))?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|e| format!("设置回调监听失败：{e}"))?;
-    app.opener()
-        .open_url(auth_url, None::<&str>)
-        .map_err(|e| format!("打开系统浏览器失败：{e}"))?;
-
-    let deadline = Instant::now() + Duration::from_secs(180);
-    loop {
-        if Instant::now() > deadline {
-            return Err("等待百度授权超时，请重新发起授权".into());
-        }
-        match listener.accept() {
-            Ok((mut stream, _)) => {
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                let mut buf = [0u8; 8192];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let request = String::from_utf8_lossy(&buf[..n]);
-                let target = request
-                    .lines()
-                    .next()
-                    .and_then(|line| line.split_whitespace().nth(1))
-                    .unwrap_or("/");
-                let parse_url = Url::parse(&format!("http://127.0.0.1:{port}{target}")).ok();
-                let mut code: Option<String> = None;
-                let mut state: Option<String> = None;
-                let mut oauth_error: Option<String> = None;
-                let mut oauth_desc: Option<String> = None;
-                if let Some(parsed) = parse_url {
-                    for (key, value) in parsed.query_pairs() {
-                        match key.as_ref() {
-                            "code" => code = Some(value.into_owned()),
-                            "state" => state = Some(value.into_owned()),
-                            "error" => oauth_error = Some(value.into_owned()),
-                            "error_description" => oauth_desc = Some(value.into_owned()),
-                            _ => {}
-                        }
-                    }
-                }
-                if let Some(err) = oauth_error {
-                    let message = oauth_desc.unwrap_or(err);
-                    write_http_response(
-                        &mut stream,
-                        400,
-                        "<h3>百度授权失败</h3><p>请回到工作台查看错误信息。</p>",
-                    );
-                    return Err(format!("百度授权失败：{message}"));
-                }
-                if let Some(value) = code {
-                    if let Some(callback_state) = state {
-                        if callback_state != expected_state {
-                            write_http_response(
-                                &mut stream,
-                                400,
-                                "<h3>授权校验失败</h3><p>state 不匹配，请重新授权。</p>",
-                            );
-                            return Err("授权回调 state 不匹配，请重新发起授权".into());
-                        }
-                    }
-                    write_http_response(
-                        &mut stream,
-                        200,
-                        "<h3>百度网盘授权成功</h3><p>可以关闭此页面并返回工作台。</p>",
-                    );
-                    return Ok(value);
-                }
-                write_http_response(&mut stream, 404, "<h3>Not Found</h3>");
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(60));
-            }
-            Err(err) => return Err(format!("本机回调监听失败：{err}")),
-        }
-    }
-}
-
-#[tauri::command]
-pub async fn baidu_oauth_login(app: AppHandle) -> Result<Value, String> {
-    let cfg = ensure_config(&app, true)?;
-    let state = uuid::Uuid::new_v4().simple().to_string();
-    let auth_url = build_auth_url(&cfg, &state)?;
-    let local_callback = cfg!(not(target_os = "android")) && looks_loopback(&cfg.redirect_uri);
-    if !local_callback {
-        return Ok(json!({
-            "needsManual": true,
-            "authUrl": auth_url,
-            "state": state,
-        }));
-    }
-    let redirect = cfg.redirect_uri.clone();
-    let expected = state.clone();
-    let auth_url_clone = auth_url.clone();
-    let app_for_capture = app.clone();
-    let code = tauri::async_runtime::spawn_blocking(move || {
-        capture_oauth_code(&app_for_capture, &redirect, &expected, &auth_url_clone)
-    })
-    .await
-    .map_err(|e| format!("授权线程失败：{e}"))??;
-    exchange_code(&app, &cfg, &code).await?;
-    let mut status = status_value(&app)?;
-    status["needsManual"] = json!(false);
-    Ok(status)
-}
-
-fn extract_code(input: &str) -> String {
-    let trimmed = input.trim();
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        if let Ok(url) = Url::parse(trimmed) {
-            for (key, value) in url.query_pairs() {
-                if key == "code" && !value.trim().is_empty() {
-                    return value.into_owned();
-                }
-            }
-        }
-    }
-    if trimmed.contains("code=") {
-        let synthetic = if trimmed.starts_with('?') {
-            format!("http://localhost/{trimmed}")
-        } else {
-            format!("http://localhost/?{trimmed}")
-        };
-        if let Ok(url) = Url::parse(&synthetic) {
-            for (key, value) in url.query_pairs() {
-                if key == "code" && !value.trim().is_empty() {
-                    return value.into_owned();
-                }
-            }
-        }
-    }
-    trimmed.to_string()
-}
-
-#[tauri::command]
-pub async fn baidu_oauth_exchange_code(app: AppHandle, code_or_url: String) -> Result<Value, String> {
-    let code = extract_code(&code_or_url);
-    if code.is_empty() {
-        return Err("请输入授权码或完整回调地址".into());
-    }
-    let cfg = ensure_config(&app, true)?;
-    exchange_code(&app, &cfg, &code).await?;
-    let mut status = status_value(&app)?;
-    status["needsManual"] = json!(true);
-    Ok(status)
+    clear_pending_device();
+    Err(format!("百度网盘授权失败：{err}"))
 }
 
 async fn api_call_get(

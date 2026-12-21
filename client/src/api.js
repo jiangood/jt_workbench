@@ -3,8 +3,8 @@ import {invoke} from '@tauri-apps/api/core';
 export const api = {
     status: () => invoke('baidu_status'),
     saveConfig: (payload) => invoke('save_config', {payload}),
-    oauthLogin: () => invoke('baidu_oauth_login'),
-    exchangeCode: (codeOrUrl) => invoke('baidu_oauth_exchange_code', {codeOrUrl}),
+    oauthStart: () => invoke('baidu_oauth_start'),
+    oauthPoll: () => invoke('baidu_oauth_poll'),
     logout: () => invoke('baidu_logout'),
     openExternal: (url) => invoke('open_external', {url}),
     listDir: (dir) => invoke('baidu_list_dir', {dir}),

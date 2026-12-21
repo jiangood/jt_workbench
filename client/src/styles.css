@@ -420,6 +420,40 @@ p {
     margin-bottom: 4px;
 }
 
+.device-auth {
+    text-align: center;
+}
+
+.device-code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: 0.16em;
+    padding: 8px 12px;
+    margin: 6px 0 10px;
+    background: #fff;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    user-select: all;
+}
+
+.device-auth .actions {
+    justify-content: center;
+    margin-top: 8px;
+}
+
+.device-qr {
+    display: block;
+    width: 168px;
+    height: 168px;
+    object-fit: contain;
+    margin: 12px auto 2px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: #fff;
+    padding: 6px;
+}
+
 .scope-info {
     display: flex;
     flex-wrap: wrap;

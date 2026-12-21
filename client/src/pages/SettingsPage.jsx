@@ -1,9 +1,8 @@
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {api, errorText} from '../api.js';
 import {ConfirmModal} from '../components/Modal.jsx';
 
 const DEFAULT_APP_NAME = '个人工作台';
-const DEFAULT_REDIRECT_URI = 'http://127.0.0.1:17890/callback';
 
 export default function SettingsPage({status, onStatus}) {
     const [form, setForm] = useState({
@@ -13,12 +12,21 @@ export default function SettingsPage({status, onStatus}) {
     const [busy, setBusy] = useState('');
     const [message, setMessage] = useState('');
     const [error, setError] = useState('');
-    const [manual, setManual] = useState(null);
-    const [manualInput, setManualInput] = useState('');
+    const [device, setDevice] = useState(null);
+    const [qrFailed, setQrFailed] = useState(false);
     const [logoutOpen, setLogoutOpen] = useState(false);
+    const pollTimerRef = useRef(null);
+    const pollActiveRef = useRef(false);
 
     const readonlyAppName = status?.appName || DEFAULT_APP_NAME;
-    const readonlyRedirectUri = status?.redirectUri || DEFAULT_REDIRECT_URI;
+
+    const stopPolling = () => {
+        pollActiveRef.current = false;
+        if (pollTimerRef.current) {
+            window.clearTimeout(pollTimerRef.current);
+            pollTimerRef.current = null;
+        }
+    };
 
     useEffect(() => {
         setForm({
@@ -26,6 +34,8 @@ export default function SettingsPage({status, onStatus}) {
             secretKey: '',
         });
     }, [status?.appKey]);
+
+    useEffect(() => () => stopPolling(), []);
 
     const update = (key) => (event) => {
         setForm((prev) => ({...prev, [key]: event.target.value}));
@@ -39,8 +49,6 @@ export default function SettingsPage({status, onStatus}) {
             const next = await api.saveConfig({
                 appKey: form.appKey,
                 secretKey: form.secretKey,
-                appName: readonlyAppName,
-                redirectUri: readonlyRedirectUri,
             });
             onStatus(next);
             setForm((prev) => ({...prev, secretKey: ''}));
@@ -53,44 +61,53 @@ export default function SettingsPage({status, onStatus}) {
     };
 
     const startOAuth = async () => {
+        stopPolling();
         setBusy('oauth');
         setError('');
         setMessage('');
-        setManual(null);
+        setDevice(null);
+        setQrFailed(false);
         try {
-            const result = await api.oauthLogin();
-            if (result?.needsManual) {
-                setManual({authUrl: result.authUrl, state: result.state});
-                setMessage('回调地址不是本机地址，请手动打开授权页并粘贴回调地址或授权码');
-            } else {
-                onStatus(result);
-                setMessage('百度网盘授权成功');
-            }
+            const result = await api.oauthStart();
+            setDevice(result);
+            setBusy('waiting');
+            setMessage('请用手机百度/网盘扫码，或在浏览器授权页输入用户码完成授权');
+            const intervalMs = Math.max(5, Number(result?.interval || 5)) * 1000;
+            pollActiveRef.current = true;
+            const tick = async () => {
+                if (!pollActiveRef.current) return;
+                try {
+                    const polled = await api.oauthPoll();
+                    if (!pollActiveRef.current) return;
+                    if (polled?.status === 'pending') {
+                        pollTimerRef.current = window.setTimeout(tick, intervalMs);
+                        return;
+                    }
+                    stopPolling();
+                    setDevice(null);
+                    setBusy('');
+                    onStatus(polled);
+                    setMessage('百度网盘授权成功');
+                } catch (err) {
+                    stopPolling();
+                    setDevice(null);
+                    setBusy('');
+                    setError(errorText(err));
+                }
+            };
+            pollTimerRef.current = window.setTimeout(tick, intervalMs);
         } catch (err) {
-            setError(errorText(err));
-        } finally {
+            stopPolling();
             setBusy('');
+            setError(errorText(err));
         }
     };
 
-    const exchangeManualCode = async () => {
-        if (!manualInput.trim()) {
-            setError('请粘贴百度回调地址或授权码');
-            return;
-        }
-        setBusy('exchange');
-        setError('');
-        try {
-            const result = await api.exchangeCode(manualInput.trim());
-            onStatus(result);
-            setManual(null);
-            setManualInput('');
-            setMessage('百度网盘授权成功');
-        } catch (err) {
-            setError(errorText(err));
-        } finally {
-            setBusy('');
-        }
+    const cancelOAuthWait = () => {
+        stopPolling();
+        setDevice(null);
+        setBusy('');
+        setMessage('已取消授权等待');
     };
 
     const doLogout = async () => {
@@ -158,7 +175,7 @@ export default function SettingsPage({status, onStatus}) {
                         {busy === 'save' ? '保存中…' : '保存配置'}
                     </button>
                     <button className="btn primary" onClick={startOAuth} disabled={!!busy || !status?.configured}>
-                        {busy === 'oauth' ? '等待授权…' : '开始百度授权'}
+                        {busy === 'oauth' ? '获取设备码…' : busy === 'waiting' ? '等待授权…' : '开始百度授权'}
                     </button>
                     {!status?.configured ? (
                         <span className="field-hint">
@@ -170,30 +187,28 @@ export default function SettingsPage({status, onStatus}) {
                 <div className="scope-info">
                     <span>产品：{readonlyAppName}</span>
                     <span>目录：/apps/{readonlyAppName}</span>
-                    <span>回调：{readonlyRedirectUri}</span>
+                    <span>授权方式：设备码（免回调）</span>
                 </div>
 
-                {manual ? (
-                    <div className="sub-card">
-                        <div className="sub-title">手动授权</div>
+                {device ? (
+                    <div className="sub-card device-auth">
+                        <div className="sub-title">等待百度网盘授权</div>
                         <div className="field-hint" style={{marginBottom: 8}}>
-                            在浏览器打开下面的地址完成授权，然后把浏览器跳转后的完整回调地址粘贴到下方。
+                            使用手机百度 App 或百度网盘扫描二维码，或在浏览器页面输入下面的用户码。
                         </div>
-                        <div className="url-box">{manual.authUrl}</div>
+                        <div className="device-code">{device.userCode}</div>
                         <div className="actions">
-                            <button className="btn" onClick={() => api.openExternal(manual.authUrl)}>打开授权页</button>
+                            <button className="btn" onClick={() => api.openExternal(device.authUrl)}>打开授权页</button>
+                            <button className="btn" onClick={cancelOAuthWait}>取消等待</button>
                         </div>
-                        <div className="inline-form" style={{marginTop: 10}}>
-                            <input
-                                className="input"
-                                value={manualInput}
-                                onChange={(e) => setManualInput(e.target.value)}
-                                placeholder="粘贴 http://.../callback?code=... 或直接填写 code"
+                        {device.qrcodeUrl && !qrFailed ? (
+                            <img
+                                className="device-qr"
+                                src={device.qrcodeUrl}
+                                alt="百度授权二维码"
+                                onError={() => setQrFailed(true)}
                             />
-                            <button className="btn primary" onClick={exchangeManualCode} disabled={!!busy}>
-                                {busy === 'exchange' ? '处理中…' : '完成授权'}
-                            </button>
-                        </div>
+                        ) : null}
                     </div>
                 ) : null}
             </section>
@@ -218,7 +233,7 @@ export default function SettingsPage({status, onStatus}) {
                     </>
                 ) : (
                     <p className="muted">
-                        尚未完成授权。点击上方「开始百度授权」，在浏览器中登录百度账号并同意网盘授权即可。
+                        尚未完成授权。点击上方「开始百度授权」，用手机百度/网盘扫码，或在打开的授权页输入用户码即可完成授权。
                     </p>
                 )}
             </section>
