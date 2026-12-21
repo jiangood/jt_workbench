@@ -1042,6 +1042,11 @@ p {
     margin-bottom: 10px;
 }
 
+.editor-back,
+.mobile-editor-banner {
+    display: none;
+}
+
 .title-input {
     flex: 1;
     min-width: 0;
@@ -2339,10 +2344,22 @@ p {
 
     .notes-layout {
         flex-direction: column;
+        height: 100%;
+        min-height: 0;
+    }
+
+    .notes-layout:not(.editing) .note-editor {
+        display: none;
+    }
+
+    .notes-layout.editing .notes-sidebar,
+    .notes-layout.editing .notes-list {
+        display: none;
     }
 
     .notes-sidebar {
         width: 100%;
+        flex-shrink: 0;
         flex-direction: row;
         align-items: center;
         gap: 4px;
@@ -2350,28 +2367,38 @@ p {
         border-right: none;
         border-bottom: 1px solid var(--border);
         overflow-x: auto;
+        overflow-y: hidden;
+        -webkit-overflow-scrolling: touch;
     }
 
     .side-title {
         display: none;
     }
 
-    .side-item {
+    .notes-sidebar .side-item {
         width: auto;
+        flex-shrink: 0;
         white-space: nowrap;
         margin-bottom: 0;
     }
 
     .folder-list {
         display: flex;
+        flex: 0 0 auto;
         overflow: visible;
     }
 
     .notes-list {
         width: 100%;
-        max-height: 210px;
+        flex: 1;
+        min-height: 0;
+        max-height: none;
         border-right: none;
-        border-bottom: 1px solid var(--border);
+        border-bottom: none;
+    }
+
+    .note-items {
+        padding: 6px 10px 14px;
     }
 
     .note-editor {
@@ -2382,6 +2409,32 @@ p {
 
     .editor-head {
         flex-wrap: wrap;
+        align-items: center;
+    }
+
+    .editor-head .title-input {
+        flex: 1 1 140px;
+        font-size: 18px;
+    }
+
+    .editor-head .editor-actions {
+        margin-left: auto;
+    }
+
+    .editor-back {
+        display: inline-flex;
+        align-items: center;
+        padding: 6px 10px;
+        font-size: 12px;
+        flex-shrink: 0;
+    }
+
+    .mobile-editor-banner {
+        display: block;
+    }
+
+    .content-editor {
+        min-height: 140px;
     }
 
     .table th:nth-child(3),

@@ -13,6 +13,7 @@ import {
     safeSegment,
 } from '../notes.js';
 import {ConfirmModal, PasswordModal, PromptModal} from '../components/Modal.jsx';
+import {useAndroidBack} from '../useAndroidBack.js';
 
 const VIEW_ALL = 'all';
 const VIEW_STARRED = '__starred__';
@@ -69,6 +70,28 @@ export default function NotesPage({status}) {
     const [confirm, setConfirm] = useState(null);
 
     const flash = (text) => setMessage(text);
+
+    const closeEditor = () => {
+        if (draft?.dirty && !window.confirm('当前笔记有未保存修改，确定返回列表吗？')) return;
+        setUnlock(null);
+        setDraft(null);
+    };
+
+    useAndroidBack(() => {
+        if (confirm) {
+            setConfirm(null);
+            return;
+        }
+        if (prompt) {
+            setPrompt(null);
+            return;
+        }
+        if (unlock) {
+            setUnlock(null);
+            return;
+        }
+        if (draft) closeEditor();
+    });
 
     useEffect(() => {
         if (!message) return undefined;
@@ -539,7 +562,7 @@ export default function NotesPage({status}) {
     const readOnly = !!draft?.deletedAt;
 
     return (
-        <div className="notes-layout">
+        <div className={`notes-layout ${draft ? 'editing' : ''}`}>
             <aside className="notes-sidebar">
                 <div className="side-title">笔记</div>
                 <button
@@ -658,7 +681,17 @@ export default function NotesPage({status}) {
                     </div>
                 ) : (
                     <>
+                        {offline ? <div className="banner warn small mobile-editor-banner">离线缓存模式</div> : null}
+                        {error ? <div className="banner error small mobile-editor-banner">{error}</div> : null}
+                        {message ? <div className="banner info small mobile-editor-banner">{message}</div> : null}
                         <div className="editor-head">
+                            <button
+                                className="btn editor-back"
+                                onClick={closeEditor}
+                                aria-label="返回笔记列表"
+                            >
+                                ← 返回
+                            </button>
                             <input
                                 className="title-input"
                                 value={draft.title}
