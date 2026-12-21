@@ -2,7 +2,9 @@ using System.Net;
 using System.Net.Http;
 using System.Text;
 using JtWorkbench.Core;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using System.Text.RegularExpressions;
 using Xunit;
 
 namespace JtWorkbench.Core.Tests;
@@ -135,6 +137,150 @@ public class NetdiskClientTests
         {
             Directory.Delete(tempDir, true);
         }
+    }
+
+    [Fact]
+    public async Task SavesStarsAndDeletesNotesDirectlyOnNetdisk()
+    {
+        var reqs = new List<string>();
+        var files = new Dictionary<string, byte[]>();
+        var uploads = new Dictionary<string, (string Path, byte[] Bytes)>();
+        var index = new JObject
+        {
+            ["v"] = 1,
+            ["updatedAt"] = 1,
+            ["folders"] = new JArray(),
+            ["notes"] = new JObject(),
+        };
+        var handler = new FakeHandler(request =>
+        {
+            var uri = request.RequestUri!;
+            reqs.Add(uri.Host + uri.AbsolutePath + uri.Query);
+            if (uri.AbsolutePath.EndsWith("/api/storage/baidu/ticket"))
+            {
+                var body = JObject.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+                var key = body.Value<string>("key") ?? "";
+                var url = key.StartsWith("baidu:") ? "https://download.test/file?key=" + Uri.EscapeDataString(key) : "https://download.test/index";
+                return Json(new JObject
+                {
+                    ["success"] = true, ["code"] = 200,
+                    ["data"] = new JObject { ["supported"] = true, ["url"] = url, ["headers"] = new JObject { ["User-Agent"] = "pan.baidu.com" }, ["size"] = 10 },
+                }.ToString());
+            }
+            if (uri.Host == "download.test")
+            {
+                if (uri.AbsolutePath == "/index") return Text(index.ToString(Formatting.None));
+                var key = Uri.UnescapeDataString(uri.Query.Substring(uri.Query.IndexOf("key=") + 4));
+                var path = "/apps/music-test-app/" + key.Substring("baidu:".Length);
+                return Text(Encoding.UTF8.GetString(files.TryGetValue(path, out var data) ? data : Array.Empty<byte>()));
+            }
+            if (uri.AbsolutePath.EndsWith("/api/storage/baidu/upload/prepare"))
+            {
+                var body = JObject.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+                var dir = body.Value<string>("dir") ?? "";
+                var name = body.Value<string>("filename") ?? "";
+                var uploadId = "up-" + uploads.Count;
+                uploads[uploadId] = ("/apps/music-test-app/" + dir + "/" + name, Array.Empty<byte>());
+                return Json(new JObject
+                {
+                    ["success"] = true, ["code"] = 200,
+                    ["data"] = new JObject
+                    {
+                        ["supported"] = true, ["area"] = "netdisk", ["uploadId"] = uploadId,
+                        ["objectName"] = "baidu:" + dir + "/" + name,
+                        ["remotePath"] = "/apps/music-test-app/" + dir + "/" + name,
+                        ["accessToken"] = "access-1", ["chunkSize"] = 4 * 1024 * 1024, ["size"] = body["size"],
+                    },
+                }.ToString());
+            }
+            if (uri.AbsolutePath.EndsWith("/api/storage/baidu/upload/complete"))
+            {
+                return Json("{\"success\":true,\"code\":200,\"data\":{\"supported\":true,\"area\":\"netdisk\",\"key\":\"k\",\"item\":{}}}");
+            }
+            if (uri.Host == "pan.baidu.com" && uri.Query.Contains("method=precreate"))
+            {
+                var form = Uri.UnescapeDataString(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+                var path = Regex.Match(form, "(?:^|&)path=([^&]+)").Groups[1].Value;
+                var uploadId = "bu-" + uploads.Count;
+                uploads[uploadId] = (path, Array.Empty<byte>());
+                return Json("{\"errno\":0,\"uploadid\":\"" + uploadId + "\",\"block_list\":[0]}");
+            }
+            if (uri.Host == "d.pcs.baidu.com") return Json("{\"errno\":0,\"servers\":[{\"server\":\"https://upload.test\"}]}");
+            if (uri.Host == "upload.test")
+            {
+                var query = uri.Query;
+                var upId = query.Substring(query.IndexOf("uploadid=") + 9).Split('&')[0];
+                var raw = request.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+                var start = IndexOf(raw, Encoding.ASCII.GetBytes("\r\n\r\n")) + 4;
+                var end = LastIndexOf(raw, Encoding.ASCII.GetBytes("\r\n--"));
+                var payload = raw.Skip(start).Take(Math.Max(0, end - start)).ToArray();
+                if (uploads.ContainsKey(upId)) uploads[upId] = (uploads[upId].Path, payload);
+                return Json("{\"errno\":0}");
+            }
+            if (uri.Host == "pan.baidu.com" && uri.Query.Contains("method=create"))
+            {
+                var form = Uri.UnescapeDataString(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+                var path = Regex.Match(form, "(?:^|&)path=([^&]+)").Groups[1].Value;
+                files[path] = uploads.Values.Last(u => u.Path == path).Bytes;
+                return Json("{\"errno\":0}");
+            }
+            return Json("{\"success\":false,\"code\":404,\"message\":\"not found\"}");
+        });
+        var tempDir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "jt-note-write-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            var api = new JtApiClient("https://example.test", handler, noteCachePath: Path.Combine(tempDir, "notes.db")) { SessionToken = "tok" };
+            var saved = await api.SaveNoteAsync(null, "直连笔记", "这是客户端直写的内容", null);
+            Assert.Equal(32, saved.Id.Length);
+            Assert.Contains("这是客户端直写的内容", saved.Content ?? "");
+            Assert.DoesNotContain(reqs, r => r.Contains("/api/note/create"));
+            Assert.Contains("/apps/music-test-app/笔记/.jt/index.json", files.Keys);
+            index = JObject.Parse(Encoding.UTF8.GetString(files["/apps/music-test-app/笔记/.jt/index.json"]));
+            Assert.Equal("直连笔记", index["notes"]![saved.Id]!.Value<string>("title"));
+            Assert.Contains(files.Values, v => Encoding.UTF8.GetString(v).Contains("这是客户端直写的内容"));
+
+            await api.StarNoteAsync(saved.Id, true);
+            index = JObject.Parse(Encoding.UTF8.GetString(files["/apps/music-test-app/笔记/.jt/index.json"]));
+            Assert.True(index["notes"]![saved.Id]!.Value<bool>("starred"));
+            Assert.DoesNotContain(reqs, r => r.Contains("/api/note/star"));
+
+            await api.DeleteNoteAsync(saved.Id);
+            index = JObject.Parse(Encoding.UTF8.GetString(files["/apps/music-test-app/笔记/.jt/index.json"]));
+            Assert.False(string.IsNullOrWhiteSpace(index["notes"]![saved.Id]!.Value<string>("deletedAt")));
+            Assert.DoesNotContain(reqs, r => r.Contains("/api/note/delete"));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    private static int LastIndexOf(byte[] haystack, byte[] needle)
+    {
+        for (var i = haystack.Length - needle.Length; i >= 0; i--)
+        {
+            var ok = true;
+            for (var j = 0; j < needle.Length; j++)
+            {
+                if (haystack[i + j] != needle[j]) { ok = false; break; }
+            }
+            if (ok) return i;
+        }
+        return -1;
+    }
+
+    private static int IndexOf(byte[] haystack, byte[] needle)
+    {
+        for (var i = 0; i <= haystack.Length - needle.Length; i++)
+        {
+            var ok = true;
+            for (var j = 0; j < needle.Length; j++)
+            {
+                if (haystack[i + j] != needle[j]) { ok = false; break; }
+            }
+            if (ok) return i;
+        }
+        return -1;
     }
 
     [Fact]

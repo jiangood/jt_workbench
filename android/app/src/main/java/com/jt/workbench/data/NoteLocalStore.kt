@@ -44,6 +44,10 @@ class NoteLocalStore(context: Context) : SQLiteOpenHelper(context.applicationCon
 
     fun indexUpdatedAt(): String? = getMeta(KEY_INDEX_UPDATED_AT)
 
+    fun setIndexUpdatedAt(value: String?) {
+        setMeta(writableDatabase, KEY_INDEX_UPDATED_AT, value)
+    }
+
     private fun getMeta(key: String): String? {
         readableDatabase.rawQuery("SELECT value FROM kv WHERE key = ?", arrayOf(key)).use { c ->
             return if (c.moveToFirst()) c.getString(0) else null

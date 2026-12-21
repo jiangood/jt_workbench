@@ -400,7 +400,151 @@ class JtApi(
         }
     }
 
+    private fun nextNoteTime(): String = java.time.LocalDateTime.now().withNano(0).toString()
+
+    private fun newNoteId(): String = java.util.UUID.randomUUID().toString().replace("-", "")
+
+    private fun safeNoteFileName(title: String): String {
+        val cleaned = title.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f]"), "_").trim().trim('.')
+        return cleaned.ifBlank { "无标题" }.take(80)
+    }
+
+    private fun buildNoteMarkdown(meta: JSONObject, content: String): ByteArray {
+        val encoded = android.util.Base64.encodeToString(
+            meta.toString().toByteArray(Charsets.UTF_8),
+            android.util.Base64.NO_WRAP,
+        )
+        return "<!-- jt-note-meta: $encoded -->\n$content".toByteArray(Charsets.UTF_8)
+    }
+
+    private suspend fun uploadNetdiskBytes(
+        dir: String,
+        fileName: String,
+        bytes: ByteArray,
+        overwrite: Boolean = true,
+    ): Boolean {
+        val info = prepareGenericBaiduUpload(
+            JSONObject()
+                .put("area", "netdisk")
+                .put("dir", dir)
+                .put("filename", fileName)
+                .put("size", bytes.size.toLong())
+                .put("overwrite", overwrite),
+        ) ?: return false
+        val tmp = File.createTempFile("jt-note-up-", ".tmp")
+        return try {
+            tmp.writeBytes(bytes)
+            uploadViaGenericBaiduDirect(
+                info, tmp, bytes.size.toLong(), "storage/baidu/upload/complete", null,
+            )
+            true
+        } catch (e: UnauthorizedException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            false
+        } finally {
+            runCatching { tmp.delete() }
+        }
+    }
+
+    private suspend fun uploadNetdiskIndex(index: JSONObject): Boolean {
+        index.put("updatedAt", System.currentTimeMillis())
+        val ok = uploadNetdiskBytes(
+            "笔记/.jt",
+            "index.json",
+            index.toString().toByteArray(Charsets.UTF_8),
+            overwrite = true,
+        )
+        if (ok) noteStore?.setIndexUpdatedAt(index.opt("updatedAt")?.toString())
+        return ok
+    }
+
+    private suspend fun trySaveNoteDirect(
+        id: String?,
+        title: String,
+        content: String,
+        folderId: String?,
+    ): NoteItem? {
+        val index = fetchNetdiskIndex() ?: return null
+        val notes = index.optJSONObject("notes") ?: JSONObject().also { index.put("notes", it) }
+        val noteId = id ?: newNoteId()
+        val existingMeta = if (id != null) notes.optJSONObject(noteId) ?: return null else null
+        val meta = if (existingMeta != null) JSONObject(existingMeta.toString()) else JSONObject()
+        val now = nextNoteTime()
+        val displayTitle = title.trim().ifBlank { "无标题笔记" }
+        val oldFile = if (existingMeta != null) existingMeta.optString("file").trim() else ""
+        val fileKey = if (oldFile.isNotEmpty()) oldFile else {
+            "baidu:笔记/${safeNoteFileName(displayTitle)}-${noteId.take(8)}.md"
+        }
+        val folderName = folderId?.let { fid -> noteStore?.folders()?.firstOrNull { it.id == fid }?.name }
+        meta.put("id", noteId)
+        meta.put("title", displayTitle)
+        meta.put("folderId", folderId ?: JSONObject.NULL)
+        if (!meta.has("attachments") || meta.isNull("attachments")) meta.put("attachments", JSONObject.NULL)
+        if (!meta.has("readState") || meta.isNull("readState")) meta.put("readState", 0)
+        meta.put("encrypted", false)
+        meta.put("encryptedData", JSONObject.NULL)
+        if (!meta.has("starred") || meta.isNull("starred")) meta.put("starred", false)
+        if (!meta.has("deletedAt") || meta.isNull("deletedAt")) meta.put("deletedAt", JSONObject.NULL)
+        if (!meta.has("createTime") || meta.isNull("createTime")) meta.put("createTime", now)
+        meta.put("updateTime", now)
+        meta.put("file", fileKey)
+        notes.put(noteId, meta)
+
+        val rel = fileKey.removePrefix("baidu:")
+        val fileDir = rel.substringBeforeLast("/", "")
+        val fileName = rel.substringAfterLast("/")
+        if (!uploadNetdiskBytes(fileDir, fileName, buildNoteMarkdown(meta, content), overwrite = true)) return null
+        if (!uploadNetdiskIndex(index)) return null
+        val item = NoteItem(
+            id = noteId,
+            title = displayTitle,
+            content = content,
+            folderId = folderId,
+            folderName = folderName,
+            encrypted = false,
+            starred = meta.optBoolean("starred", false),
+            deletedAt = if (meta.isNull("deletedAt")) null else meta.optString("deletedAt"),
+            updateTime = now,
+            createTime = meta.optString("createTime"),
+            attachments = noteStore?.note(noteId)?.attachments ?: emptyList(),
+        )
+        noteStore?.upsertNote(item)
+        return item
+    }
+
+    private suspend fun tryMutateIndex(noteId: String, mutate: (JSONObject, JSONObject) -> Unit): Boolean {
+        val index = fetchNetdiskIndex() ?: return false
+        val notes = index.optJSONObject("notes") ?: return false
+        val meta = notes.optJSONObject(noteId) ?: return false
+        mutate(index, meta)
+        notes.put(noteId, meta)
+        return uploadNetdiskIndex(index)
+    }
+
     suspend fun createFolder(name: String) {
+        val direct = runCatching {
+            val index = fetchNetdiskIndex()
+            if (index != null) {
+                val folders = index.optJSONArray("folders") ?: JSONArray().also { index.put("folders", it) }
+                val id = newNoteId()
+                val displayName = name.trim().ifBlank { "未命名文件夹" }
+                folders.put(
+                    JSONObject().put("id", id).put("name", displayName)
+                        .put("parentId", JSONObject.NULL).put("seq", JSONObject.NULL),
+                )
+                if (uploadNetdiskIndex(index)) {
+                    val list = noteStore?.folders()?.toMutableList() ?: mutableListOf()
+                    list.add(NoteFolder(id, displayName))
+                    noteStore?.replaceFolders(list)
+                    return@runCatching true
+                }
+            }
+            false
+        }.getOrElse { if (it is UnauthorizedException || it is CancellationException) throw it else false }
+        if (direct) return
         val created = postJson("note/folders", JSONObject().put("name", name.trim()))
         val data = created.optJSONObject("data")
         val folders = noteStore?.folders()?.toMutableList()
@@ -411,14 +555,69 @@ class JtApi(
     }
 
     suspend fun updateFolder(id: String, name: String) {
+        val displayName = name.trim().ifBlank { "未命名文件夹" }
+        val direct = runCatching {
+            val index = fetchNetdiskIndex()
+            val folders = index?.optJSONArray("folders")
+            if (index != null && folders != null) {
+                var found = false
+                for (i in 0 until folders.length()) {
+                    val o = folders.optJSONObject(i) ?: continue
+                    if (o.optString("id") == id) {
+                        o.put("name", displayName)
+                        found = true
+                        break
+                    }
+                }
+                if (found && uploadNetdiskIndex(index)) {
+                    val list = noteStore?.folders()?.map {
+                        if (it.id == id) NoteFolder(it.id, displayName) else it
+                    }
+                    if (list != null) noteStore.replaceFolders(list)
+                    return@runCatching true
+                }
+            }
+            false
+        }.getOrElse { if (it is UnauthorizedException || it is CancellationException) throw it else false }
+        if (direct) return
         postJson("note/folders/update", JSONObject().put("id", id).put("name", name.trim()))
         val folders = noteStore?.folders()?.map {
-            if (it.id == id) NoteFolder(it.id, name.trim().ifBlank { "未命名文件夹" }) else it
+            if (it.id == id) NoteFolder(it.id, displayName) else it
         }
         if (folders != null) noteStore.replaceFolders(folders)
     }
 
     suspend fun deleteFolder(id: String) {
+        val direct = runCatching {
+            val index = fetchNetdiskIndex()
+            val folders = index?.optJSONArray("folders")
+            if (index != null && folders != null) {
+                val kept = JSONArray()
+                for (i in 0 until folders.length()) {
+                    val o = folders.optJSONObject(i) ?: continue
+                    if (o.optString("id") == id) continue
+                    if (o.optString("parentId") == id) o.put("parentId", JSONObject.NULL)
+                    kept.put(o)
+                }
+                index.put("folders", kept)
+                val notes = index.optJSONObject("notes")
+                if (notes != null) {
+                    val keys = notes.keys()
+                    while (keys.hasNext()) {
+                        val meta = notes.optJSONObject(keys.next()) ?: continue
+                        if (!meta.isNull("folderId") && meta.optString("folderId") == id) {
+                            meta.put("folderId", JSONObject.NULL)
+                        }
+                    }
+                }
+                if (uploadNetdiskIndex(index)) {
+                    noteStore?.deleteFolder(id)
+                    return@runCatching true
+                }
+            }
+            false
+        }.getOrElse { if (it is UnauthorizedException || it is CancellationException) throw it else false }
+        if (direct) return
         withContext(Dispatchers.IO) {
             execute(Request.Builder().url(url("note/folders/$id")).delete().build())
         }
@@ -467,6 +666,14 @@ class JtApi(
         encrypted: Boolean = false,
         password: String? = null,
     ): NoteItem {
+        if (!encrypted && password.isNullOrBlank()) {
+            val direct = runCatching { trySaveNoteDirect(id, title, content, folderId) }
+                .getOrElse {
+                    if (it is UnauthorizedException || it is CancellationException) throw it
+                    null
+                }
+            if (direct != null) return direct
+        }
         val body = JSONObject()
             .put("title", title.trim())
             .put("content", content)
@@ -487,23 +694,61 @@ class JtApi(
     }
 
     suspend fun deleteNote(id: String) {
-        postJson("note/delete", JSONObject().put("id", id))
-        noteStore?.markDeleted(id, java.time.Instant.now().toString())
+        val direct = runCatching {
+            val now = nextNoteTime()
+            if (tryMutateIndex(id) { _, meta -> meta.put("deletedAt", now); meta.put("updateTime", now) }) {
+                noteStore?.markDeleted(id, now)
+                true
+            } else false
+        }.getOrElse { if (it is UnauthorizedException || it is CancellationException) throw it else false }
+        if (!direct) {
+            postJson("note/delete", JSONObject().put("id", id))
+            noteStore?.markDeleted(id, java.time.Instant.now().toString())
+        }
     }
 
     suspend fun restoreNote(id: String) {
-        postJson("note/restore", JSONObject().put("id", id))
-        noteStore?.restore(id)
+        val direct = runCatching {
+            val now = nextNoteTime()
+            tryMutateIndex(id) { _, meta ->
+                meta.put("deletedAt", JSONObject.NULL)
+                meta.put("updateTime", now)
+            }.also { if (it) noteStore?.restore(id) }
+        }.getOrElse { if (it is UnauthorizedException || it is CancellationException) throw it else false }
+        if (!direct) {
+            postJson("note/restore", JSONObject().put("id", id))
+            noteStore?.restore(id)
+        }
     }
 
     suspend fun purgeNote(id: String) {
-        postJson("note/purge", JSONObject().put("id", id))
-        noteStore?.purge(id)
+        val direct = runCatching {
+            val index = fetchNetdiskIndex() ?: return@runCatching false
+            val notes = index.optJSONObject("notes") ?: return@runCatching false
+            if (!notes.has(id)) return@runCatching false
+            notes.remove(id)
+            if (uploadNetdiskIndex(index)) {
+                noteStore?.purge(id)
+                true
+            } else false
+        }.getOrElse { if (it is UnauthorizedException || it is CancellationException) throw it else false }
+        if (!direct) {
+            postJson("note/purge", JSONObject().put("id", id))
+            noteStore?.purge(id)
+        }
     }
 
     suspend fun starNote(id: String, starred: Boolean) {
-        postJson("note/star", JSONObject().put("id", id).put("starred", starred))
-        noteStore?.setStarred(id, starred)
+        val direct = runCatching {
+            tryMutateIndex(id) { _, meta ->
+                meta.put("starred", starred)
+                meta.put("updateTime", nextNoteTime())
+            }.also { if (it) noteStore?.setStarred(id, starred) }
+        }.getOrElse { if (it is UnauthorizedException || it is CancellationException) throw it else false }
+        if (!direct) {
+            postJson("note/star", JSONObject().put("id", id).put("starred", starred))
+            noteStore?.setStarred(id, starred)
+        }
     }
 
     // ---------------- Reminders ----------------

@@ -30,7 +30,7 @@
 
 - Android：`data/NoteLocalStore.kt`（SQLiteOpenHelper，库 `jt_notes_cache.db`）；`JtApi` 读取笔记时先通过百度票据拉取 `笔记/.jt/index.json` 与 `.md` 写入本地库，按标题/正文做本地 LIKE 搜索与离线打开；网盘/后端均不可用时回退 SQLite 缓存。
 - Windows：`JtWorkbench.Core/NoteLocalStore.cs`（Microsoft.Data.Sqlite，默认 `%LOCALAPPDATA%\\JtWorkbench\\notes-cache.db`）；`JtApiClient` 同样先同步网盘索引/文件，失败回退后端 API，再失败回退 SQLite 缓存。
-- 写操作（新建/编辑/删除/加星/文件夹）仍走现有后端 API（后端负责网盘同步），成功后同步更新本地 SQLite；离线写暂不支持。
+- 写操作（新建/编辑/删除/加星/文件夹）优先直写网盘索引/Markdown（个人使用场景不做并发冲突合并；以最后写入为准），成功后更新本地 SQLite；网盘不可用/旧后端/加密笔记时回退现有后端 API；离线写暂不支持。
 - 加密笔记（逐笔记密文或 `note.encrypt-password` 外层 `v1:` 密文）本地不解密，标记为加密并在打开时回退后端解锁 API。
 
 ## 客户端 SQLite 能解决什么
