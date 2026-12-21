@@ -1,11 +1,19 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {check as checkDesktopUpdate} from '@tauri-apps/plugin-updater';
 import {canInstall, install as installAndroidApk, requestInstallPermission} from 'tauri-plugin-android-installer-api';
 import {api, errorText} from '../api.js';
-import {ConfirmModal} from '../components/Modal.jsx';
+import {ConfirmModal, Modal} from '../components/Modal.jsx';
+import {formatBytes} from '../notes.js';
+import {clearAutoCacheQueue, useMusicSelector} from '../musicPlayer.js';
 
 const DEFAULT_APP_NAME = '个人工作台';
 const RELEASES_URL = 'https://github.com/jiangood/jt_workbench/releases/latest';
+const PLATFORM_LABELS = {
+    android: 'Android',
+    windows: 'Windows',
+    linux: 'Linux',
+    macos: 'macOS',
+};
 let updateCheckCache = null;
 let pendingUpdateHandle = null;
 
@@ -36,14 +44,7 @@ function normalizeDesktopUpdate(update, platform, currentVersion) {
     };
 }
 
-function formatBytes(value) {
-    const size = Number(value) || 0;
-    if (size < 1024) return `${size} B`;
-    if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
-    return `${(size / 1024 / 1024).toFixed(1)} MB`;
-}
-
-export default function SettingsPage({status, onStatus}) {
+export default function SettingsPage({status, onStatus, onNavigate}) {
     const [form, setForm] = useState({
         appKey: '',
         secretKey: '',
@@ -51,9 +52,15 @@ export default function SettingsPage({status, onStatus}) {
     const [busy, setBusy] = useState('');
     const [message, setMessage] = useState('');
     const [error, setError] = useState('');
+    const [configOpen, setConfigOpen] = useState(false);
+    const [configError, setConfigError] = useState('');
+    const [secretVisible, setSecretVisible] = useState(false);
     const [device, setDevice] = useState(null);
     const [qrFailed, setQrFailed] = useState(false);
     const [logoutOpen, setLogoutOpen] = useState(false);
+    const [cacheStats, setCacheStats] = useState({audioBytes: 0, audioCount: 0, lyricCount: 0});
+    const [cacheClearOpen, setCacheClearOpen] = useState(false);
+    const [cacheClearing, setCacheClearing] = useState(false);
     const pollTimerRef = useRef(null);
     const pollActiveRef = useRef(false);
     const [appMeta, setAppMeta] = useState({version: '', platform: ''});
@@ -63,8 +70,12 @@ export default function SettingsPage({status, onStatus}) {
     const [updateMessage, setUpdateMessage] = useState('');
     const [updateProgress, setUpdateProgress] = useState(null);
     const androidApkRef = useRef(null);
+    const activeTrackId = useMusicSelector((value) => value.currentTrack?.id || null);
 
     const readonlyAppName = status?.appName || DEFAULT_APP_NAME;
+    const isConfigured = !!status?.configured;
+    const isAuthorized = !!status?.authorized;
+    const platformLabel = PLATFORM_LABELS[appMeta.platform] || appMeta.platform || '桌面端';
 
     const stopPolling = () => {
         pollActiveRef.current = false;
@@ -74,6 +85,19 @@ export default function SettingsPage({status, onStatus}) {
         }
     };
 
+    const refreshCacheStats = useCallback(async () => {
+        try {
+            const stats = await api.musicCacheStats();
+            setCacheStats({
+                audioBytes: Number(stats?.audioBytes) || 0,
+                audioCount: Number(stats?.audioCount) || 0,
+                lyricCount: Number(stats?.lyricCount) || 0,
+            });
+        } catch {
+            /* 缓存统计失败不影响设置页其它功能 */
+        }
+    }, []);
+
     useEffect(() => {
         setForm({
             appKey: status?.appKey || '',
@@ -82,6 +106,10 @@ export default function SettingsPage({status, onStatus}) {
     }, [status?.appKey]);
 
     useEffect(() => () => stopPolling(), []);
+
+    useEffect(() => {
+        refreshCacheStats();
+    }, [refreshCacheStats, status?.authorized]);
 
     useEffect(() => {
         let disposed = false;
@@ -275,23 +303,59 @@ export default function SettingsPage({status, onStatus}) {
     const currentVersion = updateInfo?.currentVersion || appMeta.version || '—';
 
     const update = (key) => (event) => {
+        if (configError) setConfigError('');
         setForm((prev) => ({...prev, [key]: event.target.value}));
     };
 
+    const openConfigEditor = () => {
+        setForm({
+            appKey: status?.appKey || '',
+            secretKey: '',
+        });
+        setConfigError('');
+        setSecretVisible(false);
+        setConfigOpen(true);
+    };
+
+    const closeConfigEditor = () => {
+        if (busy === 'save') return;
+        setConfigOpen(false);
+        setConfigError('');
+        setSecretVisible(false);
+        setForm({
+            appKey: status?.appKey || '',
+            secretKey: '',
+        });
+    };
+
     const saveConfig = async () => {
+        const appKey = form.appKey.trim();
+        const secretKey = form.secretKey.trim();
+        if (!appKey) {
+            setConfigError('请填写 AppKey');
+            return;
+        }
+        if (!secretKey && !status?.hasSecretKey) {
+            setConfigError('请填写 SecretKey');
+            return;
+        }
+        const keyChanged = !!status?.appKey && status.appKey !== appKey;
         setBusy('save');
         setError('');
         setMessage('');
+        setConfigError('');
         try {
             const next = await api.saveConfig({
-                appKey: form.appKey,
-                secretKey: form.secretKey,
+                appKey,
+                secretKey,
             });
             onStatus(next);
-            setForm((prev) => ({...prev, secretKey: ''}));
-            setMessage('配置已保存到本机');
+            setForm((prev) => ({...prev, appKey: next?.appKey || appKey, secretKey: ''}));
+            setSecretVisible(false);
+            setConfigOpen(false);
+            setMessage(keyChanged ? '配置已保存；AppKey 已变更，请重新完成百度授权' : '配置已保存到本机');
         } catch (err) {
-            setError(errorText(err));
+            setConfigError(errorText(err));
         } finally {
             setBusy('');
         }
@@ -370,70 +434,105 @@ export default function SettingsPage({status, onStatus}) {
         }
     };
 
-    const expiresText = () => {
-        if (!status?.authorized || !status?.expiresAt) return '';
+    const clearMusicCache = async () => {
+        setCacheClearing(true);
+        setError('');
+        setMessage('');
         try {
-            return new Date(status.expiresAt).toLocaleString();
+            const result = await api.musicCacheClear(activeTrackId || null);
+            clearAutoCacheQueue();
+            setCacheClearOpen(false);
+            setMessage(`已清理本机音乐缓存，释放 ${formatBytes(Number(result?.removedBytes) || 0)}`);
+            await refreshCacheStats();
+        } catch (err) {
+            setCacheClearOpen(false);
+            setError(`清理缓存失败：${errorText(err)}`);
+        } finally {
+            setCacheClearing(false);
+        }
+    };
+
+    const expiresText = () => {
+        if (!isAuthorized || !status?.expiresAt) return '';
+        try {
+            const formatted = new Date(status.expiresAt).toLocaleString();
+            return status?.expired ? `${formatted}（已过期，访问时自动刷新）` : formatted;
         } catch {
             return '';
         }
     };
 
+    const appKeyChanged = !!status?.appKey && form.appKey.trim() !== status.appKey;
+    const statusText = isAuthorized ? '已连接' : (isConfigured ? '待授权' : '未配置');
+    const hasCache = cacheStats.audioCount > 0 || cacheStats.lyricCount > 0 || cacheStats.audioBytes > 0;
+
     return (
-        <div className="page-pad">
-            <div className="page-header">
+        <div className="page-pad settings-page">
+            <div className="page-header settings-header">
                 <div>
                     <h2>设置</h2>
                     <p className="muted">个人使用，无服务端、无账号体系；数据以百度网盘为中心。</p>
                 </div>
-                <span className={`pill ${status?.authorized ? 'ok' : 'warn'}`}>
-                    {status?.authorized ? '百度网盘已授权' : '尚未授权'}
-                </span>
             </div>
 
-            {error ? <div className="banner error">{error}</div> : null}
-            {message ? <div className="banner info">{message}</div> : null}
+            {error ? <div className="banner error" role="alert">{error}</div> : null}
+            {message ? <div className="banner info" role="status">{message}</div> : null}
 
-            <section className="card">
-                <h3>百度网盘应用配置</h3>
-                <p className="muted small">
-                    在百度网盘开放平台创建应用后填写。凭据与授权令牌保存在本机应用数据目录，不经过任何工作台服务端。
-                </p>
-                <div className="form-grid">
-                    <label>
-                        <span>AppKey</span>
-                        <input className="input" value={form.appKey} onChange={update('appKey')} placeholder="百度开放平台 AppKey"/>
-                    </label>
-                    <label>
-                        <span>SecretKey</span>
-                        <input
-                            className="input"
-                            type="password"
-                            value={form.secretKey}
-                            onChange={update('secretKey')}
-                            placeholder={status?.hasSecretKey ? '已保存，留空则不修改' : '百度开放平台 SecretKey'}
-                        />
-                    </label>
-                </div>
-                <div className="actions">
-                    <button className="btn" onClick={saveConfig} disabled={!!busy}>
-                        {busy === 'save' ? '保存中…' : '保存配置'}
-                    </button>
-                    <button className="btn primary" onClick={startOAuth} disabled={!!busy || !status?.configured}>
-                        {busy === 'oauth' ? '获取设备码…' : busy === 'waiting' ? '等待授权…' : '开始百度授权'}
-                    </button>
-                    {!status?.configured ? (
-                        <span className="field-hint">
-                            还缺少：{(status?.missing || []).join('、') || '配置项'}
-                        </span>
-                    ) : null}
+            <section className="card settings-card">
+                <div className="settings-status-head">
+                    <div className={`settings-status-icon ${isAuthorized ? '' : 'warn'}`} aria-hidden="true">
+                        {isAuthorized ? '✓' : '☁'}
+                    </div>
+                    <div className="settings-status-main">
+                        <div className="settings-status-title">百度网盘连接</div>
+                        <p className="settings-status-desc">
+                            {isAuthorized
+                                ? '本机已完成授权，可直接读写百度网盘中的数据。'
+                                : isConfigured
+                                    ? '应用配置已完成，使用手机百度 App 或百度网盘扫码完成设备码授权。'
+                                    : '请先填写百度网盘开放平台的 AppKey 与 SecretKey，再完成授权。'}
+                        </p>
+                    </div>
+                    <span className={`pill ${isAuthorized ? 'ok' : ''}`}>{statusText}</span>
                 </div>
 
-                <div className="scope-info">
-                    <span>产品：{readonlyAppName}</span>
-                    <span>目录：/apps/{readonlyAppName}</span>
-                    <span>授权方式：设备码（免回调）</span>
-                </div>
+                {isAuthorized ? (
+                    <div className="settings-kv-grid">
+                        <div className="settings-kv">
+                            <div className="settings-kv-label">应用目录</div>
+                            <div className="settings-kv-value">
+                                <code>{status.rootPath || `/apps/${readonlyAppName}`}</code>
+                            </div>
+                        </div>
+                        <div className="settings-kv">
+                            <div className="settings-kv-label">令牌有效期至</div>
+                            <div className="settings-kv-value">{expiresText() || '—'}</div>
+                        </div>
+                    </div>
+                ) : null}
+
+                {!device && (isAuthorized || isConfigured) ? (
+                    <div className="settings-actions">
+                        {isAuthorized ? (
+                            <>
+                                <button className="btn" onClick={startOAuth} disabled={!!busy}>
+                                    {busy === 'oauth' ? '获取设备码…' : busy === 'waiting' ? '等待授权…' : '重新授权'}
+                                </button>
+                                <button
+                                    className="btn danger-ghost"
+                                    onClick={() => setLogoutOpen(true)}
+                                    disabled={!!busy}
+                                >
+                                    清除本机授权
+                                </button>
+                            </>
+                        ) : (
+                            <button className="btn primary" onClick={startOAuth} disabled={!!busy}>
+                                {busy === 'oauth' ? '获取设备码…' : busy === 'waiting' ? '等待授权…' : '开始百度授权'}
+                            </button>
+                        )}
+                    </div>
+                ) : null}
 
                 {device ? (
                     <div className="sub-card device-auth">
@@ -443,7 +542,11 @@ export default function SettingsPage({status, onStatus}) {
                         </div>
                         <div className="device-code">{device.userCode}</div>
                         <div className="actions">
-                            <button className="btn" onClick={() => api.openExternal(device.authUrl)}>打开授权页</button>
+                            {device.authUrl ? (
+                                <button className="btn" onClick={() => api.openExternal(device.authUrl)}>
+                                    打开授权页
+                                </button>
+                            ) : null}
                             <button className="btn" onClick={cancelOAuthWait}>取消等待</button>
                         </div>
                         {device.qrcodeUrl && !qrFailed ? (
@@ -454,47 +557,87 @@ export default function SettingsPage({status, onStatus}) {
                                 onError={() => setQrFailed(true)}
                             />
                         ) : null}
+                        <div className="field-hint settings-device-wait">
+                            正在等待授权确认，完成后页面会自动更新，无需手动刷新。
+                        </div>
                     </div>
                 ) : null}
             </section>
 
-            <section className="card">
-                <h3>授权状态</h3>
-                {status?.authorized ? (
+            <section className="card settings-card">
+                <div className="section-head settings-section-head">
+                    <div>
+                        <h3>应用配置</h3>
+                        <p className="muted small">
+                            在百度网盘开放平台创建应用后填写；凭据与授权令牌仅保存在本机应用数据目录。
+                        </p>
+                    </div>
+                    <span className={`settings-tag ${isConfigured ? 'ok' : ''}`}>
+                        {isConfigured ? '已配置' : '待配置'}
+                    </span>
+                </div>
+
+                {isConfigured ? (
                     <>
-                        <div className="kv">
-                            <span>应用目录</span>
-                            <code>{status.rootPath}</code>
+                        <div className="settings-kv-grid">
+                            <div className="settings-kv">
+                                <div className="settings-kv-label">AppKey</div>
+                                <div className="settings-kv-value">
+                                    <code>{status.appKey || '—'}</code>
+                                </div>
+                            </div>
+                            <div className="settings-kv">
+                                <div className="settings-kv-label">SecretKey</div>
+                                <div className="settings-kv-value">
+                                    {status.hasSecretKey ? '已保存（仅本机）' : '未保存'}
+                                </div>
+                            </div>
+                            <div className="settings-kv">
+                                <div className="settings-kv-label">产品名称与目录</div>
+                                <div className="settings-kv-value">
+                                    {readonlyAppName} · <code>/apps/{readonlyAppName}</code>
+                                </div>
+                            </div>
+                            <div className="settings-kv">
+                                <div className="settings-kv-label">授权方式</div>
+                                <div className="settings-kv-value">设备码（免回调）</div>
+                            </div>
                         </div>
-                        <div className="kv">
-                            <span>令牌有效期至</span>
-                            <code>{expiresText() || '—'}</code>
-                        </div>
-                        <div className="actions">
-                            <button className="btn danger-ghost" onClick={() => setLogoutOpen(true)} disabled={!!busy}>
-                                清除本机授权
+                        <div className="settings-actions">
+                            <button className="btn" onClick={openConfigEditor} disabled={!!busy}>
+                                修改配置
                             </button>
+                            {!status.hasSecretKey ? (
+                                <span className="field-hint warn">缺少 SecretKey，请补全后再授权</span>
+                            ) : null}
                         </div>
                     </>
                 ) : (
-                    <p className="muted">
-                        尚未完成授权。点击上方「开始百度授权」，用手机百度/网盘扫码，或在打开的授权页输入用户码即可完成授权。
-                    </p>
+                    <div className="settings-empty-inline">
+                        <span className="field-hint">
+                            {status?.missing?.length
+                                ? `还缺少：${(status.missing || []).join('、')}`
+                                : '尚未填写 AppKey 与 SecretKey'}
+                        </span>
+                        <button className="btn primary" onClick={openConfigEditor} disabled={!!busy}>
+                            填写应用配置
+                        </button>
+                    </div>
                 )}
             </section>
 
-            <section className="card">
+            <section className="card settings-card">
                 <div className="section-head">
                     <div>
                         <h3>版本更新</h3>
-                        <p className="muted small">当前版本 v{currentVersion}</p>
+                        <p className="muted small">当前版本 v{currentVersion} · {platformLabel}</p>
                     </div>
                     <button className="btn" onClick={checkUpdate} disabled={!!updateBusy}>
                         {updateBusy === 'checking' ? '检查中…' : '检查更新'}
                     </button>
                 </div>
-                {updateError ? <div className="banner error">{updateError}</div> : null}
-                {updateMessage ? <div className="banner info">{updateMessage}</div> : null}
+                {updateError ? <div className="banner error" role="alert">{updateError}</div> : null}
+                {updateMessage ? <div className="banner info" role="status">{updateMessage}</div> : null}
                 {!updateInfo ? (
                     <p className="muted small">
                         {updateBusy === 'checking' ? '正在检查最新版本…' : '点击「检查更新」从 GitHub Releases 获取最新版本。'}
@@ -550,17 +693,120 @@ export default function SettingsPage({status, onStatus}) {
                         ) : null}
                     </div>
                 ) : (
-                    <p className="muted small">当前已是最新版本（v{updateInfo.currentVersion}）。</p>
+                    <div className="settings-latest">
+                        <span className="settings-latest-mark" aria-hidden="true">✓</span>
+                        <span>当前已是最新版本（v{updateInfo.currentVersion}）</span>
+                    </div>
                 )}
             </section>
 
-            <section className="card">
-                <h3>本机数据</h3>
-                <p className="muted small">
-                    网盘目录 <code>/apps/{readonlyAppName}/</code> 是数据真源：笔记索引、正文、图片和附件都保存在百度网盘。
-                    本机仅保存百度令牌、少量离线缓存和界面缓存，可随时删除后从网盘重新同步。
+            <section className="card settings-card">
+                <div className="section-head">
+                    <div>
+                        <h3>本机存储</h3>
+                        <p className="muted small">
+                            百度网盘 <code>/apps/{readonlyAppName}/</code> 是数据真源；本机仅保存百度令牌、离线缓存和界面缓存。
+                        </p>
+                    </div>
+                </div>
+                <div className="settings-stat-grid">
+                    <div className="settings-stat">
+                        <span className="settings-stat-label">音乐音频缓存</span>
+                        <strong className="settings-stat-value">{cacheStats.audioCount} 首</strong>
+                        <span className="settings-stat-sub">{formatBytes(cacheStats.audioBytes)}</span>
+                    </div>
+                    <div className="settings-stat">
+                        <span className="settings-stat-label">歌词缓存</span>
+                        <strong className="settings-stat-value">{cacheStats.lyricCount} 份</strong>
+                        <span className="settings-stat-sub">离线时可随缓存歌曲显示</span>
+                    </div>
+                </div>
+                <div className="settings-actions">
+                    <button
+                        className="btn danger-ghost"
+                        onClick={() => setCacheClearOpen(true)}
+                        disabled={cacheClearing || !hasCache}
+                    >
+                        {cacheClearing ? '清理中…' : '清理音乐缓存'}
+                    </button>
+                    {onNavigate ? (
+                        <button className="btn" onClick={() => onNavigate('books')}>管理书籍缓存</button>
+                    ) : null}
+                    {activeTrackId ? (
+                        <span className="field-hint">清理音乐缓存时会保留正在播放的曲目</span>
+                    ) : null}
+                </div>
+                <p className="field-hint" style={{marginTop: 10}}>
+                    书籍离线缓存与阅读进度在「书籍」页管理；清除本机授权不会删除已下载的缓存。
                 </p>
             </section>
+
+            <div className="settings-footer">
+                个人工作台客户端 v{currentVersion} · {platformLabel} · 数据保存在百度网盘与本机应用数据目录
+            </div>
+
+            <Modal
+                open={configOpen}
+                title={isConfigured ? '修改应用配置' : '填写应用配置'}
+                onClose={busy === 'save' ? undefined : closeConfigEditor}
+                width={480}
+                footer={(
+                    <>
+                        <button className="btn" onClick={closeConfigEditor} disabled={busy === 'save'}>取消</button>
+                        <button className="btn primary" onClick={saveConfig} disabled={busy === 'save'}>
+                            {busy === 'save' ? '保存中…' : '保存配置'}
+                        </button>
+                    </>
+                )}
+            >
+                {configError ? <div className="banner error" role="alert">{configError}</div> : null}
+                <div className="form-grid settings-config-form">
+                    <label>
+                        <span>AppKey</span>
+                        <input
+                            className="input"
+                            value={form.appKey}
+                            onChange={update('appKey')}
+                            placeholder="百度开放平台 AppKey"
+                            autoFocus
+                            autoComplete="off"
+                            spellCheck={false}
+                            disabled={busy === 'save'}
+                        />
+                    </label>
+                    <label>
+                        <span>SecretKey</span>
+                        <div className="input-row">
+                            <input
+                                className="input"
+                                type={secretVisible ? 'text' : 'password'}
+                                value={form.secretKey}
+                                onChange={update('secretKey')}
+                                placeholder={status?.hasSecretKey ? '已保存，留空则不修改' : '百度开放平台 SecretKey'}
+                                autoComplete="new-password"
+                                spellCheck={false}
+                                disabled={busy === 'save'}
+                            />
+                            <button
+                                type="button"
+                                className="btn"
+                                onClick={() => setSecretVisible((value) => !value)}
+                                disabled={busy === 'save'}
+                            >
+                                {secretVisible ? '隐藏' : '显示'}
+                            </button>
+                        </div>
+                    </label>
+                </div>
+                {appKeyChanged ? (
+                    <p className="field-hint warn" style={{marginTop: 10}}>
+                        修改 AppKey 会清除本机授权，保存后需要重新授权。
+                    </p>
+                ) : null}
+                <p className="field-hint" style={{marginTop: 10}}>
+                    产品名称固定为「{readonlyAppName}」，对应网盘目录 <code>/apps/{readonlyAppName}</code>；授权采用设备码方式，无需回调地址。
+                </p>
+            </Modal>
 
             <ConfirmModal
                 open={logoutOpen}
@@ -571,6 +817,19 @@ export default function SettingsPage({status, onStatus}) {
                 busy={busy === 'logout'}
                 onCancel={() => setLogoutOpen(false)}
                 onConfirm={doLogout}
+            />
+
+            <ConfirmModal
+                open={cacheClearOpen}
+                title="清理音乐缓存"
+                message={`将删除本机已缓存的音乐与歌词${hasCache ? `（音频 ${cacheStats.audioCount} 首，约 ${formatBytes(cacheStats.audioBytes)}）` : ''}${activeTrackId ? '，并保留正在播放的曲目缓存' : ''}。删除后仍可在线播放，需要时客户端会自动重新缓存。`}
+                confirmText="清理缓存"
+                danger
+                busy={cacheClearing}
+                onCancel={() => {
+                    if (!cacheClearing) setCacheClearOpen(false);
+                }}
+                onConfirm={clearMusicCache}
             />
         </div>
     );

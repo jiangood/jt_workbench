@@ -70,7 +70,7 @@ export default function App() {
     }
 
     const renderPage = () => {
-        if (page === 'settings') return <SettingsPage status={status} onStatus={setStatus}/>;
+        if (page === 'settings') return <SettingsPage status={status} onStatus={setStatus} onNavigate={setPage}/>;
         if (page === 'netdisk') return <NetdiskPage status={status}/>;
         if (page === 'books') return <BooksPage status={status}/>;
         if (page === 'music') return <MusicPage status={status} onOpenPlayer={() => setPlayerOpen(true)}/>;

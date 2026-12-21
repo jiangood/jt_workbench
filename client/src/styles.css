@@ -532,6 +532,224 @@ p {
     padding: 0 4px;
 }
 
+/* ---------- settings ---------- */
+
+.settings-card {
+    margin-bottom: 14px;
+}
+
+.settings-status-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+}
+
+.settings-status-icon {
+    width: 42px;
+    height: 42px;
+    border-radius: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    background: var(--accent-soft);
+    color: var(--accent-strong);
+    font-size: 20px;
+    font-weight: 700;
+}
+
+.settings-status-icon.warn {
+    background: var(--warn-soft);
+    color: var(--warn);
+}
+
+.settings-status-main {
+    flex: 1;
+    min-width: 0;
+}
+
+.settings-status-title {
+    font-size: 15px;
+    font-weight: 700;
+    margin-bottom: 2px;
+}
+
+.settings-status-desc {
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.55;
+}
+
+.settings-status-head .pill {
+    margin-left: auto;
+    flex-shrink: 0;
+}
+
+.settings-kv-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    margin-top: 14px;
+}
+
+.settings-kv {
+    min-width: 0;
+    padding: 9px 11px;
+    background: var(--panel-soft);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+}
+
+.settings-kv-label {
+    margin-bottom: 3px;
+    color: var(--muted);
+    font-size: 11px;
+}
+
+.settings-kv-value {
+    color: var(--text);
+    font-size: 12px;
+    line-height: 1.5;
+    word-break: break-word;
+}
+
+.settings-kv-value code {
+    border: none;
+    background: transparent;
+    padding: 0;
+    font-size: 12px;
+}
+
+.settings-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 14px;
+}
+
+.settings-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--panel-soft);
+    color: var(--muted);
+    font-size: 11px;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.settings-tag.ok {
+    background: var(--accent-soft);
+    border-color: rgba(31, 111, 84, 0.2);
+    color: var(--accent);
+}
+
+.settings-section-head {
+    align-items: flex-start;
+    gap: 10px;
+}
+
+.settings-empty-inline {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 12px 14px;
+    background: var(--panel-soft);
+    border: 1px dashed var(--border-strong);
+    border-radius: 10px;
+}
+
+.settings-config-form {
+    margin-top: 2px;
+}
+
+.input-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.input-row .input {
+    flex: 1;
+    min-width: 0;
+}
+
+.input-row .btn {
+    padding: 8px 11px;
+    flex-shrink: 0;
+}
+
+.field-hint.warn {
+    color: var(--warn);
+}
+
+.settings-device-wait {
+    margin-top: 10px;
+}
+
+.settings-stat-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    margin-top: 12px;
+}
+
+.settings-stat {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    padding: 10px 12px;
+    background: var(--panel-soft);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+}
+
+.settings-stat-label {
+    color: var(--muted);
+    font-size: 11px;
+}
+
+.settings-stat-value {
+    font-size: 16px;
+    line-height: 1.35;
+}
+
+.settings-stat-sub {
+    color: var(--muted);
+    font-size: 11px;
+}
+
+.settings-latest {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    background: var(--panel-soft);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    color: var(--muted);
+    font-size: 13px;
+}
+
+.settings-latest-mark {
+    color: var(--accent);
+    font-weight: 700;
+}
+
+.settings-footer {
+    padding: 4px 0 8px;
+    text-align: center;
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.7;
+}
+
 .url-box {
     background: #fff;
     border: 1px solid var(--border);
@@ -2288,6 +2506,28 @@ p {
 
     .page-header h2 {
         font-size: 22px;
+    }
+
+    .settings-card {
+        padding: 14px;
+    }
+
+    .settings-kv-grid,
+    .settings-stat-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .settings-actions .btn {
+        flex: 1 1 auto;
+        padding: 9px 12px;
+    }
+
+    .settings-actions .field-hint {
+        flex-basis: 100%;
+    }
+
+    .settings-config-form {
+        margin-top: 0;
     }
 
     .books-header-actions {
