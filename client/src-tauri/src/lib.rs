@@ -48,6 +48,33 @@ pub fn run() {
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     builder
+        .setup(|app| {
+            // 高 DPI / 小屏幕下限制初始窗口不超过屏幕工作区，避免窗口底部超出可见范围。
+            #[cfg(desktop)]
+            {
+                use tauri::{LogicalSize, Manager};
+                if let Some(window) = app.get_webview_window("main") {
+                    if let Ok(Some(monitor)) = window.current_monitor() {
+                        let scale = monitor.scale_factor();
+                        let area = monitor.work_area();
+                        let max_width = (area.size.width as f64 / scale - 24.0).max(760.0);
+                        let max_height = (area.size.height as f64 / scale - 56.0).max(420.0);
+                        if let Ok(inner) = window.inner_size() {
+                            let width = inner.width as f64 / scale;
+                            let height = inner.height as f64 / scale;
+                            if width > max_width || height > max_height {
+                                let _ = window.set_size(LogicalSize::new(
+                                    width.min(max_width),
+                                    height.min(max_height),
+                                ));
+                                let _ = window.center();
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             app_info,
             restart_app,

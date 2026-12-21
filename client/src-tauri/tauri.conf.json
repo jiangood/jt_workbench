@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "jt-workbench",
-  "version": "2.6.0",
+  "version": "2.6.1",
   "identifier": "com.jt.workbench",
   "build": {
     "frontendDist": "../dist",
@@ -15,10 +15,10 @@
       {
         "label": "main",
         "title": "个人工作台",
-        "width": 1280,
-        "height": 860,
-        "minWidth": 900,
-        "minHeight": 600,
+        "width": 1200,
+        "height": 720,
+        "minWidth": 760,
+        "minHeight": 420,
         "resizable": true,
         "fullscreen": false
       }
