@@ -6,6 +6,7 @@ import NotesPage from './pages/NotesPage.jsx';
 import NetdiskPage from './pages/NetdiskPage.jsx';
 import BooksPage from './pages/BooksPage.jsx';
 import MusicPage from './pages/MusicPage.jsx';
+import ZsxqPage from './pages/ZsxqPage.jsx';
 import MusicMiniBar from './components/MusicMiniBar.jsx';
 import NowPlayingPlayer from './components/NowPlayingPlayer.jsx';
 import {initMusicPlayer, releaseMusicPlayer, useMusicSelector} from './musicPlayer.js';
@@ -14,6 +15,7 @@ const PAGES = [
     {key: 'notes', label: '笔记', icon: '✎'},
     {key: 'books', label: '书籍', icon: '▤'},
     {key: 'music', label: '音乐', icon: '♫'},
+    {key: 'zsxq', label: '知识星球', icon: '◎'},
     {key: 'netdisk', label: '网盘', icon: '☁'},
 ];
 
@@ -95,6 +97,7 @@ export default function App() {
         if (page === 'netdisk') return <NetdiskPage status={status}/>;
         if (page === 'books') return <BooksPage status={status}/>;
         if (page === 'music') return <MusicPage status={status} onOpenPlayer={() => setPlayerOpen(true)}/>;
+        if (page === 'zsxq') return <ZsxqPage/>;
         return <NotesPage status={status}/>;
     };
 

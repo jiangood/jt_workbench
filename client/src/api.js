@@ -53,6 +53,28 @@ export const api = {
         invoke('music_auto_lyrics', {id: id || null, overwrite: !!overwrite}),
     musicAutoMetadata: (id, overwrite = false, writeLyrics = true) =>
         invoke('music_auto_metadata', {id: id || null, overwrite: !!overwrite, writeLyrics: !!writeLyrics}),
+    zsxqStatus: () => invoke('zsxq_status'),
+    zsxqSaveConfig: (cookie) => invoke('zsxq_save_config', {cookie}),
+    zsxqClearConfig: () => invoke('zsxq_clear_config'),
+    zsxqClearData: (groupId = null) => invoke('zsxq_clear_data', {groupId: groupId || null}),
+    zsxqFeed: ({keyword = '', columnId = '', ownerOnly = false, sortAsc = false, page = 1, size = 20} = {}) =>
+        invoke('zsxq_feed', {
+            keyword: keyword || null,
+            columnId: columnId || null,
+            ownerOnly: !!ownerOnly,
+            sortAsc: !!sortAsc,
+            page,
+            size,
+        }),
+    zsxqTopic: (topicId) => invoke('zsxq_topic', {topicId}),
+    zsxqColumn: (columnId) => invoke('zsxq_column', {columnId}),
+    zsxqColumnToc: (columnId) => invoke('zsxq_column_toc', {columnId}),
+    zsxqDeleteTopic: (topicId) => invoke('zsxq_delete_topic', {topicId}),
+    zsxqSync: (mode = 'incremental') => invoke('zsxq_sync', {mode}),
+    zsxqSyncTopic: (topicId) => invoke('zsxq_sync_topic', {topicId}),
+    zsxqCancelSync: () => invoke('zsxq_cancel_sync'),
+    zsxqDownloadFile: (topicId, fileId, targetPath) =>
+        invoke('zsxq_download_file', {topicId, fileId, targetPath}),
     cacheGet: (key) => invoke('cache_get', {key}),
     cacheSet: (key, value) => invoke('cache_set', {key, value}),
     encrypt: (plain, password) => invoke('crypto_encrypt', {plain, password}),

@@ -7,6 +7,7 @@ mod music_online;
 mod music_service;
 mod store;
 mod update;
+mod zsxq;
 
 use serde_json::json;
 
@@ -57,6 +58,13 @@ pub fn run() {
             let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn(async move {
                 let response = music::handle_audio_protocol(app, request).await;
+                responder.respond(response);
+            });
+        })
+        .register_asynchronous_uri_scheme_protocol("jtmedia", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let response = zsxq::handle_media_protocol(app, request).await;
                 responder.respond(response);
             });
         })
@@ -128,6 +136,19 @@ pub fn run() {
             music_service::music_service_stop,
             update::check_update,
             update::download_android_update,
+            zsxq::zsxq_status,
+            zsxq::zsxq_save_config,
+            zsxq::zsxq_clear_config,
+            zsxq::zsxq_clear_data,
+            zsxq::zsxq_feed,
+            zsxq::zsxq_topic,
+            zsxq::zsxq_column,
+            zsxq::zsxq_column_toc,
+            zsxq::zsxq_delete_topic,
+            zsxq::zsxq_cancel_sync,
+            zsxq::zsxq_sync,
+            zsxq::zsxq_sync_topic,
+            zsxq::zsxq_download_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running jt-workbench client");
