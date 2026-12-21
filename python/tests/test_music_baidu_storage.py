@@ -604,6 +604,48 @@ def test_music_baidu_token_endpoint_force_refresh(fake_baidu, tmp_path):
         client.__exit__(None, None, None)
 
 
+
+def test_storage_baidu_generic_token_and_ticket(fake_baidu, tmp_path):
+    app, client = _build_client(tmp_path)
+    try:
+        _set_token(client)
+        data = b"ID3" + b"generic-ticket" * 80
+        prepared = client.post(
+            "/api/music/upload/direct/prepare",
+            json={"filename": "Generic - Song.mp3", "size": len(data)},
+        ).json()
+        assert prepared["success"] is True, prepared
+        info = prepared["data"]
+        fake_baidu.files[info["remotePath"]] = data
+        completed = client.post("/api/music/upload/direct/complete", json={"uploadId": info["uploadId"]}).json()
+        assert completed["success"] is True, completed
+        music = completed["data"]
+
+        token_resp = client.post("/api/storage/baidu/token").json()
+        assert token_resp["success"] is True, token_resp
+        assert token_resp["data"]["supported"] is True
+        assert token_resp["data"]["accessToken"] == "access-1"
+        assert token_resp["data"]["appName"] == "music-test-app"
+
+        ticket_resp = client.post("/api/storage/baidu/ticket", json={"area": "music", "id": music["id"]}).json()
+        assert ticket_resp["success"] is True, ticket_resp
+        ticket = ticket_resp["data"]
+        assert ticket["supported"] is True
+        assert ticket["area"] == "music"
+        assert ticket["key"] == music["r2Key"]
+        assert ticket["filename"] == music["filename"]
+        assert "access_token=access-1" in ticket["url"]
+
+        # 通过 key 也可解析（netdisk/music/book 均为 baidu: key）
+        by_key = client.post("/api/storage/baidu/ticket", json={"area": "music", "key": music["r2Key"]}).json()
+        assert by_key["success"] is True, by_key
+        assert by_key["data"]["key"] == music["r2Key"]
+
+        bad_area = client.post("/api/storage/baidu/ticket", json={"area": "book", "key": music["r2Key"]}).json()
+        assert bad_area["success"] is False
+    finally:
+        client.__exit__(None, None, None)
+
 def test_music_baidu_session_validation(fake_baidu, tmp_path):
     app, client = _build_client(tmp_path)
     try:

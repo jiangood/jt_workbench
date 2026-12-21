@@ -137,6 +137,158 @@ public class NetdiskClientTests
         }
     }
 
+    [Fact]
+    public async Task UploadsDirectlyToBaiduViaGenericSessionWithoutCookie()
+    {
+        var payload = Encoding.UTF8.GetBytes("0123456789");
+        var requested = new List<string>();
+        var directCookies = new List<string?>();
+        var partSeq = new List<string>();
+        var handler = new FakeHandler(request =>
+        {
+            var uri = request.RequestUri!;
+            requested.Add(uri.Host + uri.AbsolutePath);
+            if (uri.AbsolutePath.EndsWith("/api/storage/baidu/upload/prepare"))
+            {
+                var body = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                var area = JObject.Parse(body).Value<string>("area");
+                return Json(new JObject
+                {
+                    ["success"] = true,
+                    ["code"] = 200,
+                    ["data"] = new JObject
+                    {
+                        ["supported"] = true,
+                        ["area"] = area,
+                        ["uploadId"] = "up-direct",
+                        ["remotePath"] = "/apps/music-test-app/文档/直连.bin",
+                        ["accessToken"] = "access-1",
+                        ["chunkSize"] = 4,
+                        ["size"] = payload.Length,
+                    },
+                }.ToString());
+            }
+            if (uri.AbsolutePath.EndsWith("/api/storage/baidu/upload/complete"))
+            {
+                return Json("{\"success\":true,\"code\":200,\"data\":{\"supported\":true,\"area\":\"netdisk\",\"key\":\"baidu:文档/直连.bin\",\"item\":{\"path\":\"文档/直连.bin\",\"name\":\"直连.bin\",\"isDir\":false,\"size\":10}}}");
+            }
+            if (uri.Host == "pan.baidu.com")
+            {
+                directCookies.Add(request.Headers.TryGetValues("Cookie", out var values) ? string.Join(";", values) : null);
+                if (uri.Query.Contains("method=precreate"))
+                {
+                    return Json("{\"errno\":0,\"uploadid\":\"u1\"}");
+                }
+                if (uri.Query.Contains("method=create"))
+                {
+                    return Json("{\"errno\":0}");
+                }
+            }
+            if (uri.Host == "d.pcs.baidu.com")
+            {
+                directCookies.Add(request.Headers.TryGetValues("Cookie", out var values) ? string.Join(";", values) : null);
+                return Json("{\"errno\":0,\"servers\":[{\"server\":\"https://upload.test\"}]}");
+            }
+            if (uri.Host == "upload.test")
+            {
+                directCookies.Add(request.Headers.TryGetValues("Cookie", out var values) ? string.Join(";", values) : null);
+                var query = uri.Query;
+                var seq = query.Contains("partseq=") ? query.Split("partseq=")[1].Split('&')[0] : "";
+                partSeq.Add(seq);
+                return Json("{\"errno\":0}");
+            }
+            return Json("{\"success\":false,\"code\":404,\"message\":\"not found\"}");
+        });
+        var api = new JtApiClient("https://example.test", handler) { SessionToken = "token" };
+        var tempDir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "jt-direct-upload-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            var source = Path.Combine(tempDir, "直连.bin");
+            await File.WriteAllBytesAsync(source, payload);
+            var reports = new List<UploadProgress>();
+            var uploaded = await api.UploadNetdiskFileAsync("文档", source, new InlineProgress<UploadProgress>(reports.Add));
+            Assert.Equal("直连.bin", uploaded.Name);
+            Assert.Equal(10, uploaded.Size);
+            Assert.Equal(new[] { "0", "1", "2" }, partSeq.OrderBy(x => x).ToArray());
+            Assert.Contains(requested, url => url.EndsWith("/api/storage/baidu/upload/prepare"));
+            Assert.DoesNotContain(requested, url => url.EndsWith("/api/netdisk/upload/prepare"));
+            Assert.All(directCookies, cookie => Assert.Null(cookie));
+            Assert.Equal(10, reports.Last().BytesSent);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task DownloadsDirectlyViaBaiduTicketWithoutSessionCookie()
+    {
+        var payload = Encoding.UTF8.GetBytes("direct-baidu-bytes-via-ticket");
+        var requested = new List<string>();
+        string? directCookie = null;
+        var handler = new FakeHandler(request =>
+        {
+            var uri = request.RequestUri!;
+            requested.Add(uri.Host + uri.AbsolutePath);
+            if (uri.AbsolutePath.EndsWith("/api/storage/baidu/ticket"))
+            {
+                var body = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                var area = JObject.Parse(body).Value<string>("area");
+                var url = "https://download.test/dlink?area=" + Uri.EscapeDataString(area ?? "");
+                var ticket = new JObject
+                {
+                    ["supported"] = true,
+                    ["url"] = url,
+                    ["headers"] = new JObject { ["User-Agent"] = "pan.baidu.com" },
+                    ["size"] = payload.Length,
+                };
+                if (area == "book") ticket["version"] = "v-direct";
+                return Json(new JObject
+                {
+                    ["success"] = true,
+                    ["code"] = 200,
+                    ["data"] = ticket,
+                }.ToString());
+            }
+            if (uri.Host == "download.test")
+            {
+                directCookie = request.Headers.TryGetValues("Cookie", out var values)
+                    ? string.Join(";", values)
+                    : null;
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(payload),
+                };
+            }
+            return Json("{\"success\":false,\"code\":404,\"message\":\"not found\"}");
+        });
+        var api = new JtApiClient("https://example.test", handler) { SessionToken = "token" };
+        var tempDir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "jt-direct-test-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            var netdiskTarget = Path.Combine(tempDir, "direct.bin");
+            var size = await api.DownloadNetdiskToFileAsync("文档/直连.bin", netdiskTarget);
+            Assert.Equal(payload.Length, size);
+            Assert.Equal(payload, await File.ReadAllBytesAsync(netdiskTarget));
+            Assert.Null(directCookie);
+
+            var bookTarget = Path.Combine(tempDir, "direct.epub");
+            var book = await api.DownloadBookToFileAsync("b-direct", bookTarget);
+            Assert.Equal("v-direct", book.Version);
+            Assert.Equal(payload.Length, book.Size);
+            Assert.Equal(payload, await File.ReadAllBytesAsync(bookTarget));
+            Assert.Contains(requested, url => url.EndsWith("/api/storage/baidu/ticket"));
+            Assert.Contains("download.test/dlink", requested);
+            Assert.DoesNotContain(requested, url => url.EndsWith("/api/book/file/b-direct"));
+            Assert.DoesNotContain(requested, url => url.EndsWith("/api/netdisk/download"));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
     private static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK)
     {
         Content = new StringContent(body, Encoding.UTF8, "application/json"),

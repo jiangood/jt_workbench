@@ -132,3 +132,49 @@ def test_netdisk_folder_upload_rename_download_delete(fake_baidu, tmp_path):
         assert bad_name["success"] is False
     finally:
         client.__exit__(None, None, None)
+
+
+def test_netdisk_storage_generic_direct_upload_and_ticket(fake_baidu, tmp_path):
+    app, client = _build_client(tmp_path)
+    try:
+        _set_token(client)
+        client.post("/api/netdisk/mkdir", json={"dir": "", "name": "文档"})
+        data = b"direct-netdisk-upload" * 50
+        prepared = client.post(
+            "/api/storage/baidu/upload/prepare",
+            json={"area": "netdisk", "dir": "文档", "filename": "直连.txt", "size": len(data)},
+        ).json()
+        assert prepared["success"] is True, prepared
+        info = prepared["data"]
+        assert info["supported"] is True
+        assert info["area"] == "netdisk"
+        assert info["objectName"] == "baidu:文档/直连.txt"
+        assert info["remotePath"] == "/apps/music-test-app/文档/直连.txt"
+        assert info["accessToken"] == "access-1"
+
+        fake_baidu.files[info["remotePath"]] = data
+        completed = client.post(
+            "/api/storage/baidu/upload/complete",
+            json={"uploadId": info["uploadId"]},
+        ).json()
+        assert completed["success"] is True, completed
+        assert completed["data"]["area"] == "netdisk"
+        assert completed["data"]["item"]["path"] == "文档/直连.txt"
+        assert completed["data"]["item"]["size"] == len(data)
+
+        ticket_resp = client.post(
+            "/api/storage/baidu/ticket",
+            json={"area": "netdisk", "path": "文档/直连.txt"},
+        ).json()
+        assert ticket_resp["success"] is True, ticket_resp
+        ticket = ticket_resp["data"]
+        assert ticket["supported"] is True
+        assert ticket["area"] == "netdisk"
+        assert ticket["filename"] == "直连.txt"
+        assert ticket["size"] == len(data)
+        with httpx.Client(transport=httpx.MockTransport(fake_baidu.handler)) as dl:
+            downloaded = dl.get(ticket["url"], headers=ticket["headers"])
+            assert downloaded.status_code == 200
+            assert downloaded.content == data
+    finally:
+        client.__exit__(None, None, None)

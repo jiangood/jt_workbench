@@ -1,6 +1,7 @@
 using System.Net.Http;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -12,6 +13,7 @@ public sealed class JtApiClient
     private readonly HttpClient _http;
     private readonly HttpClient _downloadHttp;
     private readonly HttpClient _uploadHttp;
+    private readonly HttpClient _directHttp;
     private readonly string _baseUrl;
 
     public string? SessionToken { get; set; }
@@ -41,6 +43,11 @@ public sealed class JtApiClient
             Timeout = TimeSpan.FromMinutes(30),
         };
         _uploadHttp.DefaultRequestHeaders.UserAgent.ParseAdd("JtWorkbench-Windows");
+        // 百度网盘直连下载使用独立客户端：不带工作台会话 Cookie，UA 由票据指定。
+        _directHttp = new HttpClient(handler)
+        {
+            Timeout = TimeSpan.FromMinutes(30),
+        };
     }
 
     private string BuildUrl(string path, string? query = null)
@@ -370,6 +377,38 @@ public sealed class JtApiClient
 
     public async Task<BookItem> UploadBookAsync(string fileName, byte[] bytes, CancellationToken ct = default)
     {
+        var rawName = string.IsNullOrWhiteSpace(fileName) ? "upload.epub" : fileName!.Trim();
+        rawName = rawName.Replace("\r", "").Replace("\n", "").Replace("\"", "_");
+        if (!rawName.EndsWith(".epub", StringComparison.OrdinalIgnoreCase) &&
+            !rawName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
+        {
+            rawName += ".epub";
+        }
+        if (bytes.Length > 0)
+        {
+            var directInfo = await TryPrepareGenericBaiduUploadAsync(new JObject
+            {
+                ["area"] = "book",
+                ["filename"] = rawName,
+                ["size"] = bytes.Length,
+            }, ct).ConfigureAwait(false);
+            if (directInfo != null)
+            {
+                var tempPath = Path.Combine(Path.GetTempPath(), "jt-book-" + Guid.NewGuid().ToString("N") + ".upload");
+                try
+                {
+                    File.WriteAllBytes(tempPath, bytes);
+                    var directData = await UploadViaGenericBaiduDirectAsync(
+                        directInfo, tempPath, bytes.Length, "storage/baidu/upload/complete", null, ct).ConfigureAwait(false);
+                    if (directData["item"] is JObject item) return ParseBook(item);
+                }
+                catch (UnauthorizedException) { throw; }
+                catch (OperationCanceledException) { throw; }
+                catch (ApiException) { /* 回退后端 multipart 上传 */ }
+                catch (HttpRequestException) { /* 回退后端 multipart 上传 */ }
+                finally { TryDelete(tempPath); }
+            }
+        }
         using var form = new MultipartFormDataContent();
         // .NET 的多部分表单对非 ASCII 文件名兼容性差，使用安全的 ASCII 文件名
         var safeNameText = string.IsNullOrWhiteSpace(fileName)
@@ -422,6 +461,34 @@ public sealed class JtApiClient
         IProgress<DownloadProgress>? progress = null,
         CancellationToken ct = default)
     {
+        var ticket = await TryGetBaiduTicketAsync(new JObject
+        {
+            ["area"] = "book",
+            ["id"] = bookId,
+        }, ct).ConfigureAwait(false);
+        if (ticket != null)
+        {
+            try
+            {
+                var (directSize, directVersion) = await DownloadBaiduTicketToFileAsync(ticket, targetPath, progress, ct).ConfigureAwait(false);
+                return new DownloadedBook { Version = directVersion, Size = directSize };
+            }
+            catch (UnauthorizedException)
+            {
+                TryDelete(targetPath);
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                TryDelete(targetPath);
+                throw;
+            }
+            catch (ApiException)
+            {
+                // 直连失败回退后端代理
+                TryDelete(targetPath);
+            }
+        }
         try
         {
             using var request = NewRequest(HttpMethod.Get, "book/file/" + Uri.EscapeDataString(bookId));
@@ -504,6 +571,452 @@ public sealed class JtApiClient
         catch
         {
             /* 忽略清理失败 */
+        }
+    }
+
+    private sealed class BaiduAuthException : Exception
+    {
+        public BaiduAuthException() : base("百度网盘授权已失效") { }
+    }
+
+    private static string Md5Hex(byte[] bytes)
+    {
+        using var md5 = MD5.Create();
+        return BitConverter.ToString(md5.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+    }
+
+    private static byte[] ReadFilePart(string path, long offset, int length)
+    {
+        var buffer = new byte[length];
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        stream.Seek(offset, SeekOrigin.Begin);
+        var read = 0;
+        while (read < length)
+        {
+            var n = stream.Read(buffer, read, length - read);
+            if (n <= 0) throw new ApiException("读取待上传文件失败");
+            read += n;
+        }
+        return buffer;
+    }
+
+    private static string WithQuery(string url, IEnumerable<KeyValuePair<string, string>> query)
+    {
+        var qs = string.Join("&", query.Select(kv =>
+            Uri.EscapeDataString(kv.Key) + "=" + Uri.EscapeDataString(kv.Value)));
+        return url + (url.Contains("?") ? "&" : "?") + qs;
+    }
+
+    private static void EnsureBaiduOk(JObject json, string what)
+    {
+        var errnoToken = json["errno"] ?? json["error_code"];
+        var errno = 0;
+        if (errnoToken != null && errnoToken.Type != JTokenType.Null)
+        {
+            int.TryParse(errnoToken.ToString(), out errno);
+        }
+        if (errno == 0) return;
+        if (errno == -6 || errno == 110 || errno == 20016 || errno == 20017 || errno == 31045)
+        {
+            throw new BaiduAuthException();
+        }
+        var message = json.Value<string>("errmsg") ?? json.Value<string>("error_msg") ?? "";
+        throw new ApiException($"{what} 失败（错误码 {errno}）" + (string.IsNullOrWhiteSpace(message) ? "" : "：" + message));
+    }
+
+    private async Task<JObject> BaiduFormPostAsync(
+        string url,
+        IDictionary<string, string> fields,
+        string what,
+        CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, url)
+        {
+            Content = new FormUrlEncodedContent(fields),
+        };
+        request.Headers.TryAddWithoutValidation("User-Agent", "pan.baidu.com");
+        try
+        {
+            using var response = await _directHttp.SendAsync(request, ct).ConfigureAwait(false);
+            var raw = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new ApiException($"{what}失败（HTTP {(int)response.StatusCode}）");
+            }
+            JObject json;
+            try
+            {
+                json = JObject.Parse(raw);
+            }
+            catch (Exception)
+            {
+                throw new ApiException($"{what}返回格式异常");
+            }
+            EnsureBaiduOk(json, what);
+            return json;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (ApiException)
+        {
+            throw;
+        }
+        catch (TaskCanceledException)
+        {
+            throw new ApiException($"{what}超时");
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new ApiException($"百度网盘请求失败：{ex.Message}");
+        }
+    }
+
+    private async Task<JObject> BaiduGetJsonAsync(string url, string what, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.TryAddWithoutValidation("User-Agent", "pan.baidu.com");
+        try
+        {
+            using var response = await _directHttp.SendAsync(request, ct).ConfigureAwait(false);
+            var raw = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new ApiException($"{what}失败（HTTP {(int)response.StatusCode}）");
+            }
+            var json = JObject.Parse(raw);
+            EnsureBaiduOk(json, what);
+            return json;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (ApiException)
+        {
+            throw;
+        }
+        catch (TaskCanceledException)
+        {
+            throw new ApiException($"{what}超时");
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new ApiException($"百度网盘请求失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>按百度网盘分片协议直连上传（precreate → 上传分片 → create）。</summary>
+    private async Task UploadToBaiduDirectAsync(
+        JObject info,
+        string filePath,
+        long size,
+        IProgress<UploadProgress>? progress,
+        CancellationToken ct)
+    {
+        var remotePath = (info.Value<string>("remotePath") ?? "").Trim();
+        var token = (info.Value<string>("accessToken") ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(remotePath) || string.IsNullOrWhiteSpace(token))
+        {
+            throw new ApiException("直连上传参数不完整");
+        }
+        var blockSize = info.Value<long?>("chunkSize") is > 0 ? info.Value<long>("chunkSize") : 4L * 1024 * 1024;
+        var totalChunks = (int)Math.Max(1, Math.Ceiling(size / (double)blockSize));
+        var md5s = new List<string>(totalChunks);
+        for (var index = 0; index < totalChunks; index++)
+        {
+            var start = index * blockSize;
+            var length = (int)Math.Min(blockSize, size - start);
+            md5s.Add(Md5Hex(ReadFilePart(filePath, start, length)));
+        }
+        var blockList = new JArray();
+        foreach (var item in md5s) blockList.Add(item);
+        var blockListJson = blockList.ToString(Formatting.None);
+
+        var pre = await BaiduFormPostAsync(
+            WithQuery("https://pan.baidu.com/rest/2.0/xpan/file", new Dictionary<string, string>
+            {
+                ["method"] = "precreate",
+                ["access_token"] = token,
+            }),
+            new Dictionary<string, string>
+            {
+                ["path"] = remotePath,
+                ["size"] = size.ToString(),
+                ["isdir"] = "0",
+                ["block_list"] = blockListJson,
+                ["autoinit"] = "1",
+                ["rtype"] = "3",
+            },
+            "预上传",
+            ct).ConfigureAwait(false);
+        var uploadId = (pre.Value<string>("uploadid") ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(uploadId)) throw new ApiException("百度网盘预上传未返回 uploadid");
+        var needed = pre["block_list"] as JArray;
+        var indexes = needed == null
+            ? Enumerable.Range(0, totalChunks).ToList()
+            : needed.Select(tokenItem => tokenItem.Value<int>()).Where(i => i >= 0 && i < totalChunks).ToList();
+        if (indexes.Count > 0)
+        {
+            var located = await BaiduGetJsonAsync(
+                WithQuery("https://d.pcs.baidu.com/rest/2.0/pcs/file", new Dictionary<string, string>
+                {
+                    ["method"] = "locateupload",
+                    ["appid"] = "250528",
+                    ["access_token"] = token,
+                    ["path"] = remotePath,
+                    ["uploadid"] = uploadId,
+                    ["upload_version"] = "2.0",
+                }),
+                "获取上传域名",
+                ct).ConfigureAwait(false);
+            var uploadHost = "";
+            if (located["servers"] is JArray servers)
+            {
+                foreach (var serverToken in servers)
+                {
+                    var server = (serverToken as JObject)?.Value<string>("server")?.Trim().TrimEnd('/');
+                    if (!string.IsNullOrEmpty(server) && server!.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                    {
+                        uploadHost = server;
+                        break;
+                    }
+                }
+            }
+            if (string.IsNullOrWhiteSpace(uploadHost))
+            {
+                var host = located.Value<string>("host")?.Trim().TrimEnd('/');
+                if (!string.IsNullOrWhiteSpace(host))
+                {
+                    uploadHost = host!.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? host : "https://" + host;
+                }
+            }
+            if (string.IsNullOrWhiteSpace(uploadHost)) throw new ApiException("百度网盘未返回可用的上传域名");
+            long uploadedTotal = 0;
+            foreach (var index in indexes)
+            {
+                ct.ThrowIfCancellationRequested();
+                var start = index * blockSize;
+                var length = (int)Math.Min(blockSize, size - start);
+                var partBytes = ReadFilePart(filePath, start, length);
+                using var form = new MultipartFormDataContent();
+                var content = new ByteArrayContent(partBytes);
+                content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+                form.Add(content, "file", $"part_{index}");
+                var url = WithQuery(uploadHost + "/rest/2.0/pcs/superfile2", new Dictionary<string, string>
+                {
+                    ["method"] = "upload",
+                    ["type"] = "tmpfile",
+                    ["access_token"] = token,
+                    ["path"] = remotePath,
+                    ["uploadid"] = uploadId,
+                    ["partseq"] = index.ToString(),
+                });
+                using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = form };
+                request.Headers.TryAddWithoutValidation("User-Agent", "pan.baidu.com");
+                try
+                {
+                    using var response = await _directHttp.SendAsync(request, ct).ConfigureAwait(false);
+                    var raw = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    if (!response.IsSuccessStatusCode)
+                    {
+                        throw new ApiException($"上传分片失败（HTTP {(int)response.StatusCode}）");
+                    }
+                    var partJson = JObject.Parse(raw);
+                    EnsureBaiduOk(partJson, "上传分片");
+                    var responseMd5 = (partJson.Value<string>("md5") ?? "").Trim();
+                    if (!string.IsNullOrEmpty(responseMd5) &&
+                        !string.Equals(responseMd5, md5s[index], StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new ApiException("百度网盘分片校验失败");
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (ApiException)
+                {
+                    throw;
+                }
+                catch (TaskCanceledException)
+                {
+                    throw new ApiException("上传分片超时");
+                }
+                catch (HttpRequestException ex)
+                {
+                    throw new ApiException($"百度网盘上传失败：{ex.Message}");
+                }
+                uploadedTotal += length;
+                progress?.Report(new UploadProgress(uploadedTotal, size));
+            }
+        }
+        await BaiduFormPostAsync(
+            WithQuery("https://pan.baidu.com/rest/2.0/xpan/file", new Dictionary<string, string>
+            {
+                ["method"] = "create",
+                ["access_token"] = token,
+            }),
+            new Dictionary<string, string>
+            {
+                ["path"] = remotePath,
+                ["size"] = size.ToString(),
+                ["isdir"] = "0",
+                ["block_list"] = blockListJson,
+                ["uploadid"] = uploadId,
+                ["rtype"] = "3",
+            },
+            "创建文件",
+            ct).ConfigureAwait(false);
+    }
+
+    private async Task<string> RefreshBaiduAccessTokenAsync(CancellationToken ct)
+    {
+        var root = await PostJsonAsync("storage/baidu/token", new JObject(), null, ct).ConfigureAwait(false);
+        return ((root["data"] as JObject)?.Value<string>("accessToken") ?? "").Trim();
+    }
+
+    /// <summary>通用直连上传：上传到百度后调用完成接口；返回 data（{supported, area, key, item}）。</summary>
+    private async Task<JObject> UploadViaGenericBaiduDirectAsync(
+        JObject info,
+        string filePath,
+        long size,
+        string completePath,
+        IProgress<UploadProgress>? progress,
+        CancellationToken ct)
+    {
+        var uploadId = (info.Value<string>("uploadId") ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(uploadId)) throw new ApiException("直连上传会话无效");
+        try
+        {
+            await UploadToBaiduDirectAsync(info, filePath, size, progress, ct).ConfigureAwait(false);
+        }
+        catch (BaiduAuthException)
+        {
+            var newToken = await RefreshBaiduAccessTokenAsync(ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(newToken)) throw new ApiException("百度网盘授权已失效");
+            var retry = (JObject)info.DeepClone();
+            retry["accessToken"] = newToken;
+            await UploadToBaiduDirectAsync(retry, filePath, size, progress, ct).ConfigureAwait(false);
+        }
+        var completed = await PostJsonAsync(completePath, new JObject { ["uploadId"] = uploadId }, null, ct).ConfigureAwait(false);
+        progress?.Report(new UploadProgress(size, size));
+        return completed["data"] as JObject ?? throw new ApiException("保存上传结果失败");
+    }
+
+    private async Task<JObject?> TryPrepareGenericBaiduUploadAsync(JObject body, CancellationToken ct)
+    {
+        try
+        {
+            var root = await PostJsonAsync("storage/baidu/upload/prepare", body, null, ct).ConfigureAwait(false);
+            var data = root["data"] as JObject;
+            return data?.Value<bool?>("supported") == true ? data : null;
+        }
+        catch (ApiException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>获取通用百度网盘下载票据；接口不存在/不支持时返回 null 以回退后端代理下载。</summary>
+    private async Task<JObject?> TryGetBaiduTicketAsync(JObject body, CancellationToken ct)
+    {
+        try
+        {
+            var root = await PostJsonAsync("storage/baidu/ticket", body, null, ct).ConfigureAwait(false);
+            var data = root["data"] as JObject;
+            return data?.Value<bool?>("supported") == true ? data : null;
+        }
+        catch (ApiException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>按票据直连百度网盘 dlink 下载到目标文件，不走后端代理。</summary>
+    private async Task<(long Size, string? Version)> DownloadBaiduTicketToFileAsync(
+        JObject ticket,
+        string targetPath,
+        IProgress<DownloadProgress>? progress,
+        CancellationToken ct)
+    {
+        var url = ticket.Value<string>("url")?.Trim();
+        if (string.IsNullOrWhiteSpace(url)) throw new ApiException("下载地址为空");
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        var headers = ticket["headers"] as JObject;
+        var userAgent = "pan.baidu.com";
+        if (headers != null)
+        {
+            foreach (var property in headers.Properties())
+            {
+                if (string.Equals(property.Name, "Host", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(property.Name, "Content-Length", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                var value = property.Value?.ToString();
+                if (string.IsNullOrEmpty(value)) continue;
+                if (string.Equals(property.Name, "User-Agent", StringComparison.OrdinalIgnoreCase))
+                {
+                    userAgent = value!;
+                    continue;
+                }
+                request.Headers.TryAddWithoutValidation(property.Name, value);
+            }
+        }
+        request.Headers.TryAddWithoutValidation("User-Agent", userAgent);
+        var expected = ticket.Value<long?>("size") is > 0 ? ticket.Value<long?>("size") : null;
+        var version = ticket.Value<string>("version");
+        version = string.IsNullOrWhiteSpace(version) ? null : version!.Trim();
+        try
+        {
+            using var response = await _directHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new ApiException($"下载失败（HTTP {(int)response.StatusCode}）");
+            }
+            var total = response.Content.Headers.ContentLength is > 0 ? response.Content.Headers.ContentLength : expected;
+            var dir = Path.GetDirectoryName(targetPath);
+            if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir!);
+            using var input = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+            using var output = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None);
+            var buffer = new byte[64 * 1024];
+            long received = 0;
+            long lastReport = 0;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            progress?.Report(new DownloadProgress(0, total));
+            while (true)
+            {
+                var read = await input.ReadAsync(buffer, 0, buffer.Length, ct).ConfigureAwait(false);
+                if (read <= 0) break;
+                await output.WriteAsync(buffer, 0, read, ct).ConfigureAwait(false);
+                received += read;
+                if (watch.ElapsedMilliseconds - lastReport >= 100)
+                {
+                    lastReport = watch.ElapsedMilliseconds;
+                    progress?.Report(new DownloadProgress(received, total));
+                }
+            }
+            await output.FlushAsync(ct).ConfigureAwait(false);
+            progress?.Report(new DownloadProgress(received, total));
+            if (expected != null && received != expected)
+            {
+                throw new ApiException("下载校验失败：文件大小不一致");
+            }
+            return (received, version);
+        }
+        catch (ApiException)
+        {
+            throw;
+        }
+        catch (TaskCanceledException)
+        {
+            throw new ApiException("下载失败：请求超时");
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new ApiException("下载失败：" + ex.Message);
         }
     }
 
@@ -695,6 +1208,27 @@ public sealed class JtApiClient
         if (!info.Exists) throw new ApiException("待上传文件不存在");
         if (info.Length <= 0) throw new ApiException("不能上传空文件");
         var size = info.Length;
+        var directInfo = await TryPrepareGenericBaiduUploadAsync(new JObject
+        {
+            ["area"] = "netdisk",
+            ["dir"] = dir ?? "",
+            ["filename"] = fileName,
+            ["size"] = size,
+            ["overwrite"] = overwrite,
+        }, ct).ConfigureAwait(false);
+        if (directInfo != null)
+        {
+            try
+            {
+                var data = await UploadViaGenericBaiduDirectAsync(
+                    directInfo, filePath, size, "storage/baidu/upload/complete", progress, ct).ConfigureAwait(false);
+                if (data["item"] is JObject item) return ParseNetdiskItem(item);
+            }
+            catch (UnauthorizedException) { throw; }
+            catch (OperationCanceledException) { throw; }
+            catch (ApiException) { /* 回退后端分片代理 */ }
+            catch (HttpRequestException) { /* 回退后端分片代理 */ }
+        }
         var prepareRoot = await PostJsonAsync("netdisk/upload/prepare", new JObject
         {
             ["dir"] = dir ?? "",
@@ -753,6 +1287,34 @@ public sealed class JtApiClient
         IProgress<DownloadProgress>? progress = null,
         CancellationToken ct = default)
     {
+        var ticket = await TryGetBaiduTicketAsync(new JObject
+        {
+            ["area"] = "netdisk",
+            ["path"] = path ?? "",
+        }, ct).ConfigureAwait(false);
+        if (ticket != null)
+        {
+            try
+            {
+                var (directSize, _) = await DownloadBaiduTicketToFileAsync(ticket, targetPath, progress, ct).ConfigureAwait(false);
+                return directSize;
+            }
+            catch (UnauthorizedException)
+            {
+                TryDelete(targetPath);
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                TryDelete(targetPath);
+                throw;
+            }
+            catch (ApiException)
+            {
+                // 直连失败回退后端代理
+                TryDelete(targetPath);
+            }
+        }
         var query = "path=" + Uri.EscapeDataString(path ?? "");
         using var request = NewRequest(HttpMethod.Get, "netdisk/download", query);
         var dir = Path.GetDirectoryName(targetPath);

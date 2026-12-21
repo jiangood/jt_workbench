@@ -362,6 +362,35 @@ class JtApi(
             .let {
                 if (it.endsWith(".epub", ignoreCase = true) || it.endsWith(".pdf", ignoreCase = true)) it else "$it.epub"
             }
+        if (bytes.isNotEmpty()) {
+            val directInfo = prepareGenericBaiduUpload(
+                JSONObject().put("area", "book").put("filename", safeName).put("size", bytes.size.toLong()),
+            )
+            if (directInfo != null) {
+                var tempFile: File? = null
+                try {
+                    tempFile = File.createTempFile("jt-book-", ".upload")
+                    tempFile.writeBytes(bytes)
+                    val data = uploadViaGenericBaiduDirect(
+                        directInfo, tempFile, bytes.size.toLong(), "storage/baidu/upload/complete", null,
+                    )
+                    val item = data.optJSONObject("item")
+                    if (item != null) return@withContext parseBook(item)
+                } catch (e: UnauthorizedException) {
+                    throw e
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: BaiduAuthException) {
+                    // 回退后端 multipart 上传
+                } catch (e: ApiException) {
+                    // 回退后端 multipart 上传
+                } catch (e: IOException) {
+                    // 回退后端 multipart 上传
+                } finally {
+                    tempFile?.let { runCatching { it.delete() } }
+                }
+            }
+        }
         val mime = if (safeName.endsWith(".pdf", ignoreCase = true)) "application/pdf" else "application/epub+zip"
         val part = MultipartBody.Part.createFormData(
             "file",
@@ -390,12 +419,130 @@ class JtApi(
         version = if (o.isNull("version")) null else o.optString("version").ifBlank { null },
     )
 
+    /**
+     * 通用百度网盘直连下载（支持断点续传/大小校验）：读取票据中的 dlink 与请求头，
+     * 使用不带工作台 Cookie 的 baiduClient 下载到 target。返回版本与已下载大小。
+     */
+    private suspend fun downloadBaiduTicketToFile(
+        ticket: JSONObject,
+        target: File,
+        label: String,
+        onProgress: ((Long, Long?) -> Unit)?,
+    ): BookDownloadResult {
+        val downloadUrl = ticket.optString("url").trim()
+        if (downloadUrl.isEmpty()) throw ApiException("${label}下载地址为空")
+        val headers = ticket.optJSONObject("headers")
+        val expectedTotal = ticket.optLong("size", 0L).takeIf { it > 0L }
+        var existing = if (target.isFile) target.length().coerceAtLeast(0L) else 0L
+        if (existing > 0L && expectedTotal != null && existing > expectedTotal) {
+            target.delete()
+            existing = 0L
+        }
+        val ticketVersion = ticket.optString("version").trim().takeIf { it.isNotEmpty() }
+        if (existing > 0L && expectedTotal != null && existing == expectedTotal) {
+            onProgress?.invoke(existing, expectedTotal)
+            return BookDownloadResult(version = ticketVersion, size = existing)
+        }
+        val builder = Request.Builder().url(downloadUrl).get()
+        builder.header("User-Agent", musicTicketHeader(headers, "User-Agent") ?: "pan.baidu.com")
+        if (headers != null) {
+            val keys = headers.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                if (key.equals("User-Agent", ignoreCase = true) ||
+                    key.equals("Host", ignoreCase = true) ||
+                    key.equals("Content-Length", ignoreCase = true)
+                ) {
+                    continue
+                }
+                val value = headers.optString(key)
+                if (value.isNotEmpty()) builder.header(key, value)
+            }
+        }
+        if (existing > 0L) builder.header("Range", "bytes=$existing-")
+        return try {
+            baiduClient.newCall(builder.build()).execute().use { response ->
+                if (response.code == 416 && existing > 0L && expectedTotal != null && existing >= expectedTotal) {
+                    onProgress?.invoke(existing, expectedTotal)
+                    return@use BookDownloadResult(version = ticketVersion, size = existing)
+                }
+                if (!response.isSuccessful) throw ApiException("${label}下载失败（HTTP ${response.code}）")
+                val append = existing > 0L && response.code == 206
+                if (!append && response.code != 200) throw ApiException("${label}下载失败（HTTP ${response.code}）")
+                val body = response.body ?: throw ApiException("${label}下载失败")
+                val remaining = body.contentLength().takeIf { it >= 0L }
+                val total: Long? = when {
+                    response.code == 206 && remaining != null -> existing + remaining
+                    response.code == 206 -> expectedTotal
+                    remaining != null && remaining > 0L -> remaining
+                    else -> expectedTotal
+                }
+                target.parentFile?.mkdirs()
+                var received = if (append) existing else 0L
+                var lastReport = 0L
+                fun report(force: Boolean) {
+                    val now = System.currentTimeMillis()
+                    if (!force && now - lastReport < 100) return
+                    lastReport = now
+                    onProgress?.invoke(received, total)
+                }
+                report(true)
+                body.byteStream().use { input ->
+                    FileOutputStream(target, append).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            received += read
+                            report(false)
+                        }
+                    }
+                }
+                report(true)
+                if (expectedTotal != null && received != expectedTotal) {
+                    throw ApiException("${label}下载校验失败：文件大小不一致")
+                }
+                BookDownloadResult(version = ticketVersion, size = received)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiException) {
+            throw e
+        } catch (e: IOException) {
+            throw ApiException("${label}下载失败：${e.message ?: "网络错误"}")
+        }
+    }
+
+    /** 获取通用百度下载票据；接口不存在/不支持时返回 null 以回退后端代理下载。 */
+    private suspend fun fetchBaiduDownloadTicket(body: JSONObject): JSONObject? {
+        return try {
+            val rs = postJson("storage/baidu/ticket", body)
+            val data = rs.optJSONObject("data")
+            if (data?.optBoolean("supported", false) == true) data else null
+        } catch (e: ApiException) {
+            null
+        }
+    }
+
     /** 流式下载整本 EPUB 到本地临时文件，返回服务端版本标识用于离线缓存失效判断。 */
     suspend fun downloadBookToFile(
         bookId: String,
         target: File,
         onProgress: ((Long, Long?) -> Unit)? = null,
     ): BookDownloadResult = withContext(Dispatchers.IO) {
+        val ticket = fetchBaiduDownloadTicket(JSONObject().put("area", "book").put("id", bookId))
+        if (ticket != null) {
+            try {
+                return@withContext downloadBaiduTicketToFile(ticket, target, "书籍", onProgress)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiException) {
+                // 直连失败回退后端代理
+                runCatching { target.delete() }
+            }
+        }
         val request = Request.Builder().url(url("book/file/$bookId")).get().build()
         try {
             client.newCall(request).execute().use { response ->
@@ -488,12 +635,20 @@ class JtApi(
      */
     fun baiduMusicTicketSync(force: Boolean = false): BaiduMusicTicket {
         val query = if (force) mapOf("force" to "true") else emptyMap()
-        val request = Request.Builder()
-            .url(url("music/baidu/token", query))
-            .post(JSONObject().toString().toRequestBody(jsonType))
-            .build()
-        val data = execute(request).optJSONObject("data")
-            ?: throw ApiException("获取百度网盘令牌失败")
+        val data = try {
+            val request = Request.Builder()
+                .url(url("storage/baidu/token", query))
+                .post(JSONObject().toString().toRequestBody(jsonType))
+                .build()
+            execute(request).optJSONObject("data")
+        } catch (e: ApiException) {
+            if (e.code != 404 && e.code != 405) throw e
+            val request = Request.Builder()
+                .url(url("music/baidu/token", query))
+                .post(JSONObject().toString().toRequestBody(jsonType))
+                .build()
+            execute(request).optJSONObject("data")
+        } ?: throw ApiException("获取百度网盘令牌失败")
         if (!data.optBoolean("supported", false)) {
             throw ApiException("当前存储后端不支持百度网盘音乐")
         }
@@ -864,36 +1019,70 @@ class JtApi(
         return parseMusic(data)
     }
 
+    private suspend fun refreshBaiduAccessToken(): String {
+        val data = try {
+            postJson("storage/baidu/token").optJSONObject("data")
+        } catch (e: ApiException) {
+            if (e.code == 404 || e.code == 405) postJson("music/baidu/token").optJSONObject("data") else throw e
+        }
+        return data?.optString("accessToken").orEmpty()
+    }
+
+    /** 通用直连上传：上传到百度后调用完成接口；返回 data（可能为 {supported, area, key, item} 或直接对象）。 */
+    private suspend fun uploadViaGenericBaiduDirect(
+        info: JSONObject,
+        file: File,
+        size: Long,
+        completePath: String,
+        onProgress: ((Long, Long) -> Unit)?,
+    ): JSONObject {
+        val uploadId = info.optString("uploadId")
+        if (uploadId.isBlank()) throw ApiException("直连上传会话无效")
+        try {
+            uploadToBaiduDirect(info, file, size, onProgress)
+        } catch (e: BaiduAuthException) {
+            val newToken = refreshBaiduAccessToken()
+            if (newToken.isBlank()) throw e
+            uploadToBaiduDirect(JSONObject(info.toString()).put("accessToken", newToken), file, size, onProgress)
+        }
+        val completed = postJson(completePath, JSONObject().put("uploadId", uploadId))
+        val data = completed.optJSONObject("data") ?: throw ApiException("保存上传结果失败")
+        onProgress?.invoke(size, size)
+        return data
+    }
+
+    /** 通用直连上传准备；接口不存在/不支持时返回 null 以回退旧上传路径。 */
+    private suspend fun prepareGenericBaiduUpload(body: JSONObject): JSONObject? {
+        val data = try {
+            postJson("storage/baidu/upload/prepare", body).optJSONObject("data")
+        } catch (e: ApiException) {
+            if (e.code == 404 || e.code == 405) return null else throw e
+        }
+        return if (data?.optBoolean("supported", false) == true) data else null
+    }
+
     private suspend fun uploadByDirectBaidu(
         fileName: String,
         file: File,
         size: Long,
         info: JSONObject,
         onProgress: ((Long, Long) -> Unit)?,
+        completePath: String = "music/upload/direct/complete",
     ): MusicItem {
-        val uploadId = info.optString("uploadId")
-        if (uploadId.isBlank()) throw ApiException("直连上传会话无效")
-        try {
-            try {
-                uploadToBaiduDirect(info, file, size, onProgress)
-            } catch (e: BaiduAuthException) {
-                val refreshed = postJson("music/baidu/token").optJSONObject("data")
-                val newToken = refreshed?.optString("accessToken").orEmpty()
-                if (newToken.isBlank()) throw e
-                uploadToBaiduDirect(JSONObject(info.toString()).put("accessToken", newToken), file, size, onProgress)
-            }
-            val completed = postJson("music/upload/direct/complete", JSONObject().put("uploadId", uploadId))
-            val data = completed.optJSONObject("data") ?: throw ApiException("保存音乐失败")
-            onProgress?.invoke(size, size)
-            return parseMusic(data)
+        return try {
+            val data = uploadViaGenericBaiduDirect(info, file, size, completePath, onProgress)
+            val itemObj = data.optJSONObject("item") ?: data
+            parseMusic(itemObj)
         } catch (e: UnauthorizedException) {
             throw e
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: BaiduAuthException) {
-            return uploadByServerSession(fileName, file, size, onProgress)
+            uploadByServerSession(fileName, file, size, onProgress)
         } catch (e: ApiException) {
-            return uploadByServerSession(fileName, file, size, onProgress)
+            uploadByServerSession(fileName, file, size, onProgress)
         } catch (e: IOException) {
-            return uploadByServerSession(fileName, file, size, onProgress)
+            uploadByServerSession(fileName, file, size, onProgress)
         }
     }
 
@@ -903,6 +1092,12 @@ class JtApi(
         size: Long,
         onProgress: ((Long, Long) -> Unit)?,
     ): MusicItem? {
+        val generic = prepareGenericBaiduUpload(
+            JSONObject().put("area", "music").put("filename", fileName).put("size", size),
+        )
+        if (generic != null) {
+            return uploadByDirectBaidu(fileName, file, size, generic, onProgress, "storage/baidu/upload/complete")
+        }
         val prepare = try {
             postJson(
                 "music/upload/direct/prepare",
@@ -1020,7 +1215,12 @@ class JtApi(
         onProgress: ((Long, Long?) -> Unit)? = null,
     ): MusicDownloadResult = withContext(Dispatchers.IO) {
         val ticket = try {
-            val rs = postJson("music/download/ticket", JSONObject().put("id", musicId))
+            val rs = try {
+                postJson("storage/baidu/ticket", JSONObject().put("area", "music").put("id", musicId))
+            } catch (e: ApiException) {
+                if (e.code != 404 && e.code != 405) throw e
+                postJson("music/download/ticket", JSONObject().put("id", musicId))
+            }
             val data = rs.optJSONObject("data")
             if (data?.optBoolean("supported", false) == true) data else null
         } catch (e: ApiException) {
@@ -1460,6 +1660,33 @@ class JtApi(
     ): NetdiskItem = withContext(Dispatchers.IO) {
         val size = file.length()
         if (size <= 0L) throw ApiException("不能上传空文件")
+        val directInfo = prepareGenericBaiduUpload(
+            JSONObject()
+                .put("area", "netdisk")
+                .put("dir", dir)
+                .put("filename", fileName)
+                .put("size", size)
+                .put("overwrite", overwrite),
+        )
+        if (directInfo != null) {
+            try {
+                val data = uploadViaGenericBaiduDirect(
+                    directInfo, file, size, "storage/baidu/upload/complete", onProgress,
+                )
+                val item = data.optJSONObject("item")
+                if (item != null) return@withContext parseNetdiskItem(item)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: UnauthorizedException) {
+                throw e
+            } catch (e: BaiduAuthException) {
+                // 直连失败回退后端分片代理
+            } catch (e: ApiException) {
+                // 直连失败回退后端分片代理
+            } catch (e: IOException) {
+                // 直连失败回退后端分片代理
+            }
+        }
         val prepared = postJson(
             "netdisk/upload/prepare",
             JSONObject()
@@ -1506,6 +1733,17 @@ class JtApi(
         target: File,
         onProgress: ((Long, Long?) -> Unit)? = null,
     ): Long = withContext(Dispatchers.IO) {
+        val ticket = fetchBaiduDownloadTicket(JSONObject().put("area", "netdisk").put("path", path))
+        if (ticket != null) {
+            try {
+                return@withContext downloadBaiduTicketToFile(ticket, target, "文件", onProgress).size
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiException) {
+                // 直连失败回退后端代理
+                runCatching { target.delete() }
+            }
+        }
         val request = Request.Builder().url(url("netdisk/download", mapOf("path" to path))).get().build()
         try {
             client.newCall(request).execute().use { response ->

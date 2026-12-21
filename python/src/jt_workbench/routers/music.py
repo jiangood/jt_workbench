@@ -313,6 +313,7 @@ async def import_uploaded(request: Request, _perm=Depends(require_perm("music:ed
 
 @router.post("/baidu/token")
 def baidu_token(request: Request, _perm=Depends(require_perm("music:read"))):
+    """兼容壳：请优先使用 /storage/baidu/token。"""
     settings = request.app.state.settings
     if object_storage.backend_type(settings) != "BAIDU":
         return ok({"supported": False})
@@ -332,6 +333,7 @@ def baidu_token(request: Request, _perm=Depends(require_perm("music:read"))):
 
 @router.post("/download/ticket")
 async def download_ticket(request: Request, _perm=Depends(require_perm("music:read"))):
+    """兼容壳：请优先使用 /storage/baidu/ticket。"""
     settings = request.app.state.settings
     if object_storage.backend_type(settings) != "BAIDU":
         return ok({"supported": False})

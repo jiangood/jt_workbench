@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 import zipfile
 
 import httpx
@@ -119,6 +120,49 @@ def test_book_directory_upload_read_progress_and_delete(fake_baidu, tmp_path):
         client.__exit__(None, None, None)
 
 
+def test_book_storage_generic_direct_upload_and_ticket(fake_baidu, tmp_path):
+    app, client = _build_client(tmp_path)
+    try:
+        _set_token(client)
+        epub = _epub_bytes()
+        prepared = client.post(
+            "/api/storage/baidu/upload/prepare",
+            json={"area": "book", "filename": "直连书.epub", "size": len(epub)},
+        ).json()
+        assert prepared["success"] is True, prepared
+        info = prepared["data"]
+        assert info["supported"] is True
+        assert info["area"] == "book"
+        assert info["objectName"] == "baidu:书籍/直连书.epub"
+        assert info["remotePath"] == "/apps/music-test-app/书籍/直连书.epub"
+
+        fake_baidu.files[info["remotePath"]] = epub
+        completed = client.post(
+            "/api/storage/baidu/upload/complete",
+            json={"uploadId": info["uploadId"]},
+        ).json()
+        assert completed["success"] is True, completed
+        book = completed["data"]["item"]
+        assert book["title"] == "直连书"
+        assert book["format"] == "epub"
+
+        ticket_resp = client.post(
+            "/api/storage/baidu/ticket",
+            json={"area": "book", "id": book["id"]},
+        ).json()
+        assert ticket_resp["success"] is True, ticket_resp
+        ticket = ticket_resp["data"]
+        assert ticket["supported"] is True
+        assert ticket["version"] == book["version"]
+        assert ticket["filename"] == "直连书.epub"
+        with httpx.Client(transport=httpx.MockTransport(fake_baidu.handler)) as dl:
+            downloaded = dl.get(ticket["url"], headers=ticket["headers"])
+            assert downloaded.status_code == 200
+            assert downloaded.content == epub
+    finally:
+        client.__exit__(None, None, None)
+
+
 def test_book_remove_section(fake_baidu, tmp_path):
     app, client = _build_client(tmp_path)
     try:
@@ -174,6 +218,16 @@ def test_book_direct_netdisk_scan_and_progress_only(fake_baidu, tmp_path):
             assert len(rows) == 1
             assert rows[0].book_key == item["r2Key"]
             assert "book" not in db.get_bind().dialect.get_table_names(db.connection())
+
+        # 进度已写入网盘侧车；清空数据库镜像后仍能从侧车读回（以网盘为准）
+        sidecar = json.loads(fake_baidu.files["/apps/music-test-app/书籍/.jt/book-progress.json"])
+        assert sidecar["items"][item["r2Key"]]["progress"] == 42
+        with app.state.session_factory() as db:
+            db.query(BookProgress).delete()
+            db.commit()
+        detail_after = client.get(f"/api/book/info/{item['id']}").json()["data"]
+        assert detail_after["progress"] == 42
+        assert detail_after["readCfi"].startswith("epubcfi")
 
         # 直接在网盘删除后列表与信息立即消失
         fake_baidu.files.pop(remote)

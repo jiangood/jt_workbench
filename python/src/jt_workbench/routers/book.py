@@ -6,10 +6,9 @@ import zipfile
 from fastapi import APIRouter, Depends, Request, Response
 
 from open_admin import BusinessException, DbSession, get_current_user, ok, page_params, page_payload, require_perm
-from open_admin.core.utils import now
 from jt_workbench.models import BookProgress
 from jt_workbench.services import book as book_service
-from jt_workbench.services import book_library, object_storage
+from jt_workbench.services import book_library, book_progress_store, object_storage
 
 router = APIRouter(prefix="/book", dependencies=[Depends(get_current_user)])
 
@@ -27,32 +26,23 @@ def _media_type(filename: str | None) -> str:
     return "application/octet-stream"
 
 
-def _progress_map(db, keys: list[str]) -> dict[str, BookProgress]:
+def _progress_map(settings, db, keys: list[str]) -> dict[str, BookProgress]:
     if not keys:
         return {}
-    rows = db.query(BookProgress).filter(BookProgress.book_key.in_(keys)).all()
-    return {row.book_key: row for row in rows}
+    result = book_progress_store.get_progress_map(settings, keys, db=db)
+    missing = [key for key in keys if key not in result]
+    if missing:
+        rows = db.query(BookProgress).filter(BookProgress.book_key.in_(missing)).all()
+        for row in rows:
+            result[row.book_key] = row
+    return result
 
 
-def _get_progress(db, key: str) -> BookProgress | None:
+def _get_progress(settings, db, key: str) -> BookProgress | None:
+    row = book_progress_store.get_progress(settings, key, db=db)
+    if row is not None:
+        return row
     return db.get(BookProgress, key)
-
-
-def _ensure_progress(db, key: str, book_id: str | None = None) -> BookProgress:
-    row = db.get(BookProgress, key)
-    if row is None:
-        row = BookProgress(
-            book_key=key,
-            book_id=book_id,
-            status="unread",
-            progress=0,
-            update_time=now(),
-        )
-        db.add(row)
-        db.flush()
-    elif book_id and row.book_id != book_id:
-        row.book_id = book_id
-    return row
 
 
 @router.post("/page")
@@ -69,7 +59,7 @@ async def page(request: Request, db: DbSession, _perm=Depends(require_perm("book
     status_filter = str(params.get("status") or "").strip()
     order = str(params.get("order") or "").strip()
     items = book_library.list_items(settings)
-    progress_map = _progress_map(db, [item["r2Key"] for item in items])
+    progress_map = _progress_map(settings, db, [item["r2Key"] for item in items])
     result = [book_library.serialize(item, progress_map.get(item["r2Key"])) for item in items]
     if keyword:
         result = [
@@ -96,7 +86,7 @@ async def page(request: Request, db: DbSession, _perm=Depends(require_perm("book
 def stats(request: Request, db: DbSession, _perm=Depends(require_perm("book:read"))):
     settings = request.app.state.settings
     items = book_library.list_items(settings)
-    progress_map = _progress_map(db, [item["r2Key"] for item in items])
+    progress_map = _progress_map(settings, db, [item["r2Key"] for item in items])
     unread = reading = read = 0
     for item in items:
         row = progress_map.get(item["r2Key"])
@@ -115,7 +105,8 @@ def info(book_id: str, request: Request, db: DbSession, _perm=Depends(require_pe
     item = book_library.resolve_item(request.app.state.settings, book_id)
     if item is None:
         return ok(None)
-    return ok(book_library.serialize(item, _get_progress(db, item["r2Key"])))
+    settings = request.app.state.settings
+    return ok(book_library.serialize(item, _get_progress(settings, db, item["r2Key"])))
 
 
 @router.post("/update")
@@ -126,14 +117,12 @@ async def update(request: Request, db: DbSession, _perm=Depends(require_perm("bo
     if item is not None and payload.get("status") is not None:
         status = str(payload.get("status") or "").strip()
         if status in ("unread", "reading", "read"):
-            progress = _ensure_progress(db, item["r2Key"], item["id"])
-            progress.status = status
+            patch = {"status": status}
             if status == "read":
-                progress.progress = 100
+                patch["progress"] = 100
             elif status == "unread":
-                progress.progress = 0
-            progress.update_time = now()
-            db.flush()
+                patch["progress"] = 0
+            book_progress_store.upsert_progress(request.app.state.settings, db, item["r2Key"], item["id"], patch)
     return ok()
 
 
@@ -148,9 +137,7 @@ async def delete(request: Request, db: DbSession, _perm=Depends(require_perm("bo
             if object_storage.object_exists(settings, item["r2Key"]):
                 object_storage.delete_object(settings, item["r2Key"])
         finally:
-            progress = _get_progress(db, item["r2Key"])
-            if progress is not None:
-                db.delete(progress)
+            book_progress_store.delete_progress(settings, db, item["r2Key"])
             try:
                 book_service.purge_book(settings, item["id"])
             except Exception:
@@ -185,10 +172,8 @@ async def upload(request: Request, db: DbSession, _perm=Depends(require_perm("bo
     except Exception as exc:
         raise BusinessException(f"上传失败：{exc}") from exc
     if old_item is not None:
-        old_progress = _get_progress(db, old_key)
-        if old_progress is not None:
-            db.delete(old_progress)
-            db.flush()
+        if old_key:
+            book_progress_store.delete_progress(settings, db, old_key)
     if old_key and old_key != key:
         try:
             if object_storage.object_exists(settings, old_key):
@@ -196,7 +181,7 @@ async def upload(request: Request, db: DbSession, _perm=Depends(require_perm("bo
         except Exception:
             pass
     item = book_library.item_for_key(settings, key) or book_library.resolve_item(settings, book_library._id_for(key))
-    progress = _get_progress(db, key)
+    progress = _get_progress(settings, db, key)
     return ok(book_library.serialize(item, progress), msg="已上传")
 
 
@@ -296,12 +281,11 @@ def mark_reading(book_id: str, request: Request, db: DbSession, _perm=Depends(re
 
     item = book_library.resolve_item(request.app.state.settings, book_id)
     if item is not None:
-        progress = _ensure_progress(db, item["r2Key"], item["id"])
-        progress.last_read_at = int(_time.time() * 1000)
-        if (progress.status or "unread") == "unread":
-            progress.status = "reading"
-        progress.update_time = now()
-        db.flush()
+        existing = _get_progress(request.app.state.settings, db, item["r2Key"])
+        patch = {"lastReadAt": int(_time.time() * 1000)}
+        if ((existing.status if existing is not None else "unread") or "unread") == "unread":
+            patch["status"] = "reading"
+        book_progress_store.upsert_progress(request.app.state.settings, db, item["r2Key"], item["id"], patch)
     return ok()
 
 
@@ -316,12 +300,11 @@ async def progress(book_id: str, request: Request, db: DbSession, _perm=Depends(
         raise BusinessException("进度无效")
     item = book_library.resolve_item(request.app.state.settings, book_id)
     if item is not None:
-        row = _ensure_progress(db, item["r2Key"], item["id"])
-        if row.status != "read":
-            row.progress = pct
-        row.last_read_at = int(_time.time() * 1000)
-        row.update_time = now()
-        db.flush()
+        row = _get_progress(request.app.state.settings, db, item["r2Key"])
+        patch = {"lastReadAt": int(_time.time() * 1000)}
+        if (row is None or row.status != "read"):
+            patch["progress"] = pct
+        book_progress_store.upsert_progress(request.app.state.settings, db, item["r2Key"], item["id"], patch)
     return ok()
 
 
@@ -344,17 +327,18 @@ async def position(book_id: str, request: Request, db: DbSession, _perm=Depends(
         raise BusinessException("进度无效")
     item = book_library.resolve_item(request.app.state.settings, book_id)
     if item is not None:
-        row = _ensure_progress(db, item["r2Key"], item["id"])
-        row.read_cfi = cfi
-        row.read_cfi_version = version
-        row.read_chapter = chapter
-        row.last_read_at = int(_time.time() * 1000)
-        if row.status != "read":
-            row.progress = pct
-        if (row.status or "unread") == "unread":
-            row.status = "reading"
-        row.update_time = now()
-        db.flush()
+        row = _get_progress(request.app.state.settings, db, item["r2Key"])
+        patch = {
+            "readCfi": cfi,
+            "readCfiVersion": version,
+            "readChapter": chapter,
+            "lastReadAt": int(_time.time() * 1000),
+        }
+        if (row is None or row.status != "read"):
+            patch["progress"] = pct
+        if ((row.status if row is not None else "unread") or "unread") == "unread":
+            patch["status"] = "reading"
+        book_progress_store.upsert_progress(request.app.state.settings, db, item["r2Key"], item["id"], patch)
     return ok()
 
 
@@ -386,14 +370,13 @@ async def remove_section(book_id: str, request: Request, db: DbSession, _perm=De
         object_storage.save_object(settings, item["r2Key"], modified)
     except Exception as exc:
         raise BusinessException(f"保存修改后的 EPUB 失败：{exc}") from exc
-    progress = _ensure_progress(db, item["r2Key"], item["id"])
-    progress.progress = 0
-    progress.read_cfi = None
-    progress.read_cfi_version = None
-    progress.read_chapter = None
-    progress.status = "unread"
-    progress.update_time = now()
-    db.flush()
+    progress = book_progress_store.upsert_progress(
+        settings,
+        db,
+        item["r2Key"],
+        item["id"],
+        {"progress": 0, "readCfi": None, "readCfiVersion": None, "readChapter": None, "status": "unread", "lastReadAt": int(__import__('time').time()*1000)},
+    )
     try:
         book_service.purge_book(settings, item["id"])
     except Exception:
