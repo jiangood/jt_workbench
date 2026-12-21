@@ -23,6 +23,7 @@ from jt_workbench.services import object_storage
 from jt_workbench.services import zsxq as service
 from jt_workbench.services import zsxq_epub
 from jt_workbench.services import zsxq_migration
+from jt_workbench.services import storage_migration
 from jt_workbench.util import audit_fields, dt
 
 router = APIRouter(prefix="/zsxq", dependencies=[Depends(get_current_user)])
@@ -442,16 +443,24 @@ async def migrate_storage(request: Request, db: DbSession, _perm=Depends(require
     def worker():
         with session_factory() as worker_db:
             logger = TaskLogContext(settings, worker_db, log_id)
+            def _progress(payload):
+                phase = str((payload or {}).get("phase") or "zsxq")
+                storage_migration.set_phase(phase, status=str((payload or {}).get("status") or "running"))
+                storage_migration.update_phase(phase, **{k: v for k, v in (payload or {}).items() if k != "phase"})
             try:
+                storage_migration.start("MANUAL")
+                storage_migration.set_phase("zsxq", status="running", message="正在扫描/迁移知识星球文件")
                 zsxq_migration.migrate_legacy_zsxq_storage(
                     settings,
                     worker_db,
                     logger,
                     limit=limit,
                     delete_source=delete_source,
+                    progress=_progress,
                 )
                 finish_task(worker_db, log_id, True)
                 worker_db.commit()
+                storage_migration.finish("手动知识星球迁移结束")
             except Exception as exc:
                 try:
                     worker_db.rollback()
@@ -462,6 +471,7 @@ async def migrate_storage(request: Request, db: DbSession, _perm=Depends(require
                     worker_db.commit()
                 except Exception:
                     pass
+                storage_migration.finish("手动知识星球迁移失败", error=str(exc))
 
     threading.Thread(target=worker, name=f"zsxq-migrate-{log_id[:6]}", daemon=True).start()
     return ok({"logId": log_id}, msg="已开始知识星球存储迁移，可在后台任务中查看进度")

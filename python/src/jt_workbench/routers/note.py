@@ -23,7 +23,7 @@ from open_admin.core.tasklog import TaskLogContext, finish_task, start_task
 from open_admin.models import uuid7
 from jt_workbench.models import Note, NoteFolder, NoteState
 from jt_workbench.services import note as note_service
-from jt_workbench.services import note_files, note_migration, object_storage
+from jt_workbench.services import note_files, note_migration, object_storage, storage_migration
 
 router = APIRouter(prefix="/note", dependencies=[Depends(get_current_user)])
 
@@ -217,16 +217,24 @@ async def migrate_storage(request: Request, db: DbSession, _perm=Depends(require
     def worker():
         with session_factory() as worker_db:
             logger = TaskLogContext(settings, worker_db, log_id)
+            def _progress(payload):
+                phase = str((payload or {}).get("phase") or "note")
+                storage_migration.set_phase(phase, status=str((payload or {}).get("status") or "running"))
+                storage_migration.update_phase(phase, **{k: v for k, v in (payload or {}).items() if k != "phase"})
             try:
+                storage_migration.start("MANUAL")
+                storage_migration.set_phase("note", status="running", message="正在扫描/迁移笔记文件")
                 note_migration.migrate_legacy_note_files(
                     settings,
                     worker_db,
                     logger,
                     limit=limit,
                     delete_source=delete_source,
+                    progress=_progress,
                 )
                 finish_task(worker_db, log_id, True)
                 worker_db.commit()
+                storage_migration.finish("手动笔记迁移结束")
             except Exception as exc:
                 try:
                     worker_db.rollback()
@@ -237,6 +245,7 @@ async def migrate_storage(request: Request, db: DbSession, _perm=Depends(require
                     worker_db.commit()
                 except Exception:
                     pass
+                storage_migration.finish("手动笔记迁移失败", error=str(exc))
 
     threading.Thread(target=worker, name=f"note-migrate-{log_id[:6]}", daemon=True).start()
     return ok({"logId": log_id}, msg="已开始笔记文件迁移，可在后台任务中查看进度")
