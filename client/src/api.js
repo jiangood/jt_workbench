@@ -54,6 +54,7 @@ export const api = {
     musicAutoMetadata: (id, overwrite = false, writeLyrics = true) =>
         invoke('music_auto_metadata', {id: id || null, overwrite: !!overwrite, writeLyrics: !!writeLyrics}),
     zsxqStatus: () => invoke('zsxq_status'),
+    zsxqCloudPull: () => invoke('zsxq_cloud_pull'),
     zsxqSaveConfig: (cookie) => invoke('zsxq_save_config', {cookie}),
     zsxqClearConfig: () => invoke('zsxq_clear_config'),
     zsxqClearData: (groupId = null) => invoke('zsxq_clear_data', {groupId: groupId || null}),

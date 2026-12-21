@@ -36,7 +36,7 @@ def register_business_config() -> None:
                     type="string",
                     default=None,
                     secret=True,
-                    hint="直接粘贴浏览器 api.zsxq.com 请求头里的完整 Cookie（含 zsxq_access_token）",
+                    hint="直接粘贴浏览器 api.zsxq.com 请求头里的完整 Cookie（含 zsxq_access_token）；首次启动会迁移到网盘 知识星球/.jt/config.json，之后网盘配置优先（客户端可修改）",
                 ),
                 ConfigSpec(
                     key="zsxq.risk-retry-count",

@@ -23,6 +23,7 @@ from jt_workbench.services import object_storage
 from jt_workbench.services import zsxq as service
 from jt_workbench.services import zsxq_epub
 from jt_workbench.services import zsxq_migration
+from jt_workbench.services import zsxq_netdisk
 from jt_workbench.services import storage_migration
 from jt_workbench.util import audit_fields, dt
 
@@ -243,6 +244,16 @@ async def topic_delete(request: Request, db: DbSession, _perm=Depends(require_pe
             zsxq_epub.regenerate_group_epub(request.app.state.settings, db, row.group_id)
     except Exception:
         pass
+    try:
+        if row.group_id:
+            zsxq_netdisk.export_topics(
+                request.app.state.settings,
+                db,
+                group_ids=[row.group_id],
+                message=f"话题已隐藏 {row.topic_id or row.id}",
+            )
+    except Exception:
+        pass
     return ok({"id": row.id, "visible": False})
 
 
@@ -389,6 +400,10 @@ async def group_delete(request: Request, db: DbSession, _perm=Depends(require_pe
     service.clear_scraped_data(db, request.app.state.settings, group_id)
     db.delete(row)
     db.flush()
+    try:
+        zsxq_netdisk.remove_groups(request.app.state.settings, [group_id])
+    except Exception:
+        pass
     return ok()
 
 
@@ -403,6 +418,15 @@ async def group_update(request: Request, db: DbSession, _perm=Depends(require_pe
     if row is not None:
         row.enabled = bool(payload.get("enabled"))
         db.flush()
+        try:
+            zsxq_netdisk.export_topics(
+                request.app.state.settings,
+                db,
+                group_ids=[row.id],
+                message="已更新星球启用状态",
+            )
+        except Exception:
+            pass
     return ok()
 
 

@@ -137,6 +137,7 @@ pub fn run() {
             update::check_update,
             update::download_android_update,
             zsxq::zsxq_status,
+            zsxq::zsxq_cloud_pull,
             zsxq::zsxq_save_config,
             zsxq::zsxq_clear_config,
             zsxq::zsxq_clear_data,

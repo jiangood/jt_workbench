@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 from pathlib import Path
 
 from fastapi.responses import FileResponse, JSONResponse
@@ -166,6 +167,52 @@ def _start_note_netdisk_export(app) -> None:
     threading.Thread(target=worker, name="note-netdisk-sync", daemon=True).start()
 
 
+
+def _start_zsxq_netdisk_export(app) -> None:
+    """百度网盘已配置并授权时，后台把服务端已有 Cookie 与知识星球数据迁移到网盘共享 JSON。"""
+    settings = app.state.settings
+    try:
+        from jt_workbench.services import zsxq_netdisk
+        from jt_workbench.services.baidu_pan import BaiduBackend
+
+        status = BaiduBackend(settings).status()
+        if not (status.get("configured") and status.get("authorized")):
+            return
+    except Exception:
+        return
+    session_factory = app.state.session_factory
+    logger = logging.getLogger(__name__)
+
+    def worker():
+        try:
+            from open_admin.core.config_specs import ConfigService
+            from jt_workbench.models import ZsxqJobState
+
+            with session_factory() as db:
+                if db.get(ZsxqJobState, "netdisk_migrated_at") is not None:
+                    return
+                config = ConfigService(db, settings)
+                cookie = (config.get_string("zsxq.cookie") or "").strip()
+                if cookie:
+                    zsxq_netdisk.seed_cookie(settings, cookie)
+                result = zsxq_netdisk.export_topics(
+                    settings,
+                    db,
+                    group_ids=None,
+                    message="服务端已迁移知识星球数据到网盘",
+                    logger=logger,
+                )
+                if not result.get("error") and not result.get("skipped"):
+                    mark = ZsxqJobState(state_key="netdisk_migrated_at", long_value=int(time.time() * 1000))
+                    db.add(mark)
+                db.commit()
+                logger.info("自动迁移知识星球数据到网盘完成：%s", result)
+        except Exception:
+            logger.exception("自动迁移知识星球数据到网盘失败")
+
+    threading.Thread(target=worker, name="zsxq-netdisk-sync", daemon=True).start()
+
+
 def _mount_spa(app) -> None:
     configured = os.environ.get("JT_WEB_DIST")
     if configured:
@@ -231,4 +278,5 @@ def build_app(settings: Settings | None = None):
     _mount_spa(app)
     _start_note_storage_migration(app)
     _start_note_netdisk_export(app)
+    _start_zsxq_netdisk_export(app)
     return app

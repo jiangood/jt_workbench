@@ -256,9 +256,26 @@ export default function ZsxqPage() {
     }, [showMessage]);
 
     useEffect(() => {
-        refreshOverview();
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
+        let disposed = false;
+        (async () => {
+            try {
+                const result = await api.zsxqCloudPull();
+                if (disposed || !result?.available) return;
+                if (result?.errors?.length) {
+                    showMessage(result.message || '网盘数据同步部分失败', 'warn');
+                } else if (result?.updatedTopics > 0 || result?.configChanged) {
+                    showMessage(result.message || '已从网盘同步最新数据');
+                }
+            } catch {
+                /* 离线时直接使用本机缓存 */
+            } finally {
+                if (!disposed) await refreshOverview();
+            }
+        })();
+        return () => {
+            disposed = true;
+        };
+    }, [refreshOverview, showMessage]);
 
     useEffect(() => {
         let disposed = false;
@@ -437,7 +454,11 @@ export default function ZsxqPage() {
             setOverview({...DEFAULT_OVERVIEW, ...(data || {})});
             setConfigOpen(false);
             setCookieInput('');
-            showMessage('知识星球 Cookie 已保存，点击「同步」开始拉取内容');
+            if (data?.cloudError) {
+                showMessage(`知识星球 Cookie 已保存到本机；${data.cloudError}`, 'warn');
+            } else {
+                showMessage('知识星球 Cookie 已保存并同步到百度网盘，点击「同步」或等待服务端自动采集');
+            }
         } catch (err) {
             setConfigError(errorText(err));
         } finally {
@@ -523,9 +544,23 @@ export default function ZsxqPage() {
     };
 
     const refreshAll = async () => {
+        try {
+            const result = await api.zsxqCloudPull();
+            if (result?.available) {
+                if (result?.errors?.length) {
+                    showMessage(result.message || '网盘数据同步部分失败', 'warn');
+                } else if (result?.updatedTopics > 0 || result?.configChanged) {
+                    showMessage(result.message || '已从网盘同步最新数据');
+                }
+            }
+        } catch (err) {
+            showMessage(`读取网盘数据失败：${errorText(err)}`, 'warn');
+        }
         await refreshOverview();
         if (tab === 'feed') {
             await fetchFeed({pageNo: 1, reset: true});
+        } else if (openedColumn) {
+            await loadToc(openedColumn);
         }
     };
 
@@ -742,7 +777,7 @@ export default function ZsxqPage() {
                     <ol className="zsxq-setup-steps">
                         <li>用浏览器登录知识星球网页版（wx.zsxq.com）。</li>
                         <li>打开开发者工具 Network，刷新页面，复制任意 api.zsxq.com 请求头里的完整 Cookie（需包含 <code>zsxq_access_token</code>）。</li>
-                        <li>粘贴到下方并保存。Cookie 仅保存在本机应用数据目录，不会上传到其它服务器。</li>
+                        <li>粘贴到下方并保存。Cookie 会保存到百度网盘应用目录 <code>知识星球/.jt/config.json</code>（本机保留一份加密缓存），供服务端定时采集与客户端同步共用。</li>
                     </ol>
                     <textarea
                         className="input zsxq-cookie-input"
@@ -759,7 +794,7 @@ export default function ZsxqPage() {
                         </button>
                     </div>
                     <div className="field-hint zsxq-setup-hint">
-                        同步内置请求间隔与风控冷却保护：命中 1059 风控会自动暂停并在冷却结束后继续；首次同步可先「同步」再「历史回填」。
+                        服务端每 30 分钟自动采集并写入网盘，客户端打开/刷新时自动拉取；客户端「同步」「历史回填」采集的数据也会回写网盘。同步内置请求间隔与风控冷却保护：命中 1059 风控会自动暂停并在冷却结束后继续。
                     </div>
                 </div>
             </div>
@@ -1272,7 +1307,7 @@ export default function ZsxqPage() {
                 )}
             >
                 <div className="field-hint zsxq-cookie-hint">
-                    粘贴浏览器 api.zsxq.com 请求头里的完整 Cookie（必须包含 <code>zsxq_access_token</code>）。
+                    粘贴浏览器 api.zsxq.com 请求头里的完整 Cookie（必须包含 <code>zsxq_access_token</code>）。保存后会写入百度网盘 <code>知识星球/.jt/config.json</code>，本机保留缓存副本。
                     {overview?.configured ? ' 当前已配置 Cookie，留空保存不会覆盖，请粘贴新的 Cookie 以更换。' : ''}
                 </div>
                 <textarea

@@ -27,6 +27,10 @@ const COLUMN_SYNC_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
 const RISK_COOLDOWN_BASE_MINUTES: i64 = 240;
 const IMAGE_PREFIX: &str = "https://images.zsxq.com/";
 const MEDIA_LINK_PREFIX: &str = "/__jtmedia__/";
+const CLOUD_CONFIG_PATH: &str = "知识星球/.jt/config.json";
+const CLOUD_META_PATH: &str = "知识星球/.jt/meta.json";
+const CLOUD_TOPICS_PREFIX: &str = "知识星球/.jt/topics/";
+const CLOUD_IMAGE_PREFIX: &str = "知识星球图片/";
 const MAX_TOPIC_IMAGES: usize = 30;
 const MAX_ARTICLE_IMAGES: usize = 120;
 
@@ -88,6 +92,8 @@ fn check_cancelled() -> Result<(), SyncError> {
 struct ZsxqConfig {
     #[serde(default)]
     cookie: String,
+    #[serde(default)]
+    updated_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -274,6 +280,12 @@ struct ZsxqMeta {
     risk_strikes: i64,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct TopicsFile {
+    #[serde(default)]
+    topics: BTreeMap<String, Topic>,
+}
+
 #[derive(Debug, Clone)]
 struct SyncError {
     code: i64,
@@ -395,6 +407,464 @@ fn load_config(app: &AppHandle) -> Result<ZsxqConfig, String> {
 
 fn load_cookie(app: &AppHandle) -> Result<String, String> {
     Ok(load_config(app)?.cookie.trim().to_string())
+}
+
+fn baidu_authorized(app: &AppHandle) -> bool {
+    crate::baidu::baidu_status(app.clone())
+        .ok()
+        .and_then(|value| value.get("authorized").and_then(|v| v.as_bool()))
+        .unwrap_or(false)
+}
+
+async fn cloud_read(app: &AppHandle, rel: &str) -> Result<Option<Vec<u8>>, String> {
+    let cfg = crate::baidu::ensure_config(app, false)?;
+    crate::baidu::read_bytes_remote(app, &cfg, rel).await
+}
+
+async fn cloud_write(app: &AppHandle, rel: &str, bytes: &[u8]) -> Result<(), String> {
+    let cfg = crate::baidu::ensure_config(app, false)?;
+    crate::baidu::save_bytes_remote(app, &cfg, rel, bytes).await
+}
+
+async fn cloud_delete(app: &AppHandle, rel: &str) -> Result<(), String> {
+    crate::baidu::baidu_delete(app.clone(), vec![rel.to_string()])
+        .await
+        .map(|_| ())
+}
+
+fn save_local_config(app: &AppHandle, cookie: &str, updated_at: i64) -> Result<(), String> {
+    let old = load_cookie(app).unwrap_or_default();
+    let cfg = ZsxqConfig {
+        cookie: cookie.trim().to_string(),
+        updated_at: if updated_at > 0 { updated_at } else { now_ms() },
+    };
+    let path = config_path(app)?;
+    save_json(app, path, &cfg)?;
+    if old != cfg.cookie {
+        let mut meta = load_meta(app)?;
+        meta.risk_until = 0;
+        meta.risk_strikes = 0;
+        save_meta(app, &meta)?;
+    }
+    Ok(())
+}
+
+fn cloud_topic_path(group_id: &str) -> String {
+    format!("{CLOUD_TOPICS_PREFIX}{}.json", group_key(group_id))
+}
+
+fn image_manifest_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(zsxq_dir(app)?.join("media").join("cloud-images.json"))
+}
+
+fn load_pushed_images(app: &AppHandle) -> HashSet<String> {
+    let Ok(path) = image_manifest_path(app) else {
+        return HashSet::new();
+    };
+    let Ok(raw) = fs::read_to_string(path) else {
+        return HashSet::new();
+    };
+    serde_json::from_str::<Vec<String>>(&raw)
+        .map(|list| list.into_iter().collect())
+        .unwrap_or_default()
+}
+
+fn save_pushed_images(app: &AppHandle, images: &HashSet<String>) -> Result<(), String> {
+    let path = image_manifest_path(app)?;
+    let mut list: Vec<String> = images.iter().cloned().collect();
+    list.sort();
+    let raw = serde_json::to_vec(&list).map_err(|e| format!("序列化图片清单失败：{e}"))?;
+    write_private(&path, &raw)
+}
+
+fn union_comments(a: Vec<Comment>, b: Vec<Comment>) -> Vec<Comment> {
+    let mut map: BTreeMap<String, Comment> = BTreeMap::new();
+    for comment in a.into_iter().chain(b.into_iter()) {
+        if comment.comment_id.is_empty() {
+            continue;
+        }
+        map.insert(comment.comment_id.clone(), comment);
+    }
+    let mut list: Vec<Comment> = map.into_values().collect();
+    list.sort_by(|x, y| {
+        x.source_create_time
+            .cmp(&y.source_create_time)
+            .then_with(|| x.comment_id.cmp(&y.comment_id))
+    });
+    list
+}
+
+fn union_files(a: Vec<TopicFile>, b: Vec<TopicFile>) -> Vec<TopicFile> {
+    let mut map: BTreeMap<String, TopicFile> = BTreeMap::new();
+    for file in a.into_iter().chain(b.into_iter()) {
+        if file.file_id.is_empty() {
+            continue;
+        }
+        map.insert(file.file_id.clone(), file);
+    }
+    map.into_values().collect()
+}
+
+fn merge_topic(local: Topic, remote: Topic) -> Topic {
+    let (newer, older) = if remote.update_time >= local.update_time {
+        (remote, local)
+    } else {
+        (local, remote)
+    };
+    let mut merged = newer;
+    merged.visible = merged.visible && older.visible;
+    merged.comments = union_comments(older.comments, merged.comments);
+    merged.files = union_files(older.files, merged.files);
+    for key in older.images {
+        if !merged.images.contains(&key) {
+            merged.images.push(key);
+        }
+    }
+    if merged.cover.is_none() {
+        merged.cover = older.cover;
+    }
+    if merged
+        .article_content
+        .as_deref()
+        .map(|s| s.trim().is_empty())
+        .unwrap_or(true)
+    {
+        merged.article_content = older.article_content;
+    }
+    if merged.article_title.is_none() {
+        merged.article_title = older.article_title;
+    }
+    if merged.column_id.is_none() {
+        merged.column_id = older.column_id;
+    }
+    if merged.author.is_none() {
+        merged.author = older.author;
+    }
+    if merged.author_id.is_none() {
+        merged.author_id = older.author_id;
+    }
+    if merged.digest.trim().is_empty() {
+        merged.digest = older.digest;
+    }
+    merged
+}
+
+fn merge_meta(local: &mut ZsxqMeta, remote: ZsxqMeta) {
+    for group in remote.groups {
+        if group.id.trim().is_empty() {
+            continue;
+        }
+        if let Some(existing) = local.groups.iter_mut().find(|g| g.id == group.id) {
+            *existing = group;
+        } else {
+            local.groups.push(group);
+        }
+    }
+    for column in remote.columns {
+        if column.column_id.trim().is_empty() {
+            continue;
+        }
+        if let Some(existing) = local
+            .columns
+            .iter_mut()
+            .find(|c| c.column_id == column.column_id)
+        {
+            *existing = column;
+        } else {
+            local.columns.push(column);
+        }
+    }
+    for (gid, cursor) in remote.cursors {
+        if !cursor.trim().is_empty() {
+            local.cursors.insert(gid, cursor);
+        }
+    }
+    local.columns_last_ok = local.columns_last_ok.max(remote.columns_last_ok);
+    if remote.last_sync_at > local.last_sync_at
+        || (remote.last_sync_at == local.last_sync_at && !remote.last_sync_message.trim().is_empty())
+    {
+        local.last_sync_message = remote.last_sync_message;
+    }
+    local.last_sync_at = local.last_sync_at.max(remote.last_sync_at);
+    if remote.risk_until > local.risk_until {
+        local.risk_until = remote.risk_until;
+        local.risk_strikes = remote.risk_strikes;
+    } else if remote.risk_until == local.risk_until {
+        local.risk_strikes = local.risk_strikes.max(remote.risk_strikes);
+    }
+}
+
+async fn cloud_pull_inner(app: &AppHandle) -> Result<Value, String> {
+    if !baidu_authorized(app) {
+        return Ok(json!({"available": false, "skipped": true}));
+    }
+    let mut config_changed = false;
+    let mut errors: Vec<String> = Vec::new();
+    match cloud_read(app, CLOUD_CONFIG_PATH).await {
+        Ok(Some(bytes)) => {
+            match serde_json::from_slice::<ZsxqConfig>(&bytes) {
+                Ok(remote) => {
+                    let cookie = remote.cookie.trim().to_string();
+                    let local = load_config(app).unwrap_or_default();
+                    let local_cookie = local.cookie.trim().to_string();
+                    if !cookie.is_empty() && !extract_access_token(&cookie).is_empty() {
+                        if cookie != local_cookie {
+                            if local_cookie.is_empty() || remote.updated_at >= local.updated_at {
+                                save_local_config(app, &cookie, remote.updated_at)?;
+                                config_changed = true;
+                            } else {
+                                let payload = json!({
+                                    "cookie": local_cookie,
+                                    "updatedAt": local.updated_at,
+                                });
+                                if let Ok(bytes) = serde_json::to_vec(&payload) {
+                                    if let Err(err) = cloud_write(app, CLOUD_CONFIG_PATH, &bytes).await {
+                                        errors.push(format!("上传本机较新 Cookie 失败：{err}"));
+                                    }
+                                }
+                            }
+                        }
+                    } else if !local_cookie.is_empty()
+                        && !extract_access_token(&local_cookie).is_empty()
+                        && local.updated_at > remote.updated_at
+                    {
+                        let payload = json!({
+                            "cookie": local_cookie,
+                            "updatedAt": local.updated_at,
+                        });
+                        if let Ok(bytes) = serde_json::to_vec(&payload) {
+                            let _ = cloud_write(app, CLOUD_CONFIG_PATH, &bytes).await;
+                        }
+                    }
+                }
+                Err(err) => errors.push(format!("网盘 Cookie 格式错误：{err}")),
+            }
+        }
+        Ok(None) => {
+            let local = load_cookie(app).unwrap_or_default();
+            if !local.is_empty() {
+                let payload = json!({"cookie": local, "updatedAt": now_ms()});
+                let bytes = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
+                if let Err(err) = cloud_write(app, CLOUD_CONFIG_PATH, &bytes).await {
+                    errors.push(format!("上传 Cookie 到网盘失败：{err}"));
+                }
+            }
+        }
+        Err(err) => errors.push(format!("读取网盘 Cookie 失败：{err}")),
+    }
+
+    let mut updated_topics = 0usize;
+    let mut pulled_groups = 0usize;
+    let mut meta = load_meta(app)?;
+    match cloud_read(app, CLOUD_META_PATH).await {
+        Ok(Some(bytes)) => match serde_json::from_slice::<ZsxqMeta>(&bytes) {
+            Ok(remote_meta) => {
+                let mut group_ids: Vec<String> = Vec::new();
+                for group in &remote_meta.groups {
+                    if !group.id.trim().is_empty() && !group_ids.contains(&group.id) {
+                        group_ids.push(group.id.clone());
+                    }
+                }
+                for gid in remote_meta.topic_counts.keys().chain(remote_meta.cursors.keys()) {
+                    if !gid.trim().is_empty() && !group_ids.contains(gid) {
+                        group_ids.push(gid.clone());
+                    }
+                }
+                for column in &remote_meta.columns {
+                    if !column.group_id.trim().is_empty() && !group_ids.contains(&column.group_id) {
+                        group_ids.push(column.group_id.clone());
+                    }
+                }
+                for gid in &group_ids {
+                    match cloud_read(app, &cloud_topic_path(gid)).await {
+                        Ok(Some(topic_bytes)) => {
+                            match serde_json::from_slice::<TopicsFile>(&topic_bytes) {
+                                Ok(remote_file) => {
+                                    let mut local_topics = load_group_topics(app, gid)?;
+                                    let mut changed = false;
+                                    for (tid, remote_topic) in remote_file.topics {
+                                        let mut remote_topic = remote_topic;
+                                        if remote_topic.topic_id.is_empty() {
+                                            remote_topic.topic_id = tid.clone();
+                                        }
+                                        remote_topic.topic_id = tid.clone();
+                                        match local_topics.get(&tid).cloned() {
+                                            Some(local_topic) => {
+                                                let merged = merge_topic(local_topic.clone(), remote_topic);
+                                                let old_value = serde_json::to_value(&local_topic).ok();
+                                                let new_value = serde_json::to_value(&merged).ok();
+                                                if old_value != new_value {
+                                                    local_topics.insert(tid, merged);
+                                                    updated_topics += 1;
+                                                    changed = true;
+                                                }
+                                            }
+                                            None => {
+                                                local_topics.insert(tid, remote_topic);
+                                                updated_topics += 1;
+                                                changed = true;
+                                            }
+                                        }
+                                    }
+                                    meta.topic_counts.insert(gid.clone(), local_topics.len());
+                                    if changed {
+                                        save_group_topics(app, &mut meta, gid, &local_topics)?;
+                                        pulled_groups += 1;
+                                    }
+                                }
+                                Err(err) => errors.push(format!("网盘话题文件格式错误：{err}")),
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(err) => errors.push(format!("读取网盘话题失败：{err}")),
+                    }
+                }
+                merge_meta(&mut meta, remote_meta);
+                save_meta(app, &meta)?;
+                emit_progress(
+                    app,
+                    json!({
+                        "stage": "cloud",
+                        "message": format!("已从网盘同步：{} 条话题（{} 个星球）", updated_topics, pulled_groups),
+                    }),
+                );
+            }
+            Err(err) => errors.push(format!("网盘元数据格式错误：{err}")),
+        },
+        Ok(None) => {}
+        Err(err) => errors.push(format!("读取网盘元数据失败：{err}")),
+    }
+    let message = if updated_topics > 0 || config_changed {
+        format!(
+            "已从网盘同步{}：更新 {} 条话题{}",
+            if config_changed { " Cookie 与数据" } else { "数据" },
+            updated_topics,
+            if pulled_groups > 0 { format!("（{} 个星球）", pulled_groups) } else { String::new() }
+        )
+    } else if errors.is_empty() {
+        "网盘数据已是最新".to_string()
+    } else {
+        format!("网盘同步部分失败：{}", errors.join("；"))
+    };
+    Ok(json!({
+        "available": true,
+        "configChanged": config_changed,
+        "updatedTopics": updated_topics,
+        "groups": pulled_groups,
+        "errors": errors,
+        "message": message,
+    }))
+}
+
+async fn cloud_push_group(app: &AppHandle, group_id: &str) -> Result<bool, String> {
+    let gid = group_id.trim();
+    if gid.is_empty() {
+        return Ok(false);
+    }
+    let path = topic_file_path(app, gid)?;
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let bytes = fs::read(&path).map_err(|e| format!("读取本机帖子数据失败：{e}"))?;
+    cloud_write(app, &cloud_topic_path(gid), &bytes).await?;
+    Ok(true)
+}
+
+async fn cloud_push_inner(app: &AppHandle, include_images: bool) -> Result<Value, String> {
+    if !baidu_authorized(app) {
+        return Ok(json!({"available": false, "skipped": true}));
+    }
+    let meta = load_meta(app)?;
+    let meta_bytes = serde_json::to_vec(&meta).map_err(|e| format!("序列化元数据失败：{e}"))?;
+    cloud_write(app, CLOUD_META_PATH, &meta_bytes).await?;
+    let mut group_ids: Vec<String> = meta.groups.iter().map(|g| g.id.clone()).collect();
+    for gid in meta.topic_counts.keys() {
+        if !group_ids.contains(gid) {
+            group_ids.push(gid.clone());
+        }
+    }
+    let mut groups_uploaded = 0usize;
+    for gid in group_ids {
+        if cloud_push_group(app, &gid).await? {
+            groups_uploaded += 1;
+        }
+    }
+    let mut images_uploaded = 0usize;
+    if include_images {
+        let mut pushed = load_pushed_images(app);
+        let dir = images_dir(app)?;
+        let mut names: Vec<String> = Vec::new();
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                if let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_string()) {
+                    if !name.starts_with('.') && !pushed.contains(&name) {
+                        names.push(name);
+                    }
+                }
+            }
+        }
+        names.sort();
+        for name in names {
+            let path = dir.join(&name);
+            let bytes = match fs::read(&path) {
+                Ok(data) if !data.is_empty() => data,
+                _ => continue,
+            };
+            cloud_write(app, &format!("{CLOUD_IMAGE_PREFIX}{name}"), &bytes).await?;
+            pushed.insert(name);
+            images_uploaded += 1;
+            if images_uploaded % 10 == 0 {
+                let _ = save_pushed_images(app, &pushed);
+            }
+        }
+        if images_uploaded > 0 {
+            save_pushed_images(app, &pushed)?;
+        }
+    }
+    Ok(json!({
+        "available": true,
+        "groups": groups_uploaded,
+        "images": images_uploaded,
+    }))
+}
+
+async fn cloud_push_all(app: &AppHandle, include_images: bool) -> Value {
+    match cloud_push_inner(app, include_images).await {
+        Ok(value) => value,
+        Err(err) => json!({"available": true, "error": err}),
+    }
+}
+
+async fn cloud_push_meta(app: &AppHandle) -> Value {
+    if !baidu_authorized(app) {
+        return json!({"available": false, "skipped": true});
+    }
+    match load_meta(app)
+        .and_then(|meta| serde_json::to_vec(&meta).map_err(|e| e.to_string()))
+    {
+        Ok(bytes) => match cloud_write(app, CLOUD_META_PATH, &bytes).await {
+            Ok(()) => json!({"available": true}),
+            Err(err) => json!({"available": true, "error": err}),
+        },
+        Err(err) => json!({"available": true, "error": err}),
+    }
+}
+
+fn attach_cloud_warning(value: &mut Value, push: Value) {
+    let Some(err) = push.get("error").and_then(|v| v.as_str()) else {
+        return;
+    };
+    let warning = format!("网盘同步失败：{err}");
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("cloudError".into(), json!(warning));
+        if let Some(message) = obj.get("message").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+            obj.insert("message".into(), json!(format!("{message}；{warning}")));
+        }
+    }
 }
 
 fn load_meta(app: &AppHandle) -> Result<ZsxqMeta, String> {
@@ -2492,7 +2962,12 @@ pub fn zsxq_status(app: AppHandle) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub fn zsxq_save_config(app: AppHandle, cookie: String) -> Result<Value, String> {
+pub async fn zsxq_cloud_pull(app: AppHandle) -> Result<Value, String> {
+    cloud_pull_inner(&app).await
+}
+
+#[tauri::command]
+pub async fn zsxq_save_config(app: AppHandle, cookie: String) -> Result<Value, String> {
     let raw = cookie.trim().to_string();
     if raw.is_empty() {
         return Err("请输入知识星球 Cookie".into());
@@ -2500,21 +2975,37 @@ pub fn zsxq_save_config(app: AppHandle, cookie: String) -> Result<Value, String>
     if extract_access_token(&raw).is_empty() {
         return Err("Cookie 中未找到 zsxq_access_token，请粘贴浏览器请求头里的完整 Cookie".into());
     }
-    let old = load_cookie(&app).unwrap_or_default();
-    let cfg = ZsxqConfig { cookie: raw.clone() };
-    let path = config_path(&app)?;
-    save_json(&app, path, &cfg)?;
-    if old != raw {
-        let mut meta = load_meta(&app)?;
-        meta.risk_until = 0;
-        meta.risk_strikes = 0;
-        save_meta(&app, &meta)?;
+    let saved_at = now_ms();
+    save_local_config(&app, &raw, saved_at)?;
+    let mut cloud_error: Option<String> = None;
+    let mut cloud_synced = false;
+    if baidu_authorized(&app) {
+        let payload = json!({"cookie": raw, "updatedAt": saved_at});
+        match serde_json::to_vec(&payload) {
+            Ok(bytes) => match cloud_write(&app, CLOUD_CONFIG_PATH, &bytes).await {
+                Ok(()) => cloud_synced = true,
+                Err(err) => cloud_error = Some(format!("Cookie 已保存到本机，但同步到网盘失败：{err}")),
+            },
+            Err(err) => cloud_error = Some(format!("Cookie 序列化失败：{err}")),
+        }
+    } else {
+        cloud_error = Some("百度网盘未授权，Cookie 暂仅保存在本机".into());
     }
-    zsxq_status(app)
+    let mut status = zsxq_status(app)?;
+    if let Some(obj) = status.as_object_mut() {
+        obj.insert("cloudSynced".into(), json!(cloud_synced));
+        obj.insert("cloudError".into(), json!(cloud_error));
+    }
+    Ok(status)
 }
 
 #[tauri::command]
-pub fn zsxq_clear_config(app: AppHandle) -> Result<Value, String> {
+pub async fn zsxq_clear_config(app: AppHandle) -> Result<Value, String> {
+    if baidu_authorized(&app) {
+        if let Err(err) = cloud_delete(&app, CLOUD_CONFIG_PATH).await {
+            return Err(format!("清除网盘 Cookie 失败：{err}"));
+        }
+    }
     let path = config_path(&app)?;
     if path.is_file() {
         fs::remove_file(&path).map_err(|e| format!("清除知识星球配置失败：{e}"))?;
@@ -2523,7 +3014,7 @@ pub fn zsxq_clear_config(app: AppHandle) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub fn zsxq_clear_data(app: AppHandle, group_id: Option<String>) -> Result<Value, String> {
+pub async fn zsxq_clear_data(app: AppHandle, group_id: Option<String>) -> Result<Value, String> {
     let mut meta = load_meta(&app)?;
     if let Some(gid) = group_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
         let path = topic_file_path(&app, &gid)?;
@@ -2534,7 +3025,21 @@ pub fn zsxq_clear_data(app: AppHandle, group_id: Option<String>) -> Result<Value
         meta.cursors.remove(&gid);
         meta.columns.retain(|c| c.group_id != gid);
         save_meta(&app, &meta)?;
-        return Ok(json!({"groupId": gid}));
+        let mut value = json!({"groupId": gid});
+        if baidu_authorized(&app) {
+            let mut errors: Vec<String> = Vec::new();
+            if let Err(err) = cloud_delete(&app, &cloud_topic_path(&gid)).await {
+                errors.push(err);
+            }
+            let meta_push = cloud_push_meta(&app).await;
+            if let Some(err) = meta_push.get("error").and_then(|v| v.as_str()) {
+                errors.push(err.to_string());
+            }
+            if !errors.is_empty() {
+                attach_cloud_warning(&mut value, json!({"error": errors.join("；")}));
+            }
+        }
+        return Ok(value);
     }
     fn clear_dir_files(dir: &Path) {
         if let Ok(entries) = fs::read_dir(dir) {
@@ -2546,17 +3051,44 @@ pub fn zsxq_clear_data(app: AppHandle, group_id: Option<String>) -> Result<Value
             }
         }
     }
+    let mut group_ids: Vec<String> = meta.groups.iter().map(|g| g.id.clone()).collect();
+    for gid in meta.topic_counts.keys() {
+        if !group_ids.contains(gid) {
+            group_ids.push(gid.clone());
+        }
+    }
     let dir = topics_dir(&app)?;
     clear_dir_files(&dir);
     clear_dir_files(&images_dir(&app)?);
     clear_dir_files(&files_cache_dir(&app)?);
+    if let Ok(manifest) = image_manifest_path(&app) {
+        if manifest.is_file() {
+            let _ = fs::remove_file(manifest);
+        }
+    }
     meta.topic_counts.clear();
     meta.cursors.clear();
     meta.columns.clear();
     meta.columns_last_ok = 0;
     meta.last_sync_message = "已清空本机知识星球数据".into();
     save_meta(&app, &meta)?;
-    Ok(json!({"cleared": true}))
+    let mut value = json!({"cleared": true});
+    if baidu_authorized(&app) {
+        let mut errors: Vec<String> = Vec::new();
+        for gid in group_ids {
+            if let Err(err) = cloud_delete(&app, &cloud_topic_path(&gid)).await {
+                errors.push(err);
+            }
+        }
+        let meta_push = cloud_push_meta(&app).await;
+        if let Some(err) = meta_push.get("error").and_then(|v| v.as_str()) {
+            errors.push(err.to_string());
+        }
+        if !errors.is_empty() {
+            attach_cloud_warning(&mut value, json!({"error": errors.join("；")}));
+        }
+    }
+    Ok(value)
 }
 
 #[tauri::command]
@@ -2739,7 +3271,7 @@ pub fn zsxq_column_toc(app: AppHandle, column_id: String) -> Result<Value, Strin
 }
 
 #[tauri::command]
-pub fn zsxq_delete_topic(app: AppHandle, topic_id: String) -> Result<Value, String> {
+pub async fn zsxq_delete_topic(app: AppHandle, topic_id: String) -> Result<Value, String> {
     let topic_id = topic_id.trim().to_string();
     if topic_id.is_empty() {
         return Err("缺少话题 ID".into());
@@ -2754,7 +3286,21 @@ pub fn zsxq_delete_topic(app: AppHandle, topic_id: String) -> Result<Value, Stri
     topics.insert(topic_id.clone(), topic);
     save_group_topics(&app, &mut meta, &gid, &topics)?;
     save_meta(&app, &meta)?;
-    Ok(json!({"topicId": topic_id, "visible": false}))
+    let mut value = json!({"topicId": topic_id, "visible": false});
+    if baidu_authorized(&app) {
+        let mut errors: Vec<String> = Vec::new();
+        if let Err(err) = cloud_push_group(&app, &gid).await {
+            errors.push(err);
+        }
+        let meta_push = cloud_push_meta(&app).await;
+        if let Some(err) = meta_push.get("error").and_then(|v| v.as_str()) {
+            errors.push(err.to_string());
+        }
+        if !errors.is_empty() {
+            attach_cloud_warning(&mut value, json!({"error": errors.join("；")}));
+        }
+    }
+    Ok(value)
 }
 
 #[tauri::command]
@@ -2780,6 +3326,9 @@ pub async fn zsxq_sync(app: AppHandle, mode: Option<String>) -> Result<Value, St
         .as_deref()
         .map(|m| m.eq_ignore_ascii_case("backfill"))
         .unwrap_or(false);
+    if baidu_authorized(&app) {
+        let _ = cloud_pull_inner(&app).await;
+    }
     let cookie = load_cookie(&app)?;
     if cookie.is_empty() {
         return Ok(json!({
@@ -2827,7 +3376,7 @@ pub async fn zsxq_sync(app: AppHandle, mode: Option<String>) -> Result<Value, St
         Ok(stats)
     }
     .await;
-    match result {
+    let mut value = match result {
         Ok(stats) => {
             meta.risk_strikes = 0;
             meta.risk_until = 0;
@@ -2843,27 +3392,27 @@ pub async fn zsxq_sync(app: AppHandle, mode: Option<String>) -> Result<Value, St
             meta.last_sync_message = message.clone();
             save_meta(&app, &meta)?;
             emit_progress(&app, json!({"stage": "done", "message": message}));
-            Ok(json!({
+            json!({
                 "status": "SUCCESS",
                 "message": message,
                 "addedTopics": stats.added_topics,
                 "addedComments": stats.added_comments,
                 "skippedTopics": stats.skipped_topics,
                 "columns": stats.columns,
-            }))
+            })
         }
         Err(err) if err.cancelled => {
             meta.last_sync_message = "已取消同步".into();
             save_meta(&app, &meta)?;
             emit_progress(&app, json!({"stage": "cancelled", "message": "已取消同步"}));
-            Ok(json!({"status": "SKIPPED", "message": "已取消同步"}))
+            json!({"status": "SKIPPED", "message": "已取消同步"})
         }
         Err(err) if err.is_risk() => {
             let message = enter_cooldown(&mut meta, &err);
             meta.last_sync_message = message.clone();
             save_meta(&app, &meta)?;
             emit_progress(&app, json!({"stage": "cooldown", "message": message}));
-            Ok(json!({"status": "COOLDOWN", "message": message}))
+            json!({"status": "COOLDOWN", "message": message})
         }
         Err(err) => {
             let message = if backfill {
@@ -2874,9 +3423,13 @@ pub async fn zsxq_sync(app: AppHandle, mode: Option<String>) -> Result<Value, St
             meta.last_sync_message = message.clone();
             save_meta(&app, &meta)?;
             emit_progress(&app, json!({"stage": "error", "message": message}));
-            Ok(json!({"status": "FAILED", "message": message}))
+            json!({"status": "FAILED", "message": message})
         }
-    }
+    };
+    let include_images = value.get("status").and_then(|v| v.as_str()) == Some("SUCCESS");
+    let push = cloud_push_all(&app, include_images).await;
+    attach_cloud_warning(&mut value, push);
+    Ok(value)
 }
 
 #[tauri::command]
@@ -2889,6 +3442,9 @@ pub async fn zsxq_sync_topic(app: AppHandle, topic_id: String) -> Result<Value, 
         return Ok(json!({"status": "SKIPPED", "message": "知识星球同步跳过（另一轮同步正在执行）"}));
     };
     SYNC_CANCEL.store(false, Ordering::SeqCst);
+    if baidu_authorized(&app) {
+        let _ = cloud_pull_inner(&app).await;
+    }
     let cookie = load_cookie(&app)?;
     if cookie.is_empty() {
         return Ok(json!({"status": "SKIPPED", "message": "未配置知识星球 Cookie，跳过"}));
@@ -2922,7 +3478,10 @@ pub async fn zsxq_sync_topic(app: AppHandle, topic_id: String) -> Result<Value, 
                 topics.insert(tid.clone(), topic);
                 save_group_topics(&app, &mut meta, &gid, &topics)?;
                 save_meta(&app, &meta)?;
-                return Ok(json!({"status": "SUCCESS", "message": format!("话题已在星球侧删除，已标记隐藏 topicId={tid}")}));
+                let mut value = json!({"status": "SUCCESS", "message": format!("话题已在星球侧删除，已标记隐藏 topicId={tid}")});
+                let push = cloud_push_all(&app, false).await;
+                attach_cloud_warning(&mut value, push);
+                return Ok(value);
             }
             return Ok(json!({"status": "FAILED", "message": format!("话题不存在或已删除 topicId={tid}")}));
         }
@@ -2941,7 +3500,10 @@ pub async fn zsxq_sync_topic(app: AppHandle, topic_id: String) -> Result<Value, 
                     topics.insert(tid.clone(), topic);
                     save_group_topics(&app, &mut meta, &gid, &topics)?;
                     save_meta(&app, &meta)?;
-                    return Ok(json!({"status": "SUCCESS", "message": format!("话题已在星球侧删除，已标记隐藏 topicId={tid}")}));
+                    let mut value = json!({"status": "SUCCESS", "message": format!("话题已在星球侧删除，已标记隐藏 topicId={tid}")});
+                    let push = cloud_push_all(&app, false).await;
+                    attach_cloud_warning(&mut value, push);
+                    return Ok(value);
                 }
             }
             return Ok(json!({"status": "FAILED", "message": format!("话题拉取失败：{}", sync_err.message)}));
@@ -2993,10 +3555,13 @@ pub async fn zsxq_sync_topic(app: AppHandle, topic_id: String) -> Result<Value, 
     meta.risk_strikes = 0;
     meta.risk_until = 0;
     save_meta(&app, &meta)?;
-    Ok(json!({
+    let mut value = json!({
         "status": "SUCCESS",
         "message": format!("话题已同步 topicId={tid}，评论 {} 条，图片 {} 张", comments_added, image_count),
-    }))
+    });
+    let push = cloud_push_all(&app, true).await;
+    attach_cloud_warning(&mut value, push);
+    Ok(value)
 }
 
 fn sanitize_file_name(name: &str) -> String {
@@ -3139,12 +3704,25 @@ pub async fn handle_media_protocol(
         return not_found();
     };
     let path = dir.join(raw_name);
-    let Ok(data) = fs::read(&path) else {
-        return not_found();
+    let data = match fs::read(&path) {
+        Ok(data) if !data.is_empty() => data,
+        _ => {
+            if !baidu_authorized(&app) {
+                return not_found();
+            }
+            let rel = format!("{CLOUD_IMAGE_PREFIX}{raw_name}");
+            let Ok(cfg) = crate::baidu::ensure_config(&app, false) else {
+                return not_found();
+            };
+            match crate::baidu::read_bytes_remote(&app, &cfg, &rel).await {
+                Ok(Some(bytes)) if !bytes.is_empty() => {
+                    let _ = write_private(&path, &bytes);
+                    bytes
+                }
+                _ => return not_found(),
+            }
+        }
     };
-    if data.is_empty() {
-        return not_found();
-    }
     let mime = if data.len() >= 12 && data.starts_with(&[0xff, 0xd8, 0xff]) {
         "image/jpeg"
     } else if data.starts_with(&[0x89, b'P', b'N', b'G']) {
@@ -3263,6 +3841,54 @@ mod tests {
         let message = enter_cooldown(&mut meta, &SyncError::new(1059, "风控"));
         assert!(message.contains("冷却 480 分钟"));
         assert_eq!(meta.risk_strikes, 2);
+    }
+
+    #[test]
+    fn cloud_merge_keeps_comments_and_soft_delete() {
+        let mut local = Topic::new("1001", "g1");
+        local.update_time = 10;
+        local.images = vec!["a.jpg".into()];
+        local.visible = false;
+        local.comments.push(Comment {
+            comment_id: "c1".into(),
+            text: "本机评论".into(),
+            ..Default::default()
+        });
+        let mut remote = Topic::new("1001", "g1");
+        remote.update_time = 20;
+        remote.images = vec!["b.jpg".into()];
+        remote.comments.push(Comment {
+            comment_id: "c2".into(),
+            text: "服务端评论".into(),
+            ..Default::default()
+        });
+        let merged = merge_topic(local, remote);
+        assert!(!merged.visible);
+        assert_eq!(merged.comments.len(), 2);
+        assert_eq!(merged.images.len(), 2);
+        assert!(merged.images.contains(&"a.jpg".to_string()));
+        assert!(merged.images.contains(&"b.jpg".to_string()));
+        let mut meta = ZsxqMeta::default();
+        meta.last_sync_at = 100;
+        meta.groups.push(Group {
+            id: "g1".into(),
+            name: "旧名".into(),
+            enabled: true,
+            ..Default::default()
+        });
+        let mut remote_meta = ZsxqMeta::default();
+        remote_meta.last_sync_at = 200;
+        remote_meta.last_sync_message = "服务端完成".into();
+        remote_meta.groups.push(Group {
+            id: "g1".into(),
+            name: "新名".into(),
+            enabled: true,
+            ..Default::default()
+        });
+        merge_meta(&mut meta, remote_meta);
+        assert_eq!(meta.groups[0].name, "新名");
+        assert_eq!(meta.last_sync_at, 200);
+        assert_eq!(meta.last_sync_message, "服务端完成");
     }
 
     #[test]

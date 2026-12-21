@@ -28,7 +28,7 @@ from jt_workbench.models import (
     ZsxqTopic,
 )
 from jt_workbench.services import object_storage
-from jt_workbench.services import zsxq_epub
+from jt_workbench.services import zsxq_epub, zsxq_netdisk
 
 BASE_URL = "https://api.zsxq.com"
 WEB_ORIGIN = "https://wx.zsxq.com"
@@ -599,7 +599,7 @@ class SyncContext:
         self.logger = logger
         self.requests = 0
         self.changed_groups: set[str] = set()
-        self.cookie = (config.get_string("zsxq.cookie") or "").strip()
+        self.cookie = zsxq_netdisk.resolve_cookie(settings, config)
         self.head_pages = max(1, min(config.get("zsxq.head-pages") or 2, 10))
         self.page_pause = max(1, min(config.get("zsxq.page-pause-seconds") or 8, 120))
         self.topic_pause = max(1, min(config.get("zsxq.topic-pause-seconds") or 3, 60))
@@ -1230,7 +1230,7 @@ def sync_all(settings, session_factory, logger) -> str:
     try:
         with session_factory() as db:
             config = ConfigService(db, settings)
-            if not (config.get_string("zsxq.cookie") or "").strip():
+            if not zsxq_netdisk.resolve_cookie(settings, config):
                 return "__SKIP__:未配置知识星球 Cookie，跳过"
             cooling = _cooldown_message(db)
             if cooling:
@@ -1265,7 +1265,20 @@ def sync_all(settings, session_factory, logger) -> str:
                     if info["generated"] or info["failed"]:
                         parts.append(f"网盘 EPUB：生成 {info['generated']} 个" + (f"，失败 {info['failed']} 个" if info["failed"] else ""))
                 db.commit()
-                return "；".join(parts) + f"（本轮接口 {ctx.requests} 次）"
+                message = "；".join(parts) + f"（本轮接口 {ctx.requests} 次）"
+                exported = zsxq_netdisk.export_topics(
+                    settings,
+                    db,
+                    group_ids=sorted(ctx.changed_groups),
+                    message=message,
+                    sync_at=int(time.time() * 1000),
+                    logger=logger,
+                )
+                if exported.get("error"):
+                    message += f"；网盘数据同步失败：{exported['error']}"
+                elif exported.get("groups"):
+                    message += f"；网盘数据：{exported.get('topics', 0)} 条话题"
+                return message
             except ZsxqApiError as exc:
                 if exc.code in (1059, 40001, 429):
                     db.rollback()
@@ -1282,7 +1295,7 @@ def backfill_all(settings, session_factory, logger) -> str:
     try:
         with session_factory() as db:
             config = ConfigService(db, settings)
-            if not (config.get_string("zsxq.cookie") or "").strip():
+            if not zsxq_netdisk.resolve_cookie(settings, config):
                 return "__SKIP__:未配置知识星球 Cookie，跳过"
             cooling = _cooldown_message(db)
             if cooling:
@@ -1310,7 +1323,20 @@ def backfill_all(settings, session_factory, logger) -> str:
                     if info["generated"] or info["failed"]:
                         parts.append(f"网盘 EPUB：生成 {info['generated']} 个" + (f"，失败 {info['failed']} 个" if info["failed"] else ""))
                 db.commit()
-                return "；".join(parts) + f"（本轮接口 {ctx.requests} 次）"
+                message = "；".join(parts) + f"（本轮接口 {ctx.requests} 次）"
+                exported = zsxq_netdisk.export_topics(
+                    settings,
+                    db,
+                    group_ids=sorted(ctx.changed_groups),
+                    message=message,
+                    sync_at=int(time.time() * 1000),
+                    logger=logger,
+                )
+                if exported.get("error"):
+                    message += f"；网盘数据同步失败：{exported['error']}"
+                elif exported.get("groups"):
+                    message += f"；网盘数据：{exported.get('topics', 0)} 条话题"
+                return message
             except ZsxqApiError as exc:
                 db.rollback()
                 if exc.code in (1059, 40001, 429):
@@ -1326,7 +1352,7 @@ def backfill_comments_job(settings, session_factory, logger) -> str:
     try:
         with session_factory() as db:
             config = ConfigService(db, settings)
-            if not (config.get_string("zsxq.cookie") or "").strip():
+            if not zsxq_netdisk.resolve_cookie(settings, config):
                 return "__SKIP__:未配置知识星球 Cookie，跳过"
             cooling = _cooldown_message(db)
             if cooling:
@@ -1340,6 +1366,16 @@ def backfill_comments_job(settings, session_factory, logger) -> str:
                     if info["generated"]:
                         message += f"；网盘 EPUB：生成 {info['generated']} 个"
                 db.commit()
+                exported = zsxq_netdisk.export_topics(
+                    settings,
+                    db,
+                    group_ids=sorted(ctx.changed_groups),
+                    message=message,
+                    sync_at=int(time.time() * 1000),
+                    logger=logger,
+                )
+                if exported.get("error"):
+                    message += f"；网盘数据同步失败：{exported['error']}"
                 return message
             except ZsxqApiError as exc:
                 db.rollback()
@@ -1359,7 +1395,7 @@ def sync_one_topic(settings, session_factory, topic_id: str, logger) -> dict:
     try:
         with session_factory() as db:
             config = ConfigService(db, settings)
-            if not (config.get_string("zsxq.cookie") or "").strip():
+            if not zsxq_netdisk.resolve_cookie(settings, config):
                 return {"status": "SKIPPED", "message": "未配置知识星球 Cookie，跳过"}
             cooling = _cooldown_message(db)
             if cooling:
@@ -1379,6 +1415,14 @@ def sync_one_topic(settings, session_factory, topic_id: str, logger) -> dict:
                         if local.group_id:
                             zsxq_epub.sync_group_epubs(settings, db, [local.group_id], logger, include_missing=False)
                             db.commit()
+                            zsxq_netdisk.export_topics(
+                                settings,
+                                db,
+                                group_ids=[local.group_id],
+                                message=f"话题已隐藏 topicId={tid}",
+                                sync_at=int(time.time() * 1000),
+                                logger=logger,
+                            )
                     return {"status": "SUCCESS", "message": f"话题已在星球侧删除，已标记隐藏 topicId={tid}"}
                 return {"status": "FAILED", "message": f"话题拉取失败：{exc.message}"}
             if not detail:
@@ -1406,10 +1450,18 @@ def sync_one_topic(settings, session_factory, topic_id: str, logger) -> dict:
             if config.get("zsxq.epub-sync-enabled") is not False:
                 zsxq_epub.sync_group_epubs(settings, db, ctx.changed_groups or ([gid] if gid else []), logger, include_missing=False)
                 db.commit()
-            return {
-                "status": "SUCCESS",
-                "message": f"话题已同步 topicId={tid}，评论 {comments} 条，图片 {len(keys)} 张（本轮接口 {ctx.requests} 次）",
-            }
+            message = f"话题已同步 topicId={tid}，评论 {comments} 条，图片 {len(keys)} 张（本轮接口 {ctx.requests} 次）"
+            exported = zsxq_netdisk.export_topics(
+                settings,
+                db,
+                group_ids=[gid] if gid else [],
+                message=message,
+                sync_at=int(time.time() * 1000),
+                logger=logger,
+            )
+            if exported.get("error"):
+                message += f"；网盘数据同步失败：{exported['error']}"
+            return {"status": "SUCCESS", "message": message}
     finally:
         RUN_LOCK.release()
 
@@ -1474,6 +1526,15 @@ def clear_scraped_data(db, settings, group_id: str | None) -> dict:
         except Exception:
             pass
     zsxq_epub.remove_group_epubs(db, settings, gid)
+    zsxq_netdisk.export_topics(
+        settings,
+        db,
+        group_ids=[gid] if gid else None,
+        message=f"已清空知识星球数据{f'（{gid}）' if gid else ''}",
+        sync_at=int(time.time() * 1000),
+        replace_groups=True,
+        logger=None,
+    )
     return {
         "topics": len(topics),
         "comments": len(comments),
