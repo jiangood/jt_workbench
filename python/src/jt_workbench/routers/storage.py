@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Request
 
 from fastapi.responses import RedirectResponse
 
-from open_admin import BusinessException, get_current_user, ok, require_perm
+from open_admin import BusinessException, DbSession, get_current_user, ok, require_perm
 from jt_workbench.services import object_storage, storage_config, storage_migration
 from jt_workbench.services.baidu_pan import BaiduBackend
 
@@ -75,6 +75,21 @@ def migration_status(request: Request, _perm=Depends(require_perm("sys-config:re
     snap["backendType"] = object_storage.backend_type(settings)
     snap["baiduAuthorized"] = bool(baidu.get("authorized"))
     return ok(snap)
+
+@router.post("/migration/cleanup-legacy")
+async def migration_cleanup_legacy(request: Request, db: DbSession, _perm=Depends(require_perm("sys-config:update"))):
+    """清理已迁移成功的S3冗余对象（默认dry-run）。危险操作：仅按授权范围执行。"""
+    settings = request.app.state.settings
+    payload = await request.json() if request.headers.get("content-type") else {}
+    payload = payload if isinstance(payload, dict) else {}
+    mode = str(payload.get("mode") or "dry-run").strip().lower()
+    prefixes = payload.get("prefixes") if isinstance(payload.get("prefixes"), list) else None
+    include_note = bool(payload.get("includeNoteSysfileRefs", True))
+    if mode == "delete" and str(payload.get("confirm") or "") != "DELETE_LEGACY_S3":
+        raise BusinessException("删除模式需要 confirm=DELETE_LEGACY_S3")
+    result = storage_migration.cleanup_legacy_s3(settings, db, mode=mode, prefixes=prefixes, include_note_sysfile_refs=include_note)
+    return ok(result)
+
 
 
 
