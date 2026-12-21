@@ -61,6 +61,7 @@ export default function SettingsPage({status, onStatus}) {
     const [updateError, setUpdateError] = useState('');
     const [updateMessage, setUpdateMessage] = useState('');
     const [updateProgress, setUpdateProgress] = useState(null);
+    const androidApkRef = useRef(null);
 
     const readonlyAppName = status?.appName || DEFAULT_APP_NAME;
 
@@ -80,6 +81,37 @@ export default function SettingsPage({status, onStatus}) {
     }, [status?.appKey]);
 
     useEffect(() => () => stopPolling(), []);
+
+    useEffect(() => {
+        let disposed = false;
+        let unlisten = null;
+        import('@tauri-apps/api/event')
+            .then(({listen}) => listen('update-download-progress', (event) => {
+                if (disposed) return;
+                const payload = event?.payload;
+                if (!payload || payload.done) return;
+                const downloaded = Number(payload.downloaded) || 0;
+                const total = Number(payload.total) || 0;
+                const percent = payload.percent != null
+                    ? Math.max(0, Math.min(100, Number(payload.percent) || 0))
+                    : (total > 0 ? Math.min(100, (downloaded / total) * 100) : 0);
+                setUpdateProgress({downloaded, total, percent});
+            }))
+            .then((handle) => {
+                if (disposed) handle?.();
+                else unlisten = handle;
+            })
+            .catch(() => {});
+        return () => {
+            disposed = true;
+            try {
+                const result = unlisten?.();
+                if (result && typeof result.catch === 'function') result.catch(() => {});
+            } catch {
+                /* ignore */
+            }
+        };
+    }, []);
 
     useEffect(() => {
         let disposed = false;
@@ -144,9 +176,48 @@ export default function SettingsPage({status, onStatus}) {
         }
     };
 
+    const installAndroidUpdate = async () => {
+        const asset = updateInfo?.asset;
+        if (!asset?.downloadUrl) {
+            setUpdateError('更新包下载地址无效，请重新检查更新');
+            return;
+        }
+        setUpdateError('');
+        setUpdateMessage('');
+        try {
+            const cacheKey = `${updateInfo.latestVersion}:${asset.downloadUrl}`;
+            let apkPath = androidApkRef.current?.key === cacheKey ? androidApkRef.current.path : '';
+            if (!apkPath) {
+                setUpdateBusy('downloading');
+                const total = Number(asset.size) || 0;
+                setUpdateProgress({downloaded: 0, total, percent: 0});
+                const downloaded = await api.downloadAndroidUpdate(asset.downloadUrl, total || null);
+                apkPath = downloaded?.path || '';
+                if (!apkPath) throw new Error('下载结果无效');
+                androidApkRef.current = {key: cacheKey, path: apkPath};
+            }
+            setUpdateBusy('installing');
+            const result = await api.installAndroidUpdate(apkPath);
+            setUpdateBusy('');
+            setUpdateProgress(null);
+            if (result?.needsPermission) {
+                setUpdateMessage('请在系统设置中允许「安装未知应用」，返回后再次点击「下载并安装」继续。');
+            } else if (result?.started) {
+                setUpdateMessage('已下载完成并启动系统安装程序，请确认安装以完成升级。');
+            } else {
+                setUpdateError('未能启动系统安装程序，请重试');
+            }
+        } catch (err) {
+            androidApkRef.current = null;
+            setUpdateBusy('');
+            setUpdateProgress(null);
+            setUpdateError(`更新失败：${errorText(err)}`);
+        }
+    };
+
     const installUpdate = async () => {
         if (appMeta.platform === 'android') {
-            openUpdateDownload();
+            await installAndroidUpdate();
             return;
         }
         const pending = pendingUpdateHandle;
@@ -195,12 +266,6 @@ export default function SettingsPage({status, onStatus}) {
             setUpdateBusy('');
             setUpdateProgress(null);
         }
-    };
-
-    const openUpdateDownload = () => {
-        const url = updateInfo?.asset?.downloadUrl || updateInfo?.htmlUrl;
-        if (!url) return;
-        api.openExternal(url).catch((err) => setUpdateError(errorText(err)));
     };
 
     const currentVersion = updateInfo?.currentVersion || appMeta.version || '—';
@@ -457,11 +522,7 @@ export default function SettingsPage({status, onStatus}) {
                             </div>
                         ) : null}
                         <div className="actions">
-                            {updateInfo.platform === 'android' ? (
-                                <button className="btn primary" onClick={openUpdateDownload} disabled={!!updateBusy}>
-                                    浏览器下载 APK
-                                </button>
-                            ) : updateInfo.asset ? (
+                            {updateInfo.asset ? (
                                 <button className="btn primary" onClick={installUpdate} disabled={!!updateBusy}>
                                     {updateBusy === 'downloading'
                                         ? '下载中…'
@@ -480,7 +541,7 @@ export default function SettingsPage({status, onStatus}) {
                         </div>
                         {updateInfo.platform === 'android' ? (
                             <p className="field-hint" style={{marginTop: 8}}>
-                                将在浏览器下载 APK，下载完成后点击安装包完成覆盖升级。
+                                将在应用内下载 APK 并调起系统安装程序；首次安装需允许「安装未知应用」，确认后即可覆盖升级。
                             </p>
                         ) : null}
                     </div>

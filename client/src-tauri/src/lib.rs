@@ -48,7 +48,8 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .plugin(music_service::init());
+        .plugin(music_service::init())
+        .plugin(update::init());
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     builder
@@ -126,6 +127,8 @@ pub fn run() {
             music_service::music_service_sync,
             music_service::music_service_stop,
             update::check_update,
+            update::download_android_update,
+            update::install_android_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running jt-workbench client");
