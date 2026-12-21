@@ -24,6 +24,7 @@ META_PREFIX = "<!-- jt-note-meta: "
 META_SUFFIX = " -->"
 _BAD_NAME_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 _LOCK = threading.RLock()
+_INDEX_SIG: dict[str, tuple[int, int]] = {}
 logger = logging.getLogger(__name__)
 
 
@@ -83,6 +84,31 @@ def _note_key(row: Note, folders: dict[str, NoteFolder]) -> str:
     return f"{NOTES_KEY_PREFIX}{name}"
 
 
+def _sig_cache_key(settings) -> str:
+    return str(getattr(settings, "data_dir", ""))
+
+
+def _index_sig(settings) -> tuple[int, int] | None:
+    try:
+        meta = object_storage.remote_meta(settings, INDEX_KEY)
+    except Exception:
+        return None
+    if not isinstance(meta, dict) or int(meta.get("errno") or 0) != 0:
+        return None
+    try:
+        mtime = int(meta.get("server_mtime") or meta.get("server_ctime") or 0)
+        size = int(meta.get("size") or 0)
+    except (TypeError, ValueError):
+        return None
+    return (mtime, size)
+
+
+def _remember_index_sig(settings) -> None:
+    sig = _index_sig(settings)
+    if sig is not None:
+        _INDEX_SIG[_sig_cache_key(settings)] = sig
+
+
 def _empty_index() -> dict[str, Any]:
     return {"v": 1, "updatedAt": None, "folders": [], "notes": {}}
 
@@ -111,11 +137,13 @@ def _save_index(settings, index: dict[str, Any]) -> None:
                 object_storage.delete_object(settings, INDEX_KEY)
         except Exception:
             pass
+        _INDEX_SIG.pop(_sig_cache_key(settings), None)
         return
     index["v"] = 1
     index["updatedAt"] = int(time.time() * 1000)
     payload = json.dumps(index, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     object_storage.save_object(settings, INDEX_KEY, payload)
+    _remember_index_sig(settings)
 
 
 def _meta(row: Note, state: NoteState | None, file_key: str) -> dict[str, Any]:
@@ -154,6 +182,8 @@ def _serialize_payload(row: Note, meta: dict[str, Any], password: str) -> bytes:
 def _decode_file(settings, key: str, password: str = "") -> dict[str, Any] | None:
     """读取/解密单个网盘笔记文件（供后续客户端直读与测试使用）。"""
     try:
+        # 以网盘远端内容为准，避免本地缓存掩盖其他端的修改
+        object_storage.forget_cached_key(settings, key)
         raw = object_storage.read_object(settings, key).decode("utf-8")
     except Exception:
         return None
@@ -318,6 +348,7 @@ def import_all(settings, db, *, replace: bool = False) -> dict[str, Any]:
     if not _active(settings):
         return {"skipped": True}
     with _LOCK:
+        object_storage.forget_cached_key(settings, INDEX_KEY)
         index = _load_index(settings)
         if not index.get("notes") and not index.get("folders"):
             return {"notes": 0, "folders": 0, "skipped": True}
@@ -391,3 +422,19 @@ def import_all(settings, db, *, replace: bool = False) -> dict[str, Any]:
                     db.delete(folder)
         db.flush()
         return {"notes": notes_count, "folders": folders_count}
+
+
+def refresh_if_changed(settings, db) -> bool:
+    """读取前检查网盘索引是否被其他端更新；有变化才导入（网盘为真源，本地表为缓存）。"""
+    if not _active(settings):
+        return False
+    sig = _index_sig(settings)
+    if sig is None:
+        return False
+    cache_key = _sig_cache_key(settings)
+    with _LOCK:
+        if _INDEX_SIG.get(cache_key) == sig:
+            return False
+        result = import_all(settings, db)
+        _INDEX_SIG[cache_key] = sig
+        return bool(result.get("notes") or result.get("folders"))

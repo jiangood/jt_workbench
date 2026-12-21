@@ -24,6 +24,7 @@
 - 应用启动（百度网盘已授权）后台任务 `_start_note_netdisk_export` 会先执行幂等导入（网盘 → 本地缓存，按笔记 `updateTime` 保护本地较新数据），再执行幂等全量导出（本地 → 网盘）。
 - 手动触发导出：`POST /api/note/netdisk/sync`（`note:edit`）；手动恢复/重建本地缓存：`POST /api/note/netdisk/import`，可选 `{"replace": true}` 清理网盘中不存在的本地笔记/目录。
 - 当前无加密笔记时可放心迁移；若以后存在逐笔记加密（`encryptedData`），导出时会原样保留密文，外层 `note.encrypt-password` 可再包一层加密。
+- 读前同步：`/api/note/page`、`/info`、`/unlock`、`/folders` 读取前会检查网盘索引 `mtime/size`（`refresh_if_changed`），检测到其他端修改时先强制从网盘重新拉取索引与文件（绕过本地缓存）再更新本地缓存表，随后正常查询。
 
 ## 客户端 SQLite 能解决什么
 

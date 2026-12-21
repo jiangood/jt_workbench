@@ -295,3 +295,41 @@ def test_note_netdisk_import_restores_db_cache(fake_baidu, tmp_path):
         assert info["starred"] is True
     finally:
         client.__exit__(None, None, None)
+
+
+def test_note_refresh_from_netdisk_when_index_changes(fake_baidu, tmp_path):
+    import base64
+
+    app, client = _build_client(tmp_path)
+    try:
+        _set_token(client)
+        note = client.post(
+            "/api/note/create",
+            json={"title": "原笔记", "content": "旧正文", "encrypted": False},
+        ).json()["data"]
+        note_id = note["id"]
+        index_path = "/apps/music-test-app/笔记/.jt/index.json"
+        old_file = f"/apps/music-test-app/笔记/原笔记-{note_id[:8]}.md"
+        assert old_file in fake_baidu.files
+
+        index = json.loads(fake_baidu.files[index_path])
+        new_meta = dict(index["notes"][note_id])
+        new_meta["title"] = "新标题"
+        new_meta["updateTime"] = "2099-01-01T00:00:00"
+        new_file_key = f"baidu:笔记/新标题-{note_id[:8]}.md"
+        new_meta["file"] = new_file_key
+        index["notes"][note_id] = new_meta
+        fake_baidu.files[index_path] = (json.dumps(index, ensure_ascii=False) + " ").encode("utf-8")
+        header = base64.b64encode(
+            json.dumps(new_meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ).decode("ascii")
+        fake_baidu.files[f"/apps/music-test-app/笔记/新标题-{note_id[:8]}.md"] = (
+            f"<!-- jt-note-meta: {header} -->\n新正文"
+        ).encode("utf-8")
+        fake_baidu.files.pop(old_file, None)
+
+        info = client.get(f"/api/note/info/{note_id}").json()["data"]
+        assert info["title"] == "新标题"
+        assert info["content"] == "新正文"
+    finally:
+        client.__exit__(None, None, None)

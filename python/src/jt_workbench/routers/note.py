@@ -44,6 +44,13 @@ def _sync_notes_netdisk(settings, db) -> None:
         logger.exception("同步全部笔记到百度网盘失败")
 
 
+def _refresh_notes_netdisk(settings, db) -> None:
+    try:
+        note_netdisk.refresh_if_changed(settings, db)
+    except Exception:
+        logger.exception("检查/导入网盘笔记更新失败")
+
+
 def _as_bool(value) -> bool:
     if isinstance(value, bool):
         return value
@@ -63,6 +70,7 @@ async def page(request: Request, db: DbSession, _perm=Depends(require_perm("note
     keyword = str(params.get("keyword") or "").strip()
     only_starred = _as_bool(params.get("starred"))
     only_trash = _as_bool(params.get("trash"))
+    _refresh_notes_netdisk(request.app.state.settings, db)
 
     stmt = select(Note).outerjoin(NoteState, NoteState.note_id == Note.id)
     if only_trash:
@@ -105,7 +113,8 @@ async def page(request: Request, db: DbSession, _perm=Depends(require_perm("note
 
 
 @router.get("/info/{note_id}")
-def info(note_id: str, db: DbSession, _perm=Depends(require_perm("note:read"))):
+def info(request: Request, note_id: str, db: DbSession, _perm=Depends(require_perm("note:read"))):
+    _refresh_notes_netdisk(request.app.state.settings, db)
     data = note_service.info(db, note_id)
     return ok(data) if data is not None else ok(None)
 
@@ -114,6 +123,7 @@ def info(note_id: str, db: DbSession, _perm=Depends(require_perm("note:read"))):
 async def unlock(request: Request, db: DbSession, _perm=Depends(require_perm("note:read"))):
     payload = await request.json() if request.headers.get("content-type") else {}
     payload = payload if isinstance(payload, dict) else {}
+    _refresh_notes_netdisk(request.app.state.settings, db)
     data = note_service.unlock(db, payload.get("id"), payload.get("password"))
     return ok(data) if data is not None else ok(None)
 
@@ -367,7 +377,8 @@ async def star(request: Request, db: DbSession, _perm=Depends(require_perm("note
 
 
 @router.get("/folders")
-def folders(db: DbSession, _perm=Depends(require_perm("note:read"))):
+def folders(request: Request, db: DbSession, _perm=Depends(require_perm("note:read"))):
+    _refresh_notes_netdisk(request.app.state.settings, db)
     rows = db.execute(select(NoteFolder).order_by(NoteFolder.seq, NoteFolder.name)).scalars().all()
     return ok([note_service.serialize_folder(row) for row in rows])
 
