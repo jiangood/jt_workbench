@@ -853,6 +853,42 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     );
 }
 
+function PdfPage({pdf, pageIndex, width, height, pixelRatio, onError}) {
+    const canvasRef = useRef(null);
+
+    useEffect(() => {
+        let cancelled = false;
+        let task = null;
+        const canvas = canvasRef.current;
+        if (!pdf || !canvas) return undefined;
+
+        (async () => {
+            try {
+                const page = await pdf.getPage(pageIndex + 1);
+                if (cancelled) return;
+                const baseViewport = page.getViewport({scale: 1});
+                const scale = (width / baseViewport.width) * pixelRatio;
+                const viewport = page.getViewport({scale});
+                canvas.width = Math.max(1, Math.floor(viewport.width));
+                canvas.height = Math.max(1, Math.floor(viewport.height));
+                const context = canvas.getContext('2d', {alpha: false});
+                task = page.render({canvasContext: context, viewport});
+                await task.promise;
+            } catch (err) {
+                if (cancelled || err?.name === 'RenderingCancelledException') return;
+                onError?.(err);
+            }
+        })();
+
+        return () => {
+            cancelled = true;
+            try { task?.cancel(); } catch { /* ignore */ }
+        };
+    }, [pdf, pageIndex, width, height, pixelRatio, onError]);
+
+    return <canvas ref={canvasRef} className="pdf-canvas" style={{width: `${width}px`, height: `${height}px`}}/>;
+}
+
 function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
     const [loading, setLoading] = useState(true);
     const [loadingText, setLoadingText] = useState('正在打开 PDF…');
@@ -860,15 +896,20 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
     const [reloadKey, setReloadKey] = useState(0);
     const [pageIndex, setPageIndex] = useState(0);
     const [pageCount, setPageCount] = useState(0);
-    const [rendering, setRendering] = useState(false);
-    const canvasRef = useRef(null);
+    const [pageSizes, setPageSizes] = useState(null);
+    const [stageWidth, setStageWidth] = useState(() => Math.max(240, Math.min(1200, (window.innerWidth || 800) - 16)));
+    const [renderRange, setRenderRange] = useState({start: 0, end: 0});
+    const stageRef = useRef(null);
+    const pagesRef = useRef(null);
+    const slotsRef = useRef([]);
     const pdfRef = useRef(null);
-    const renderTaskRef = useRef(null);
+    const frameRef = useRef(0);
+    const currentPageRef = useRef(0);
+    const pendingScrollRef = useRef(null);
     const onProgressRef = useRef(onProgress);
     const onCacheUpdatedRef = useRef(onCacheUpdated);
     const lastReportRef = useRef({progress: -1, ts: 0});
     const initialRef = useRef({progress: safeProgress(book.progress)});
-    const canvasShellRef = useRef(null);
 
     useEffect(() => { onProgressRef.current = onProgress; }, [onProgress]);
     useEffect(() => { onCacheUpdatedRef.current = onCacheUpdated; }, [onCacheUpdated]);
@@ -894,6 +935,23 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
         onProgressRef.current?.(book.r2Key, patch);
     }, [book.r2Key]);
 
+    const handlePageError = useCallback((err) => {
+        setError(errorText(err));
+    }, []);
+
+    useEffect(() => {
+        const stage = stageRef.current;
+        if (!stage) return undefined;
+        const updateWidth = () => {
+            const width = stage.clientWidth || window.innerWidth || 800;
+            setStageWidth(Math.max(240, Math.min(1200, width - 16)));
+        };
+        updateWidth();
+        const observer = new ResizeObserver(updateWidth);
+        observer.observe(stage);
+        return () => observer.disconnect();
+    }, []);
+
     useEffect(() => {
         let cancelled = false;
         let pdf = null;
@@ -904,6 +962,10 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
         setError('');
         setPageCount(0);
         setPageIndex(0);
+        setPageSizes(null);
+        setRenderRange({start: 0, end: 0});
+        currentPageRef.current = 0;
+        pendingScrollRef.current = null;
         lastReportRef.current = {progress: -1, ts: 0};
 
         (async () => {
@@ -925,12 +987,37 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
                 }
                 pdfRef.current = pdf;
                 const total = pdf.numPages || 0;
-                setPageCount(total);
                 if (total <= 0) throw new Error('PDF 没有可显示的页面');
+
+                // 先取全部页面尺寸，连续滚动时占位高度稳定，不会因懒加载跳动
+                const sizes = new Array(total);
+                const chunkSize = 12;
+                for (let start = 0; start < total; start += chunkSize) {
+                    if (cancelled) return;
+                    const end = Math.min(total, start + chunkSize);
+                    await Promise.all(Array.from({length: end - start}, (_, offset) => {
+                        const index = start + offset;
+                        return pdf.getPage(index + 1).then((page) => {
+                            const viewport = page.getViewport({scale: 1});
+                            sizes[index] = {width: viewport.width, height: viewport.height};
+                        });
+                    }));
+                    setLoadingText(`正在准备页面 ${end} / ${total}…`);
+                }
+                if (cancelled) return;
+
                 const startPage = initialRef.current.progress > 0
                     ? clamp(Math.round((initialRef.current.progress / 100) * (total - 1)), 0, total - 1)
                     : 0;
+                currentPageRef.current = startPage;
+                pendingScrollRef.current = startPage;
+                setPageSizes(sizes);
+                setPageCount(total);
                 setPageIndex(startPage);
+                setRenderRange({
+                    start: Math.max(0, startPage - 1),
+                    end: Math.min(total - 1, startPage + 1),
+                });
                 setLoading(false);
                 pushProgress(total <= 1 ? 100 : (startPage / (total - 1)) * 100, true);
                 onCacheUpdatedRef.current?.(book.id);
@@ -944,8 +1031,6 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
 
         return () => {
             cancelled = true;
-            try { renderTaskRef.current?.cancel(); } catch { /* ignore */ }
-            renderTaskRef.current = null;
             try { pdf?.destroy(); } catch { /* ignore */ }
             try { loadingTask?.destroy(); } catch { /* ignore */ }
             try { worker?.terminate(); } catch { /* ignore */ }
@@ -954,50 +1039,107 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
     }, [book.id, book.path, book.version, book.format, reloadKey, pushProgress]);
 
     useEffect(() => {
-        let cancelled = false;
-        const pdf = pdfRef.current;
-        const canvas = canvasRef.current;
-        if (!pdf || !canvas || loading || error || pageCount <= 0) return undefined;
-        (async () => {
-            setRendering(true);
-            try {
-                try { renderTaskRef.current?.cancel(); } catch { /* ignore */ }
-                const page = await pdf.getPage(pageIndex + 1);
-                if (cancelled) return;
-                const baseViewport = page.getViewport({scale: 1});
-                const shellWidth = canvasShellRef.current?.clientWidth || window.innerWidth || 800;
-                const cssWidth = Math.max(240, Math.min(1200, shellWidth - 16));
-                const pixelRatio = Math.min(3, window.devicePixelRatio || 1);
-                const scale = (cssWidth / baseViewport.width) * pixelRatio;
-                const viewport = page.getViewport({scale});
-                const context = canvas.getContext('2d', {alpha: false});
-                canvas.width = Math.max(1, Math.floor(viewport.width));
-                canvas.height = Math.max(1, Math.floor(viewport.height));
-                canvas.style.width = `${cssWidth}px`;
-                canvas.style.height = `${Math.floor(viewport.height / pixelRatio)}px`;
-                const task = page.render({canvasContext: context, viewport});
-                renderTaskRef.current = task;
-                await task.promise;
-                if (!cancelled) setRendering(false);
-            } catch (err) {
-                if (cancelled || err?.name === 'RenderingCancelledException') return;
-                setRendering(false);
-                setError(errorText(err));
+        if (loading || error || !pageSizes || pageCount <= 0) return undefined;
+        const stage = stageRef.current;
+        const pagesEl = pagesRef.current;
+        if (!stage || !pagesEl) return undefined;
+
+        const measure = () => {
+            frameRef.current = 0;
+            const slots = slotsRef.current;
+            if (!slots.length) return;
+            const stageRect = stage.getBoundingClientRect();
+            const viewTop = stage.scrollTop;
+            const viewHeight = stage.clientHeight || 1;
+            const viewBottom = viewTop + viewHeight;
+            const slotsTop = slots.map((el) => (
+                el ? el.getBoundingClientRect().top - stageRect.top + viewTop : 0
+            ));
+            let first = -1;
+            let last = -1;
+            for (let i = 0; i < slots.length; i++) {
+                const el = slots[i];
+                if (!el) continue;
+                const top = slotsTop[i];
+                const bottom = top + el.offsetHeight;
+                if (bottom > viewTop && top < viewBottom) {
+                    if (first === -1) first = i;
+                    last = i;
+                }
             }
-        })();
-        return () => {
-            cancelled = true;
-            try { renderTaskRef.current?.cancel(); } catch { /* ignore */ }
+            if (first === -1) first = last = clamp(currentPageRef.current, 0, slots.length - 1);
+
+            let active = first;
+            if (viewBottom >= stage.scrollHeight - 2) {
+                active = slots.length - 1;
+            } else if (viewTop <= 2) {
+                active = 0;
+            } else {
+                const line = viewTop + viewHeight * 0.35;
+                active = last;
+                for (let i = first; i <= last; i++) {
+                    const el = slots[i];
+                    if (!el) continue;
+                    if (line < slotsTop[i] + el.offsetHeight) {
+                        active = i;
+                        break;
+                    }
+                }
+            }
+
+            const nextStart = Math.max(0, first - 1);
+            const nextEnd = Math.min(slots.length - 1, last + 1);
+            setRenderRange((prev) => (
+                prev.start === nextStart && prev.end === nextEnd ? prev : {start: nextStart, end: nextEnd}
+            ));
+            if (currentPageRef.current !== active) {
+                currentPageRef.current = active;
+                setPageIndex(active);
+                const total = slots.length;
+                pushProgress(total <= 1 ? 100 : (active / (total - 1)) * 100, true);
+            }
         };
-    }, [pageIndex, pageCount, loading, error]);
+
+        const schedule = () => {
+            if (frameRef.current) return;
+            frameRef.current = requestAnimationFrame(measure);
+        };
+
+        stage.addEventListener('scroll', schedule, {passive: true});
+        const raf = requestAnimationFrame(() => {
+            const pending = pendingScrollRef.current;
+            if (pending != null) {
+                pendingScrollRef.current = null;
+                const slot = slotsRef.current[clamp(pending, 0, pageCount - 1)];
+                if (slot) {
+                    const top = slot.getBoundingClientRect().top - stage.getBoundingClientRect().top + stage.scrollTop - 10;
+                    stage.scrollTop = Math.max(0, top);
+                }
+            }
+            measure();
+        });
+
+        return () => {
+            stage.removeEventListener('scroll', schedule);
+            cancelAnimationFrame(raf);
+            if (frameRef.current) cancelAnimationFrame(frameRef.current);
+            frameRef.current = 0;
+        };
+    }, [loading, error, pageSizes, pageCount, stageWidth, pushProgress]);
 
     const goPage = (nextIndex) => {
         if (loading || error || pageCount <= 0) return;
         const index = clamp(nextIndex, 0, pageCount - 1);
-        if (index === pageIndex) return;
+        currentPageRef.current = index;
         setPageIndex(index);
         const pct = pageCount <= 1 ? 100 : (index / (pageCount - 1)) * 100;
         pushProgress(pct, true);
+        const stage = stageRef.current;
+        const slot = slotsRef.current[index];
+        if (stage && slot) {
+            const top = slot.getBoundingClientRect().top - stage.getBoundingClientRect().top + stage.scrollTop - 10;
+            stage.scrollTo({top: Math.max(0, top), behavior: 'smooth'});
+        }
     };
 
     const retry = () => {
@@ -1008,6 +1150,10 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
     useAndroidBack(() => onClose());
 
     const percent = pageCount <= 1 ? (pageCount === 1 ? 100 : 0) : safeProgress((pageIndex / (pageCount - 1)) * 100);
+    const pixelRatio = typeof window !== 'undefined' ? Math.min(3, window.devicePixelRatio || 1) : 1;
+    const pageHeights = pageSizes
+        ? pageSizes.map((size) => Math.max(1, Math.round(stageWidth * (size.height / size.width))))
+        : [];
 
     return (
         <div className="reader-overlay pdf-reader">
@@ -1021,13 +1167,36 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
                 </div>
                 <span className="pdf-top-spacer"/>
             </div>
-            <div className="pdf-stage" ref={canvasShellRef}>
+            <div className="pdf-stage" ref={stageRef}>
                 {loading ? <ReaderLoading text={loadingText}/> : null}
                 {!loading && error ? <ReaderError error={error} onRetry={retry} onClose={onClose}/> : null}
-                {!error ? (
-                    <div className={`pdf-canvas-wrap ${rendering || loading ? 'is-rendering' : ''}`}>
-                        <canvas ref={canvasRef} className="pdf-canvas"/>
-                        {rendering && !loading ? <div className="pdf-rendering-hint">正在渲染页面…</div> : null}
+                {!loading && !error && pageSizes ? (
+                    <div className="pdf-pages" ref={pagesRef} style={{width: `${stageWidth}px`}}>
+                        {pageSizes.map((size, index) => {
+                            const height = pageHeights[index];
+                            const shouldRender = index >= renderRange.start && index <= renderRange.end;
+                            return (
+                                <div
+                                    key={index}
+                                    className="pdf-page-slot"
+                                    style={{height: `${height}px`}}
+                                    ref={(el) => { slotsRef.current[index] = el; }}
+                                >
+                                    {shouldRender ? (
+                                        <PdfPage
+                                            pdf={pdfRef.current}
+                                            pageIndex={index}
+                                            width={stageWidth}
+                                            height={height}
+                                            pixelRatio={pixelRatio}
+                                            onError={handlePageError}
+                                        />
+                                    ) : (
+                                        <div className="pdf-page-placeholder">第 {index + 1} 页</div>
+                                    )}
+                                </div>
+                            );
+                        })}
                     </div>
                 ) : null}
             </div>
