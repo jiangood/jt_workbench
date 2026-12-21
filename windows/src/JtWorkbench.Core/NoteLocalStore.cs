@@ -96,6 +96,15 @@ public sealed class NoteLocalStore
         }
     }
 
+    public void SetIndexUpdatedAt(string? value)
+    {
+        lock (_lock)
+        {
+            using var conn = Open();
+            SetMeta(conn, KeyIndexUpdatedAt, value);
+        }
+    }
+
     private static void SetMeta(SqliteConnection conn, string key, string? value)
     {
         using var cmd = conn.CreateCommand();
