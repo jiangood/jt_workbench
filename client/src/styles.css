@@ -420,6 +420,22 @@ p {
     margin-bottom: 4px;
 }
 
+.scope-info {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    margin-top: 14px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--border);
+    color: var(--muted);
+    font-size: 11px;
+}
+
+.scope-info code {
+    font-size: 10px;
+    padding: 0 4px;
+}
+
 .url-box {
     background: #fff;
     border: 1px solid var(--border);

@@ -3,6 +3,9 @@ use std::fs;
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
+pub const DEFAULT_APP_NAME: &str = "个人工作台";
+pub const DEFAULT_REDIRECT_URI: &str = "http://127.0.0.1:17890/callback";
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -74,13 +77,24 @@ fn write_private(path: &PathBuf, text: &str) -> Result<(), String> {
     fs::rename(&tmp, path).map_err(|e| format!("保存文件失败：{e}"))
 }
 
+fn with_defaults(mut cfg: AppConfig) -> AppConfig {
+    if cfg.app_name.trim().is_empty() {
+        cfg.app_name = DEFAULT_APP_NAME.to_string();
+    }
+    if cfg.redirect_uri.trim().is_empty() {
+        cfg.redirect_uri = DEFAULT_REDIRECT_URI.to_string();
+    }
+    cfg
+}
+
 pub fn load_config(app: &AppHandle) -> Result<AppConfig, String> {
     let path = config_path(app)?;
     if !path.is_file() {
-        return Ok(AppConfig::default());
+        return Ok(with_defaults(AppConfig::default()));
     }
     let raw = fs::read_to_string(&path).map_err(|e| format!("读取配置失败：{e}"))?;
-    serde_json::from_str(&raw).map_err(|e| format!("配置文件格式错误：{e}"))
+    let cfg: AppConfig = serde_json::from_str(&raw).map_err(|e| format!("配置文件格式错误：{e}"))?;
+    Ok(with_defaults(cfg))
 }
 
 pub fn save_config(app: &AppHandle, cfg: &AppConfig) -> Result<(), String> {

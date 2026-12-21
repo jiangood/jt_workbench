@@ -158,8 +158,16 @@ pub fn baidu_status(app: AppHandle) -> Result<Value, String> {
 pub fn save_config(app: AppHandle, payload: ConfigInput) -> Result<Value, String> {
     let old = store::load_config(&app)?;
     let app_key = payload.app_key.trim().to_string();
-    let app_name = payload.app_name.trim().trim_matches('/').to_string();
-    let redirect_uri = payload.redirect_uri.trim().to_string();
+    let app_name = if payload.app_name.trim().is_empty() {
+        store::DEFAULT_APP_NAME.to_string()
+    } else {
+        payload.app_name.trim().trim_matches('/').to_string()
+    };
+    let redirect_uri = if payload.redirect_uri.trim().is_empty() {
+        store::DEFAULT_REDIRECT_URI.to_string()
+    } else {
+        payload.redirect_uri.trim().to_string()
+    };
     let mut secret_key = old.secret_key.trim().to_string();
     if let Some(value) = payload.secret_key {
         let trimmed = value.trim();

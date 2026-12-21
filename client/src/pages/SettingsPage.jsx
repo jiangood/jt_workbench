@@ -3,13 +3,12 @@ import {api, errorText} from '../api.js';
 import {ConfirmModal} from '../components/Modal.jsx';
 
 const DEFAULT_APP_NAME = '个人工作台';
+const DEFAULT_REDIRECT_URI = 'http://127.0.0.1:17890/callback';
 
 export default function SettingsPage({status, onStatus}) {
     const [form, setForm] = useState({
         appKey: '',
         secretKey: '',
-        appName: DEFAULT_APP_NAME,
-        redirectUri: 'http://127.0.0.1:17890/callback',
     });
     const [busy, setBusy] = useState('');
     const [message, setMessage] = useState('');
@@ -18,14 +17,15 @@ export default function SettingsPage({status, onStatus}) {
     const [manualInput, setManualInput] = useState('');
     const [logoutOpen, setLogoutOpen] = useState(false);
 
+    const readonlyAppName = status?.appName || DEFAULT_APP_NAME;
+    const readonlyRedirectUri = status?.redirectUri || DEFAULT_REDIRECT_URI;
+
     useEffect(() => {
         setForm({
             appKey: status?.appKey || '',
             secretKey: '',
-            appName: status?.appName || DEFAULT_APP_NAME,
-            redirectUri: status?.redirectUri || 'http://127.0.0.1:17890/callback',
         });
-    }, [status?.appKey, status?.appName, status?.redirectUri]);
+    }, [status?.appKey]);
 
     const update = (key) => (event) => {
         setForm((prev) => ({...prev, [key]: event.target.value}));
@@ -39,8 +39,8 @@ export default function SettingsPage({status, onStatus}) {
             const next = await api.saveConfig({
                 appKey: form.appKey,
                 secretKey: form.secretKey,
-                appName: form.appName,
-                redirectUri: form.redirectUri,
+                appName: readonlyAppName,
+                redirectUri: readonlyRedirectUri,
             });
             onStatus(next);
             setForm((prev) => ({...prev, secretKey: ''}));
@@ -152,23 +152,6 @@ export default function SettingsPage({status, onStatus}) {
                             placeholder={status?.hasSecretKey ? '已保存，留空则不修改' : '百度开放平台 SecretKey'}
                         />
                     </label>
-                    <label>
-                        <span>产品名称 / 应用目录</span>
-                        <input className="input" value={form.appName} onChange={update('appName')} placeholder={DEFAULT_APP_NAME}/>
-                        <span className="field-hint">对应网盘目录 /apps/&lt;产品名称&gt;</span>
-                    </label>
-                    <label>
-                        <span>授权回调地址</span>
-                        <input
-                            className="input"
-                            value={form.redirectUri}
-                            onChange={update('redirectUri')}
-                            placeholder="http://127.0.0.1:17890/callback"
-                        />
-                        <span className="field-hint">
-                            本机回调需在百度开放平台登记同一地址；若使用外网回调，可手动粘贴回调 URL 完成授权。
-                        </span>
-                    </label>
                 </div>
                 <div className="actions">
                     <button className="btn" onClick={saveConfig} disabled={!!busy}>
@@ -182,6 +165,12 @@ export default function SettingsPage({status, onStatus}) {
                             还缺少：{(status?.missing || []).join('、') || '配置项'}
                         </span>
                     ) : null}
+                </div>
+
+                <div className="scope-info">
+                    <span>产品：{readonlyAppName}</span>
+                    <span>目录：/apps/{readonlyAppName}</span>
+                    <span>回调：{readonlyRedirectUri}</span>
                 </div>
 
                 {manual ? (
@@ -237,7 +226,7 @@ export default function SettingsPage({status, onStatus}) {
             <section className="card">
                 <h3>本机数据</h3>
                 <p className="muted small">
-                    网盘目录 <code>/apps/{status?.appName || '<产品名称>'}/</code> 是数据真源：笔记索引、正文、图片和附件都保存在百度网盘。
+                    网盘目录 <code>/apps/{readonlyAppName}/</code> 是数据真源：笔记索引、正文、图片和附件都保存在百度网盘。
                     本机仅保存百度令牌、少量离线缓存和界面缓存，可随时删除后从网盘重新同步。
                 </p>
             </section>
