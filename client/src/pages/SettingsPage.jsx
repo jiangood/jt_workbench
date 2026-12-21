@@ -2,11 +2,13 @@ import React, {useEffect, useState} from 'react';
 import {api, errorText} from '../api.js';
 import {ConfirmModal} from '../components/Modal.jsx';
 
+const DEFAULT_APP_NAME = '个人工作台';
+
 export default function SettingsPage({status, onStatus}) {
     const [form, setForm] = useState({
         appKey: '',
         secretKey: '',
-        appName: '',
+        appName: DEFAULT_APP_NAME,
         redirectUri: 'http://127.0.0.1:17890/callback',
     });
     const [busy, setBusy] = useState('');
@@ -20,7 +22,7 @@ export default function SettingsPage({status, onStatus}) {
         setForm({
             appKey: status?.appKey || '',
             secretKey: '',
-            appName: status?.appName || '',
+            appName: status?.appName || DEFAULT_APP_NAME,
             redirectUri: status?.redirectUri || 'http://127.0.0.1:17890/callback',
         });
     }, [status?.appKey, status?.appName, status?.redirectUri]);
@@ -152,7 +154,7 @@ export default function SettingsPage({status, onStatus}) {
                     </label>
                     <label>
                         <span>产品名称 / 应用目录</span>
-                        <input className="input" value={form.appName} onChange={update('appName')} placeholder="例如：个人工作台"/>
+                        <input className="input" value={form.appName} onChange={update('appName')} placeholder={DEFAULT_APP_NAME}/>
                         <span className="field-hint">对应网盘目录 /apps/&lt;产品名称&gt;</span>
                     </label>
                     <label>
