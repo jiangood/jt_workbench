@@ -18,6 +18,7 @@ internal sealed class MainForm : Form
     private readonly NavItem _navNetdisk;
     private readonly NavItem _navNotes;
     private readonly NavItem _navReminders;
+    private readonly NavItem _navZsxq;
     private readonly NavItem _navSettings;
     private readonly NetdiskMountManager _mounts;
     private UserControl? _currentPage;
@@ -75,10 +76,12 @@ internal sealed class MainForm : Form
         _navNetdisk = new NavItem("网盘", Icons.Cloud);
         _navNotes = new NavItem("笔记", Icons.Note);
         _navReminders = new NavItem("提醒", Icons.Reminder);
+        _navZsxq = new NavItem("知识星球", Icons.Globe);
         _navSettings = new NavItem("设置", Icons.Settings);
         _navNetdisk.Click += (_, _) => ShowNetdiskPage();
         _navNotes.Click += (_, _) => ShowPage(new NotesPage(_api, HandleUnauthorized));
         _navReminders.Click += (_, _) => ShowPage(new RemindersPage(_api, HandleUnauthorized));
+        _navZsxq.Click += (_, _) => ShowPage(new ZsxqPage(_api, HandleUnauthorized));
         _navSettings.Click += (_, _) => ShowPage(new SettingsPage(_api, _user, DoLogout));
 
         var navPanel = new TableLayoutPanel
@@ -87,13 +90,13 @@ internal sealed class MainForm : Form
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 1,
-            RowCount = 4,
+            RowCount = 5,
             Margin = Padding.Empty,
             Padding = new Padding(0, 2, 0, 0),
             BackColor = Theme.PrimaryDark,
         };
         navPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        var navItems = new[] { _navNetdisk, _navNotes, _navReminders, _navSettings };
+        var navItems = new[] { _navNetdisk, _navNotes, _navReminders, _navZsxq, _navSettings };
         for (var i = 0; i < navItems.Length; i++)
         {
             navPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 46f));
@@ -247,6 +250,11 @@ internal sealed class MainForm : Form
             _headerTitle.Text = "提醒";
             _headerSubtitle.Text = "重要日期与重复提醒";
         }
+        else if (page is ZsxqPage)
+        {
+            _headerTitle.Text = "知识星球";
+            _headerSubtitle.Text = "动态与专栏，一个入口阅读";
+        }
         else if (page is SettingsPage)
         {
             _headerTitle.Text = "设置";
@@ -285,6 +293,7 @@ internal sealed class MainForm : Form
         _navNetdisk.Active = page is NetdiskPage;
         _navNotes.Active = page is NotesPage;
         _navReminders.Active = page is RemindersPage;
+        _navZsxq.Active = page is ZsxqPage;
         _navSettings.Active = page is SettingsPage;
     }
 

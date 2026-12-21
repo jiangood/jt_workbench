@@ -22,6 +22,7 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -52,6 +53,7 @@ private enum class HomeSection {
     BOOKS,
     NOTES,
     REMINDERS,
+    ZSXQ,
     SETTINGS,
 }
 
@@ -66,6 +68,7 @@ private val functionItems = listOf(
     FunctionItem("书籍", Icons.AutoMirrored.Filled.MenuBook, HomeSection.BOOKS),
     FunctionItem("笔记", Icons.Filled.Edit, HomeSection.NOTES),
     FunctionItem("提醒", Icons.Filled.Notifications, HomeSection.REMINDERS),
+    FunctionItem("知识星球", Icons.Filled.Public, HomeSection.ZSXQ),
     FunctionItem("设置", Icons.Filled.Settings, HomeSection.SETTINGS),
 )
 
@@ -232,6 +235,11 @@ fun HomeScreen(
                         onBack = { goHome() },
                     )
                     HomeSection.REMINDERS -> RemindersScreen(
+                        api = api,
+                        onUnauthorized = onLogout,
+                        onBack = { goHome() },
+                    )
+                    HomeSection.ZSXQ -> ZsxqScreen(
                         api = api,
                         onUnauthorized = onLogout,
                         onBack = { goHome() },

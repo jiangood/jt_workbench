@@ -172,3 +172,32 @@ data class MusicAutoResult(
     val failures: List<MusicAutoFailure> = emptyList(),
     val updatedItem: MusicItem? = null,
 )
+
+data class ZsxqTopicItem(
+    val id: String,
+    val topicId: String,
+    val groupId: String?,
+    val author: String?,
+    val digest: String?,
+    val articleTitle: String?,
+    val articleContent: String?,
+    val sourceCreateTime: String?,
+    val type: String?,
+    val images: String? = null,
+)
+
+data class ZsxqColumnItem(
+    val id: String,
+    val columnId: String,
+    val groupId: String?,
+    val name: String,
+    val description: String?,
+    val topicsCount: Int,
+    val coverUrl: String?,
+)
+
+data class ZsxqColumnTocItem(
+    val id: String,
+    val title: String?,
+    val sourceCreateTime: String?,
+)

@@ -55,10 +55,3 @@ menus:
     perms:
       - {name: 读取, code: zsxq:read}
       - {name: 管理, code: zsxq:manage}
-  jt-zsxq-column:
-    name: 知识星球专栏
-    seq: 60
-    icon: ReadOutlined
-    path: /zsxq/columns
-    perms:
-      - {name: 读取, code: zsxq:read}

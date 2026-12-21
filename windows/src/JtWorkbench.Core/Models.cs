@@ -179,3 +179,35 @@ public sealed class ReleaseInfo
     public string? WindowsInstallerUrl { get; set; }
     public string? ApkUrl { get; set; }
 }
+
+public sealed class ZsxqTopicItem
+{
+    public string Id { get; set; } = "";
+    public string TopicId { get; set; } = "";
+    public string? GroupId { get; set; }
+    public string? Author { get; set; }
+    public string? Digest { get; set; }
+    public string? ArticleTitle { get; set; }
+    public string? ArticleContent { get; set; }
+    public string? SourceCreateTime { get; set; }
+    public string? Type { get; set; }
+    public string? Images { get; set; }
+}
+
+public sealed class ZsxqColumnItem
+{
+    public string Id { get; set; } = "";
+    public string ColumnId { get; set; } = "";
+    public string? GroupId { get; set; }
+    public string Name { get; set; } = "";
+    public string? Description { get; set; }
+    public int TopicsCount { get; set; }
+    public string? CoverUrl { get; set; }
+}
+
+public sealed class ZsxqColumnTocItem
+{
+    public string Id { get; set; } = "";
+    public string? Title { get; set; }
+    public string? SourceCreateTime { get; set; }
+}

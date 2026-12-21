@@ -1553,4 +1553,86 @@ class JtApi(
             throw ApiException(e.message ?: "下载失败")
         }
     }
+
+    // ---------------- ZSXQ ----------------
+
+    suspend fun zsxqTopics(
+        page: Int = 1,
+        size: Int = 20,
+        keyword: String? = null,
+        ownerOnly: Boolean = false,
+        columnId: String? = null,
+    ): List<ZsxqTopicItem> {
+        val body = JSONObject()
+        if (!keyword.isNullOrBlank()) body.put("keyword", keyword.trim())
+        if (ownerOnly) body.put("ownerOnly", true)
+        if (!columnId.isNullOrBlank()) body.put("columnId", columnId.trim())
+        val data = postJson(
+            "zsxq/page",
+            body,
+            mapOf("page" to page.toString(), "size" to size.toString()),
+        ).optJSONObject("data")
+        val arr = data?.optJSONArray("content") ?: JSONArray()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            ZsxqTopicItem(
+                id = o.optString("id"),
+                topicId = o.optString("topicId"),
+                groupId = o.optString("groupId").ifBlank { null },
+                author = o.optString("author").ifBlank { null },
+                digest = o.optString("digest").ifBlank { null },
+                articleTitle = o.optString("articleTitle").ifBlank { null },
+                articleContent = o.optString("articleContent").ifBlank { null },
+                sourceCreateTime = o.optString("sourceCreateTime").ifBlank { null },
+                type = o.optString("type").ifBlank { null },
+                images = o.optString("images").ifBlank { null },
+            )
+        }
+    }
+
+    suspend fun zsxqColumns(): List<ZsxqColumnItem> {
+        val arr = getJson("zsxq/columns").optJSONArray("data") ?: JSONArray()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            ZsxqColumnItem(
+                id = o.optString("id"),
+                columnId = o.optString("columnId"),
+                groupId = o.optString("groupId").ifBlank { null },
+                name = o.optString("name").ifBlank { o.optString("columnId") },
+                description = o.optString("description").ifBlank { null },
+                topicsCount = o.optInt("topicsCount", 0),
+                coverUrl = o.optString("coverUrl").ifBlank { null },
+            )
+        }
+    }
+
+    suspend fun zsxqColumnToc(columnId: String): List<ZsxqColumnTocItem> {
+        val arr = getJson("zsxq/column/${java.net.URLEncoder.encode(columnId, "UTF-8")}/toc")
+            .optJSONArray("data") ?: JSONArray()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            ZsxqColumnTocItem(
+                id = o.optString("id"),
+                title = o.optString("title").ifBlank { null },
+                sourceCreateTime = o.optString("sourceCreateTime").ifBlank { null },
+            )
+        }
+    }
+
+    suspend fun zsxqTopicInfo(topicRowId: String): ZsxqTopicItem? {
+        val o = getJson("zsxq/info/${java.net.URLEncoder.encode(topicRowId, "UTF-8")}")
+            .optJSONObject("data") ?: return null
+        return ZsxqTopicItem(
+            id = o.optString("id"),
+            topicId = o.optString("topicId"),
+            groupId = o.optString("groupId").ifBlank { null },
+            author = o.optString("author").ifBlank { null },
+            digest = o.optString("digest").ifBlank { null },
+            articleTitle = o.optString("articleTitle").ifBlank { null },
+            articleContent = o.optString("articleContent").ifBlank { null },
+            sourceCreateTime = o.optString("sourceCreateTime").ifBlank { null },
+            type = o.optString("type").ifBlank { null },
+            images = o.optString("images").ifBlank { null },
+        )
+    }
 }

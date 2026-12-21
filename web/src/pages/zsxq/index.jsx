@@ -1,12 +1,16 @@
 import React from 'react'
 import ArrowDownOutlined from '@ant-design/icons/ArrowDownOutlined';
 import ArrowUpOutlined from '@ant-design/icons/ArrowUpOutlined';
+import ReadOutlined from '@ant-design/icons/ReadOutlined';
 import ReloadOutlined from '@ant-design/icons/ReloadOutlined';
+import RightOutlined from '@ant-design/icons/RightOutlined';
 import SearchOutlined from '@ant-design/icons/SearchOutlined';
-import {Button, Empty, Input, Spin, Switch, Tooltip} from 'antd'
-import {HttpClient, Page} from '@jiangood/open-admin'
+import TeamOutlined from '@ant-design/icons/TeamOutlined';
+import {Button, Empty, Input, Segmented, Spin, Switch, Tooltip} from 'antd'
+import {HttpClient, Page, history} from '@jiangood/open-admin'
 import TopicPost from './TopicPost'
 import './zsxq.css'
+import './columns.css'
 
 export const pageMeta = {title: '知识星球'}
 
@@ -15,9 +19,19 @@ const PAGE_SIZE = 20
 /** 发布时间排序字段；唯一排序方式，单击按钮切换正序/倒序 */
 const SORT_PROP = 'sourceCreateTime'
 
-/** 知识星球阅读页：传统单列信息流（帖子正文、图片与评论直接展开） */
+function tabFromLocation() {
+    try {
+        const tab = new URLSearchParams(window.location.search).get('tab')
+        return tab === 'columns' ? 'columns' : 'feed'
+    } catch (_) {
+        return 'feed'
+    }
+}
+
+/** 知识星球：单一入口，内含「动态」与「专栏」两个视图。 */
 export default class ZsxqReaderPage extends React.Component {
     state = {
+        tab: tabFromLocation(),
         keyword: '',
         sort: `${SORT_PROP}|DESC`,
         ownerOnly: false,
@@ -30,6 +44,10 @@ export default class ZsxqReaderPage extends React.Component {
         groups: [],
         commentsByTopicId: {},
         filesByTopicId: {},
+        // columns
+        columns: [],
+        columnsLoading: true,
+        columnKeyword: '',
     }
 
     loadSeq = 0
@@ -41,6 +59,7 @@ export default class ZsxqReaderPage extends React.Component {
         this.loadBase()
         this.loadStats()
         this.reloadList(true)
+        this.loadColumns()
     }
 
     componentWillUnmount() {
@@ -51,6 +70,27 @@ export default class ZsxqReaderPage extends React.Component {
         try {
             const rs = await HttpClient.get('zsxq/groups')
             this.setState({groups: rs.data || []})
+        } catch (_) {}
+    }
+
+    loadColumns = async () => {
+        this.setState({columnsLoading: true})
+        try {
+            const rs = await HttpClient.get('zsxq/columns')
+            this.setState({columns: Array.isArray(rs.data) ? rs.data : []})
+        } catch (_) {
+        } finally {
+            this.setState({columnsLoading: false})
+        }
+    }
+
+    onTabChange = (tab) => {
+        this.setState({tab})
+        try {
+            const url = new URL(window.location.href)
+            if (tab === 'columns') url.searchParams.set('tab', 'columns')
+            else url.searchParams.delete('tab')
+            window.history.replaceState(null, '', url.pathname + url.search + url.hash)
         } catch (_) {}
     }
 
@@ -204,53 +244,126 @@ export default class ZsxqReaderPage extends React.Component {
         </div>
     }
 
+    filteredColumns = () => {
+        const {columns, columnKeyword} = this.state
+        const kw = (columnKeyword || '').trim().toLowerCase()
+        if (!kw) return columns
+        return columns.filter(c => [c.name, c.description].filter(Boolean).join(' ').toLowerCase().includes(kw))
+    }
+
+    openColumn = (column) => {
+        if (!column?.columnId) return
+        history.push(`/zsxq/column/${encodeURIComponent(column.columnId)}`)
+    }
+
+    renderColumns() {
+        const {columns, columnsLoading, columnKeyword, groups} = this.state
+        if (columnsLoading && !columns.length) {
+            return <div className='zsxq-column-empty'><Spin/></div>
+        }
+        const list = this.filteredColumns()
+        if (!list.length) {
+            return <div className='zsxq-column-empty'>
+                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
+                       description={columnKeyword.trim() ? '没有符合条件的专栏' : '暂无专栏，等待专栏同步任务执行'}/>
+            </div>
+        }
+        const groupName = (groupId) => {
+            if (!groupId) return ''
+            return groups.find(g => String(g.id) === String(groupId))?.name || ''
+        }
+        return <div className={`zsxq-column-list${columnsLoading ? ' is-loading' : ''}`} aria-busy={columnsLoading}>
+            {list.map(column => {
+                const gname = groupName(column.groupId)
+                return <button type='button' key={column.id || column.columnId} className='zsxq-column-row'
+                               onClick={() => this.openColumn(column)}>
+                    <span className='zsxq-column-row-icon'><ReadOutlined/></span>
+                    <span className='zsxq-column-row-main'>
+                        <span className='zsxq-column-row-name'>{column.name || column.columnId || '未命名专栏'}</span>
+                        {column.description ? <span className='zsxq-column-row-desc'>{column.description}</span> : null}
+                    </span>
+                    <span className='zsxq-column-row-side'>
+                        {gname ? <span className='zsxq-column-row-group'><TeamOutlined/> {gname}</span> : null}
+                        <span className='zsxq-column-row-count'>{Number(column.topicsCount) || 0} 篇</span>
+                        <RightOutlined className='zsxq-column-row-arrow'/>
+                    </span>
+                </button>
+            })}
+        </div>
+    }
+
     render() {
-        const {keyword, sort, ownerOnly, loading, initialLoading, stats, groups} = this.state
+        const {tab, keyword, sort, ownerOnly, loading, initialLoading, stats, groups, columnKeyword, columnsLoading, columns} = this.state
         const sortAsc = sort === `${SORT_PROP}|ASC`
         const topicsCount = stats.topics ?? 0
         const groupsCount = stats.groups ?? groups.length
+        const filteredColumns = this.filteredColumns().length
 
         return <Page>
             <div className='zsxq-feed'>
                 <header className='zsxq-feed-head'>
                     <div className='zsxq-feed-heading'>
                         <h1>知识星球</h1>
-                        <p>帖子 {topicsCount} · 星球 {groupsCount}</p>
+                        <p>{tab === 'columns'
+                            ? <>共 {columns.length} 个专栏{columnKeyword.trim() ? ` · 当前筛选 ${filteredColumns} 个` : ''}</>
+                            : <>帖子 {topicsCount} · 星球 {groupsCount}</>}</p>
                     </div>
                     <div className='zsxq-feed-filters'>
-                        <Input
-                            className='zsxq-feed-search'
-                            allowClear
-                            prefix={<SearchOutlined/>}
-                            placeholder='搜索帖子内容'
-                            value={keyword}
-                            onChange={this.onKeywordChange}
+                        <Segmented
+                            value={tab}
+                            onChange={this.onTabChange}
+                            options={[
+                                {label: '动态', value: 'feed'},
+                                {label: '专栏', value: 'columns'},
+                            ]}
                         />
-                        <label className='zsxq-feed-switch'>
-                            <Switch size='small' checked={ownerOnly}
-                                    onChange={(v) => this.setState({ownerOnly: v}, () => {
-                                        this.loadStats()
-                                        this.reloadList(false)
-                                    })}/>
-                            <span>只看星主</span>
-                        </label>
-                        <Tooltip title={sortAsc ? '发布时间：正序' : '发布时间：倒序'}>
-                            <Button className='zsxq-feed-sort'
-                                    aria-label={sortAsc ? '发布时间正序' : '发布时间倒序'}
-                                    icon={sortAsc ? <ArrowUpOutlined/> : <ArrowDownOutlined/>}
-                                    onClick={() => this.setState(
-                                        s => ({sort: `${SORT_PROP}|${s.sort === `${SORT_PROP}|ASC` ? 'DESC' : 'ASC'}`}),
-                                        () => this.reloadList(false),
-                                    )}/>
-                        </Tooltip>
-                        <Tooltip title='刷新'>
-                            <Button icon={<ReloadOutlined/>} loading={loading && !initialLoading} aria-label='刷新'
-                                    onClick={() => { this.loadBase(); this.loadStats(); this.reloadList(false) }}/>
-                        </Tooltip>
+                        {tab === 'columns' ? <>
+                            <Input
+                                className='zsxq-columns-search'
+                                allowClear
+                                prefix={<SearchOutlined/>}
+                                placeholder='搜索专栏名称 / 简介'
+                                value={columnKeyword}
+                                onChange={e => this.setState({columnKeyword: e.target.value})}
+                            />
+                            <Tooltip title='刷新专栏'>
+                                <Button icon={<ReloadOutlined/>} loading={columnsLoading} onClick={this.loadColumns} aria-label='刷新专栏'/>
+                            </Tooltip>
+                        </> : <>
+                            <Input
+                                className='zsxq-feed-search'
+                                allowClear
+                                prefix={<SearchOutlined/>}
+                                placeholder='搜索帖子内容'
+                                value={keyword}
+                                onChange={this.onKeywordChange}
+                            />
+                            <label className='zsxq-feed-switch'>
+                                <Switch size='small' checked={ownerOnly}
+                                        onChange={(v) => this.setState({ownerOnly: v}, () => {
+                                            this.loadStats()
+                                            this.reloadList(false)
+                                        })}/>
+                                <span>只看星主</span>
+                            </label>
+                            <Tooltip title={sortAsc ? '发布时间：正序' : '发布时间：倒序'}>
+                                <Button className='zsxq-feed-sort'
+                                        aria-label={sortAsc ? '发布时间正序' : '发布时间倒序'}
+                                        icon={sortAsc ? <ArrowUpOutlined/> : <ArrowDownOutlined/>}
+                                        onClick={() => this.setState(
+                                            s => ({sort: `${SORT_PROP}|${s.sort === `${SORT_PROP}|ASC` ? 'DESC' : 'ASC'}`}),
+                                            () => this.reloadList(false),
+                                        )}/>
+                            </Tooltip>
+                            <Tooltip title='刷新'>
+                                <Button icon={<ReloadOutlined/>} loading={loading && !initialLoading} aria-label='刷新'
+                                        onClick={() => { this.loadBase(); this.loadStats(); this.reloadList(false) }}/>
+                            </Tooltip>
+                        </>}
                     </div>
                 </header>
 
-                {this.renderList()}
+                {tab === 'columns' ? this.renderColumns() : this.renderList()}
             </div>
         </Page>
     }

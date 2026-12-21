@@ -811,6 +811,91 @@ public sealed class JtApiClient
         }
     }
 
+    // ---------------- ZSXQ ----------------
+
+    public async Task<List<ZsxqTopicItem>> GetZsxqTopicsAsync(int page = 1, int size = 20, string? keyword = null, bool ownerOnly = false, string? columnId = null, CancellationToken ct = default)
+    {
+        var body = new JObject();
+        if (!string.IsNullOrWhiteSpace(keyword)) body["keyword"] = keyword!.Trim();
+        if (ownerOnly) body["ownerOnly"] = true;
+        if (!string.IsNullOrWhiteSpace(columnId)) body["columnId"] = columnId!.Trim();
+        var query = "page=" + page + "&size=" + size;
+        var root = await PostJsonAsync("zsxq/page", body, query, ct).ConfigureAwait(false);
+        var content = (root["data"] as JObject)?["content"] as JArray;
+        var list = new List<ZsxqTopicItem>();
+        if (content == null) return list;
+        foreach (var o in content.OfType<JObject>())
+        {
+            list.Add(ParseZsxqTopic(o));
+        }
+        return list;
+    }
+
+    public async Task<List<ZsxqColumnItem>> GetZsxqColumnsAsync(CancellationToken ct = default)
+    {
+        var root = await GetJsonAsync("zsxq/columns", null, ct).ConfigureAwait(false);
+        var arr = root["data"] as JArray;
+        var list = new List<ZsxqColumnItem>();
+        if (arr == null) return list;
+        foreach (var o in arr.OfType<JObject>())
+        {
+            list.Add(new ZsxqColumnItem
+            {
+                Id = o.Value<string>("id") ?? "",
+                ColumnId = o.Value<string>("columnId") ?? "",
+                GroupId = o.Value<string>("groupId"),
+                Name = BlankTo(o.Value<string>("name"), o.Value<string>("columnId") ?? ""),
+                Description = o.Value<string>("description"),
+                TopicsCount = o.Value<int?>("topicsCount") ?? 0,
+                CoverUrl = o.Value<string>("coverUrl"),
+            });
+        }
+        return list;
+    }
+
+    public async Task<List<ZsxqColumnTocItem>> GetZsxqColumnTocAsync(string columnId, CancellationToken ct = default)
+    {
+        var root = await GetJsonAsync("zsxq/column/" + Uri.EscapeDataString(columnId ?? "") + "/toc", null, ct).ConfigureAwait(false);
+        var arr = root["data"] as JArray;
+        var list = new List<ZsxqColumnTocItem>();
+        if (arr == null) return list;
+        foreach (var o in arr.OfType<JObject>())
+        {
+            list.Add(new ZsxqColumnTocItem
+            {
+                Id = o.Value<string>("id") ?? "",
+                Title = o.Value<string>("title"),
+                SourceCreateTime = o.Value<string>("sourceCreateTime"),
+            });
+        }
+        return list;
+    }
+
+    public async Task<ZsxqTopicItem?> GetZsxqTopicInfoAsync(string topicRowId, CancellationToken ct = default)
+    {
+        var root = await GetJsonAsync("zsxq/info/" + Uri.EscapeDataString(topicRowId ?? ""), null, ct).ConfigureAwait(false);
+        var o = root["data"] as JObject;
+        if (o == null) return null;
+        return ParseZsxqTopic(o);
+    }
+
+    private static ZsxqTopicItem ParseZsxqTopic(JObject o)
+    {
+        return new ZsxqTopicItem
+        {
+            Id = o.Value<string>("id") ?? "",
+            TopicId = o.Value<string>("topicId") ?? "",
+            GroupId = o.Value<string>("groupId"),
+            Author = o.Value<string>("author"),
+            Digest = o.Value<string>("digest"),
+            ArticleTitle = o.Value<string>("articleTitle"),
+            ArticleContent = o.Value<string>("articleContent"),
+            SourceCreateTime = o.Value<string>("sourceCreateTime"),
+            Type = o.Value<string>("type"),
+            Images = o.Value<string>("images"),
+        };
+    }
+
     private static string BlankTo(string? value, string fallback) =>
         string.IsNullOrWhiteSpace(value) ? fallback : value!;
 }

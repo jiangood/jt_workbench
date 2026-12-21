@@ -137,7 +137,7 @@ export default class ZsxqColumnReaderPage extends React.Component {
     }
 
     goBack = () => {
-        history.push('/zsxq/columns')
+        history.push('/zsxq?tab=columns')
     }
 
     loadColumn = async () => {

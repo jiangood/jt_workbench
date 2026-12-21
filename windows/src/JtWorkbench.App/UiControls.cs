@@ -39,6 +39,7 @@ internal static class Icons
     public const string Info = "\uE946";
     public const string Check = "\uE73E";
     public const string Clock = "\uE823";
+    public const string Globe = "\uE774";
 }
 
 internal sealed class CardPanel : Panel
