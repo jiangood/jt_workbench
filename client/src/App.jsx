@@ -7,6 +7,7 @@ import NetdiskPage from './pages/NetdiskPage.jsx';
 import BooksPage from './pages/BooksPage.jsx';
 import MusicPage from './pages/MusicPage.jsx';
 import ZsxqPage from './pages/ZsxqPage.jsx';
+import RemindersPage from './pages/RemindersPage.jsx';
 import MusicMiniBar from './components/MusicMiniBar.jsx';
 import NowPlayingPlayer from './components/NowPlayingPlayer.jsx';
 import {initMusicPlayer, releaseMusicPlayer, useMusicSelector} from './musicPlayer.js';
@@ -21,30 +22,54 @@ const PAGES = [
 
 const MOBILE_PAGES = PAGES;
 
+function BellIcon() {
+    return (
+        <svg
+            viewBox="0 0 24 24"
+            width="18"
+            height="18"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+        >
+            <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/>
+            <path d="M13.7 21a2 2 0 0 1-3.4 0"/>
+        </svg>
+    );
+}
+
 export default function App() {
     const [status, setStatus] = useState(null);
     const [page, setPage] = useState('settings');
     const [pageHistory, setPageHistory] = useState([]);
     const pageRef = useRef('settings');
+    const historyRef = useRef([]);
     const [bootError, setBootError] = useState('');
     const [playerOpen, setPlayerOpen] = useState(false);
     const activeTrackId = useMusicSelector((value) => value.currentTrack?.id || null);
 
     const navigate = useCallback((next) => {
         if (!next || next === pageRef.current) return;
-        setPageHistory((history) => [...history.slice(-19), pageRef.current]);
+        historyRef.current = [...historyRef.current.slice(-19), pageRef.current];
+        setPageHistory(historyRef.current);
         pageRef.current = next;
         setPage(next);
     }, []);
 
-    useAndroidBack(() => {
-        if (!pageHistory.length) return false;
-        const previous = pageHistory[pageHistory.length - 1];
-        setPageHistory((history) => history.slice(0, -1));
+    const goBack = useCallback(() => {
+        if (!historyRef.current.length) return false;
+        const previous = historyRef.current[historyRef.current.length - 1];
+        historyRef.current = historyRef.current.slice(0, -1);
+        setPageHistory(historyRef.current);
         pageRef.current = previous;
         setPage(previous);
         return true;
-    }, {enabled: pageHistory.length > 0, priority: -10});
+    }, []);
+
+    useAndroidBack(goBack, {enabled: pageHistory.length > 0, priority: -10});
 
     useEffect(() => {
         initMusicPlayer();
@@ -98,6 +123,7 @@ export default function App() {
         if (page === 'books') return <BooksPage status={status}/>;
         if (page === 'music') return <MusicPage status={status} onOpenPlayer={() => setPlayerOpen(true)}/>;
         if (page === 'zsxq') return <ZsxqPage/>;
+        if (page === 'reminders') return <RemindersPage status={status} onBack={goBack}/>;
         return <NotesPage status={status}/>;
     };
 
@@ -110,6 +136,14 @@ export default function App() {
                         <div className="brand-title">个人工作台</div>
                         <div className="brand-sub">本地客户端</div>
                     </div>
+                    <button
+                        className={`header-icon-btn sidebar-reminder-btn ${page === 'reminders' ? 'active' : ''}`}
+                        onClick={() => navigate('reminders')}
+                        title="提醒"
+                        aria-label="提醒"
+                    >
+                        <BellIcon/>
+                    </button>
                 </div>
 
                 <nav className="nav">
@@ -150,14 +184,24 @@ export default function App() {
                         <div className="brand-sub">本地客户端</div>
                     </div>
                 </div>
-                <button
-                    className="mobile-connection"
-                    onClick={() => navigate('settings')}
-                    aria-label={status.authorized ? '百度网盘已连接' : '尚未授权'}
-                >
-                    <span className={`status-dot ${status.authorized ? 'ok' : ''}`}/>
-                    <span>{status.authorized ? '已连接' : '未授权'}</span>
-                </button>
+                <div className="mobile-header-actions">
+                    <button
+                        className={`header-icon-btn ${page === 'reminders' ? 'active' : ''}`}
+                        onClick={() => navigate('reminders')}
+                        title="提醒"
+                        aria-label="提醒"
+                    >
+                        <BellIcon/>
+                    </button>
+                    <button
+                        className="mobile-connection"
+                        onClick={() => navigate('settings')}
+                        aria-label={status.authorized ? '百度网盘已连接' : '尚未授权'}
+                    >
+                        <span className={`status-dot ${status.authorized ? 'ok' : ''}`}/>
+                        <span>{status.authorized ? '已连接' : '未授权'}</span>
+                    </button>
+                </div>
             </header>
 
             <div className="main-area">
