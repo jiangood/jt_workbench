@@ -1,6 +1,6 @@
 # 知识星球同步、历史回填与风控处理
 
-> **定时采集已迁移到跨端客户端**：客户端打开「知识星球」页时会先从百度网盘拉取共享数据，再自动执行一次增量同步，并把结果回写网盘（`知识星球/.jt/` 与 `知识星球图片/`）。服务端不再注册或运行 `jt.zsxqSync`、`jt.zsxqCommentBackfill` 定时作业；启动时自动清理 `sys_job` 中遗留的 `jt.zsxqSync`、`jt.zsxqCommentBackfill`、`jt.zsxqBackfill` 记录。服务端保留手动同步/回填接口、首次 Cookie 与数据迁移到网盘、以及服务端手动同步后的网盘导出。
+> **采集改为客户端手动同步**：客户端打开「知识星球」页时会先从百度网盘拉取共享数据，增量同步需要手动点击「同步」触发，并把结果回写网盘（`知识星球/.jt/` 与 `知识星球图片/`）。服务端不再注册或运行 `jt.zsxqSync`、`jt.zsxqCommentBackfill` 定时作业；启动时自动清理 `sys_job` 中遗留的 `jt.zsxqSync`、`jt.zsxqCommentBackfill`、`jt.zsxqBackfill` 记录。服务端保留手动同步/回填接口、首次 Cookie 与数据迁移到网盘、以及服务端手动同步后的网盘导出。
 
 原服务端 Quartz 作业（已移除，仅作历史参考）：
 

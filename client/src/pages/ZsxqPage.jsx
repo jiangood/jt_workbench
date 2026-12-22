@@ -213,7 +213,6 @@ export default function ZsxqPage() {
     const [message, setMessage] = useState('');
     const [messageKind, setMessageKind] = useState('info');
     const messageTimerRef = useRef(null);
-    const autoSyncedRef = useRef(false);
 
     const [configOpen, setConfigOpen] = useState(false);
     const [cookieInput, setCookieInput] = useState('');
@@ -458,7 +457,7 @@ export default function ZsxqPage() {
             if (data?.cloudError) {
                 showMessage(`知识星球 Cookie 已保存到本机；${data.cloudError}`, 'warn');
             } else {
-                showMessage('知识星球 Cookie 已保存并同步到百度网盘，点击「同步」或等待服务端自动采集');
+                showMessage('知识星球 Cookie 已保存并同步到百度网盘，点击「同步」开始拉取内容');
             }
         } catch (err) {
             setConfigError(errorText(err));
@@ -534,13 +533,6 @@ export default function ZsxqPage() {
             setSyncProgress('');
         }
     };
-
-    useEffect(() => {
-        if (overviewLoading || !overview || autoSyncedRef.current) return;
-        autoSyncedRef.current = true;
-        if (!overview.configured || overview.syncRunning || Number(overview.cooldownMinutes || 0) > 0) return;
-        void runSync('incremental');
-    }, [overview, overviewLoading, runSync]);
 
     const cancelSync = async () => {
         try {
@@ -785,7 +777,7 @@ export default function ZsxqPage() {
                     <ol className="zsxq-setup-steps">
                         <li>用浏览器登录知识星球网页版（wx.zsxq.com）。</li>
                         <li>打开开发者工具 Network，刷新页面，复制任意 api.zsxq.com 请求头里的完整 Cookie（需包含 <code>zsxq_access_token</code>）。</li>
-                        <li>粘贴到下方并保存。Cookie 会保存到百度网盘应用目录 <code>知识星球/.jt/config.json</code>（本机保留一份加密缓存），供服务端定时采集与客户端同步共用。</li>
+                        <li>粘贴到下方并保存。Cookie 会保存到百度网盘应用目录 <code>知识星球/.jt/config.json</code>（本机保留一份加密缓存），供客户端同步使用。</li>
                     </ol>
                     <textarea
                         className="input zsxq-cookie-input"
@@ -802,7 +794,7 @@ export default function ZsxqPage() {
                         </button>
                     </div>
                     <div className="field-hint zsxq-setup-hint">
-                        打开本页时会自动从网盘拉取并执行一次增量同步，数据同步后回写百度网盘；服务端不再运行定时采集任务（仅保留首次数据迁移与手动接口）。同步内置请求间隔与风控冷却保护：命中 1059 风控会自动暂停并在冷却结束后继续。
+                        打开本页时会从网盘拉取共享数据，同步需要手动点击「同步」触发；数据同步后回写百度网盘，服务端不再运行定时采集任务（仅保留首次数据迁移与手动接口）。同步内置请求间隔与风控冷却保护：命中 1059 风控会自动暂停并在冷却结束后继续。
                     </div>
                 </div>
             </div>
