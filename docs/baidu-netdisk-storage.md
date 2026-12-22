@@ -7,7 +7,7 @@
 - 百度对象 key 使用 `baidu:<中文目录>/<中文文件名>`：
   - 音乐：`baidu:音乐/<歌名>.mp3` → `/apps/<产品名称>/音乐/<歌名>.mp3`
   - 书籍：`baidu:书籍/<书名>.epub` → `/apps/<产品名称>/书籍/<书名>.epub`
-  - 知识星球：`baidu:知识星球/<星球名称>.epub` → `/apps/<产品名称>/知识星球/<星球名称>.epub`（知识星球同步后自动生成，详见 `docs/zsxq-sync.md`）
+  - 知识星球：`知识星球/.jt/` 共享同步数据与 `知识星球图片/` 图片目录（详见 `docs/zsxq-sync.md`）
 - 不使用 `/baidu/` 层级、UUID 目录或 URL 编码文件名。
 - 同名文件不允许覆盖：上传遇到网盘已有同名文件会直接报错提示改名，不自动加 `(2)` 后缀，也不覆盖其他文件；同一本书/同一首歌更换文件（同名）允许覆盖自身。
 - 无 `baidu:` 前缀的旧 S3/本地 key 仍由原框架读取逻辑兼容（存量迁移完成后不再作为主路径）。
@@ -57,7 +57,7 @@
 ## 知识星球：图片与附件（通用对象存储，不依赖 S3）
 
 - 新同步/回填的图片写入网盘 `知识星球图片/<url哈希>.<ext>`，附件写入 `知识星球附件/<fileId>_<文件名>`；旧 key（`zsxq-img/`、`zsxq-file/`）仍兼容读取。
-- `GET /api/zsxq/image`、`GET /api/zsxq/file` 及 EPUB 生成统一通过 `services/object_storage.py` 读取，不再直接依赖框架 S3 物理存储。
+- `GET /api/zsxq/image`、`GET /api/zsxq/file` 统一通过 `services/object_storage.py` 读取，不再直接依赖框架 S3 物理存储。
 - 历史数据迁移：启动时若百度网盘已配置并授权会自动后台迁移；也可调用 `POST /api/zsxq/storage/migrate`（`{limit?, deleteSource?}`，权限 `zsxq:manage`），复制旧图片/附件到网盘并更新话题/评论图片与附件引用，可重复执行/断点续跑，默认保留旧文件。
 
 ## 数据库备份（通用对象存储，不依赖 S3）

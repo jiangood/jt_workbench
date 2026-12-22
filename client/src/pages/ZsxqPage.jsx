@@ -187,6 +187,7 @@ export default function ZsxqPage() {
     const [listInitial, setListInitial] = useState(false);
     const [listLoading, setListLoading] = useState(false);
     const [listError, setListError] = useState('');
+    const [dataVersion, setDataVersion] = useState(0);
     const feedSeqRef = useRef(0);
 
     const [columnKeyword, setColumnKeyword] = useState('');
@@ -257,6 +258,7 @@ export default function ZsxqPage() {
 
     useEffect(() => {
         let disposed = false;
+        void refreshOverview();
         (async () => {
             try {
                 const result = await api.zsxqCloudPull();
@@ -265,6 +267,7 @@ export default function ZsxqPage() {
                     showMessage(result.message || '网盘数据同步部分失败', 'warn');
                 } else if (result?.updatedTopics > 0 || result?.configChanged) {
                     showMessage(result.message || '已从网盘同步最新数据');
+                    setDataVersion((value) => value + 1);
                 }
             } catch {
                 /* 离线时直接使用本机缓存 */
@@ -356,7 +359,7 @@ export default function ZsxqPage() {
             fetchFeed({pageNo: 1, reset: true});
         }, 260);
         return () => window.clearTimeout(timer);
-    }, [tab, keyword, ownerOnly, sortAsc, overview?.totalTopics, overview?.configured, fetchFeed]);
+    }, [tab, keyword, ownerOnly, sortAsc, overview?.totalTopics, overview?.configured, dataVersion, fetchFeed]);
 
     const loadToc = useCallback(async (column) => {
         if (!column?.columnId) return;

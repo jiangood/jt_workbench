@@ -21,7 +21,6 @@ from jt_workbench.models import (
 )
 from jt_workbench.services import object_storage
 from jt_workbench.services import zsxq as service
-from jt_workbench.services import zsxq_epub
 from jt_workbench.services import zsxq_migration
 from jt_workbench.services import zsxq_netdisk
 from jt_workbench.services import storage_migration
@@ -239,11 +238,6 @@ async def topic_delete(request: Request, db: DbSession, _perm=Depends(require_pe
     row.visible = False
     row.update_time = now()
     db.flush()
-    try:
-        if row.group_id:
-            zsxq_epub.regenerate_group_epub(request.app.state.settings, db, row.group_id)
-    except Exception:
-        pass
     try:
         if row.group_id:
             zsxq_netdisk.export_topics(

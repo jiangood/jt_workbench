@@ -28,7 +28,7 @@ from jt_workbench.models import (
     ZsxqTopic,
 )
 from jt_workbench.services import object_storage
-from jt_workbench.services import zsxq_epub, zsxq_netdisk
+from jt_workbench.services import zsxq_netdisk
 
 BASE_URL = "https://api.zsxq.com"
 WEB_ORIGIN = "https://wx.zsxq.com"
@@ -1296,10 +1296,6 @@ def sync_all(settings, session_factory, logger) -> str:
                     parts.append(_sync_columns(ctx, db, group_ids, logger))
                     _state_set(db, "columns_last_ok", int(time.time() * 1000))
                 _state_set(db, "risk_strikes", 0)
-                if config.get("zsxq.epub-sync-enabled") is not False:
-                    info = zsxq_epub.sync_group_epubs(settings, db, ctx.changed_groups, logger)
-                    if info["generated"] or info["failed"]:
-                        parts.append(f"网盘 EPUB：生成 {info['generated']} 个" + (f"，失败 {info['failed']} 个" if info["failed"] else ""))
                 db.commit()
                 message = "；".join(parts) + f"（本轮接口 {ctx.requests} 次）"
                 exported = zsxq_netdisk.export_topics(
@@ -1354,10 +1350,6 @@ def backfill_all(settings, session_factory, logger) -> str:
                 ]
                 _state_set(db, "columns_last_ok", int(time.time() * 1000))
                 _state_set(db, "risk_strikes", 0)
-                if config.get("zsxq.epub-sync-enabled") is not False:
-                    info = zsxq_epub.sync_group_epubs(settings, db, ctx.changed_groups, logger)
-                    if info["generated"] or info["failed"]:
-                        parts.append(f"网盘 EPUB：生成 {info['generated']} 个" + (f"，失败 {info['failed']} 个" if info["failed"] else ""))
                 db.commit()
                 message = "；".join(parts) + f"（本轮接口 {ctx.requests} 次）"
                 exported = zsxq_netdisk.export_topics(
@@ -1397,10 +1389,6 @@ def backfill_comments_job(settings, session_factory, logger) -> str:
             try:
                 message = backfill_comments(ctx, db, logger)
                 _state_set(db, "risk_strikes", 0)
-                if ctx.changed_groups and config.get("zsxq.epub-sync-enabled") is not False:
-                    info = zsxq_epub.sync_group_epubs(settings, db, ctx.changed_groups, logger, include_missing=False)
-                    if info["generated"]:
-                        message += f"；网盘 EPUB：生成 {info['generated']} 个"
                 db.commit()
                 exported = zsxq_netdisk.export_topics(
                     settings,
@@ -1449,8 +1437,6 @@ def sync_one_topic(settings, session_factory, topic_id: str, logger) -> dict:
                         db.flush()
                         db.commit()
                         if local.group_id:
-                            zsxq_epub.sync_group_epubs(settings, db, [local.group_id], logger, include_missing=False)
-                            db.commit()
                             zsxq_netdisk.export_topics(
                                 settings,
                                 db,
@@ -1483,9 +1469,6 @@ def sync_one_topic(settings, session_factory, topic_id: str, logger) -> dict:
             db.commit()
             if gid:
                 ctx.changed_groups.add(gid)
-            if config.get("zsxq.epub-sync-enabled") is not False:
-                zsxq_epub.sync_group_epubs(settings, db, ctx.changed_groups or ([gid] if gid else []), logger, include_missing=False)
-                db.commit()
             message = f"话题已同步 topicId={tid}，评论 {comments} 条，图片 {len(keys)} 张（本轮接口 {ctx.requests} 次）"
             exported = zsxq_netdisk.export_topics(
                 settings,
@@ -1561,7 +1544,6 @@ def clear_scraped_data(db, settings, group_id: str | None) -> dict:
             object_storage.delete_object(settings, key)
         except Exception:
             pass
-    zsxq_epub.remove_group_epubs(db, settings, gid)
     zsxq_netdisk.export_topics(
         settings,
         db,

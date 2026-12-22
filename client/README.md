@@ -1,6 +1,6 @@
 # jt-workbench 跨端客户端（Tauri 2 + React + Vite）
 
-面向 Linux / Windows / Android 的个人客户端，数据以百度网盘为中心（知识星球可由服务端定时采集并写入网盘，客户端也可独立采集与离线阅读）：
+面向 Linux / Windows / Android 的个人客户端，数据以百度网盘为中心（知识星球可由客户端独立采集、共享网盘数据与离线阅读）：
 
 - 无用户、角色、机构、菜单权限、任务日志等后台功能；
 - 无登录账号体系，每台设备直接完成百度网盘 OAuth 授权；
@@ -30,7 +30,7 @@
 - 客户端打开「知识星球」页时会先从网盘拉取共享数据，增量同步需手动点击「同步」触发，同步/回填结果会回写网盘 `知识星球/.jt/meta.json`、`知识星球/.jt/topics/<group>.json` 与 `知识星球图片/`；服务端已移除定时同步作业（`jt.zsxqSync` / `jt.zsxqCommentBackfill`），保留首次 Cookie 与数据迁移到网盘、手动同步接口与导出合并逻辑；
 - 客户端「同步」拉取各星球最新话题与专栏列表/首屏（专栏默认 24 小时同步一次），「更多 → 历史回填」按游标向更早翻页补全历史话题与专栏，均支持「取消」；页面加载与「刷新」会先拉取网盘中的最新 Cookie 与数据并合并到本机缓存；
 - 同步沿用服务端的风控策略：App `authorization` token + 固定设备号、请求间隔与随机抖动、1059/40001 原地退避重试、触发后风控冷却（240 分钟起逐次翻倍，最长 12 小时，更换 Cookie 自动清空冷却）；
-- 网盘数据：`知识星球/.jt/config.json`（共享 Cookie）、`知识星球/.jt/meta.json`（星球/专栏/游标/风控状态）、`知识星球/.jt/topics/<group>.json`（话题/评论/附件元数据）、`知识星球图片/<sha1>.<ext>`（图片）；本机缓存：`zsxq/meta.json`、`zsxq/topics/<group>.json`、`zsxq/media/images/`、`zsxq/media/files/`（附件按需下载缓存）；
+- 网盘数据：`知识星球/.jt/config.json`（共享 Cookie）、`知识星球/.jt/meta.json`（星球/专栏/游标/风控状态）、`知识星球/.jt/topics/<group>.json`（话题/评论/附件元数据）、`知识星球图片/<sha1>.<ext>`（图片）；本机缓存：`zsxq/meta.json`、`zsxq/topics/<group>.json`、`zsxq/index/<group>.json`（列表轻量索引）、`zsxq/media/images/`、`zsxq/media/files/`（附件按需下载缓存）；
 - 支持在帖子详情中软删除（仅隐藏不再展示，正文评论保留在本机）与单帖重新同步。
 
 ## 百度授权配置
@@ -116,6 +116,6 @@ client/
 
 ## 说明
 
-- 原 `windows/`、`android/` 原生客户端与 `python/` 服务端仍保留在仓库中，待跨端客户端功能补齐后再下线；知识星球由服务端定时采集并迁移到网盘共享数据（`知识星球/.jt/`），客户端直连采集结果也会回写网盘，客户端仍可离线读取本机缓存；服务端 `docs/zsxq-sync.md` 描述的同步、风控与网盘 EPUB 生成继续保留；
+- 原 `windows/`、`android/` 原生客户端与 `python/` 服务端仍保留在仓库中，待跨端客户端功能补齐后再下线；知识星球由服务端定时采集并迁移到网盘共享数据（`知识星球/.jt/`），客户端直连采集结果也会回写网盘，客户端仍可离线读取本机缓存；服务端 `docs/zsxq-sync.md` 描述的同步与风控继续保留；
 - 音乐播放基于 WebView HTMLAudio 解码（APE/WMA 等无法解码的格式会在曲库标出 ⚠ 并在播放前提示），Android 已接入原生前台服务（通知栏/锁屏媒体控制、WakeLock、后台保活），音频焦点仍由系统 WebView 自身处理；
 - 旧版 `client/` 的 WebView 嵌入服务端方案已被本目录替代。

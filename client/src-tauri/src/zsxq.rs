@@ -290,6 +290,146 @@ struct TopicsFile {
     topics: BTreeMap<String, Topic>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TopicIndexEntry {
+    #[serde(default)]
+    topic_id: String,
+    #[serde(default)]
+    group_id: String,
+    #[serde(default)]
+    column_id: Option<String>,
+    #[serde(default)]
+    digest: String,
+    #[serde(default)]
+    author: Option<String>,
+    #[serde(default)]
+    author_id: Option<String>,
+    #[serde(default)]
+    last_comment_time: Option<String>,
+    #[serde(default)]
+    comment_count: i64,
+    #[serde(default)]
+    has_owner_comment: bool,
+    #[serde(default)]
+    images: Vec<String>,
+    #[serde(default)]
+    cover: Option<String>,
+    #[serde(default = "default_true")]
+    visible: bool,
+    #[serde(default)]
+    topic_uid: Option<String>,
+    #[serde(default)]
+    digested: bool,
+    #[serde(default)]
+    article_title: Option<String>,
+    #[serde(default)]
+    article_url: Option<String>,
+    #[serde(default)]
+    has_article_content: bool,
+    #[serde(default)]
+    search_text: String,
+    #[serde(default)]
+    source_create_time: String,
+    #[serde(default)]
+    likes_count: i64,
+    #[serde(default, rename = "type")]
+    topic_type: Option<String>,
+    #[serde(default)]
+    answered: Option<bool>,
+    #[serde(default)]
+    questionee: Option<String>,
+    #[serde(default)]
+    questionee_id: Option<String>,
+    #[serde(default)]
+    question_text: Option<String>,
+    #[serde(default)]
+    answer_owner: Option<String>,
+    #[serde(default)]
+    answer_owner_id: Option<String>,
+    #[serde(default)]
+    answer_text: Option<String>,
+    #[serde(default)]
+    file_count: usize,
+    #[serde(default)]
+    update_time: i64,
+}
+
+impl TopicIndexEntry {
+    fn from_topic(topic: &Topic) -> Self {
+        let article_text = topic
+            .article_content
+            .as_deref()
+            .map(strip_html)
+            .unwrap_or_default();
+        let search_text = format!(
+            "{}\n{}\n{}",
+            topic.digest,
+            topic.article_title.clone().unwrap_or_default(),
+            article_text
+        )
+        .to_lowercase();
+        Self {
+            topic_id: topic.topic_id.clone(),
+            group_id: topic.group_id.clone(),
+            column_id: topic.column_id.clone(),
+            digest: topic.digest.clone(),
+            author: topic.author.clone(),
+            author_id: topic.author_id.clone(),
+            last_comment_time: topic.last_comment_time.clone(),
+            comment_count: topic.comment_count,
+            has_owner_comment: topic.has_owner_comment,
+            images: topic.images.clone(),
+            cover: topic.cover.clone(),
+            visible: topic.visible,
+            topic_uid: topic.topic_uid.clone(),
+            digested: topic.digested,
+            article_title: topic.article_title.clone(),
+            article_url: topic.article_url.clone(),
+            has_article_content: topic
+                .article_content
+                .as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false),
+            search_text: truncate_chars(&search_text, 12000),
+            source_create_time: topic.source_create_time.clone(),
+            likes_count: topic.likes_count,
+            topic_type: topic.topic_type.clone(),
+            answered: topic.answered,
+            questionee: topic.questionee.clone(),
+            questionee_id: topic.questionee_id.clone(),
+            question_text: topic.question_text.clone(),
+            answer_owner: topic.answer_owner.clone(),
+            answer_owner_id: topic.answer_owner_id.clone(),
+            answer_text: topic.answer_text.clone(),
+            file_count: topic.files.len(),
+            update_time: topic.update_time,
+        }
+    }
+
+    fn to_value(&self, group: Option<&Group>) -> Value {
+        let mut value = serde_json::to_value(self).unwrap_or_else(|_| json!({}));
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert(
+                "groupName".into(),
+                json!(group.map(|g| g.name.clone()).unwrap_or_default()),
+            );
+            obj.insert(
+                "groupOwner".into(),
+                json!(group.map(|g| g.owner.clone()).unwrap_or_default()),
+            );
+            obj.remove("searchText");
+        }
+        value
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct GroupIndexFile {
+    #[serde(default)]
+    topics: BTreeMap<String, TopicIndexEntry>,
+}
+
 #[derive(Debug, Clone)]
 struct SyncError {
     code: i64,
@@ -923,6 +1063,16 @@ fn topic_file_path(app: &AppHandle, group_id: &str) -> Result<PathBuf, String> {
     Ok(topics_dir(app)?.join(format!("{}.json", group_key(group_id))))
 }
 
+fn index_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = zsxq_dir(app)?.join("index");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建知识星球索引目录失败：{e}"))?;
+    Ok(dir)
+}
+
+fn group_index_path(app: &AppHandle, group_id: &str) -> Result<PathBuf, String> {
+    Ok(index_dir(app)?.join(format!("{}.json", group_key(group_id))))
+}
+
 fn load_group_topics(app: &AppHandle, group_id: &str) -> Result<BTreeMap<String, Topic>, String> {
     let path = topic_file_path(app, group_id)?;
     if !path.is_file() {
@@ -951,6 +1101,61 @@ fn load_group_topics(app: &AppHandle, group_id: &str) -> Result<BTreeMap<String,
     Ok(out)
 }
 
+fn save_group_index(
+    app: &AppHandle,
+    group_id: &str,
+    topics: &BTreeMap<String, Topic>,
+) -> Result<(), String> {
+    let index: BTreeMap<String, TopicIndexEntry> = topics
+        .iter()
+        .map(|(id, topic)| (id.clone(), TopicIndexEntry::from_topic(topic)))
+        .collect();
+    let path = group_index_path(app, group_id)?;
+    let payload = GroupIndexFile { topics: index };
+    let raw = serde_json::to_vec(&payload).map_err(|e| format!("序列化帖子索引失败：{e}"))?;
+    let _guard = store_lock().lock().map_err(|_| "知识星球存储锁异常".to_string())?;
+    write_private(&path, &raw)
+}
+
+fn load_group_index(
+    app: &AppHandle,
+    group_id: &str,
+) -> Result<BTreeMap<String, TopicIndexEntry>, String> {
+    let path = group_index_path(app, group_id)?;
+    if path.is_file() {
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(mut file) = serde_json::from_str::<GroupIndexFile>(&raw) {
+                for (id, entry) in file.topics.iter_mut() {
+                    if entry.topic_id.is_empty() {
+                        entry.topic_id = id.clone();
+                    }
+                }
+                return Ok(file.topics);
+            }
+        }
+    }
+    let topics = load_group_topics(app, group_id)?;
+    let index: BTreeMap<String, TopicIndexEntry> = topics
+        .iter()
+        .map(|(id, topic)| {
+            let mut entry = TopicIndexEntry::from_topic(topic);
+            if entry.topic_id.is_empty() {
+                entry.topic_id = id.clone();
+            }
+            (id.clone(), entry)
+        })
+        .collect();
+    let payload = GroupIndexFile {
+        topics: index.clone(),
+    };
+    if let Ok(raw) = serde_json::to_vec(&payload) {
+        if let Ok(_guard) = store_lock().lock() {
+            let _ = write_private(&path, &raw);
+        }
+    }
+    Ok(index)
+}
+
 fn save_group_topics(
     app: &AppHandle,
     meta: &mut ZsxqMeta,
@@ -964,6 +1169,7 @@ fn save_group_topics(
         let _guard = store_lock().lock().map_err(|_| "知识星球存储锁异常".to_string())?;
         write_private(&path, &raw)?;
     }
+    let _ = save_group_index(app, group_id, topics);
     meta.topic_counts.insert(group_id.to_string(), topics.len());
     Ok(())
 }
@@ -977,6 +1183,10 @@ fn find_topic(app: &AppHandle, meta: &ZsxqMeta, topic_id: &str) -> Result<Option
     }
     for gid in group_ids {
         if gid.trim().is_empty() {
+            continue;
+        }
+        let index = load_group_index(app, &gid)?;
+        if !index.contains_key(topic_id) {
             continue;
         }
         let topics = load_group_topics(app, &gid)?;
@@ -1317,17 +1527,6 @@ fn strip_html(value: &str) -> String {
     space_re.replace_all(decoded.trim(), " ").to_string()
 }
 
-fn strip_html_text(raw: &str) -> String {
-    let html = rich_to_html(raw).replace("<br/>", "\n");
-    let tag_re = Regex::new(r"<[^>]*>").unwrap();
-    let text = decode_entities(&tag_re.replace_all(&html, " "));
-    text.lines()
-        .map(|line| line.trim().to_string())
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 fn topic_author(topic: &Value) -> String {
     let q_owner = nested_text(topic, &["question", "owner", "name"]);
     if !q_owner.is_empty() {
@@ -1489,39 +1688,6 @@ fn column_article_title(topic: &Value) -> String {
         return title;
     }
     first
-}
-
-fn topic_title_short(topic: &Topic) -> String {
-    if let Some(title) = topic.article_title.as_deref().map(str::trim) {
-        if !title.is_empty() {
-            return truncate_chars(title, 60);
-        }
-    }
-    let digest = topic
-        .digest
-        .replace("<br/>", "\n")
-        .replace("<br>", "\n");
-    for line in digest.lines() {
-        let text = strip_html_text(line);
-        if !text.is_empty() {
-            let first = text.lines().next().unwrap_or("").trim();
-            if !first.is_empty() {
-                return truncate_chars(first, 60);
-            }
-        }
-    }
-    if let Some(question) = topic.question_text.as_deref() {
-        let text = strip_html_text(question);
-        if !text.is_empty() {
-            return truncate_chars(text.lines().next().unwrap_or("").trim(), 60);
-        }
-    }
-    let stamp = topic.source_create_time.replace('T', " ");
-    if stamp.len() >= 10 {
-        format!("话题 {}", &stamp[..10])
-    } else {
-        "话题".to_string()
-    }
 }
 
 fn first_image_url(image: &Value) -> String {
@@ -2946,32 +3112,29 @@ async fn sync_topics_backfill(
 
 // ---------------- query helpers ----------------
 
-fn topic_summary(topic: &Topic, meta: &ZsxqMeta) -> Value {
-    let group = find_group(meta, &topic.group_id);
-    let mut value = serde_json::to_value(topic).unwrap_or_else(|_| json!({}));
-    if let Some(obj) = value.as_object_mut() {
-        obj.remove("articleContent");
-        obj.remove("comments");
-        obj.remove("files");
-        obj.insert("fileCount".into(), json!(topic.files.len()));
-        obj.insert(
-            "hasArticleContent".into(),
-            json!(topic
-                .article_content
-                .as_deref()
-                .map(|s| !s.trim().is_empty())
-                .unwrap_or(false)),
-        );
-        obj.insert(
-            "groupName".into(),
-            json!(group.map(|g| g.name.clone()).unwrap_or_default()),
-        );
-        obj.insert(
-            "groupOwner".into(),
-            json!(group.map(|g| g.owner.clone()).unwrap_or_default()),
-        );
+fn topic_index_title(entry: &TopicIndexEntry) -> String {
+    if let Some(title) = entry.article_title.as_deref().map(str::trim) {
+        if !title.is_empty() {
+            return truncate_chars(title, 60);
+        }
     }
-    value
+    for source in [entry.question_text.as_deref(), Some(entry.digest.as_str())] {
+        let Some(raw) = source else { continue };
+        let html = raw.replace("<br/>", "\n").replace("<br>", "\n");
+        for line in html.lines() {
+            let text = strip_html(line);
+            let first = text.lines().next().unwrap_or("").trim();
+            if !first.is_empty() {
+                return truncate_chars(first, 60);
+            }
+        }
+    }
+    let stamp = entry.source_create_time.replace('T', " ");
+    if stamp.len() >= 10 {
+        format!("话题 {}", &stamp[..10])
+    } else {
+        "话题".to_string()
+    }
 }
 
 fn topic_detail_value(topic: &Topic, meta: &ZsxqMeta) -> Value {
@@ -3076,6 +3239,10 @@ pub async fn zsxq_clear_data(app: AppHandle, group_id: Option<String>) -> Result
         if path.is_file() {
             let _ = fs::remove_file(path);
         }
+        let idx_path = group_index_path(&app, &gid)?;
+        if idx_path.is_file() {
+            let _ = fs::remove_file(idx_path);
+        }
         meta.topic_counts.remove(&gid);
         meta.cursors.remove(&gid);
         meta.columns.retain(|c| c.group_id != gid);
@@ -3114,6 +3281,7 @@ pub async fn zsxq_clear_data(app: AppHandle, group_id: Option<String>) -> Result
     }
     let dir = topics_dir(&app)?;
     clear_dir_files(&dir);
+    clear_dir_files(&index_dir(&app)?);
     clear_dir_files(&images_dir(&app)?);
     clear_dir_files(&files_cache_dir(&app)?);
     if let Ok(manifest) = image_manifest_path(&app) {
@@ -3169,17 +3337,20 @@ pub fn zsxq_feed(
             group_ids.push(gid.clone());
         }
     }
-    let mut topics: Vec<Topic> = Vec::new();
+    let mut topics: Vec<TopicIndexEntry> = Vec::new();
     for gid in group_ids {
         if gid.trim().is_empty() {
             continue;
         }
-        let group_topics = load_group_topics(&app, &gid)?;
-        for topic in group_topics.into_values() {
-            if !topic.visible {
+        let group_index = load_group_index(&app, &gid)?;
+        for (id, mut entry) in group_index {
+            if entry.topic_id.is_empty() {
+                entry.topic_id = id.clone();
+            }
+            if !entry.visible {
                 continue;
             }
-            let topic_column = topic.column_id.clone().unwrap_or_default();
+            let topic_column = entry.column_id.clone().unwrap_or_default();
             if column_filter.is_empty() {
                 if !topic_column.trim().is_empty() {
                     continue;
@@ -3188,30 +3359,23 @@ pub fn zsxq_feed(
                 continue;
             }
             if !keyword.is_empty() {
-                let haystack = format!(
-                    "{}\n{}\n{}",
-                    topic.digest,
-                    topic.article_title.clone().unwrap_or_default(),
-                    topic.article_content.clone().unwrap_or_default()
-                )
-                .to_lowercase();
-                if !haystack.contains(&keyword) {
+                if !entry.search_text.contains(&keyword) {
                     continue;
                 }
             }
             if owner_only {
-                let group = find_group(&meta, &topic.group_id);
+                let group = find_group(&meta, &entry.group_id);
                 let owner_id = group.map(|g| g.owner_id.trim().to_string()).unwrap_or_default();
                 let owner = group.map(|g| g.owner.trim().to_string()).unwrap_or_default();
                 let owner_post = (!owner_id.is_empty()
-                    && topic.author_id.as_deref().map(|s| s.trim()) == Some(owner_id.as_str()))
+                    && entry.author_id.as_deref().map(|s| s.trim()) == Some(owner_id.as_str()))
                     || (!owner.is_empty()
-                        && topic.author.as_deref().map(|s| s.trim()) == Some(owner.as_str()));
-                if !owner_post && !topic.has_owner_comment {
+                        && entry.author.as_deref().map(|s| s.trim()) == Some(owner.as_str()));
+                if !owner_post && !entry.has_owner_comment {
                     continue;
                 }
             }
-            topics.push(topic);
+            topics.push(entry);
         }
     }
     topics.sort_by(|a, b| {
@@ -3233,7 +3397,7 @@ pub fn zsxq_feed(
         .iter()
         .skip(start)
         .take(size)
-        .map(|topic| topic_summary(topic, &meta))
+        .map(|topic| topic.to_value(find_group(&meta, &topic.group_id)))
         .collect();
     Ok(json!({
         "content": rows,
@@ -3296,8 +3460,8 @@ pub fn zsxq_column_toc(app: AppHandle, column_id: String) -> Result<Value, Strin
     let Some(gid) = gid else {
         return Ok(json!([]));
     };
-    let topics = load_group_topics(&app, &gid)?;
-    let mut rows: Vec<&Topic> = topics
+    let index = load_group_index(&app, &gid)?;
+    let mut rows: Vec<&TopicIndexEntry> = index
         .values()
         .filter(|t| {
             t.visible
@@ -3317,7 +3481,7 @@ pub fn zsxq_column_toc(app: AppHandle, column_id: String) -> Result<Value, Strin
         .map(|t| {
             json!({
                 "id": t.topic_id,
-                "title": topic_title_short(t),
+                "title": topic_index_title(t),
                 "sourceCreateTime": t.source_create_time,
             })
         })
