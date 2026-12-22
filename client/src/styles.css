@@ -2904,6 +2904,31 @@ p {
     white-space: nowrap;
 }
 
+.music-play-all {
+    width: 38px;
+    height: 38px;
+    flex-shrink: 0;
+    border: none;
+    border-radius: 50%;
+    background: var(--accent);
+    color: #fff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 2px 6px rgba(31, 111, 84, 0.28);
+    transition: background 0.15s, transform 0.15s;
+}
+
+.music-play-all:hover:not(:disabled) {
+    background: var(--accent-strong);
+    transform: scale(1.04);
+}
+
+.music-play-all:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+
 .music-auto-banner {
     display: flex;
     align-items: center;
@@ -3039,7 +3064,6 @@ p {
     flex-shrink: 0;
 }
 
-.music-row-play,
 .music-row-more {
     width: 38px;
     height: 38px;
@@ -3053,11 +3077,6 @@ p {
     justify-content: center;
 }
 
-.music-row-play {
-    color: var(--accent-strong);
-}
-
-.music-row-play:hover:not(:disabled),
 .music-row-more:hover {
     background: rgba(31, 111, 84, 0.1);
 }
@@ -3832,6 +3851,12 @@ p {
         line-height: 1.4;
     }
 
+    .music-play-all {
+        margin-left: auto;
+        width: 34px;
+        height: 34px;
+    }
+
     .music-list.card.flush {
         border-radius: 12px;
     }
@@ -3898,7 +3923,6 @@ p {
         gap: 0;
     }
 
-    .music-row-play,
     .music-row-more {
         width: 32px;
         height: 32px;

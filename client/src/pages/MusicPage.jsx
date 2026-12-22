@@ -15,7 +15,6 @@ import {
     markCachesRemoved,
     playTrack,
     removeTrackCache,
-    togglePlayPause,
     useMusicSelector,
 } from '../musicPlayer.js';
 import {ConfirmModal} from '../components/Modal.jsx';
@@ -23,7 +22,7 @@ import MusicArtwork from '../components/MusicArtwork.jsx';
 import MusicIcon from '../components/MusicIcons.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
 
-export default function MusicPage({status, onOpenPlayer}) {
+export default function MusicPage({status}) {
     const [tracks, setTracks] = useState([]);
     const [loading, setLoading] = useState(false);
     const [offline, setOffline] = useState(false);
@@ -194,20 +193,14 @@ export default function MusicPage({status, onOpenPlayer}) {
 
     const handleRowClick = (track) => {
         setMenuTrackId('');
-        if (currentTrack?.id === track.id) {
-            onOpenPlayer?.();
-        } else {
-            playTrack(track, mergedTracks);
-        }
+        playTrack(track, mergedTracks);
     };
 
-    const handlePlayButton = (track) => {
+    const handlePlayAll = () => {
         setMenuTrackId('');
-        if (currentTrack?.id === track.id) {
-            togglePlayPause();
-        } else {
-            playTrack(track, mergedTracks);
-        }
+        const list = visibleTracks.length ? visibleTracks : mergedTracks;
+        if (!list.length) return;
+        playTrack(list[0], list);
     };
 
     const runAuto = async (kind, target) => {
@@ -388,6 +381,15 @@ export default function MusicPage({status, onOpenPlayer}) {
                 <div className="music-summary muted small">
                     共 {mergedTracks.length} 首
                 </div>
+                <button
+                    className="music-play-all"
+                    onClick={handlePlayAll}
+                    disabled={!visibleTracks.length}
+                    title="播放全部"
+                    aria-label="播放全部"
+                >
+                    <MusicIcon name="playAll" size={19}/>
+                </button>
             </div>
 
             {offline ? <div className="banner warn">离线缓存模式：曲库列表与已缓存歌曲来自本机，联网后可刷新同步网盘。</div> : null}
@@ -487,14 +489,6 @@ export default function MusicPage({status, onOpenPlayer}) {
                                     </div>
                                 </div>
                                 <div className="music-row-actions" onClick={(event) => event.stopPropagation()}>
-                                    <button
-                                        className="music-row-play"
-                                        onClick={() => handlePlayButton(track)}
-                                        disabled={preparing}
-                                        aria-label={playing ? '暂停' : '播放'}
-                                    >
-                                        {preparing ? <span className="spinner small"/> : <MusicIcon name={playing ? 'pause' : 'play'} size={17}/>}
-                                    </button>
                                     <button
                                         className="music-row-more"
                                         onClick={() => setMenuTrackId(menuOpen ? '' : track.id)}

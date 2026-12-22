@@ -40,6 +40,14 @@ const STROKE_ICONS = {
         </>
     ),
     down: <polyline points="6 9 12 15 18 9"/>,
+    playAll: (
+        <>
+            <line x1="3" y1="6" x2="13" y2="6"/>
+            <line x1="3" y1="11" x2="13" y2="11"/>
+            <line x1="3" y1="16" x2="9" y2="16"/>
+            <polygon points="13 10 21 14 13 18 13 10" fill="currentColor" stroke="none"/>
+        </>
+    ),
 };
 
 const FILL_ICONS = {
