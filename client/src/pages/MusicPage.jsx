@@ -178,7 +178,7 @@ export default function MusicPage({status}) {
         const kw = keyword.trim().toLowerCase();
         if (!kw) return mergedTracks;
         return mergedTracks.filter((track) => {
-            const haystack = `${track.title || ''} ${track.artist || ''} ${track.album || ''} ${track.filename || ''}`.toLowerCase();
+            const haystack = `${track.title || ''} ${track.artist || ''} ${track.album || ''} ${track.filename || ''} ${track.folder || ''}`.toLowerCase();
             return haystack.includes(kw);
         });
     }, [mergedTracks, keyword]);
@@ -325,7 +325,7 @@ export default function MusicPage({status}) {
                 <div>
                     <h2>音乐</h2>
                     <p className="muted music-header-desc">
-                        直接读取百度网盘 <code>{rootPath}/{MUSIC_DIR}</code> 目录，支持在线缓存、歌词同步与睡眠定时。
+                        递归读取百度网盘 <code>{rootPath}/{MUSIC_DIR}</code> 目录（含子文件夹），支持在线缓存、歌词同步与睡眠定时。
                     </p>
                 </div>
                 <div className="music-header-actions">
@@ -371,8 +371,8 @@ export default function MusicPage({status}) {
                         className="input"
                         value={keyword}
                         onChange={(event) => setKeyword(event.target.value)}
-                        placeholder="搜索歌名、歌手或专辑"
-                        aria-label="搜索歌名、歌手或专辑"
+                        placeholder="搜索歌名、歌手、专辑或文件夹"
+                        aria-label="搜索歌名、歌手、专辑或文件夹"
                     />
                     {keyword ? (
                         <button className="books-search-clear" onClick={() => setKeyword('')} aria-label="清空搜索">×</button>
@@ -479,6 +479,11 @@ export default function MusicPage({status}) {
                                     </div>
                                     <div className="music-row-sub">{trackSubtitle(track)}</div>
                                     <div className="music-row-meta">
+                                        {track.folder ? (
+                                            <span className="music-folder-tag" title={`${MUSIC_DIR}/${track.folder}`}>
+                                                {track.folder}
+                                            </span>
+                                        ) : null}
                                         <span
                                             className={`music-format-tag ${formatInfo.supported === false ? 'is-warn' : ''}`.trim()}
                                             title={formatInfo.hint || undefined}

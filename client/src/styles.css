@@ -3056,6 +3056,15 @@ p {
     color: #b83a2e;
 }
 
+.music-folder-tag {
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--muted);
+    font-size: 10px;
+}
+
 .music-row-actions {
     position: relative;
     display: flex;
@@ -3906,6 +3915,12 @@ p {
 
     .music-row-meta > span {
         flex-shrink: 0;
+    }
+
+    .music-row-meta > .music-folder-tag {
+        flex-shrink: 1;
+        min-width: 0;
+        max-width: 96px;
     }
 
     .music-format-tag {

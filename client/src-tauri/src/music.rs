@@ -16,6 +16,9 @@ use tauri::{AppHandle, Emitter};
 
 const MUSIC_DIR: &str = "音乐";
 const KEY_PREFIX: &str = "baidu:音乐/";
+const INDEX_VERSION: u32 = 1;
+const MAX_MUSIC_DIRS: usize = 500;
+const MAX_MUSIC_DEPTH: usize = 8;
 const AUDIO_EXTS: [&str; 11] = [
     "mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "wma", "ape", "aif", "aiff",
 ];
@@ -68,7 +71,8 @@ struct LrcCacheMeta {
     cached_at: i64,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct FileEntry {
     size: u64,
     mtime_ms: i64,
@@ -76,8 +80,52 @@ struct FileEntry {
     update_time: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MetaFields {
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    artist: Option<String>,
+    #[serde(default)]
+    album: Option<String>,
+    #[serde(default)]
+    duration: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MusicIndex {
+    #[serde(default = "default_index_version")]
+    version: u32,
+    #[serde(default)]
+    updated_at: i64,
+    #[serde(default)]
+    metas: HashMap<String, MetaFields>,
+    #[serde(default)]
+    tracks: Vec<Value>,
+}
+
+fn default_index_version() -> u32 {
+    INDEX_VERSION
+}
+
+impl Default for MusicIndex {
+    fn default() -> Self {
+        Self {
+            version: INDEX_VERSION,
+            updated_at: 0,
+            metas: HashMap::new(),
+            tracks: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Draft {
+    rel_dir: String,
     name: String,
     ext: String,
     title: String,
@@ -92,6 +140,16 @@ struct Draft {
     meta_name: Option<String>,
     meta_size: Option<u64>,
     meta_mtime_secs: i64,
+}
+
+impl Draft {
+    fn rel_in_music(&self, filename: &str) -> String {
+        if self.rel_dir.is_empty() {
+            filename.to_string()
+        } else {
+            format!("{}/{}", self.rel_dir, filename)
+        }
+    }
 }
 
 fn now_millis() -> i64 {
@@ -160,7 +218,26 @@ fn stem_of(name: &str) -> String {
 }
 
 fn sidecar_rel(name: &str, suffix: &str) -> String {
-    format!("{MUSIC_DIR}/{}{suffix}", stem_of(name))
+    let trimmed = name.trim().replace('\\', "/");
+    let trimmed = trimmed.trim_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let (parent, base) = match trimmed.rsplit_once('/') {
+        Some((parent, base)) => (parent, base),
+        None => ("", trimmed),
+    };
+    let file = format!("{}{}", stem_of(base), suffix);
+    let rel = if parent.is_empty() {
+        file
+    } else {
+        format!("{parent}/{file}")
+    };
+    if rel.starts_with(&format!("{MUSIC_DIR}/")) {
+        rel
+    } else {
+        format!("{MUSIC_DIR}/{rel}")
+    }
 }
 
 pub(crate) fn title_artist_from_filename(filename: &str) -> (String, Option<String>) {
@@ -188,13 +265,13 @@ pub(crate) fn title_artist_from_filename(filename: &str) -> (String, Option<Stri
 fn validate_music_path(path: &str) -> Result<(String, String), String> {
     let rel = baidu::normalize_rel(path, false)?;
     let parts: Vec<&str> = rel.split('/').collect();
-    if parts.len() != 2 || parts[0] != MUSIC_DIR {
+    if parts.len() < 2 || parts[0] != MUSIC_DIR {
         return Err("仅支持音乐目录下的文件".into());
     }
-    let name = parts[1];
-    if name.starts_with('.') {
-        return Err("不支持隐藏文件".into());
+    if parts[1..].iter().any(|segment| segment.starts_with('.')) {
+        return Err("不支持隐藏文件或目录".into());
     }
+    let name = parts[parts.len() - 1];
     let ext = extension_of(name);
     if !is_audio_ext(&ext) {
         return Err(format!(
@@ -208,11 +285,14 @@ fn validate_music_path(path: &str) -> Result<(String, String), String> {
 fn validate_lrc_path(path: &str) -> Result<String, String> {
     let rel = baidu::normalize_rel(path, false)?;
     let parts: Vec<&str> = rel.split('/').collect();
-    if parts.len() != 2 || parts[0] != MUSIC_DIR {
+    if parts.len() < 2 || parts[0] != MUSIC_DIR {
         return Err("仅支持音乐目录下的歌词文件".into());
     }
-    let name = parts[1];
-    if name.starts_with('.') || !name.to_ascii_lowercase().ends_with(".lrc") {
+    if parts[1..].iter().any(|segment| segment.starts_with('.')) {
+        return Err("不支持隐藏文件或目录".into());
+    }
+    let name = parts[parts.len() - 1];
+    if !name.to_ascii_lowercase().ends_with(".lrc") {
         return Err("仅支持 .lrc 歌词文件".into());
     }
     Ok(rel)
@@ -528,174 +608,278 @@ async fn fetch_meta(app: &AppHandle, cfg: &store::AppConfig, rel: &str) -> Optio
     }
 }
 
+fn index_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(cache_dir(app)?.join("index.json"))
+}
+
+fn load_music_index(app: &AppHandle) -> MusicIndex {
+    let Ok(path) = index_path(app) else {
+        return MusicIndex::default();
+    };
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return MusicIndex::default();
+    };
+    match serde_json::from_str::<MusicIndex>(&raw) {
+        Ok(index) if index.version == INDEX_VERSION => index,
+        _ => MusicIndex::default(),
+    }
+}
+
+fn meta_fields_from_value(version: &str, meta: &Value) -> MetaFields {
+    MetaFields {
+        version: version.to_string(),
+        title: clean_meta_text(meta.get("title")),
+        artist: clean_meta_text(meta.get("artist")),
+        album: clean_meta_text(meta.get("album")),
+        duration: clean_meta_duration(meta.get("duration")),
+    }
+}
+
+fn sidecar_version(
+    prefix: &str,
+    rel_in_music: &str,
+    size: Option<u64>,
+    mtime_secs: i64,
+) -> String {
+    version_for(
+        prefix,
+        &format!("{KEY_PREFIX}{rel_in_music}"),
+        size.unwrap_or(0),
+        mtime_secs,
+    )
+}
+
+/// 递归扫描 `音乐/` 目录（含子文件夹），按目录返回其中的普通文件。
+async fn scan_music_folders(
+    app: &AppHandle,
+) -> Result<Vec<(String, HashMap<String, FileEntry>)>, String> {
+    let mut folders: Vec<(String, HashMap<String, FileEntry>)> = Vec::new();
+    let mut pending: Vec<(String, usize)> = vec![(MUSIC_DIR.to_string(), 0)];
+    let mut visited = 0usize;
+    while let Some((dir_rel, depth)) = pending.pop() {
+        visited += 1;
+        if visited > MAX_MUSIC_DIRS {
+            return Err(format!(
+                "音乐子文件夹数量过多（最多支持 {MAX_MUSIC_DIRS} 个目录）"
+            ));
+        }
+        let listed = match baidu::baidu_list_dir(app.clone(), dir_rel.clone()).await {
+            Ok(value) => value,
+            Err(err) if err.contains("目录不存在") => {
+                if depth == 0 {
+                    return Ok(Vec::new());
+                }
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        let Some(entries) = listed.as_array() else {
+            continue;
+        };
+        let mut files: HashMap<String, FileEntry> = HashMap::new();
+        let mut subdirs: Vec<String> = Vec::new();
+        for entry in entries {
+            let is_dir = entry
+                .get("isDir")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let name = entry
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if name.is_empty()
+                || name == "."
+                || name == ".."
+                || name.starts_with('.')
+                || name.contains('/')
+                || name.contains('\\')
+            {
+                continue;
+            }
+            if is_dir {
+                if depth < MAX_MUSIC_DEPTH {
+                    subdirs.push(format!("{dir_rel}/{name}"));
+                }
+                continue;
+            }
+            let size = entry.get("size").and_then(Value::as_u64).unwrap_or(0);
+            let mtime_ms = entry.get("mtime").and_then(Value::as_i64).unwrap_or(0);
+            let mtime_secs = if mtime_ms > 0 { mtime_ms / 1000 } else { 0 };
+            let update_time = entry
+                .get("updateTime")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            files.insert(
+                name,
+                FileEntry {
+                    size,
+                    mtime_ms,
+                    mtime_secs,
+                    update_time,
+                },
+            );
+        }
+        if !files.is_empty() {
+            folders.push((dir_rel.clone(), files));
+        }
+        for sub in subdirs.into_iter().rev() {
+            pending.push((sub, depth + 1));
+        }
+    }
+    Ok(folders)
+}
+
 #[tauri::command]
 pub async fn music_list(app: AppHandle) -> Result<Value, String> {
     let cfg = baidu::ensure_config(&app, false)?;
-    let listed = match baidu::baidu_list_dir(app.clone(), MUSIC_DIR.to_string()).await {
-        Ok(value) => value,
-        Err(err) if err.contains("目录不存在") => json!([]),
-        Err(err) => return Err(err),
-    };
-    let Some(entries) = listed.as_array() else {
-        return Ok(json!([]));
-    };
-    let mut files: HashMap<String, FileEntry> = HashMap::new();
-    for entry in entries {
-        if entry
-            .get("isDir")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
-            continue;
-        }
-        let name = entry
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        if name.is_empty() || name.starts_with('.') || name.contains('/') {
-            continue;
-        }
-        let size = entry.get("size").and_then(Value::as_u64).unwrap_or(0);
-        let mtime_ms = entry.get("mtime").and_then(Value::as_i64).unwrap_or(0);
-        let mtime_secs = if mtime_ms > 0 { mtime_ms / 1000 } else { 0 };
-        let update_time = entry
-            .get("updateTime")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        files.insert(
-            name,
-            FileEntry {
-                size,
-                mtime_ms,
-                mtime_secs,
-                update_time,
-            },
-        );
-    }
-
-    let mut lrc_by_stem: HashMap<String, String> = HashMap::new();
-    let mut meta_by_stem: HashMap<String, String> = HashMap::new();
-    for name in files.keys() {
-        let lower = name.to_lowercase();
-        if lower.ends_with(".lrc") {
-            lrc_by_stem.insert(stem_of(name).to_lowercase(), name.clone());
-        } else if lower.ends_with(".meta.json") {
-            meta_by_stem.insert(
-                name[..name.len() - ".meta.json".len()].to_lowercase(),
-                name.clone(),
-            );
-        }
-    }
+    let scanned = scan_music_folders(&app).await?;
+    let index = load_music_index(&app);
 
     let mut drafts: Vec<Draft> = Vec::new();
-    for (name, entry) in &files {
-        let ext = extension_of(name);
-        if !is_audio_ext(&ext) {
-            continue;
+    for (dir_rel, files) in scanned {
+        let rel_dir = dir_rel
+            .strip_prefix(MUSIC_DIR)
+            .unwrap_or("")
+            .trim_start_matches('/')
+            .to_string();
+        let mut lrc_by_stem: HashMap<String, String> = HashMap::new();
+        let mut meta_by_stem: HashMap<String, String> = HashMap::new();
+        for name in files.keys() {
+            let lower = name.to_lowercase();
+            if lower.ends_with(".lrc") {
+                lrc_by_stem.insert(stem_of(name).to_lowercase(), name.clone());
+            } else if lower.ends_with(".meta.json") {
+                meta_by_stem.insert(
+                    name[..name.len() - ".meta.json".len()].to_lowercase(),
+                    name.clone(),
+                );
+            }
         }
-        let (title, artist) = title_artist_from_filename(name);
-        let stem_key = stem_of(name).to_lowercase();
-        let lrc_name = lrc_by_stem.get(&stem_key).cloned();
-        let meta_name = meta_by_stem.get(&stem_key).cloned();
-        let lrc_entry = lrc_name.as_ref().and_then(|n| files.get(n));
-        let meta_entry = meta_name.as_ref().and_then(|n| files.get(n));
-        drafts.push(Draft {
-            name: name.clone(),
-            ext,
-            title,
-            artist,
-            size: entry.size,
-            mtime_ms: entry.mtime_ms,
-            mtime_secs: entry.mtime_secs,
-            update_time: entry.update_time.clone(),
-            lrc_name,
-            lrc_size: lrc_entry.map(|e| e.size),
-            lrc_mtime_secs: lrc_entry.map(|e| e.mtime_secs).unwrap_or(0),
-            meta_name,
-            meta_size: meta_entry.map(|e| e.size),
-            meta_mtime_secs: meta_entry.map(|e| e.mtime_secs).unwrap_or(0),
-        });
+        for (name, entry) in &files {
+            let ext = extension_of(name);
+            if !is_audio_ext(&ext) {
+                continue;
+            }
+            let (title, artist) = title_artist_from_filename(name);
+            let stem_key = stem_of(name).to_lowercase();
+            let lrc_name = lrc_by_stem.get(&stem_key).cloned();
+            let meta_name = meta_by_stem.get(&stem_key).cloned();
+            let lrc_entry = lrc_name.as_ref().and_then(|n| files.get(n));
+            let meta_entry = meta_name.as_ref().and_then(|n| files.get(n));
+            drafts.push(Draft {
+                rel_dir: rel_dir.clone(),
+                name: name.clone(),
+                ext,
+                title,
+                artist,
+                size: entry.size,
+                mtime_ms: entry.mtime_ms,
+                mtime_secs: entry.mtime_secs,
+                update_time: entry.update_time.clone(),
+                lrc_name,
+                lrc_size: lrc_entry.map(|e| e.size),
+                lrc_mtime_secs: lrc_entry.map(|e| e.mtime_secs).unwrap_or(0),
+                meta_name,
+                meta_size: meta_entry.map(|e| e.size),
+                meta_mtime_secs: meta_entry.map(|e| e.mtime_secs).unwrap_or(0),
+            });
+        }
     }
 
-    let mut meta_values: Vec<Option<Value>> = vec![None; drafts.len()];
-    let mut tasks: Vec<(usize, String)> = Vec::new();
-    for (index, draft) in drafts.iter().enumerate() {
-        if let Some(meta_name) = &draft.meta_name {
-            tasks.push((index, format!("{MUSIC_DIR}/{meta_name}")));
+    let mut meta_fields: Vec<Option<MetaFields>> = vec![None; drafts.len()];
+    let mut tasks: Vec<(usize, String, String)> = Vec::new();
+    for (index_no, draft) in drafts.iter().enumerate() {
+        let Some(meta_name) = &draft.meta_name else {
+            continue;
+        };
+        let meta_rel = format!("{MUSIC_DIR}/{}", draft.rel_in_music(meta_name));
+        let version = sidecar_version(
+            "meta",
+            &draft.rel_in_music(meta_name),
+            draft.meta_size,
+            draft.meta_mtime_secs,
+        );
+        if let Some(cached) = index.metas.get(&meta_rel) {
+            if !cached.version.is_empty() && cached.version == version {
+                meta_fields[index_no] = Some(cached.clone());
+                continue;
+            }
         }
+        tasks.push((index_no, meta_rel, version));
     }
     for chunk in tasks.chunks(6) {
         let mut handles = Vec::new();
-        for (index, rel) in chunk {
+        for (index_no, rel, version) in chunk {
             let app_clone = app.clone();
             let cfg_clone = cfg.clone();
             let rel_clone = rel.clone();
-            let idx = *index;
+            let version_clone = version.clone();
+            let idx = *index_no;
             handles.push(tauri::async_runtime::spawn(async move {
-                let value = fetch_meta(&app_clone, &cfg_clone, &rel_clone).await;
-                (idx, value)
+                let value = fetch_meta(&app_clone, &cfg_clone, &rel_clone).await?;
+                Some((idx, meta_fields_from_value(&version_clone, &value)))
             }));
         }
         for handle in handles {
-            if let Ok((idx, value)) = handle.await {
-                meta_values[idx] = value;
+            if let Ok(Some((idx, fields))) = handle.await {
+                meta_fields[idx] = Some(fields);
             }
         }
     }
 
     struct Row {
         mtime_ms: i64,
-        filename_lower: String,
-        value: Value,
+        path_lower: String,
+        base: Value,
+        snapshot: Value,
     }
+    let mut next_metas: HashMap<String, MetaFields> = HashMap::new();
     let mut rows: Vec<Row> = Vec::new();
-    for (index, draft) in drafts.into_iter().enumerate() {
-        let key = format!("{KEY_PREFIX}{}", draft.name);
+    for (index_no, draft) in drafts.into_iter().enumerate() {
+        let rel_audio = draft.rel_in_music(&draft.name);
+        let key = format!("{KEY_PREFIX}{rel_audio}");
         let id = music_id_for_key(&key);
         let version = version_for("m", &key, draft.size, draft.mtime_secs);
-        let mut title = draft.title;
-        let mut artist = draft.artist;
+        let folder = draft.rel_dir.clone();
+        let mut title = draft.title.clone();
+        let mut artist = draft.artist.clone();
         let mut album: Option<String> = None;
         let mut duration: Option<i64> = None;
-        if let Some(meta) = meta_values[index].as_ref() {
-            if let Some(value) = clean_meta_text(meta.get("title")) {
+        if let Some(meta) = meta_fields[index_no].as_ref() {
+            if let Some(value) = meta.title.clone() {
                 title = value;
             }
-            if let Some(value) = clean_meta_text(meta.get("artist")) {
+            if let Some(value) = meta.artist.clone() {
                 artist = Some(value);
             }
-            album = clean_meta_text(meta.get("album"));
-            duration = clean_meta_duration(meta.get("duration"));
+            album = meta.album.clone();
+            duration = meta.duration;
+            if let Some(meta_name) = &draft.meta_name {
+                next_metas.insert(
+                    format!("{MUSIC_DIR}/{}", draft.rel_in_music(meta_name)),
+                    meta.clone(),
+                );
+            }
         }
-        let remote_path = format!("{MUSIC_DIR}/{}", draft.name);
-        let lrc_path = draft
-            .lrc_name
+        let remote_path = format!("{MUSIC_DIR}/{rel_audio}");
+        let lrc_rel_in_music = draft.lrc_name.as_ref().map(|n| draft.rel_in_music(n));
+        let lrc_path = lrc_rel_in_music
             .as_ref()
-            .map(|n| format!("{MUSIC_DIR}/{n}"));
-        let meta_path = draft
-            .meta_name
+            .map(|rel| format!("{MUSIC_DIR}/{rel}"));
+        let meta_rel_in_music = draft.meta_name.as_ref().map(|n| draft.rel_in_music(n));
+        let meta_path = meta_rel_in_music
             .as_ref()
-            .map(|n| format!("{MUSIC_DIR}/{n}"));
-        let lrc_version = draft.lrc_name.as_ref().map(|name| {
-            version_for(
-                "lrc",
-                &format!("{KEY_PREFIX}{name}"),
-                draft.lrc_size.unwrap_or(0),
-                draft.lrc_mtime_secs,
-            )
+            .map(|rel| format!("{MUSIC_DIR}/{rel}"));
+        let lrc_version = lrc_rel_in_music.as_ref().map(|rel| {
+            sidecar_version("lrc", rel, draft.lrc_size, draft.lrc_mtime_secs)
         });
-        let meta_version = draft.meta_name.as_ref().map(|name| {
-            version_for(
-                "meta",
-                &format!("{KEY_PREFIX}{name}"),
-                draft.meta_size.unwrap_or(0),
-                draft.meta_mtime_secs,
-            )
+        let meta_version = meta_rel_in_music.as_ref().map(|rel| {
+            sidecar_version("meta", rel, draft.meta_size, draft.meta_mtime_secs)
         });
         let snapshot = cache_snapshot(&app, &id, Some(&version), Some(&draft.ext));
-        let mut item = json!({
+        let base = json!({
             "id": id,
             "title": if title.trim().is_empty() { "未命名音乐" } else { title.trim() },
             "artist": artist,
@@ -705,6 +889,7 @@ pub async fn music_list(app: AppHandle) -> Result<Value, String> {
             "r2Key": key,
             "version": version,
             "filename": draft.name,
+            "folder": folder,
             "size": draft.size,
             "updateTime": draft.update_time,
             "mtime": if draft.mtime_ms > 0 { json!(draft.mtime_ms) } else { Value::Null },
@@ -719,23 +904,41 @@ pub async fn music_list(app: AppHandle) -> Result<Value, String> {
             "metaVersion": meta_version,
             "metaPath": meta_path,
         });
-        if let (Some(obj), Some(extra)) = (item.as_object_mut(), snapshot.as_object()) {
-            for (k, v) in extra {
-                obj.insert(k.clone(), v.clone());
-            }
-        }
         rows.push(Row {
             mtime_ms: draft.mtime_ms,
-            filename_lower: draft.name.to_lowercase(),
-            value: item,
+            path_lower: rel_audio.to_lowercase(),
+            base,
+            snapshot,
         });
     }
     rows.sort_by(|a, b| {
         b.mtime_ms
             .cmp(&a.mtime_ms)
-            .then_with(|| b.filename_lower.cmp(&a.filename_lower))
+            .then_with(|| b.path_lower.cmp(&a.path_lower))
     });
-    Ok(Value::Array(rows.into_iter().map(|r| r.value).collect()))
+
+    let mut tracks: Vec<Value> = Vec::with_capacity(rows.len());
+    let mut output: Vec<Value> = Vec::with_capacity(rows.len());
+    for row in rows {
+        tracks.push(row.base.clone());
+        let mut item = row.base;
+        if let (Some(obj), Some(extra)) = (item.as_object_mut(), row.snapshot.as_object()) {
+            for (k, v) in extra {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+        output.push(item);
+    }
+    let payload = MusicIndex {
+        version: INDEX_VERSION,
+        updated_at: now_millis(),
+        metas: next_metas,
+        tracks,
+    };
+    if let (Ok(raw), Ok(path)) = (serde_json::to_vec(&payload), index_path(&app)) {
+        let _ = write_atomic(&path, &raw);
+    }
+    Ok(Value::Array(output))
 }
 
 fn validate_track_request(
@@ -1466,6 +1669,22 @@ fn is_auth_error(message: &str) -> bool {
     message.contains("授权") || message.contains("access_token") || message.contains("重新授权")
 }
 
+fn item_audio_path(item: &Value) -> String {
+    item.get("path")
+        .and_then(Value::as_str)
+        .or_else(|| item.get("remotePath").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            item.get("filename")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        })
+        .unwrap_or("")
+        .to_string()
+}
+
 #[tauri::command]
 pub async fn music_auto_lyrics(
     app: AppHandle,
@@ -1531,11 +1750,8 @@ pub async fn music_auto_lyrics(
             skipped += 1;
             continue;
         }
-        let filename = item
-            .get("filename")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if filename.is_empty() {
+        let audio_path = item_audio_path(item);
+        if audio_path.is_empty() {
             failed += 1;
             failures.push(json!({"id": id_value, "title": auto_failure_title(item), "message": "音乐文件缺少网盘路径"}));
             continue;
@@ -1544,7 +1760,7 @@ pub async fn music_auto_lyrics(
             .get("lrcPath")
             .and_then(Value::as_str)
             .map(str::to_string)
-            .unwrap_or_else(|| sidecar_rel(filename, ".lrc"));
+            .unwrap_or_else(|| sidecar_rel(&audio_path, ".lrc"));
         match music_online::search_lyrics(&title, artist.as_deref(), duration).await {
             Ok(Some(track)) => {
                 let lyrics = track.lyrics.unwrap_or_default().trim().to_string();
@@ -1660,11 +1876,8 @@ pub async fn music_auto_metadata(
             skipped += 1;
             continue;
         }
-        let filename = item
-            .get("filename")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if filename.is_empty() {
+        let audio_path = item_audio_path(item);
+        if audio_path.is_empty() {
             failed += 1;
             failures.push(json!({"id": id_value, "title": auto_failure_title(item), "message": "音乐文件缺少网盘路径"}));
             continue;
@@ -1738,7 +1951,7 @@ pub async fn music_auto_metadata(
             .get("metaPath")
             .and_then(Value::as_str)
             .map(str::to_string)
-            .unwrap_or_else(|| sidecar_rel(filename, ".meta.json"));
+            .unwrap_or_else(|| sidecar_rel(&audio_path, ".meta.json"));
         let meta_bytes = match serde_json::to_vec(&Value::Object(meta)) {
             Ok(bytes) => bytes,
             Err(err) => {
@@ -1760,7 +1973,7 @@ pub async fn music_auto_metadata(
                 .get("lrcPath")
                 .and_then(Value::as_str)
                 .map(str::to_string)
-                .unwrap_or_else(|| sidecar_rel(filename, ".lrc"));
+                .unwrap_or_else(|| sidecar_rel(&audio_path, ".lrc"));
             let _ = baidu::save_bytes_remote(&app, &cfg, &lrc_rel, lyrics.as_bytes()).await;
         }
         success += 1;
@@ -1820,11 +2033,18 @@ mod tests {
             validate_music_path("音乐/周杰伦 - 稻香.mp3").unwrap(),
             ("音乐/周杰伦 - 稻香.mp3".to_string(), "mp3".to_string())
         );
+        assert_eq!(
+            validate_music_path("音乐/周杰伦/专辑/稻香.mp3").unwrap(),
+            ("音乐/周杰伦/专辑/稻香.mp3".to_string(), "mp3".to_string())
+        );
         assert!(validate_music_path("书籍/测试.mp3").is_err());
-        assert!(validate_music_path("音乐/sub/测试.mp3").is_err());
         assert!(validate_music_path("音乐/.hidden.mp3").is_err());
+        assert!(validate_music_path("音乐/.hidden/测试.mp3").is_err());
+        assert!(validate_music_path("音乐/../测试.mp3").is_err());
         assert!(validate_music_path("音乐/测试.txt").is_err());
         assert!(validate_lrc_path("音乐/稻香.lrc").is_ok());
+        assert!(validate_lrc_path("音乐/周杰伦/稻香.lrc").is_ok());
+        assert!(validate_lrc_path("音乐/.hidden/稻香.lrc").is_err());
         assert!(validate_lrc_path("音乐/稻香.txt").is_err());
     }
 
@@ -1879,6 +2099,14 @@ mod tests {
         assert_eq!(
             sidecar_rel("晴天.flac", ".meta.json"),
             "音乐/晴天.meta.json"
+        );
+        assert_eq!(
+            sidecar_rel("周杰伦/稻香.mp3", ".lrc"),
+            "音乐/周杰伦/稻香.lrc"
+        );
+        assert_eq!(
+            sidecar_rel("音乐/周杰伦/稻香.mp3", ".meta.json"),
+            "音乐/周杰伦/稻香.meta.json"
         );
         assert_eq!(mime_for_filename("a.mp3"), "audio/mpeg");
     }
