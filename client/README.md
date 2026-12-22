@@ -1,6 +1,6 @@
 # jt-workbench 跨端客户端（Tauri 2 + React + Vite）
 
-面向 Linux / Windows / Android 的个人客户端，数据以百度网盘为中心（知识星球可由客户端独立采集、共享网盘数据与离线阅读）：
+面向 Windows / Android 的个人客户端，数据以百度网盘为中心（知识星球可由客户端独立采集、共享网盘数据与离线阅读）：
 
 - 无用户、角色、机构、菜单权限、任务日志等后台功能；
 - 无登录账号体系，每台设备直接完成百度网盘 OAuth 授权；
@@ -23,7 +23,7 @@
 - 知识星球：客户端手动增量同步 / 历史回填；Cookie 与同步数据（元数据、话题/评论/专栏 JSON、图片）统一保存在百度网盘 `知识星球/.jt/` 与 `知识星球图片/`，客户端打开/刷新时从网盘拉取（并合并服务端采集结果），本机应用数据目录 `zsxq/` 作为离线缓存与采集暂存；支持「动态 / 专栏」两个视图、搜索、只看星主、发布时间排序、帖子详情（富文本、问答帖、图片、附件下载、评论与只看星主评论）、专栏目录阅读与上一篇/下一篇切换；命中 1059 风控自动指数退避冷却并共享风控状态；图片经 `jtmedia` 自定义协议离线读取，缓存缺失时按需从网盘读取；
 - 音乐播放：全局播放器在切换页面时继续播放，底部迷你播放条（含关闭按钮，停止播放并关闭播放条）+ 全屏播放页，支持播放队列、上一首/下一首、随机、顺序/列表循环/单曲循环、倍速、睡眠定时、歌词滚动/点击跳转与进度滑块；未缓存歌曲优先在线流式播放，通过 `jtaudio://` 协议（Windows/Android 为 `http://jtaudio.localhost`）按 HTTP Range 从百度网盘分片透传（1MB/段），同时后台继续缓存到本地；本机缓存同样走 `jtaudio` Range 播放，协议失败回退字节 Blob；Android 端由原生前台服务提供通知栏/锁屏媒体控制、WakeLock 与后台保活；
 - 移动端（Android）界面：底部导航（笔记 / 书籍 / 音乐 / 网盘 / 设置）、安全区适配、文件选择使用 WebView 文件输入并分片/字节上传，网盘、书架与音乐曲库均支持离线缓存展示；硬件返回键按层级返回（弹窗 → 阅读器/播放器 → 子目录/编辑页/筛选 → 上一标签页），无内层可返回时恢复系统默认最小化；
-- 版本更新：设置页自动检查 / 手动检查新版本；桌面端使用 Tauri 官方 `tauri-plugin-updater`（签名校验 `latest.json`，Windows 启动 NSIS 安装程序，Linux 自动安装 deb / 替换 AppImage 后重启），Android 在应用内下载 APK 并通过 `tauri-plugin-android-installer` 调起系统安装程序覆盖升级。
+- 版本更新：设置页自动检查 / 手动检查新版本；桌面端使用 Tauri 官方 `tauri-plugin-updater`（签名校验 `latest.json`，Windows 启动 NSIS 安装程序），Android 在应用内下载 APK 并通过 `tauri-plugin-android-installer` 调起系统安装程序覆盖升级。
 
 知识星球模块：
 
@@ -43,7 +43,7 @@
 
 ## 开发与构建
 
-前置：Node.js 22+、Rust stable（Linux 需 WebKitGTK 4.1 开发库）。
+前置：Node.js 22+、Rust stable。
 
 ```bash
 cd client
@@ -79,13 +79,13 @@ npm run tauri build -- --debug --no-bundle
 
 - 桌面端使用 `tauri-plugin-updater`，配置位于 `src-tauri/tauri.conf.json` 的 `plugins.updater`，默认读取 GitHub Release 最新版的 `latest.json`（`gh-proxy.com` 作为备用地址）；
 - 更新包签名使用仓库 secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，对应公钥写入 `tauri.conf.json`；**请勿随意更换密钥**，否则已安装客户端将无法验证后续更新；
-- `.github/workflows/clients.yml` 构建 Windows / Linux 安装包时生成 `.sig` 签名，`manifest` 作业通过 `client/scripts/make-update-manifest.mjs` 汇总为 `latest.json` 并附加到 Release；
+- `.github/workflows/clients.yml` 构建 Windows 安装包时生成 `.sig` 签名，`manifest` 作业通过 `client/scripts/make-update-manifest.mjs` 汇总为 `latest.json` 并附加到 Release；
 - Android 不支持 Tauri Updater：设置页检查 GitHub Release 后由 Rust 在应用内下载 APK（`update-download-progress` 进度事件，支持 GitHub 与 gh-proxy 镜像回退，校验文件大小），再通过社区插件 `tauri-plugin-android-installer` 调起系统安装程序覆盖升级（首次需允许「安装未知应用」）。
 
 发布打包：
 
 ```bash
-# Linux / Windows 当前平台
+# Windows 当前平台
 npm run tauri build
 
 # Android（需要 Android SDK / NDK，后续阶段补齐）

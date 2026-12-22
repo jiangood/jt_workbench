@@ -31,7 +31,7 @@ fn app_info() -> serde_json::Value {
     } else if cfg!(target_os = "macos") {
         "macos"
     } else {
-        "linux"
+        "unknown"
     };
     json!({
         "name": "jt-workbench",

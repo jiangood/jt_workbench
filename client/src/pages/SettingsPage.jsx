@@ -12,7 +12,6 @@ const RELEASES_URL = 'https://github.com/jiangood/jt_workbench/releases/latest';
 const PLATFORM_LABELS = {
     android: 'Android',
     windows: 'Windows',
-    linux: 'Linux',
     macos: 'macOS',
 };
 let updateCheckCache = null;
@@ -147,12 +146,12 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
     useEffect(() => {
         let disposed = false;
         (async () => {
-            let meta = {version: '', platform: 'linux'};
+            let meta = {version: '', platform: ''};
             try {
                 const info = await api.appInfo();
                 meta = {
                     version: info?.version || '',
-                    platform: info?.platform || 'linux',
+                    platform: info?.platform || '',
                 };
             } catch {
                 // ignore app info error
@@ -189,7 +188,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
         setUpdateError('');
         setUpdateMessage('');
         try {
-            const platform = appMeta.platform || 'linux';
+            const platform = appMeta.platform || '';
             let result;
             if (platform === 'android') {
                 result = await api.checkUpdate();
@@ -315,16 +314,8 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                     });
                 }
             });
-            if (appMeta.platform === 'linux') {
-                updateCheckCache = null;
-                setUpdateMessage('更新已安装，正在重启应用…');
-                window.setTimeout(() => {
-                    api.restartApp().catch(() => {});
-                }, 600);
-            } else {
-                updateCheckCache = null;
-                setUpdateMessage('更新已安装，应用即将重启');
-            }
+            updateCheckCache = null;
+            setUpdateMessage('更新已安装，应用即将重启');
             setUpdateBusy('');
         } catch (err) {
             setUpdateError(`更新失败：${errorText(err)}`);

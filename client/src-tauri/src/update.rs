@@ -18,7 +18,7 @@ const TARGET_OS: &str = if cfg!(target_os = "android") {
 } else if cfg!(target_os = "macos") {
     "macos"
 } else {
-    "linux"
+    "unknown"
 };
 const API_URL: &str = "https://api.github.com/repos/jiangood/jt_workbench/releases/latest";
 const MIRROR_PREFIX: &str = "https://gh-proxy.com/";
@@ -428,9 +428,9 @@ mod tests {
     fn pick_android_arm64_asset() {
         let assets = vec![
             ReleaseAsset {
-                name: "jt-workbench-2.6.0-linux-x64.deb".into(),
+                name: "jt-workbench-2.6.0-windows-x64-setup.exe".into(),
                 size: 1,
-                browser_download_url: "https://example.com/a.deb".into(),
+                browser_download_url: "https://example.com/a.exe".into(),
             },
             ReleaseAsset {
                 name: "jt-workbench-2.6.0-android-arm64.apk".into(),

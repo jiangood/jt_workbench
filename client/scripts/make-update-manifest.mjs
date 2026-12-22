@@ -44,8 +44,6 @@ function addPlatform(argName, platformKey) {
 }
 
 addPlatform('windows-setup', 'windows-x86_64-nsis')
-addPlatform('linux-deb', 'linux-x86_64-deb')
-addPlatform('linux-appimage', 'linux-x86_64-appimage')
 
 if (Object.keys(platforms).length === 0) fail('no update artifacts provided')
 

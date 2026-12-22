@@ -1,6 +1,6 @@
 name: clients
 
-# 跨端客户端（Tauri 2 + React）：Linux / Windows 桌面端与 Android。
+# 跨端客户端（Tauri 2 + React）：Windows 桌面端与 Android。
 # push v* tag 时构建并附加到 release.yml 创建的 GitHub Release；也可 workflow_dispatch 手动出包。
 on:
   push:
@@ -127,101 +127,6 @@ jobs:
             "dist/jt-workbench-${VERSION}-windows-x64-setup.exe.sha256" \
             -R "$GITHUB_REPOSITORY" --clobber
 
-  linux:
-    needs: resolve
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    env:
-      VERSION: ${{ needs.resolve.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Linux dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: client/src-tauri -> target
-
-      - name: Install dependencies
-        working-directory: client
-        run: npm ci --registry=${{ env.NPM_REGISTRY }}
-
-      - name: Build Linux packages
-        working-directory: client
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          npm run tauri build -- --bundles deb
-          npm run tauri build -- --bundles appimage || echo "AppImage 构建失败，仅发布 deb"
-
-      - name: Collect artifacts
-        run: |
-          set -euo pipefail
-          mkdir -p dist
-          deb=$(find client/src-tauri/target/release/bundle/deb -maxdepth 1 -name '*.deb' | head -1)
-          test -n "$deb"
-          test -f "${deb}.sig"
-          cp "$deb" "dist/jt-workbench-${VERSION}-linux-x64.deb"
-          cp "${deb}.sig" "dist/jt-workbench-${VERSION}-linux-x64.deb.sig"
-          files=("jt-workbench-${VERSION}-linux-x64.deb")
-          release_files=("jt-workbench-${VERSION}-linux-x64.deb" "jt-workbench-${VERSION}-linux-x64.deb.sig")
-          appimage=$(find client/src-tauri/target/release/bundle/appimage -maxdepth 1 -name '*.AppImage' | head -1 || true)
-          if [ -n "$appimage" ]; then
-            cp "$appimage" "dist/jt-workbench-${VERSION}-linux-x64.AppImage"
-            files+=("jt-workbench-${VERSION}-linux-x64.AppImage")
-            release_files+=("jt-workbench-${VERSION}-linux-x64.AppImage")
-            if [ -f "${appimage}.sig" ]; then
-              cp "${appimage}.sig" "dist/jt-workbench-${VERSION}-linux-x64.AppImage.sig"
-              release_files+=("jt-workbench-${VERSION}-linux-x64.AppImage.sig")
-            fi
-          fi
-          (cd dist && sha256sum "${files[@]}" > "jt-workbench-${VERSION}-linux-x64.sha256")
-          printf '%s\n' "${release_files[@]}" > dist/release-files.txt
-
-      - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: jt-workbench-linux-${{ needs.resolve.outputs.version }}
-          path: |
-            dist/jt-workbench-${{ needs.resolve.outputs.version }}-linux-x64*
-          if-no-files-found: error
-
-      - name: Attach to GitHub Release
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          TAG="v${VERSION}"
-          for _ in $(seq 1 80); do
-            if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then break; fi
-            sleep 15
-          done
-          if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes "跨端客户端 v${VERSION}"
-          fi
-          files=()
-          while IFS= read -r name; do
-            test -n "$name"
-            files+=("dist/$name")
-          done < dist/release-files.txt
-          files+=("dist/jt-workbench-${VERSION}-linux-x64.sha256")
-          gh release upload "$TAG" "${files[@]}" -R "$GITHUB_REPOSITORY" --clobber
-
   android:
     needs: resolve
     runs-on: ubuntu-latest
@@ -329,7 +234,7 @@ jobs:
             -R "$GITHUB_REPOSITORY" --clobber
 
   manifest:
-    needs: [resolve, windows, linux]
+    needs: [resolve, windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -345,12 +250,6 @@ jobs:
           name: jt-workbench-windows-${{ needs.resolve.outputs.version }}
           path: update-dist/windows
 
-      - name: Download Linux updater artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: jt-workbench-linux-${{ needs.resolve.outputs.version }}
-          path: update-dist/linux
-
       - name: Generate updater manifest (latest.json)
         shell: bash
         env:
@@ -361,10 +260,6 @@ jobs:
           args=(--version "$VERSION" --repo "$REPO" --out "update-dist/latest.json")
           win="update-dist/windows/jt-workbench-${VERSION}-windows-x64-setup.exe"
           if [ -f "$win" ]; then args+=(--windows-setup "$win"); fi
-          deb="update-dist/linux/jt-workbench-${VERSION}-linux-x64.deb"
-          if [ -f "$deb" ]; then args+=(--linux-deb "$deb"); fi
-          appimage="update-dist/linux/jt-workbench-${VERSION}-linux-x64.AppImage"
-          if [ -f "$appimage" ]; then args+=(--linux-appimage "$appimage"); fi
           node client/scripts/make-update-manifest.mjs "${args[@]}"
 
       - name: Upload updater manifest artifact
