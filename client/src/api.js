@@ -82,8 +82,14 @@ export const api = {
     encrypt: (plain, password) => invoke('crypto_encrypt', {plain, password}),
     decrypt: (stored, password) => invoke('crypto_decrypt', {stored, password}),
     checkUpdate: () => invoke('check_update'),
-    downloadAndroidUpdate: (url, expectedSize) =>
-        invoke('download_android_update', {url, expectedSize: expectedSize || null}),
+    downloadAndroidUpdate: (url, expectedSize, version) =>
+        invoke('download_android_update', {
+            url,
+            expectedSize: expectedSize || null,
+            version: version || null,
+        }),
+    cancelAndroidUpdate: () => invoke('cancel_android_update'),
+    androidUpdateIsForeground: () => invoke('android_update_is_foreground'),
     restartApp: () => invoke('restart_app'),
 };
 

@@ -17,6 +17,7 @@ const PLATFORM_LABELS = {
 };
 let updateCheckCache = null;
 let pendingUpdateHandle = null;
+let androidApkCache = null;
 
 function normalizeDesktopUpdate(update, platform, currentVersion) {
     if (!update) {
@@ -70,7 +71,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
     const [updateError, setUpdateError] = useState('');
     const [updateMessage, setUpdateMessage] = useState('');
     const [updateProgress, setUpdateProgress] = useState(null);
-    const androidApkRef = useRef(null);
+    const [androidApk, setAndroidApk] = useState(androidApkCache);
     const activeTrackId = useMusicSelector((value) => value.currentTrack?.id || null);
 
     const readonlyAppName = status?.appName || DEFAULT_APP_NAME;
@@ -216,15 +217,32 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
         setUpdateMessage('');
         try {
             const cacheKey = `${updateInfo.latestVersion}:${asset.downloadUrl}`;
-            let apkPath = androidApkRef.current?.key === cacheKey ? androidApkRef.current.path : '';
+            let apkPath = androidApkCache?.key === cacheKey ? androidApkCache.path : '';
+            let background = false;
             if (!apkPath) {
                 setUpdateBusy('downloading');
                 const total = Number(asset.size) || 0;
                 setUpdateProgress({downloaded: 0, total, percent: 0});
-                const downloaded = await api.downloadAndroidUpdate(asset.downloadUrl, total || null);
+                const downloaded = await api.downloadAndroidUpdate(
+                    asset.downloadUrl,
+                    total || null,
+                    updateInfo.latestVersion,
+                );
                 apkPath = downloaded?.path || '';
+                background = !!downloaded?.background;
                 if (!apkPath) throw new Error('下载结果无效');
-                androidApkRef.current = {key: cacheKey, path: apkPath};
+                androidApkCache = {key: cacheKey, path: apkPath};
+                setAndroidApk(androidApkCache);
+                if (!background) {
+                    const foreground = await api.androidUpdateIsForeground().catch(() => true);
+                    background = !foreground;
+                }
+            }
+            if (background) {
+                setUpdateBusy('');
+                setUpdateProgress(null);
+                setUpdateMessage('更新包已在后台下载完成，可点击通知栏「立即安装」，或回到本页点击「立即安装」。');
+                return;
             }
             setUpdateBusy('installing');
             if (!(await canInstall())) {
@@ -232,7 +250,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                 if (!(await canInstall())) {
                     setUpdateBusy('');
                     setUpdateProgress(null);
-                    setUpdateMessage('未授予「安装未知应用」权限，授权后再次点击「下载并安装」继续。');
+                    setUpdateMessage('未授予「安装未知应用」权限，授权后再次点击「立即安装」继续。');
                     return;
                 }
             }
@@ -241,10 +259,24 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
             setUpdateProgress(null);
             setUpdateMessage('已下载完成并启动系统安装程序，请确认安装以完成升级。');
         } catch (err) {
-            androidApkRef.current = null;
+            const text = errorText(err);
+            const cancelled = text.includes('已取消');
             setUpdateBusy('');
             setUpdateProgress(null);
-            setUpdateError(`更新失败：${errorText(err)}`);
+            if (cancelled) {
+                setUpdateMessage('已取消下载。');
+            } else {
+                setUpdateError(`更新失败：${text}`);
+            }
+        }
+    };
+
+    const cancelAndroidDownload = async () => {
+        setUpdateMessage('正在取消下载…');
+        try {
+            await api.cancelAndroidUpdate();
+        } catch (err) {
+            setUpdateError(`取消下载失败：${errorText(err)}`);
         }
     };
 
@@ -302,6 +334,10 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
     };
 
     const currentVersion = updateInfo?.currentVersion || appMeta.version || '—';
+    const updateCacheKey = updateInfo?.asset?.downloadUrl
+        ? `${updateInfo.latestVersion}:${updateInfo.asset.downloadUrl}`
+        : '';
+    const hasReadyApk = !!(updateCacheKey && androidApk?.key === updateCacheKey);
 
     const update = (key) => (event) => {
         if (configError) setConfigError('');
@@ -670,9 +706,14 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                                     {updateBusy === 'installing'
                                         ? '下载完成，正在启动安装程序…'
                                         : updateProgress
-                                            ? `正在下载 ${formatBytes(updateProgress.downloaded)} / ${formatBytes(updateProgress.total)}（${Number(updateProgress.percent || 0).toFixed(0)}%）`
+                                            ? `正在下载 ${formatBytes(updateProgress.downloaded)} / ${formatBytes(updateProgress.total)}（${Number(updateProgress.percent || 0).toFixed(0)}%），可最小化或锁屏，下载将在后台继续`
                                             : '正在连接下载服务器…'}
                                 </div>
+                                {updateBusy === 'downloading' && updateInfo.platform === 'android' ? (
+                                    <div className="actions">
+                                        <button className="btn" onClick={cancelAndroidDownload}>取消下载</button>
+                                    </div>
+                                ) : null}
                             </div>
                         ) : null}
                         <div className="actions">
@@ -682,7 +723,9 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                                         ? '下载中…'
                                         : updateBusy === 'installing'
                                             ? '启动安装中…'
-                                            : '下载并安装'}
+                                            : hasReadyApk
+                                                ? '立即安装'
+                                                : '下载并安装'}
                                 </button>
                             ) : (
                                 <span className="field-hint">当前平台暂无自动安装包</span>
@@ -695,7 +738,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                         </div>
                         {updateInfo.platform === 'android' ? (
                             <p className="field-hint" style={{marginTop: 8}}>
-                                将在应用内下载 APK 并调起系统安装程序；首次安装需允许「安装未知应用」，确认后即可覆盖升级。
+                                将在应用内下载 APK，下载过程在后台运行（可最小化/锁屏），通知栏显示进度并支持取消；首次安装需允许「安装未知应用」，完成后可直接点击通知栏安装。
                             </p>
                         ) : null}
                     </div>

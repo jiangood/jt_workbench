@@ -76,6 +76,31 @@ export default function App() {
     }, []);
 
     useEffect(() => {
+        let disposed = false;
+        let listener = null;
+        import('@tauri-apps/api/core')
+            .then(({addPluginListener}) =>
+                addPluginListener('update-service', 'update-cancel', () => {
+                    api.cancelAndroidUpdate().catch(() => {});
+                })
+            )
+            .then((handle) => {
+                if (disposed) handle?.unregister?.();
+                else listener = handle;
+            })
+            .catch(() => {});
+        return () => {
+            disposed = true;
+            try {
+                const result = listener?.unregister?.();
+                if (result && typeof result.catch === 'function') result.catch(() => {});
+            } catch {
+                /* ignore */
+            }
+        };
+    }, []);
+
+    useEffect(() => {
         if (status && !status.authorized) {
             releaseMusicPlayer();
             setPlayerOpen(false);

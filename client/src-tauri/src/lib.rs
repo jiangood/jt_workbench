@@ -7,6 +7,7 @@ mod music_online;
 mod music_service;
 mod store;
 mod update;
+mod update_service;
 mod zsxq;
 
 use serde_json::json;
@@ -50,7 +51,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_android_installer::init())
-        .plugin(music_service::init());
+        .plugin(music_service::init())
+        .plugin(update_service::init());
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     builder
@@ -137,6 +139,8 @@ pub fn run() {
             music_service::music_service_stop,
             update::check_update,
             update::download_android_update,
+            update::cancel_android_update,
+            update::android_update_is_foreground,
             zsxq::zsxq_status,
             zsxq::zsxq_cloud_pull,
             zsxq::zsxq_save_config,

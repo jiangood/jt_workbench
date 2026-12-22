@@ -4,6 +4,7 @@ use std::cmp::Ordering;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 #[cfg(target_os = "android")]
@@ -23,6 +24,14 @@ const API_URL: &str = "https://api.github.com/repos/jiangood/jt_workbench/releas
 const MIRROR_PREFIX: &str = "https://gh-proxy.com/";
 #[allow(dead_code)]
 const ANDROID_UPDATE_FILE: &str = "jt-workbench-update.apk";
+#[allow(dead_code)]
+const ANDROID_UPDATE_META_FILE: &str = "jt-workbench-update.meta";
+static ANDROID_DOWNLOAD_CANCEL: AtomicBool = AtomicBool::new(false);
+const ANDROID_CANCEL_MESSAGE: &str = "已取消下载";
+
+fn android_download_cancelled() -> bool {
+    ANDROID_DOWNLOAD_CANCEL.load(AtomicOrdering::SeqCst)
+}
 
 fn update_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
@@ -216,7 +225,11 @@ async fn download_apk_to_file(
         fs::File::create(target).map_err(|e| format!("创建更新包临时文件失败：{e}"))?;
     let mut received: u64 = 0;
     let mut last_emit = Instant::now() - Duration::from_secs(1);
+    let mut last_service_emit = Instant::now() - Duration::from_secs(1);
     loop {
+        if android_download_cancelled() {
+            return Err(ANDROID_CANCEL_MESSAGE.into());
+        }
         let next = response
             .chunk()
             .await
@@ -230,12 +243,15 @@ async fn download_apk_to_file(
         file.write_all(&chunk)
             .map_err(|e| format!("写入更新包失败：{e}"))?;
         received += chunk.len() as u64;
+        if android_download_cancelled() {
+            return Err(ANDROID_CANCEL_MESSAGE.into());
+        }
         let now = Instant::now();
+        let percent = known_total
+            .filter(|total| *total > 0)
+            .map(|total| ((received as f64 / total as f64) * 100.0).round().min(100.0) as u32);
         if now.duration_since(last_emit).as_millis() >= 120 {
             last_emit = now;
-            let percent = known_total
-                .filter(|total| *total > 0)
-                .map(|total| ((received as f64 / total as f64) * 100.0).round().min(100.0) as u32);
             let _ = app.emit(
                 "update-download-progress",
                 json!({
@@ -246,9 +262,19 @@ async fn download_apk_to_file(
                 }),
             );
         }
+        if now.duration_since(last_service_emit).as_millis() >= 250 {
+            last_service_emit = now;
+            if crate::update_service::progress(received, known_total, percent).await {
+                ANDROID_DOWNLOAD_CANCEL.store(true, AtomicOrdering::SeqCst);
+                return Err(ANDROID_CANCEL_MESSAGE.into());
+            }
+        }
     }
     file.flush().map_err(|e| format!("写入更新包失败：{e}"))?;
     drop(file);
+    if android_download_cancelled() {
+        return Err(ANDROID_CANCEL_MESSAGE.into());
+    }
     if let Some(expected) = expected_size {
         if received != expected {
             return Err(format!(
@@ -273,15 +299,21 @@ pub async fn download_android_update(
     app: AppHandle,
     url: String,
     expected_size: Option<u64>,
+    version: Option<String>,
 ) -> Result<Value, String> {
     #[cfg(not(target_os = "android"))]
     {
-        let _ = (&app, &url, expected_size);
+        let _ = (&app, &url, expected_size, version);
         Err("仅 Android 支持应用内更新下载".into())
     }
     #[cfg(target_os = "android")]
     {
         let candidates = android_download_candidates(&url)?;
+        let version = version
+            .unwrap_or_default()
+            .trim()
+            .trim_start_matches(['v', 'V'])
+            .to_string();
         let cache_dir = app
             .path()
             .app_cache_dir()
@@ -289,18 +321,15 @@ pub async fn download_android_update(
         fs::create_dir_all(&cache_dir).map_err(|e| format!("创建更新缓存目录失败：{e}"))?;
         let target = cache_dir.join(ANDROID_UPDATE_FILE);
         let temp = cache_dir.join(format!("{ANDROID_UPDATE_FILE}.part"));
+        let meta_path = cache_dir.join(ANDROID_UPDATE_META_FILE);
         let expected = expected_size.filter(|size| *size > 0);
-        let mut last_err = String::from("更新包下载失败");
-        for candidate in candidates {
-            match download_apk_to_file(&app, &candidate, &temp, expected).await {
-                Ok(size) => {
-                    if target.exists() {
-                        let _ = fs::remove_file(&target);
-                    }
-                    if let Err(err) = fs::rename(&temp, &target) {
-                        let _ = fs::remove_file(&temp);
-                        return Err(format!("保存更新包失败：{err}"));
-                    }
+        let cached_version = fs::read_to_string(&meta_path)
+            .map(|value| value.trim().to_string())
+            .unwrap_or_default();
+        if !version.is_empty() && cached_version == version {
+            if let Ok(meta) = fs::metadata(&target) {
+                if meta.is_file() && meta.len() > 0 && expected.map_or(true, |size| meta.len() == size) {
+                    let size = meta.len();
                     let _ = app.emit(
                         "update-download-progress",
                         json!({
@@ -313,16 +342,73 @@ pub async fn download_android_update(
                     return Ok(json!({
                         "path": target.to_string_lossy().to_string(),
                         "size": size,
+                        "cached": true,
+                        "background": false,
+                    }));
+                }
+            }
+        }
+        ANDROID_DOWNLOAD_CANCEL.store(false, AtomicOrdering::SeqCst);
+        let _ = crate::update_service::start(&version).await;
+        let mut last_err = String::from("更新包下载失败");
+        for candidate in candidates {
+            if android_download_cancelled() {
+                let _ = fs::remove_file(&temp);
+                crate::update_service::stop().await;
+                return Err(ANDROID_CANCEL_MESSAGE.into());
+            }
+            match download_apk_to_file(&app, &candidate, &temp, expected).await {
+                Ok(size) => {
+                    if target.exists() {
+                        let _ = fs::remove_file(&target);
+                    }
+                    if let Err(err) = fs::rename(&temp, &target) {
+                        let _ = fs::remove_file(&temp);
+                        crate::update_service::stop().await;
+                        return Err(format!("保存更新包失败：{err}"));
+                    }
+                    let _ = fs::write(&meta_path, &version);
+                    let _ = app.emit(
+                        "update-download-progress",
+                        json!({
+                            "downloaded": size,
+                            "total": size,
+                            "percent": 100,
+                            "done": true,
+                        }),
+                    );
+                    let path = target.to_string_lossy().to_string();
+                    let background = crate::update_service::finish(&version, &path).await;
+                    return Ok(json!({
+                        "path": path,
+                        "size": size,
+                        "cached": false,
+                        "background": background,
                     }));
                 }
                 Err(err) => {
                     let _ = fs::remove_file(&temp);
+                    if err == ANDROID_CANCEL_MESSAGE {
+                        crate::update_service::stop().await;
+                        return Err(err);
+                    }
                     last_err = err;
                 }
             }
         }
+        crate::update_service::fail(&version, &last_err).await;
         Err(last_err)
     }
+}
+
+#[tauri::command]
+pub async fn android_update_is_foreground() -> bool {
+    crate::update_service::is_foreground().await
+}
+
+#[tauri::command]
+pub fn cancel_android_update() {
+    ANDROID_DOWNLOAD_CANCEL.store(true, AtomicOrdering::SeqCst);
 }
 
 #[cfg(test)]

@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-listener"
+description = "Allows registering and removing update download control listeners on the native update service plugin."
+commands.allow = ["registerListener", "removeListener"]
