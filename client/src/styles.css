@@ -4855,22 +4855,26 @@ p {
 
 @media (max-width: 760px) {
     .zsxq-header {
-        flex-direction: row;
-        align-items: flex-start;
+        flex-direction: column;
+        align-items: stretch;
         gap: 8px;
     }
 
     .zsxq-header > div:first-child {
-        flex: 1;
         min-width: 0;
     }
 
+    .zsxq-header h2 {
+        white-space: nowrap;
+    }
+
     .zsxq-header-desc {
-        font-size: 11px;
-        line-height: 1.5;
+        font-size: 12px;
+        line-height: 1.55;
     }
 
     .zsxq-header-actions {
+        justify-content: flex-start;
         flex-shrink: 0;
         gap: 6px;
     }
