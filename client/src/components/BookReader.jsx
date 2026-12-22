@@ -70,6 +70,7 @@ function safeProgress(n) {
 function progressForLocation(rendition, ebook, location, fallback = 0) {
     const start = location?.start;
     if (!start) return safeProgress(fallback);
+    if (location?.atEnd) return 100;
     // 优先使用 epubjs locations 的百分比：与进度滑块跳转、回退定位保持同一套口径，
     // 且按全书内容长度计算，不会因章节长短不同而跳动。
     const locationPercentage = Number(start.percentage);
@@ -408,6 +409,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     const onProgressRef = useRef(onProgress);
     const onCacheUpdatedRef = useRef(onCacheUpdated);
     const lastReportRef = useRef({cfi: '', progress: -1, ts: 0});
+    const hasRelocatedRef = useRef(false);
     const initialRef = useRef({
         progress: safeProgress(book.progress),
         readCfi: book.readCfi || '',
@@ -425,7 +427,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
         return () => window.clearTimeout(timer);
     }, [notice]);
 
-    const pushProgress = useCallback(({cfi, href, title, pct, force = false}) => {
+    const pushProgress = useCallback(({cfi, href, title, pct, force = false, allowFinish = true}) => {
         const now = Date.now();
         const cleanPct = safeProgress(pct);
         const last = lastReportRef.current;
@@ -438,7 +440,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
             readChapter: title || null,
             lastReadAt: now,
         };
-        if (cleanPct >= 99.5) {
+        if (allowFinish && cleanPct >= 100) {
             patch.status = 'read';
             patch.finishedAt = now;
         }
@@ -525,7 +527,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
         exitingRef.current = true;
         const last = lastReportRef.current;
         onProgressRef.current?.(book.r2Key, {
-            progress: safeProgress(progress),
+            progress: safeProgress(last.progress >= 0 ? last.progress : progress),
             readCfi: last.cfi || book.readCfi || null,
             readCfiVersion: book.version,
             readChapter: chapterTitle || null,
@@ -569,6 +571,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
         seekRef.current = null;
         setSeekValue(null);
         lastReportRef.current = {cfi: '', progress: -1, ts: 0};
+        hasRelocatedRef.current = false;
 
         (async () => {
             try {
@@ -637,6 +640,8 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                     const href = start.href || '';
                     const spineIndex = Number.isFinite(Number(start.index)) ? Number(start.index) : 0;
                     const total = ebook.spine?.length || 0;
+                    const isInitialRelocation = !hasRelocatedRef.current;
+                    hasRelocatedRef.current = true;
                     const pct = progressForLocation(rendition, ebook, location, initialRef.current.progress);
                     const title = currentTocTitle(href, spineIndex);
                     setProgress(pct);
@@ -644,7 +649,8 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                     setChapterCount(total);
                     setChapterTitle(title);
                     setActiveHref(href);
-                    pushProgress({cfi, href, title, pct});
+                    // 首次定位（打开书籍时自动恢复位置）不直接把书标记为已读。
+                    pushProgress({cfi, href, title, pct, allowFinish: !isInitialRelocation});
                 });
 
                 const initial = initialRef.current;
@@ -658,13 +664,30 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                         target = null;
                     }
                 }
-                try {
-                    if (target) await rendition.display(target);
-                    else await rendition.display();
-                } catch (displayErr) {
-                    if (target) await rendition.display();
-                    else throw displayErr;
+                let displayed = false;
+                let displayedCfi = '';
+                if (target) {
+                    try {
+                        await rendition.display(target);
+                        displayed = true;
+                        displayedCfi = target;
+                    } catch {
+                        displayed = false;
+                    }
                 }
+                if (!displayed && initial.progress > 0 && locationsRef.current) {
+                    try {
+                        const fallbackCfi = locationsRef.current.cfiFromPercentage(clamp(initial.progress / 100, 0, 1));
+                        if (fallbackCfi && fallbackCfi !== target) {
+                            await rendition.display(fallbackCfi);
+                            displayed = true;
+                            displayedCfi = fallbackCfi;
+                        }
+                    } catch {
+                        displayed = false;
+                    }
+                }
+                if (!displayed) await rendition.display();
                 if (cancelled) return;
                 setLoading(false);
                 const firstLocation = rendition.location;
@@ -674,11 +697,12 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                 setProgress(firstPct);
                 // 首次打开时确保状态从 unread 变为 reading 并保存最近阅读时间。
                 pushProgress({
-                    cfi: firstLocation?.start?.cfi || initial.readCfi || '',
+                    cfi: firstLocation?.start?.cfi || displayedCfi || '',
                     href: firstLocation?.start?.href || '',
                     title: currentTocTitle(firstLocation?.start?.href || '', Number(firstLocation?.start?.index) || 0),
                     pct: firstPct,
                     force: true,
+                    allowFinish: false,
                 });
                 onCacheUpdatedRef.current?.(book.id);
             } catch (err) {
@@ -914,7 +938,7 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
             lastReadAt: now,
         };
         const total = pdfRef.current?.numPages || 0;
-        if (clean >= 99.5 && total > 1) {
+        if (clean >= 100 && total > 1) {
             patch.status = 'read';
             patch.finishedAt = now;
         }

@@ -95,11 +95,17 @@ export default function BooksPage({status}) {
     const applyRelocatedBook = useCallback((oldBook, entry, patch) => {
         const oldKey = oldBook.r2Key;
         const newKey = entry?.r2Key || oldKey;
+        const current = progressRef.current.items?.[oldKey];
+        // 移动文件夹会改变书籍版本号（version 含路径 key），同步更新 CFI 版本，
+        // 否则再次打开时已保存的阅读位置会被判定为旧版本而丢失。
+        const versionPatch = entry?.version && current?.readCfi && current?.readCfiVersion === oldBook.version
+            ? {readCfiVersion: entry.version}
+            : {};
         const nextProgress = moveBookProgress(
             progressRef.current,
             oldKey,
             newKey,
-            patch || {},
+            {...versionPatch, ...(patch || {})},
             entry?.id || oldBook.id,
         );
         progressRef.current = nextProgress;
@@ -393,6 +399,9 @@ export default function BooksPage({status}) {
                 bookId: book.id,
                 status: 'read',
                 progress: 100,
+                readCfi: null,
+                readCfiVersion: null,
+                readChapter: null,
                 lastReadAt: now,
                 finishedAt: now,
             };
