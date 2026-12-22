@@ -182,11 +182,14 @@ class ZsxqApiClient:
         data = self._request(f"/v2/topics/{urllib.parse.quote(topic_id)}")
         return data.get("topic")
 
-    def comments(self, topic_id: str) -> dict:
-        return self._request(f"/v2/topics/{urllib.parse.quote(topic_id)}/comments", {"sort": "asc", "with_sticky": "true"})
+    def comments(self, topic_id: str, end_time: str | None = None) -> dict:
+        query = {"sort_type": "by_create_time", "sort": "desc", "count": 30, "with_sticky": "true"}
+        if end_time:
+            query["end_time"] = end_time
+        return self._request(f"/v2/topics/{urllib.parse.quote(topic_id)}/comments", query)
 
     def columns(self, group_id: str) -> list[dict]:
-        data = self._request("/v2/columns", {"group_id": group_id})
+        data = self._request(f"/v2/groups/{urllib.parse.quote(group_id)}/columns")
         return data.get("columns") or []
 
     def column_topics(self, group_id: str, column_id: str, end_time: str | None = None) -> list[dict]:
@@ -405,6 +408,8 @@ def store_image(settings, url: str) -> str | None:
             return None
         data = resp.content
         if not data or len(data) > 25 * 1024 * 1024:
+            return None
+        if len(data) == 1734 and hashlib.sha1(data).hexdigest() == "46a1f8916c2500691001b7441710d9771e40c024":
             return None
         content_type = _magic_type(data)
         if not content_type:
@@ -915,13 +920,44 @@ def _save_comment(db, settings, group_id: str, topic_id: str, comment: dict, par
     return created
 
 
+def _min_comment_time(items: list[dict]) -> str:
+    times: list[str] = []
+
+    def walk(comment: dict) -> None:
+        if not isinstance(comment, dict):
+            return
+        value = _trim(comment.get("create_time"))
+        if value:
+            times.append(value)
+        for child in comment.get("replied_comments") or []:
+            if isinstance(child, dict):
+                walk(child)
+
+    for item in items:
+        walk(item)
+    return min(times) if times else ""
+
+
 def fetch_comments(db, ctx: SyncContext, group_id: str, topic_id: str) -> int:
-    data = ctx.client.comments(topic_id)
-    items = list(data.get("comments") or []) + list(data.get("sticky_comments") or [])
     added = 0
-    for comment in items:
-        if isinstance(comment, dict):
-            added += _save_comment(db, ctx.settings, group_id, topic_id, comment)
+    end_time: str | None = None
+    for page in range(30):
+        data = ctx.client.comments(topic_id, end_time)
+        items = list(data.get("comments") or []) + list(data.get("sticky_comments") or [])
+        if not items:
+            break
+        page_added = 0
+        for comment in items:
+            if isinstance(comment, dict):
+                page_added += _save_comment(db, ctx.settings, group_id, topic_id, comment)
+        added += page_added
+        if page_added <= 0 or page + 1 >= 30:
+            break
+        min_time = _min_comment_time(items)
+        if not min_time or min_time == end_time:
+            break
+        end_time = min_time
+        ctx.pause(1)
     row = db.execute(select(ZsxqTopic).where(ZsxqTopic.topic_id == topic_id)).scalars().first()
     if row is not None:
         row.comment_synced_at = int(time.time() * 1000)

@@ -20,12 +20,16 @@ const APP_VERSION: &str = "2.83.0";
 const APP_UA: &str = "xiaomiquan/2.83.0 SDK/1.0.0";
 const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const TOPICS_PER_PAGE: usize = 20;
+const COMMENTS_PER_PAGE: usize = 30;
+const MAX_COMMENT_PAGES: usize = 30;
 const HEAD_PAGES: usize = 2;
 const PAGE_PAUSE_SECS: u64 = 8;
 const TOPIC_PAUSE_SECS: u64 = 3;
 const COLUMN_SYNC_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
 const RISK_COOLDOWN_BASE_MINUTES: i64 = 240;
 const IMAGE_PREFIX: &str = "https://images.zsxq.com/";
+const PLACEHOLDER_IMAGE_SHA1: &str = "46a1f8916c2500691001b7441710d9771e40c024";
+const PLACEHOLDER_IMAGE_SIZE: usize = 1734;
 const MEDIA_LINK_PREFIX: &str = "/__jtmedia__/";
 const CLOUD_CONFIG_PATH: &str = "知识星球/.jt/config.json";
 const CLOUD_META_PATH: &str = "知识星球/.jt/meta.json";
@@ -1000,10 +1004,14 @@ fn active_group_ids(meta: &ZsxqMeta) -> Vec<String> {
 
 // ---------------- helpers ----------------
 
-fn sha1_hex(input: &str) -> String {
+fn sha1_bytes(data: &[u8]) -> String {
     let mut hasher = Sha1::new();
-    Sha1Digest::update(&mut hasher, input.as_bytes());
+    Sha1Digest::update(&mut hasher, data);
     hex::encode(Sha1Digest::finalize(hasher))
+}
+
+fn sha1_hex(input: &str) -> String {
+    sha1_bytes(input.as_bytes())
 }
 
 fn md5_hex(input: &str) -> String {
@@ -1699,6 +1707,10 @@ fn image_ext_from_magic(data: &[u8]) -> Option<&'static str> {
     }
 }
 
+fn is_placeholder_image(data: &[u8]) -> bool {
+    data.len() == PLACEHOLDER_IMAGE_SIZE && sha1_bytes(data) == PLACEHOLDER_IMAGE_SHA1
+}
+
 async fn store_image(url: &str, images_dir: &Path) -> Option<String> {
     let url = url.trim();
     if !url.starts_with(IMAGE_PREFIX) {
@@ -1708,8 +1720,20 @@ async fn store_image(url: &str, images_dir: &Path) -> Option<String> {
     for ext in ["jpg", "png", "webp", "gif"] {
         let name = format!("{digest}.{ext}");
         let path = images_dir.join(&name);
-        if path.is_file() && fs::metadata(&path).map(|m| m.len() > 0).unwrap_or(false) {
-            return Some(name);
+        if let Ok(meta) = fs::metadata(&path) {
+            if meta.len() > 0 {
+                if meta.len() == PLACEHOLDER_IMAGE_SIZE as u64 {
+                    if let Ok(existing) = fs::read(&path) {
+                        if is_placeholder_image(&existing) {
+                            let _ = fs::remove_file(&path);
+                        } else {
+                            return Some(name);
+                        }
+                    }
+                } else {
+                    return Some(name);
+                }
+            }
         }
     }
     let response = image_client()
@@ -1723,7 +1747,7 @@ async fn store_image(url: &str, images_dir: &Path) -> Option<String> {
         return None;
     }
     let data = response.bytes().await.ok()?;
-    if data.is_empty() || data.len() > 25 * 1024 * 1024 {
+    if data.is_empty() || data.len() > 25 * 1024 * 1024 || is_placeholder_image(&data) {
         return None;
     }
     let ext = image_ext_from_magic(&data)?;
@@ -1753,11 +1777,11 @@ async fn rewrite_remote_images(html: &str, images_dir: &Path) -> String {
     let re = Regex::new(r#"(?i)src\s*=\s*["']((?:https?:)?//images\.zsxq\.com/[^"']+)["']"#).unwrap();
     let mut urls: Vec<String> = Vec::new();
     for caps in re.captures_iter(html) {
-        let raw = caps[1].trim();
+        let raw = decode_entities(caps[1].trim());
         let url = if let Some(rest) = raw.strip_prefix("//") {
             format!("https://{rest}")
         } else {
-            raw.to_string()
+            raw
         };
         if url.starts_with(IMAGE_PREFIX)
             && urls.len() < MAX_ARTICLE_IMAGES
@@ -1774,11 +1798,11 @@ async fn rewrite_remote_images(html: &str, images_dir: &Path) -> String {
     let mut out = String::new();
     for caps in re.captures_iter(html) {
         let whole = caps.get(0).unwrap();
-        let raw = caps.get(1).map(|m| m.as_str()).unwrap_or("").trim();
+        let raw = decode_entities(caps.get(1).map(|m| m.as_str()).unwrap_or("").trim());
         let url = if let Some(rest) = raw.strip_prefix("//") {
             format!("https://{rest}")
         } else {
-            raw.to_string()
+            raw
         };
         out.push_str(&html[cursor..whole.start()]);
         if let Some(key) = keys.get(&url) {
@@ -1975,11 +1999,20 @@ impl ApiClient {
         Ok(data.get("topic").cloned())
     }
 
-    async fn comments(&mut self, topic_id: &str) -> Result<Value, ZsxqApiError> {
-        let query = vec![
-            ("sort".to_string(), "asc".to_string()),
+    async fn comments(
+        &mut self,
+        topic_id: &str,
+        end_time: Option<&str>,
+    ) -> Result<Value, ZsxqApiError> {
+        let mut query = vec![
+            ("sort_type".to_string(), "by_create_time".to_string()),
+            ("sort".to_string(), "desc".to_string()),
+            ("count".to_string(), COMMENTS_PER_PAGE.to_string()),
             ("with_sticky".to_string(), "true".to_string()),
         ];
+        if let Some(end) = end_time.filter(|s| !s.trim().is_empty()) {
+            query.push(("end_time".to_string(), end.to_string()));
+        }
         self.request(
             &format!("/v2/topics/{}/comments", topic_id.trim()),
             &query,
@@ -1988,8 +2021,9 @@ impl ApiClient {
     }
 
     async fn columns(&mut self, group_id: &str) -> Result<Vec<Value>, ZsxqApiError> {
-        let query = vec![("group_id".to_string(), group_id.trim().to_string())];
-        let data = self.request("/v2/columns", &query).await?;
+        let data = self
+            .request(&format!("/v2/groups/{}/columns", group_id.trim()), &[])
+            .await?;
         Ok(data
             .get("columns")
             .and_then(|v| v.as_array())
@@ -2329,71 +2363,92 @@ async fn fetch_comments(
     topic: &mut Topic,
     images_dir: &Path,
 ) -> Result<usize, SyncError> {
-    let data = client.comments(&topic.topic_id).await?;
-    let raw_comments = collect_raw_comments(&data);
     let mut by_id: BTreeMap<String, Comment> = topic
         .comments
         .drain(..)
         .map(|c| (c.comment_id.clone(), c))
         .collect();
     let mut added = 0usize;
-    for (parent_id, raw) in raw_comments {
-        let comment_id = json_text(&raw, "comment_id");
-        if comment_id.is_empty() {
-            continue;
+    let mut end_time: Option<String> = None;
+    for page in 0..MAX_COMMENT_PAGES {
+        let data = client
+            .comments(&topic.topic_id, end_time.as_deref())
+            .await?;
+        let raw_comments = collect_raw_comments(&data);
+        if raw_comments.is_empty() {
+            break;
         }
-        let author = nested_text(&raw, &["owner", "name"]);
-        let reply_to = nested_text(&raw, &["repliee", "name"]);
-        let text = json_text(&raw, "text");
-        let time = json_text(&raw, "create_time");
-        let urls = comment_image_urls(&raw);
-        let keys_map = store_image_list(&urls, images_dir).await;
-        let images: Vec<String> = urls
-            .iter()
-            .filter_map(|url| keys_map.get(url).cloned())
-            .collect();
-        let parent = {
-            let explicit = json_text(&raw, "parent_comment_id");
-            if !parent_id.is_empty() {
-                parent_id.clone()
+        let mut page_has_new = false;
+        let mut page_min_time = String::new();
+        for (parent_id, raw) in raw_comments {
+            let comment_id = json_text(&raw, "comment_id");
+            if comment_id.is_empty() {
+                continue;
+            }
+            let author = nested_text(&raw, &["owner", "name"]);
+            let reply_to = nested_text(&raw, &["repliee", "name"]);
+            let text = json_text(&raw, "text");
+            let time = json_text(&raw, "create_time");
+            if !time.is_empty() && (page_min_time.is_empty() || time < page_min_time) {
+                page_min_time = time.clone();
+            }
+            let urls = comment_image_urls(&raw);
+            let keys_map = store_image_list(&urls, images_dir).await;
+            let images: Vec<String> = urls
+                .iter()
+                .filter_map(|url| keys_map.get(url).cloned())
+                .collect();
+            let parent = {
+                let explicit = json_text(&raw, "parent_comment_id");
+                if !parent_id.is_empty() {
+                    parent_id.clone()
+                } else {
+                    explicit
+                }
+            };
+            if let Some(existing) = by_id.get_mut(&comment_id) {
+                if !author.is_empty() {
+                    existing.author = author;
+                }
+                if !text.is_empty() {
+                    existing.text = text;
+                }
+                if !reply_to.is_empty() {
+                    existing.reply_to = reply_to;
+                }
+                if !images.is_empty() {
+                    existing.images = images;
+                }
+                if existing.parent_comment_id.is_empty() && !parent.is_empty() {
+                    existing.parent_comment_id = parent;
+                }
+                if existing.source_create_time.is_empty() {
+                    existing.source_create_time = time;
+                }
             } else {
-                explicit
+                by_id.insert(
+                    comment_id.clone(),
+                    Comment {
+                        comment_id,
+                        parent_comment_id: parent,
+                        author,
+                        reply_to,
+                        text,
+                        images,
+                        source_create_time: time,
+                    },
+                );
+                added += 1;
+                page_has_new = true;
             }
-        };
-        if let Some(existing) = by_id.get_mut(&comment_id) {
-            if !author.is_empty() {
-                existing.author = author;
-            }
-            if !text.is_empty() {
-                existing.text = text;
-            }
-            if !reply_to.is_empty() {
-                existing.reply_to = reply_to;
-            }
-            if !images.is_empty() {
-                existing.images = images;
-            }
-            if existing.parent_comment_id.is_empty() && !parent.is_empty() {
-                existing.parent_comment_id = parent;
-            }
-            if existing.source_create_time.is_empty() {
-                existing.source_create_time = time;
-            }
-        } else {
-            by_id.insert(
-                comment_id.clone(),
-                Comment {
-                    comment_id,
-                    parent_comment_id: parent,
-                    author,
-                    reply_to,
-                    text,
-                    images,
-                    source_create_time: time,
-                },
-            );
-            added += 1;
         }
+        if !page_has_new || page + 1 >= MAX_COMMENT_PAGES {
+            break;
+        }
+        if page_min_time.is_empty() || end_time.as_deref() == Some(page_min_time.as_str()) {
+            break;
+        }
+        end_time = Some(page_min_time);
     }
     let mut comments: Vec<Comment> = by_id.into_values().collect();
     comments.sort_by(|a, b| {
@@ -3539,6 +3594,7 @@ pub async fn zsxq_sync_topic(app: AppHandle, topic_id: String) -> Result<Value, 
         &images,
     )
     .await;
+    let mut comments_error: Option<String> = None;
     let comments_added = match comments_result {
         Ok(value) => value,
         Err(err) if err.is_risk() => {
@@ -3547,7 +3603,10 @@ pub async fn zsxq_sync_topic(app: AppHandle, topic_id: String) -> Result<Value, 
             save_meta(&app, &meta)?;
             return Ok(json!({"status": "COOLDOWN", "message": message}));
         }
-        Err(_) => 0,
+        Err(err) => {
+            comments_error = Some(err.message);
+            0
+        }
     };
     let image_count = topic.images.len();
     topics.insert(tid.clone(), topic);
@@ -3555,9 +3614,16 @@ pub async fn zsxq_sync_topic(app: AppHandle, topic_id: String) -> Result<Value, 
     meta.risk_strikes = 0;
     meta.risk_until = 0;
     save_meta(&app, &meta)?;
+    let mut message = format!(
+        "话题已同步 topicId={tid}，评论新增 {} 条，图片 {} 张",
+        comments_added, image_count
+    );
+    if let Some(err) = comments_error {
+        message.push_str(&format!("；评论同步失败：{err}"));
+    }
     let mut value = json!({
         "status": "SUCCESS",
-        "message": format!("话题已同步 topicId={tid}，评论 {} 条，图片 {} 张", comments_added, image_count),
+        "message": message,
     });
     let push = cloud_push_all(&app, true).await;
     attach_cloud_warning(&mut value, push);
