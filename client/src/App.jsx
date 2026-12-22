@@ -15,11 +15,11 @@ const PAGES = [
     {key: 'notes', label: '笔记', icon: '✎'},
     {key: 'books', label: '书籍', icon: '▤'},
     {key: 'music', label: '音乐', icon: '♫'},
-    {key: 'zsxq', label: '知识星球', icon: '◎'},
+    {key: 'zsxq', label: '星球', icon: '◎'},
     {key: 'netdisk', label: '网盘', icon: '☁'},
 ];
 
-const MOBILE_PAGES = [...PAGES, {key: 'settings', label: '设置', icon: '⚙'}];
+const MOBILE_PAGES = PAGES;
 
 export default function App() {
     const [status, setStatus] = useState(null);
