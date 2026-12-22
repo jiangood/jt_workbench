@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "jt-workbench-backend"
-version = "2.10.0"
+version = "2.11.0"
 description = "jt_workbench Python backend (open-admin-py)"
 requires-python = ">=3.11"
 dependencies = [

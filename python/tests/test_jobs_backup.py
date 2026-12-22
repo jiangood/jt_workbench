@@ -48,7 +48,7 @@ def test_cleanup_legacy_jobs(app):
         short = db.execute(select(SysJob).where(SysJob.job_key == "jt.shortScan")).scalars().first()
         assert short.cron == "0 40 15 ? * MON-FRI"
         assert db.execute(select(SysJob).where(SysJob.job_key == "io.github.jiangood.openadmin.modules.system.job.CleanTempFileJob")).scalars().first() is None
-        assert db.execute(select(SysJob).where(SysJob.job_key == "jt.zsxqSync")).scalars().first().job_class == "jt_workbench.jobs.ZsxqSyncJob"
+        assert db.execute(select(SysJob).where(SysJob.job_key == "jt.zsxqSync")).scalars().first() is None
         assert db.execute(select(SysJob).where(SysJob.job_key == "jt.rssFetch")).scalars().first() is None
 
 

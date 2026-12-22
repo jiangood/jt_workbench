@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from open_admin import JobContext, JobResult, register_job
 from jt_workbench.services import backup as backup_service
-from jt_workbench.services import zsxq as zsxq_service
 
 from jt_workbench.services import reminder as reminder_service
 from jt_workbench.services import shortterm as shortterm_service
@@ -47,36 +46,6 @@ from sqlalchemy.orm import sessionmaker as _sessionmaker  # noqa: E402
 
 def _SessionFactory(bind):  # noqa: N802
     return _sessionmaker(bind=bind, autoflush=False, expire_on_commit=False)
-
-
-@register_job(
-    label="知识星球同步",
-    key="jt.zsxqSync",
-    default_cron="0 0/30 * * * ?",
-    default_enabled=True,
-)
-class ZsxqSyncJob:
-    def execute(self, ctx: JobContext) -> JobResult:
-        message = zsxq_service.sync_all(ctx.settings, _session_factory(ctx.db), ctx.logger)
-        if message.startswith("__SKIP__:"):
-            return JobResult.skip(message[len("__SKIP__:"):])
-        if message.startswith("触发知识星球风控"):
-            return JobResult.fail(message)
-        return JobResult.ok(message)
-
-
-@register_job(
-    label="知识星球评论回填",
-    key="jt.zsxqCommentBackfill",
-    default_cron="0 10,40 * * * ?",
-    default_enabled=True,
-)
-class ZsxqCommentBackfillJob:
-    def execute(self, ctx: JobContext) -> JobResult:
-        message = zsxq_service.backfill_comments_job(ctx.settings, _session_factory(ctx.db), ctx.logger)
-        if message.startswith("__SKIP__:"):
-            return JobResult.skip(message[len("__SKIP__:"):])
-        return JobResult.ok(message)
 
 
 @register_job(

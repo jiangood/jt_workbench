@@ -213,6 +213,7 @@ export default function ZsxqPage() {
     const [message, setMessage] = useState('');
     const [messageKind, setMessageKind] = useState('info');
     const messageTimerRef = useRef(null);
+    const autoSyncedRef = useRef(false);
 
     const [configOpen, setConfigOpen] = useState(false);
     const [cookieInput, setCookieInput] = useState('');
@@ -534,6 +535,13 @@ export default function ZsxqPage() {
         }
     };
 
+    useEffect(() => {
+        if (overviewLoading || !overview || autoSyncedRef.current) return;
+        autoSyncedRef.current = true;
+        if (!overview.configured || overview.syncRunning || Number(overview.cooldownMinutes || 0) > 0) return;
+        void runSync('incremental');
+    }, [overview, overviewLoading, runSync]);
+
     const cancelSync = async () => {
         try {
             await api.zsxqCancelSync();
@@ -794,7 +802,7 @@ export default function ZsxqPage() {
                         </button>
                     </div>
                     <div className="field-hint zsxq-setup-hint">
-                        服务端每 30 分钟自动采集并写入网盘，客户端打开/刷新时自动拉取；客户端「同步」「历史回填」采集的数据也会回写网盘。同步内置请求间隔与风控冷却保护：命中 1059 风控会自动暂停并在冷却结束后继续。
+                        打开本页时会自动从网盘拉取并执行一次增量同步，数据同步后回写百度网盘；服务端不再运行定时采集任务（仅保留首次数据迁移与手动接口）。同步内置请求间隔与风控冷却保护：命中 1059 风控会自动暂停并在冷却结束后继续。
                     </div>
                 </div>
             </div>

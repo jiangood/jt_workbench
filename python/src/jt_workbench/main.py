@@ -30,8 +30,6 @@ def _default_resources_dir() -> Path | None:
 JOB_CLASS_REMAP = {
     "jt.reminderScan": "jt_workbench.jobs.ReminderScanJob",
     "jt.shortScan": "jt_workbench.jobs.ShortScanJob",
-    "jt.zsxqSync": "jt_workbench.jobs.ZsxqSyncJob",
-    "jt.zsxqCommentBackfill": "jt_workbench.jobs.ZsxqCommentBackfillJob",
     "jt.dbBackup": "jt_workbench.jobs.DbBackupJob",
 }
 
@@ -41,8 +39,12 @@ def _cleanup_legacy_jobs(app) -> None:
         jobs = db.execute(select(SysJob)).scalars().all()
         for job in jobs:
             job_class = job.job_class or ""
-            if job.job_key in ("jt.mailSelfTest", "jt.zsxqBackfill") or job_class in (
+            if job.job_key in ("jt.mailSelfTest", "jt.zsxqBackfill", "jt.zsxqSync", "jt.zsxqCommentBackfill") or job_class in (
                 "com.jt.workbench.modules.job.ZsxqBackfillJob",
+                "com.jt.workbench.modules.job.ZsxqSyncJob",
+                "com.jt.workbench.modules.job.ZsxqCommentBackfillJob",
+                "jt_workbench.jobs.ZsxqSyncJob",
+                "jt_workbench.jobs.ZsxqCommentBackfillJob",
                 "com.jt.workbench.modules.job.MailSelfTestJobCleanup",
             ):
                 db.delete(job)
