@@ -1,0 +1,120 @@
+#![cfg_attr(not(target_os = "android"), allow(dead_code))]
+
+#[cfg(target_os = "android")]
+use serde_json::json;
+#[cfg(target_os = "android")]
+use std::sync::OnceLock;
+#[cfg(target_os = "android")]
+use tauri::plugin::PluginHandle;
+
+#[cfg(target_os = "android")]
+static SERVICE_HANDLE: OnceLock<PluginHandle<tauri::Wry>> = OnceLock::new();
+
+/// Android 原生听书（TTS）服务插件：语音朗读队列、通知栏控制与后台播放。
+pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("tts-service")
+        .setup(|_app, _api| {
+            #[cfg(target_os = "android")]
+            {
+                let handle =
+                    _api.register_android_plugin("com.jt.workbench", "TtsServicePlugin")?;
+                let _ = SERVICE_HANDLE.set(handle);
+            }
+            Ok(())
+        })
+        .build()
+}
+
+#[cfg(target_os = "android")]
+async fn invoke_android(command: &str, payload: serde_json::Value) -> Result<(), String> {
+    let handle = SERVICE_HANDLE
+        .get()
+        .ok_or_else(|| "语音服务未初始化".to_string())?;
+    handle
+        .run_mobile_plugin_async::<serde_json::Value>(command, payload)
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("语音朗读失败：{e}"))
+}
+
+#[tauri::command]
+pub async fn tts_start(
+    chunks: Vec<String>,
+    title: String,
+    rate: Option<f64>,
+    volume: Option<f64>,
+) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        invoke_android(
+            "start",
+            json!({
+                "chunks": chunks,
+                "title": title,
+                "rate": rate.unwrap_or(1.0),
+                "volume": volume.unwrap_or(1.0),
+            }),
+        )
+        .await?;
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = (chunks, title, rate, volume);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn tts_append(chunks: Vec<String>, title: String) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        invoke_android("append", json!({ "chunks": chunks, "title": title })).await?;
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = (chunks, title);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn tts_pause() -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    invoke_android("pause", json!({})).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn tts_resume() -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    invoke_android("resume", json!({})).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn tts_stop() -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    invoke_android("stop", json!({})).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn tts_set_rate(rate: f64) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    invoke_android("setRate", json!({ "rate": rate })).await?;
+    #[cfg(not(target_os = "android"))]
+    let _ = rate;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn tts_set_volume(volume: f64) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    invoke_android("setVolume", json!({ "volume": volume })).await?;
+    #[cfg(not(target_os = "android"))]
+    let _ = volume;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn tts_open_settings() -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    invoke_android("openSettings", json!({})).await?;
+    Ok(())
+}

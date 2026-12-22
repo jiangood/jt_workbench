@@ -1,0 +1,3 @@
+[default]
+description = "Allows the tts service mobile plugin to register speech event listeners."
+permissions = ["allow-listener"]

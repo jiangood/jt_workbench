@@ -6,6 +6,7 @@ mod music;
 mod music_online;
 mod music_service;
 mod store;
+mod tts_service;
 mod update;
 mod update_service;
 mod zsxq;
@@ -52,6 +53,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_android_installer::init())
         .plugin(music_service::init())
+        .plugin(tts_service::init())
         .plugin(update_service::init());
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
@@ -137,6 +139,14 @@ pub fn run() {
             music::music_auto_metadata,
             music_service::music_service_sync,
             music_service::music_service_stop,
+            tts_service::tts_start,
+            tts_service::tts_append,
+            tts_service::tts_pause,
+            tts_service::tts_resume,
+            tts_service::tts_stop,
+            tts_service::tts_set_rate,
+            tts_service::tts_set_volume,
+            tts_service::tts_open_settings,
             update::check_update,
             update::download_android_update,
             update::cancel_android_update,

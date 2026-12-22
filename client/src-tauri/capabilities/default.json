@@ -10,6 +10,7 @@
     "opener:default",
     "android-installer:default",
     "music-service:default",
+    "tts-service:default",
     "update-service:default"
   ]
 }

@@ -7,6 +7,12 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
 
@@ -31,6 +37,11 @@
 
         <service
           android:name=".MusicPlaybackService"
+          android:exported="false"
+          android:foregroundServiceType="mediaPlayback" />
+
+        <service
+          android:name=".TtsService"
           android:exported="false"
           android:foregroundServiceType="mediaPlayback" />
 
