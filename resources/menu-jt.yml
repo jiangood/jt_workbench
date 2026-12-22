@@ -24,14 +24,6 @@ menus:
     perms:
       - {name: 读取, code: stock:read}
       - {name: 管理, code: stock:manage}
-  jt-short:
-    name: 短线
-    seq: 35
-    icon: LineChartOutlined
-    path: /short
-    perms:
-      - {name: 读取, code: short:read}
-      - {name: 管理, code: short:manage}
   jt-reminder:
     name: 提醒
     seq: 40

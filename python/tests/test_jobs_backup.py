@@ -33,11 +33,7 @@ def test_cleanup_legacy_jobs(app):
             sync_job = SysJob(name="知识星球同步", job_key="jt.zsxqSync", enabled=True)
             db.add(sync_job)
         sync_job.job_class = "com.jt.workbench.modules.job.ZsxqSyncJob"
-        short = db.execute(select(SysJob).where(SysJob.job_key == "jt.shortScan")).scalars().first()
-        if short is None:
-            short = SysJob(name="短线形态扫描（兜底）", job_key="jt.shortScan", job_class="y", enabled=True)
-            db.add(short)
-        short.cron = "0 10 15 ? * MON-FRI"
+        db.add(SysJob(name="短线形态扫描（兜底）", job_key="jt.shortScan", job_class="jt_workbench.jobs.ShortScanJob", enabled=True))
         db.commit()
     from jt_workbench.main import _cleanup_legacy_jobs
 
@@ -45,8 +41,7 @@ def test_cleanup_legacy_jobs(app):
     with app.state.session_factory() as db:
         legacy = db.execute(select(SysJob).where(SysJob.job_key == "jt.mailSelfTest")).scalars().first()
         assert legacy is None
-        short = db.execute(select(SysJob).where(SysJob.job_key == "jt.shortScan")).scalars().first()
-        assert short.cron == "0 40 15 ? * MON-FRI"
+        assert db.execute(select(SysJob).where(SysJob.job_key == "jt.shortScan")).scalars().first() is None
         assert db.execute(select(SysJob).where(SysJob.job_key == "io.github.jiangood.openadmin.modules.system.job.CleanTempFileJob")).scalars().first() is None
         assert db.execute(select(SysJob).where(SysJob.job_key == "jt.zsxqSync")).scalars().first() is None
         assert db.execute(select(SysJob).where(SysJob.job_key == "jt.rssFetch")).scalars().first() is None

@@ -13,7 +13,7 @@ from sqlalchemy import select
 from jt_workbench import jobs as _jobs  # noqa: F401  # 注册定时任务
 from jt_workbench import models as _models  # noqa: F401  # 先导入业务模型，注册到 Base.metadata
 from jt_workbench.config import register_business_config
-from jt_workbench.routers import book, dashboard, exchange, music, netdisk, note, reminder, shortterm, stock, storage, zsxq
+from jt_workbench.routers import book, dashboard, exchange, music, netdisk, note, reminder, stock, storage, zsxq
 from jt_workbench.services import storage_config as _storage_config
 
 from open_admin import Settings, create_app, get_settings
@@ -29,7 +29,6 @@ def _default_resources_dir() -> Path | None:
 
 JOB_CLASS_REMAP = {
     "jt.reminderScan": "jt_workbench.jobs.ReminderScanJob",
-    "jt.shortScan": "jt_workbench.jobs.ShortScanJob",
     "jt.dbBackup": "jt_workbench.jobs.DbBackupJob",
 }
 
@@ -39,13 +38,15 @@ def _cleanup_legacy_jobs(app) -> None:
         jobs = db.execute(select(SysJob)).scalars().all()
         for job in jobs:
             job_class = job.job_class or ""
-            if job.job_key in ("jt.mailSelfTest", "jt.zsxqBackfill", "jt.zsxqSync", "jt.zsxqCommentBackfill") or job_class in (
+            if job.job_key in ("jt.mailSelfTest", "jt.zsxqBackfill", "jt.zsxqSync", "jt.zsxqCommentBackfill", "jt.shortScan") or job_class in (
                 "com.jt.workbench.modules.job.ZsxqBackfillJob",
                 "com.jt.workbench.modules.job.ZsxqSyncJob",
                 "com.jt.workbench.modules.job.ZsxqCommentBackfillJob",
                 "jt_workbench.jobs.ZsxqSyncJob",
                 "jt_workbench.jobs.ZsxqCommentBackfillJob",
                 "com.jt.workbench.modules.job.MailSelfTestJobCleanup",
+                "com.jt.workbench.modules.job.ShortScanJob",
+                "jt_workbench.jobs.ShortScanJob",
             ):
                 db.delete(job)
                 continue
@@ -59,9 +60,6 @@ def _cleanup_legacy_jobs(app) -> None:
                 # 已下线功能的遗留任务（资讯/RSS/质量标注等）：Python 端无对应实现，删除避免调度报错
                 db.delete(job)
                 continue
-            if job.job_key == "jt.shortScan" and job.cron == "0 10 15 ? * MON-FRI":
-                job.cron = "0 40 15 ? * MON-FRI"
-                job.name = "短线形态扫描（兜底）"
         db.commit()
 
 
@@ -270,7 +268,6 @@ def build_app(settings: Settings | None = None):
         netdisk.router,
         note.router,
         reminder.router,
-        shortterm.router,
         stock.router,
         storage.router,
         zsxq.router,

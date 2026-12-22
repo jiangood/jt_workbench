@@ -104,28 +104,6 @@ class StockWatch(AuditMixin, Base):
     enabled = Column(Boolean, nullable=True, default=True)
 
 
-class ShortKlineCache(Base):
-    __tablename__ = "short_kline_cache"
-
-    symbol = Column(String(32), primary_key=True)
-    fetched_at = Column(BigInteger, nullable=True)
-    payload = Column(Text, nullable=True)
-
-
-class ShortTrade(AuditMixin, Base):
-    __tablename__ = "short_trade"
-
-    code = Column(String(255), nullable=True)
-    name = Column(String(255), nullable=True)
-    signal_date = Column(String(255), nullable=True)
-    limit_price = Column(Float, nullable=True)
-    start_price = Column(Float, nullable=True)
-    prev_low = Column(Float, nullable=True)
-    status = Column(String(255), nullable=True, default="WATCHING")
-    source = Column(String(255), nullable=True, default="MANUAL")
-    note = Column(Text, nullable=True)
-
-
 class ZsxqGroup(AuditMixin, Base):
     __tablename__ = "zsxq_group"
 
