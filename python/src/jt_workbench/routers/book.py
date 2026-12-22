@@ -117,12 +117,24 @@ async def update(request: Request, db: DbSession, _perm=Depends(require_perm("bo
     if item is not None and payload.get("status") is not None:
         status = str(payload.get("status") or "").strip()
         if status in ("unread", "reading", "read"):
+            settings = request.app.state.settings
+            want_finished = status == "read"
+            if bool(item.get("finishedFolder")) != want_finished:
+                new_key = book_library.key_for_name(item["filename"], want_finished)
+                try:
+                    object_storage.move_object(settings, item["r2Key"], new_key)
+                except Exception as exc:
+                    raise BusinessException(f"移动书籍失败：{exc}") from exc
+                book_progress_store.rename_progress_key(
+                    settings, db, item["r2Key"], new_key, book_library._id_for(new_key)
+                )
+                item = book_library.item_for_key(settings, new_key) or item
             patch = {"status": status}
             if status == "read":
                 patch["progress"] = 100
             elif status == "unread":
                 patch["progress"] = 0
-            book_progress_store.upsert_progress(request.app.state.settings, db, item["r2Key"], item["id"], patch)
+            book_progress_store.upsert_progress(settings, db, item["r2Key"], item["id"], patch)
     return ok()
 
 

@@ -121,6 +121,7 @@ pub fn run() {
             book::book_get_file,
             book::book_cache_file,
             book::book_remove_cache,
+            book::book_set_finished,
             music::music_list,
             music::music_cache_file,
             music::music_cache_stats,

@@ -109,9 +109,27 @@ def test_book_directory_upload_read_progress_and_delete(fake_baidu, tmp_path):
         assert detail["progress"] == 40
         assert detail["readCfi"].startswith("epubcfi")
 
-        # 直接改网盘文件名后列表按新文件名展示，进度仍按文件 key（新 key 无进度）
+        # 标记已读后移动到网盘「书籍/已读完」目录，并迁移阅读进度 key
         assert client.post("/api/book/update", json={"id": book_id, "status": "read"}).json()["success"] is True
-        assert client.get(f"/api/book/info/{book_id}").json()["data"]["status"] == "read"
+        moved_remote = "/apps/music-test-app/书籍/已读完/测试之书.epub"
+        assert moved_remote in fake_baidu.files
+        assert "/apps/music-test-app/书籍/测试之书.epub" not in fake_baidu.files
+        assert client.get(f"/api/book/info/{book_id}").json()["data"] is None
+        page = client.post("/api/book/page", params={"page": 1, "size": 24}).json()["data"]
+        assert page["totalElements"] == 1
+        moved = page["content"][0]
+        assert moved["title"] == "测试之书"
+        assert moved["r2Key"] == "baidu:书籍/已读完/测试之书.epub"
+        assert moved["status"] == "read" and moved["progress"] == 100
+        assert moved["readCfi"].startswith("epubcfi")
+        assert client.get("/api/book/file/" + moved["id"]).content == payload
+
+        # 标记未读后移回书籍根目录
+        assert client.post("/api/book/update", json={"id": moved["id"], "status": "unread"}).json()["success"] is True
+        assert "/apps/music-test-app/书籍/测试之书.epub" in fake_baidu.files
+        assert moved_remote not in fake_baidu.files
+        restored = client.post("/api/book/page", params={"page": 1, "size": 24}).json()["data"]["content"][0]
+        assert restored["id"] == book_id and restored["status"] == "unread" and restored["progress"] == 0
 
         assert client.post("/api/book/delete", json={"id": book_id}).json()["success"] is True
         assert "/apps/music-test-app/书籍/测试之书.epub" not in fake_baidu.files

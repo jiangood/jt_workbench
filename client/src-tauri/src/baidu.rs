@@ -1458,6 +1458,65 @@ fn meta_to_entry(rel: &str, meta: &Value) -> Option<Value> {
     }))
 }
 
+pub(crate) async fn move_rel(app: &AppHandle, old_rel: &str, new_rel: &str) -> Result<(), String> {
+    let cfg = ensure_config(app, false)?;
+    let old_rel = normalize_rel(old_rel, false)?;
+    let new_rel = normalize_rel(new_rel, false)?;
+    if old_rel == new_rel {
+        return Ok(());
+    }
+    let old_remote = remote_path(&cfg, &old_rel)?;
+    let new_remote = remote_path(&cfg, &new_rel)?;
+    if stat_remote(app, &cfg, &new_remote, false).await?.is_some() {
+        return Err("目标位置已存在同名文件或文件夹".into());
+    }
+    ensure_parent_dirs(app, &cfg, &new_remote).await?;
+    let (dest, new_name_remote) = new_remote
+        .rsplit_once('/')
+        .ok_or_else(|| "目标路径无效".to_string())?;
+    let move_list = json!([{
+        "path": old_remote,
+        "dest": dest,
+        "newname": new_name_remote,
+    }]);
+    let form: Vec<(String, String)> = vec![
+        ("async".into(), "0".into()),
+        ("filelist".into(), move_list.to_string()),
+    ];
+    let payload = api_call_form(
+        app,
+        "移动文件",
+        &format!("{API_BASE}/rest/2.0/xpan/file"),
+        vec![
+            ("method".into(), "filemanager".into()),
+            ("opera".into(), "move".into()),
+        ],
+        form,
+    )
+    .await?;
+    check_ok("移动文件", &payload, &[])?;
+    if let Some(info) = payload.get("info").and_then(|v| v.as_array()) {
+        if let Some(first) = info.first() {
+            if let Some(code) = errno_of(first) {
+                if code != 0 {
+                    return Err(api_error_message("移动文件", first));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn stat_rel_entry(app: &AppHandle, rel: &str) -> Result<Option<Value>, String> {
+    let cfg = ensure_config(app, false)?;
+    let rel = normalize_rel(rel, false)?;
+    let remote = remote_path(&cfg, &rel)?;
+    let Some(meta) = stat_remote(app, &cfg, &remote, false).await? else {
+        return Ok(None);
+    };
+    Ok(meta_to_entry(&rel, &meta))
+}
+
 #[tauri::command]
 pub async fn baidu_rename(app: AppHandle, path: String, name: String) -> Result<Value, String> {
     let cfg = ensure_config(&app, false)?;

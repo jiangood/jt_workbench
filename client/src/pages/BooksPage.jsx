@@ -11,6 +11,7 @@ import {
     formatRelativeTime,
     mergeBookProgress,
     mergeProgressFiles,
+    moveBookProgress,
     progressFilesEqual,
     normalizeProgressFile,
     statusLabel,
@@ -90,6 +91,48 @@ export default function BooksPage({status}) {
         cacheProgress(next);
         scheduleProgressSave();
     }, [cacheProgress, scheduleProgressSave]);
+
+    const applyRelocatedBook = useCallback((oldBook, entry, patch) => {
+        const oldKey = oldBook.r2Key;
+        const newKey = entry?.r2Key || oldKey;
+        const nextProgress = moveBookProgress(
+            progressRef.current,
+            oldKey,
+            newKey,
+            patch || {},
+            entry?.id || oldBook.id,
+        );
+        progressRef.current = nextProgress;
+        setProgressFile(nextProgress);
+        cacheProgress(nextProgress);
+        scheduleProgressSave();
+        setBooks((prev) => {
+            const next = prev.map((item) => (item.id === oldBook.id ? {...item, ...entry} : item));
+            api.cacheSet(BOOKS_LIST_CACHE, JSON.stringify(next)).catch(() => {});
+            return next;
+        });
+    }, [cacheProgress, scheduleProgressSave]);
+
+    const relocateBook = useCallback(async (book, finished, patch, options = {}) => {
+        const oldKey = book.r2Key;
+        try {
+            const entry = await api.bookSetFinished(book.path, finished);
+            applyRelocatedBook(book, entry, patch);
+            setSyncWarning('');
+            if (options.successMessage) setMessage(options.successMessage);
+            return true;
+        } catch (err) {
+            if (patch) {
+                updateProgress(oldKey, {...patch, bookId: book.id});
+            } else {
+                void writeProgressRemote();
+            }
+            if (options.errorPrefix) {
+                setSyncWarning(`${options.errorPrefix}：${errorText(err)}`);
+            }
+            return false;
+        }
+    }, [applyRelocatedBook, updateProgress, writeProgressRemote]);
 
     useEffect(() => () => {
         if (saveTimerRef.current) {
@@ -202,8 +245,17 @@ export default function BooksPage({status}) {
     };
 
     const closeReader = () => {
+        const closing = readingBook;
         setReadingBook(null);
-        void writeProgressRemote();
+        const status = closing ? progressRef.current.items[closing.r2Key]?.status : null;
+        if (closing && status === 'read' && !closing.finishedFolder) {
+            void relocateBook(closing, true, null, {
+                successMessage: `《${closing.title}》已读完，已移动到「已读完」文件夹`,
+                errorPrefix: '已读完，但移动到「已读完」文件夹失败',
+            });
+        } else {
+            void writeProgressRemote();
+        }
     };
 
     useAndroidBack(() => {
@@ -337,16 +389,27 @@ export default function BooksPage({status}) {
         setMenuBookId('');
         const now = Date.now();
         if (nextStatus === 'read') {
-            updateProgress(book.r2Key, {
+            const patch = {
                 bookId: book.id,
                 status: 'read',
                 progress: 100,
                 lastReadAt: now,
                 finishedAt: now,
-            });
-            setMessage(`已标记《${book.title}》为已读`);
+            };
+            if (book.finishedFolder) {
+                updateProgress(book.r2Key, patch);
+                setMessage(`已标记《${book.title}》为已读`);
+            } else {
+                const moved = relocateBook(book, true, patch, {
+                    successMessage: `已标记《${book.title}》为已读，并移动到「已读完」文件夹`,
+                    errorPrefix: '已标记为已读，但移动到「已读完」文件夹失败',
+                });
+                void moved.then((ok) => {
+                    if (!ok) setMessage(`已标记《${book.title}》为已读（暂未移动文件夹）`);
+                });
+            }
         } else if (nextStatus === 'unread') {
-            updateProgress(book.r2Key, {
+            const patch = {
                 bookId: book.id,
                 status: 'unread',
                 progress: 0,
@@ -355,8 +418,19 @@ export default function BooksPage({status}) {
                 readChapter: null,
                 lastReadAt: now,
                 finishedAt: null,
-            });
-            setMessage(`已标记《${book.title}》为未读`);
+            };
+            if (book.finishedFolder) {
+                const moved = relocateBook(book, false, patch, {
+                    successMessage: `已标记《${book.title}》为未读，并移回书籍目录`,
+                    errorPrefix: '已标记为未读，但移回书籍目录失败',
+                });
+                void moved.then((ok) => {
+                    if (!ok) setMessage(`已标记《${book.title}》为未读（暂未移回书籍目录）`);
+                });
+            } else {
+                updateProgress(book.r2Key, patch);
+                setMessage(`已标记《${book.title}》为未读`);
+            }
         }
     };
 
@@ -376,7 +450,7 @@ export default function BooksPage({status}) {
             <div className="page-header books-header">
                 <div>
                     <h2>书籍</h2>
-                    <p className="muted books-header-desc">直接读取百度网盘 <code>{status.rootPath || '/apps/个人工作台'}/书籍</code> 目录，支持 EPUB 在线阅读与 PDF 分页阅读。</p>
+                    <p className="muted books-header-desc">直接读取百度网盘 <code>{status.rootPath || '/apps/个人工作台'}/书籍</code> 与 <code>书籍/已读完</code> 目录，支持 EPUB 在线阅读与 PDF 分页阅读。</p>
                 </div>
                 <div className="books-header-actions">
                     <button className="btn" onClick={load} disabled={loading || uploading}>

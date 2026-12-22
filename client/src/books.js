@@ -157,6 +157,26 @@ export function mergeBookProgress(file, key, patch) {
     return next;
 }
 
+export function moveBookProgress(file, oldKey, newKey, patch = {}, bookId = null) {
+    const next = normalizeProgressFile(file);
+    if (!oldKey || !newKey) return next;
+    const current = next.items[oldKey] || {};
+    const target = oldKey === newKey ? current : (next.items[newKey] || {});
+    if (oldKey !== newKey) delete next.items[oldKey];
+    next.items[newKey] = normalizeProgressItem(
+        {
+            ...target,
+            ...current,
+            ...patch,
+            bookId: bookId || current.bookId || target.bookId || null,
+            updateTime: new Date().toISOString(),
+        },
+        {id: bookId},
+    );
+    next.updatedAt = Date.now();
+    return next;
+}
+
 export function mergeProgressFiles(localValue, remoteValue) {
     const local = normalizeProgressFile(localValue);
     const remote = normalizeProgressFile(remoteValue);

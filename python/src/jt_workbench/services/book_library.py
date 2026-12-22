@@ -8,7 +8,9 @@ from open_admin import BusinessException
 from jt_workbench.services import object_storage
 
 BOOK_FOLDER = "书籍"
+FINISHED_FOLDER = "已读完"
 BOOK_KEY_PREFIX = f"{object_storage.KEY_PREFIX}{BOOK_FOLDER}/"
+FINISHED_KEY_PREFIX = f"{BOOK_KEY_PREFIX}{FINISHED_FOLDER}/"
 BOOK_EXTS = {"epub", "pdf"}
 
 
@@ -40,25 +42,27 @@ def _id_for(key: str) -> str:
     return "b" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:20]
 
 
-def list_items(settings) -> list[dict]:
-    require_supported(settings)
-    backend = object_storage.baidu_client(settings)
-    base = folder(settings)
-    raw_items = backend.list_dir(base) or []
+def key_for_name(name: str, finished: bool = False) -> str:
+    prefix = FINISHED_KEY_PREFIX if finished else BOOK_KEY_PREFIX
+    return f"{prefix}{name}"
+
+
+def _scan(backend, directory: str, key_prefix: str, finished: bool) -> list[dict]:
+    raw_items = backend.list_dir(directory) or []
     items: list[dict] = []
     for entry in raw_items:
         if not isinstance(entry, dict) or int(entry.get("isdir") or 0) != 0:
             continue
         path = str(entry.get("path") or "")
-        if not path.startswith(base + "/"):
+        if not path.startswith(directory + "/"):
             continue
-        name = path[len(base) + 1:]
+        name = path[len(directory) + 1:]
         if not name or "/" in name or name.startswith("."):
             continue
         ext = name.rsplit(".", 1)[1].lower() if "." in name else ""
         if ext not in BOOK_EXTS:
             continue
-        key = f"{BOOK_KEY_PREFIX}{name}"
+        key = f"{key_prefix}{name}"
         size = int(entry.get("size") or 0)
         mtime = int(entry.get("server_mtime") or entry.get("server_ctime") or 0)
         update_time = _format_time(mtime)
@@ -75,6 +79,7 @@ def list_items(settings) -> list[dict]:
                 "version": _version_for(key, size, update_time),
                 "filename": name,
                 "size": size,
+                "finishedFolder": finished,
                 "finishedAt": None,
                 "lastReadAt": None,
                 "readCfi": None,
@@ -84,6 +89,15 @@ def list_items(settings) -> list[dict]:
                 "_mtime": mtime,
             }
         )
+    return items
+
+
+def list_items(settings) -> list[dict]:
+    require_supported(settings)
+    backend = object_storage.baidu_client(settings)
+    base = folder(settings)
+    items = _scan(backend, base, BOOK_KEY_PREFIX, False)
+    items.extend(_scan(backend, f"{base}/{FINISHED_FOLDER}", FINISHED_KEY_PREFIX, True))
     items.sort(key=lambda item: (item["_mtime"], item["filename"]), reverse=True)
     return items
 

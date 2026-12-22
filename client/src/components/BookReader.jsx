@@ -68,19 +68,23 @@ function safeProgress(n) {
 }
 
 function progressForLocation(rendition, ebook, location, fallback = 0) {
-    const total = Number(ebook?.spine?.length) || 0;
     const start = location?.start;
-    if (total <= 0 || !start) return safeProgress(fallback);
+    if (!start) return safeProgress(fallback);
+    // 优先使用 epubjs locations 的百分比：与进度滑块跳转、回退定位保持同一套口径，
+    // 且按全书内容长度计算，不会因章节长短不同而跳动。
+    const locationPercentage = Number(start.percentage);
+    if (Number.isFinite(locationPercentage) && locationPercentage >= 0) {
+        return safeProgress(locationPercentage * 100);
+    }
+    const total = Number(ebook?.spine?.length) || 0;
+    if (total <= 0) return safeProgress(fallback);
     const spineIndex = clamp(Number.isFinite(Number(start.index)) ? Number(start.index) : 0, 0, total - 1);
     const container = rendition?.manager?.container;
     let fraction = 0;
     if (container) {
         const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
-        if (maxScroll <= 4) {
-            fraction = 1;
-        } else {
-            fraction = clamp(container.scrollTop / maxScroll, 0, 1);
-        }
+        // 短章节一屏即可完整显示时，当前位置仍是章节开头，不能当作已读完整个章节。
+        fraction = maxScroll <= 4 ? 0 : clamp(container.scrollTop / maxScroll, 0, 1);
     }
     return safeProgress(((spineIndex + fraction) / total) * 100);
 }

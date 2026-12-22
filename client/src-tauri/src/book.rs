@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
 const BOOKS_DIR: &str = "书籍";
-const KEY_PREFIX: &str = "baidu:书籍/";
+const FINISHED_DIR: &str = "书籍/已读完";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -69,18 +69,42 @@ fn format_of(path: &str) -> Result<String, String> {
     }
 }
 
-fn validate_book_path(path: &str) -> Result<(String, String), String> {
+fn split_book_path(path: &str) -> Result<(String, String, bool), String> {
     let rel = baidu::normalize_rel(path, false)?;
-    let parts: Vec<&str> = rel.split('/').collect();
-    if parts.len() != 2 || parts[0] != BOOKS_DIR {
+    let finished_prefix = format!("{FINISHED_DIR}/");
+    let root_prefix = format!("{BOOKS_DIR}/");
+    let (name, finished) = if let Some(name) = rel.strip_prefix(&finished_prefix) {
+        (name.to_string(), true)
+    } else if let Some(name) = rel.strip_prefix(&root_prefix) {
+        (name.to_string(), false)
+    } else {
+        return Err("仅支持书籍目录下的文件".into());
+    };
+    if name.is_empty() || name.contains('/') {
         return Err("仅支持书籍目录下的文件".into());
     }
-    let name = parts[1];
     if name.starts_with('.') {
         return Err("不支持隐藏文件".into());
     }
-    let format = format_of(name)?;
+    Ok((rel, name, finished))
+}
+
+fn validate_book_path(path: &str) -> Result<(String, String), String> {
+    let (rel, name, _) = split_book_path(path)?;
+    let format = format_of(&name)?;
     Ok((rel, format))
+}
+
+fn book_key_for_rel(rel: &str) -> String {
+    format!("baidu:{rel}")
+}
+
+fn book_rel_for(name: &str, finished: bool) -> String {
+    if finished {
+        format!("{FINISHED_DIR}/{name}")
+    } else {
+        format!("{BOOKS_DIR}/{name}")
+    }
 }
 
 fn validate_bytes(bytes: &[u8], format: &str) -> Result<(), String> {
@@ -247,17 +271,60 @@ fn cache_info(app: &AppHandle, id: &str, format: &str, version: &str) -> Value {
     })
 }
 
-#[tauri::command]
-pub async fn book_list(app: AppHandle) -> Result<Value, String> {
-    let listed = match baidu::baidu_list_dir(app.clone(), BOOKS_DIR.to_string()).await {
+fn build_book_item(
+    app: &AppHandle,
+    rel: &str,
+    name: &str,
+    format: &str,
+    size: u64,
+    mtime: i64,
+    update_time: Option<String>,
+    finished: bool,
+) -> Value {
+    let ext_len = format.len() + 1;
+    let title = if name.len() > ext_len {
+        name[..name.len() - ext_len].to_string()
+    } else {
+        name.to_string()
+    };
+    let key = book_key_for_rel(rel);
+    let id = book_id_for_key(&key);
+    let version = version_for(&key, size, update_time.as_deref());
+    let info = cache_info(app, &id, format, &version);
+    json!({
+        "id": id,
+        "title": if title.trim().is_empty() { name.to_string() } else { title },
+        "format": format,
+        "fmt": format,
+        "filename": name,
+        "path": rel,
+        "r2Key": key,
+        "finishedFolder": finished,
+        "size": size,
+        "version": version,
+        "mtime": if mtime > 0 { json!(mtime) } else { Value::Null },
+        "updateTime": update_time,
+        "cachedSize": info.get("cachedSize").cloned().unwrap_or_else(|| json!(0)),
+        "cachedVersion": info.get("cachedVersion").cloned().unwrap_or(Value::Null),
+        "cachedAt": info.get("cachedAt").cloned().unwrap_or(Value::Null),
+        "cacheStale": info.get("cacheStale").cloned().unwrap_or_else(|| json!(false)),
+    })
+}
+
+async fn collect_book_folder(
+    app: &AppHandle,
+    dir: &str,
+    finished: bool,
+    rows: &mut Vec<(i64, usize, String, Value)>,
+) -> Result<(), String> {
+    let listed = match baidu::baidu_list_dir(app.clone(), dir.to_string()).await {
         Ok(value) => value,
-        Err(err) if err.contains("目录不存在") => json!([]),
+        Err(err) if err.contains("目录不存在") => return Ok(()),
         Err(err) => return Err(err),
     };
     let Some(entries) = listed.as_array() else {
-        return Ok(json!([]));
+        return Ok(());
     };
-    let mut rows: Vec<(i64, String, Value)> = Vec::new();
     for entry in entries {
         if entry
             .get("isDir")
@@ -277,15 +344,7 @@ pub async fn book_list(app: AppHandle) -> Result<Value, String> {
         let Ok(format) = format_of(name) else {
             continue;
         };
-        let ext_len = format.len() + 1;
-        let title = if name.len() > ext_len {
-            name[..name.len() - ext_len].to_string()
-        } else {
-            name.to_string()
-        };
-        let rel = format!("{BOOKS_DIR}/{name}");
-        let key = format!("{KEY_PREFIX}{name}");
-        let id = book_id_for_key(&key);
+        let rel = book_rel_for(name, finished);
         let size = entry.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
         let mtime = entry
             .get("mtime")
@@ -295,29 +354,106 @@ pub async fn book_list(app: AppHandle) -> Result<Value, String> {
             .get("updateTime")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
-        let version = version_for(&key, size, update_time.as_deref());
-        let info = cache_info(&app, &id, &format, &version);
-        let item = json!({
-            "id": id,
-            "title": if title.trim().is_empty() { name.to_string() } else { title },
-            "format": format,
-            "fmt": format,
-            "filename": name,
-            "path": rel,
-            "r2Key": key,
-            "size": size,
-            "version": version,
-            "mtime": if mtime > 0 { json!(mtime) } else { Value::Null },
-            "updateTime": update_time,
-            "cachedSize": info.get("cachedSize").cloned().unwrap_or_else(|| json!(0)),
-            "cachedVersion": info.get("cachedVersion").cloned().unwrap_or(Value::Null),
-            "cachedAt": info.get("cachedAt").cloned().unwrap_or(Value::Null),
-            "cacheStale": info.get("cacheStale").cloned().unwrap_or_else(|| json!(false)),
-        });
-        rows.push((mtime, name.to_ascii_lowercase(), item));
+        let item = build_book_item(app, &rel, name, &format, size, mtime, update_time, finished);
+        rows.push((mtime, if finished { 1 } else { 0 }, name.to_ascii_lowercase(), item));
     }
-    rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    Ok(Value::Array(rows.into_iter().map(|(_, _, item)| item).collect()))
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn book_list(app: AppHandle) -> Result<Value, String> {
+    let mut rows: Vec<(i64, usize, String, Value)> = Vec::new();
+    collect_book_folder(&app, BOOKS_DIR, false, &mut rows).await?;
+    collect_book_folder(&app, FINISHED_DIR, true, &mut rows).await?;
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+    Ok(Value::Array(rows.into_iter().map(|(_, _, _, item)| item).collect()))
+}
+
+fn migrate_cache_after_move(
+    app: &AppHandle,
+    old_id: &str,
+    new_id: &str,
+    rel: &str,
+    version: &str,
+) {
+    if old_id == new_id {
+        return;
+    }
+    let Ok(dir) = cache_dir(app) else {
+        return;
+    };
+    for ext in ["epub", "pdf"] {
+        let old_file = dir.join(format!("{old_id}.{ext}"));
+        if !old_file.is_file() {
+            continue;
+        }
+        let new_file = dir.join(format!("{new_id}.{ext}"));
+        if new_file.exists() {
+            let _ = fs::remove_file(&new_file);
+        }
+        let _ = fs::rename(&old_file, &new_file);
+    }
+    let old_meta = dir.join(format!("{old_id}.meta.json"));
+    if old_meta.is_file() {
+        if let Ok(raw) = fs::read_to_string(&old_meta) {
+            if let Ok(mut meta) = serde_json::from_str::<CacheMeta>(&raw) {
+                meta.version = version.to_string();
+                meta.path = rel.to_string();
+                if let Ok(bytes) = serde_json::to_vec(&meta) {
+                    let _ = write_atomic(&dir.join(format!("{new_id}.meta.json")), &bytes);
+                }
+            }
+        }
+        let _ = fs::remove_file(&old_meta);
+    }
+}
+
+#[tauri::command]
+pub async fn book_set_finished(
+    app: AppHandle,
+    path: String,
+    finished: bool,
+) -> Result<Value, String> {
+    let (rel, name, _) = split_book_path(&path)?;
+    let format = format_of(&name)?;
+    let target_rel = book_rel_for(&name, finished);
+    if rel != target_rel {
+        baidu::move_rel(&app, &rel, &target_rel).await?;
+    }
+    let old_key = book_key_for_rel(&rel);
+    let new_key = book_key_for_rel(&target_rel);
+    let old_id = book_id_for_key(&old_key);
+    let new_id = book_id_for_key(&new_key);
+    let stat = baidu::stat_rel_entry(&app, &target_rel).await?;
+    let size = stat
+        .as_ref()
+        .and_then(|entry| entry.get("size"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let mtime = stat
+        .as_ref()
+        .and_then(|entry| entry.get("mtime"))
+        .and_then(|v| v.as_i64())
+        .unwrap_or_default();
+    let update_time = stat
+        .as_ref()
+        .and_then(|entry| entry.get("updateTime"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let version = version_for(&new_key, size, update_time.as_deref());
+    if rel != target_rel {
+        migrate_cache_after_move(&app, &old_id, &new_id, &target_rel, &version);
+    }
+    Ok(build_book_item(
+        &app,
+        &target_rel,
+        &name,
+        &format,
+        size,
+        mtime,
+        update_time,
+        finished,
+    ))
 }
 
 async fn load_book_bytes(
@@ -336,10 +472,7 @@ async fn load_book_bytes(
     if format != detected_format {
         return Err("书籍格式与文件扩展名不一致".into());
     }
-    let name = rel
-        .strip_prefix(&format!("{BOOKS_DIR}/"))
-        .ok_or_else(|| "仅支持书籍目录下的文件".to_string())?;
-    let key = format!("{KEY_PREFIX}{name}");
+    let key = book_key_for_rel(&rel);
     if book_id_for_key(&key) != id {
         return Err("书籍 ID 不匹配".into());
     }
@@ -474,9 +607,14 @@ mod tests {
             validate_book_path("书籍/指南.PDF").unwrap(),
             ("书籍/指南.PDF".to_string(), "pdf".to_string())
         );
+        assert_eq!(
+            validate_book_path("书籍/已读完/测试.epub").unwrap(),
+            ("书籍/已读完/测试.epub".to_string(), "epub".to_string())
+        );
         assert!(validate_book_path("书籍/../secret.epub").is_err());
         assert!(validate_book_path("笔记/测试.epub").is_err());
         assert!(validate_book_path("书籍/sub/测试.epub").is_err());
+        assert!(validate_book_path("书籍/已读完/sub/测试.epub").is_err());
         assert!(validate_book_path("书籍/.hidden.epub").is_err());
         assert!(validate_book_path("书籍/测试.txt").is_err());
     }

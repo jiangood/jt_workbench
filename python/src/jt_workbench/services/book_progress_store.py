@@ -203,6 +203,48 @@ def upsert_progress(settings, db, key: str, book_id: str | None, patch: dict[str
     return row
 
 
+def rename_progress_key(settings, db, old_key: str, new_key: str, book_id: str | None = None) -> None:
+    if not old_key or not new_key or old_key == new_key:
+        return
+    with _WRITE_LOCK:
+        data = _seed_from_db_if_missing(settings, db) if db is not None else _load(settings)
+        items = data.setdefault("items", {})
+        current = items.pop(old_key, None)
+        if isinstance(current, dict):
+            if book_id:
+                current["bookId"] = book_id
+            target = items.get(new_key) if isinstance(items.get(new_key), dict) else {}
+            items[new_key] = _merge_item(target, current)
+            try:
+                _save(settings, data)
+            except Exception:
+                pass
+    old_row = db.get(BookProgress, old_key)
+    if old_row is not None:
+        new_row = db.get(BookProgress, new_key)
+        if new_row is None:
+            new_row = BookProgress(book_key=new_key, book_id=book_id or old_row.book_id, update_time=now())
+            db.add(new_row)
+        elif book_id:
+            new_row.book_id = book_id
+        for attr in (
+            "book_id",
+            "status",
+            "progress",
+            "read_cfi",
+            "read_cfi_version",
+            "read_chapter",
+            "last_read_at",
+            "finished_at",
+        ):
+            value = getattr(old_row, attr)
+            if value is not None or attr == "book_id":
+                setattr(new_row, attr, value)
+        new_row.update_time = now()
+        db.delete(old_row)
+        db.flush()
+
+
 def delete_progress(settings, db, key: str) -> None:
     with _WRITE_LOCK:
         data = _load(settings)
