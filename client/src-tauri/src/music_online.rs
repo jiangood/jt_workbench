@@ -1,12 +1,13 @@
 use regex::Regex;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const LRCLIB_API: &str = "https://lrclib.net/api";
 const NETEASE_API: &str = "https://music.163.com/api";
@@ -17,6 +18,165 @@ const KUWO_MOBI_API: &str = "https://mobi.kuwo.cn/mobi.s";
 const ONLINE_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 const USER_AGENT: &str = "jt-workbench-client (https://github.com/jiangood/jt_workbench)";
 const SEARCH_TIMEOUT_SECS: u64 = 15;
+const ONLINE_REQUEST_INTERVAL_MS: u64 = 1200;
+const ONLINE_REQUEST_JITTER_MS: u64 = 600;
+const ONLINE_RISK_COOLDOWN_SECS: u64 = 900;
+
+fn normalized_source(source: &str) -> &'static str {
+    match source.trim().to_ascii_lowercase().as_str() {
+        "qq" | "tencent" => "qq",
+        "netease" => "netease",
+        "kuwo" => "kuwo",
+        _ => "online",
+    }
+}
+
+fn is_risk_control_text(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "风控",
+        "cookie异常",
+        "cookie 异常",
+        "cookie失效",
+        "cookie已失效",
+        "账号被",
+        "过于频繁",
+        "请求频繁",
+        "频率限制",
+        "限流",
+        "rate limit",
+        "too many requests",
+        "频繁",
+    ]
+    .iter()
+    .any(|keyword| lower.contains(keyword))
+}
+
+#[derive(Default)]
+struct OnlinePacing {
+    cooldowns: HashMap<&'static str, Instant>,
+}
+
+fn online_pacing() -> &'static std::sync::Mutex<OnlinePacing> {
+    static PACING: OnceLock<std::sync::Mutex<OnlinePacing>> = OnceLock::new();
+    PACING.get_or_init(|| std::sync::Mutex::new(OnlinePacing::default()))
+}
+
+fn jitter_millis() -> u64 {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let tick = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.subsec_nanos() as u64)
+        .unwrap_or(0);
+    (tick.wrapping_mul(1_103_515_245).wrapping_add(nanos)) % (ONLINE_REQUEST_JITTER_MS + 1)
+}
+
+async fn wait_online_slot() {
+    static LAST_REQUEST: OnceLock<tokio::sync::Mutex<Option<Instant>>> = OnceLock::new();
+    let lock = LAST_REQUEST.get_or_init(|| tokio::sync::Mutex::new(None));
+    let mut last = lock.lock().await;
+    let interval = Duration::from_millis(ONLINE_REQUEST_INTERVAL_MS + jitter_millis());
+    if let Some(previous) = *last {
+        let elapsed = previous.elapsed();
+        if elapsed < interval {
+            tokio::time::sleep(interval - elapsed).await;
+        }
+    }
+    *last = Some(Instant::now());
+}
+
+fn cooldown_remaining(source: &str) -> Option<Duration> {
+    let key = normalized_source(source);
+    let now = Instant::now();
+    let mut state = online_pacing()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    match state.cooldowns.get(key).copied() {
+        Some(until) if until > now => Some(until - now),
+        Some(_) => {
+            state.cooldowns.remove(key);
+            None
+        }
+        None => None,
+    }
+}
+
+pub fn source_cooldown_message(source: &str) -> Option<String> {
+    let remaining = cooldown_remaining(source)?;
+    let minutes = remaining.as_secs().div_ceil(60).max(1);
+    Some(format!(
+        "{}解析触发上游风控，冷却中（约 {minutes} 分钟后重试）",
+        source_label(normalized_source(source))
+    ))
+}
+
+pub fn source_is_cooling_down(source: &str) -> bool {
+    cooldown_remaining(source).is_some()
+}
+
+fn ensure_source_ready(source: &str) -> Result<(), String> {
+    if let Some(message) = source_cooldown_message(source) {
+        return Err(message);
+    }
+    Ok(())
+}
+
+fn enter_source_cooldown(source: &str) -> Duration {
+    let key = normalized_source(source);
+    let now = Instant::now();
+    let mut state = online_pacing()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    if let Some(until) = state.cooldowns.get(key).copied() {
+        if until > now {
+            return until - now;
+        }
+    }
+    let duration = Duration::from_secs(ONLINE_RISK_COOLDOWN_SECS);
+    state.cooldowns.insert(key, now + duration);
+    duration
+}
+
+fn http_status_error(status: u16) -> String {
+    if status == 429 {
+        "在线搜索失败：请求过于频繁（HTTP 429）".to_string()
+    } else {
+        format!("在线搜索失败（HTTP {status}）")
+    }
+}
+
+fn source_error_message(source: &str, message: &str) -> String {
+    if !is_risk_control_text(message) {
+        return message.to_string();
+    }
+    let remaining = enter_source_cooldown(source);
+    let minutes = remaining.as_secs().div_ceil(60).max(1);
+    format!("{message}（已触发上游风控，暂停该来源约 {minutes} 分钟）")
+}
+
+fn payload_error_text(payload: &Value) -> Option<String> {
+    ["message", "msg", "error", "detail"]
+        .iter()
+        .find_map(|key| {
+            payload
+                .get(*key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string)
+        })
+}
+
+#[cfg(test)]
+fn clear_online_cooldown(source: &str) {
+    let key = normalized_source(source);
+    online_pacing()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .cooldowns
+        .remove(key);
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct OnlineTrack {
@@ -67,6 +227,7 @@ async fn get_json(
     params: &[(&str, String)],
     referer: Option<&str>,
 ) -> Result<Value, String> {
+    wait_online_slot().await;
     let mut request = http_client()
         .get(url)
         .query(params)
@@ -80,7 +241,7 @@ async fn get_json(
         .map_err(|_| "在线搜索失败：网络错误".to_string())?;
     let status = resp.status().as_u16();
     if status >= 400 {
-        return Err(format!("在线搜索失败（HTTP {status}）"));
+        return Err(http_status_error(status));
     }
     resp.json::<Value>()
         .await
@@ -1026,6 +1187,7 @@ async fn get_api_json(
     params: &[(&str, String)],
     referer: Option<&str>,
 ) -> Result<Value, String> {
+    wait_online_slot().await;
     let mut request = browser_client()
         .get(url)
         .query(params)
@@ -1039,7 +1201,7 @@ async fn get_api_json(
         .map_err(|_| "在线搜索失败：网络错误".to_string())?;
     let status = resp.status().as_u16();
     if status >= 400 {
-        return Err(format!("在线搜索失败（HTTP {status}）"));
+        return Err(http_status_error(status));
     }
     resp.json::<Value>()
         .await
@@ -1051,6 +1213,7 @@ async fn get_api_text(
     params: &[(&str, String)],
     referer: Option<&str>,
 ) -> Result<String, String> {
+    wait_online_slot().await;
     let mut request = browser_client().get(url).query(params);
     if let Some(referer) = referer {
         request = request.header("Referer", referer);
@@ -1061,7 +1224,7 @@ async fn get_api_text(
         .map_err(|_| "在线搜索失败：网络错误".to_string())?;
     let status = resp.status().as_u16();
     if status >= 400 {
-        return Err(format!("在线搜索失败（HTTP {status}）"));
+        return Err(http_status_error(status));
     }
     resp.text()
         .await
@@ -1286,6 +1449,7 @@ fn netease_song_album(obj: &Value) -> Option<String> {
 }
 
 async fn search_netease_songs(keyword: &str, limit: usize) -> Result<Vec<OnlineSong>, String> {
+    ensure_source_ready("netease")?;
     let payload = get_api_json(
         &format!("{NETEASE_API}/search/get/web"),
         &[
@@ -1296,7 +1460,8 @@ async fn search_netease_songs(keyword: &str, limit: usize) -> Result<Vec<OnlineS
         ],
         Some("https://music.163.com/"),
     )
-    .await?;
+    .await
+    .map_err(|err| source_error_message("netease", &err))?;
     let songs = payload
         .get("result")
         .and_then(|r| r.get("songs"))
@@ -1338,6 +1503,7 @@ async fn search_netease_songs(keyword: &str, limit: usize) -> Result<Vec<OnlineS
 }
 
 async fn search_qq_songs(keyword: &str, limit: usize) -> Result<Vec<OnlineSong>, String> {
+    ensure_source_ready("qq")?;
     let payload = get_api_json(
         &format!("{VKEYS_API}/tencent"),
         &[
@@ -1347,16 +1513,14 @@ async fn search_qq_songs(keyword: &str, limit: usize) -> Result<Vec<OnlineSong>,
         ],
         None,
     )
-    .await?;
+    .await
+    .map_err(|err| source_error_message("qq", &err))?;
     let code = payload
         .get("code")
         .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
     if code != Some(200) {
-        let message = payload
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("QQ 音乐搜索失败");
-        return Err(message.to_string());
+        let message = payload_error_text(&payload).unwrap_or_else(|| "QQ 音乐搜索失败".to_string());
+        return Err(source_error_message("qq", &message));
     }
     let items: Vec<Value> = match payload.get("data") {
         Some(Value::Array(list)) => list.clone(),
@@ -1429,6 +1593,7 @@ fn kuwo_quality_hint(entry: &str) -> Option<String> {
 }
 
 async fn search_kuwo_songs(keyword: &str, limit: usize) -> Result<Vec<OnlineSong>, String> {
+    ensure_source_ready("kuwo")?;
     let text = get_api_text(
         KUWO_SEARCH_API,
         &[
@@ -1443,7 +1608,8 @@ async fn search_kuwo_songs(keyword: &str, limit: usize) -> Result<Vec<OnlineSong
         ],
         Some("https://www.kuwo.cn/"),
     )
-    .await?;
+    .await
+    .map_err(|err| source_error_message("kuwo", &err))?;
     let mut out = Vec::new();
     for entry in kuwo_entries(&text) {
         let raw_id = kuwo_field(&entry, "MUSICRID")
@@ -1615,9 +1781,21 @@ async fn gd_netease_url(id: &str, br: &str) -> Result<Value, String> {
     let mut last = String::new();
     for attempt in 0..4 {
         match get_api_json(GD_MUSIC_API, &params, None).await {
-            Ok(payload) => return Ok(payload),
+            Ok(payload) => {
+                if let Some(message) =
+                    payload_error_text(&payload).filter(|text| is_risk_control_text(text))
+                {
+                    return Err(source_error_message("netease", &message));
+                }
+                return Ok(payload);
+            }
             Err(err) => {
-                last = err;
+                let mapped = source_error_message("netease", &err);
+                let risk = is_risk_control_text(&err) || is_risk_control_text(&mapped);
+                last = mapped;
+                if risk {
+                    return Err(last);
+                }
                 if attempt < 3 {
                     let delay = match attempt {
                         0 => 250,
@@ -1633,6 +1811,7 @@ async fn gd_netease_url(id: &str, br: &str) -> Result<Value, String> {
 }
 
 async fn resolve_netease_audio(id: &str, quality: &str) -> Result<ResolvedAudio, String> {
+    ensure_source_ready("netease")?;
     let plan: &[&str] = match quality {
         "lossless" => &["999", "320", "128"],
         "standard" => &["128"],
@@ -1649,6 +1828,11 @@ async fn resolve_netease_audio(id: &str, quality: &str) -> Result<ResolvedAudio,
                     .filter(|value| !value.is_empty())
                     .map(str::to_string);
                 let Some(url) = url else {
+                    if let Some(message) =
+                        payload_error_text(&payload).filter(|text| is_risk_control_text(text))
+                    {
+                        return Err(source_error_message("netease", &message));
+                    }
                     last_error = Some("网易云音乐未找到可下载音频（可能受版权或会员限制）".into());
                     continue;
                 };
@@ -1675,6 +1859,9 @@ async fn resolve_netease_audio(id: &str, quality: &str) -> Result<ResolvedAudio,
                 });
             }
             Err(err) => {
+                if is_risk_control_text(&err) || source_is_cooling_down("netease") {
+                    return Err(err);
+                }
                 last_error = Some(err);
             }
         }
@@ -1683,6 +1870,7 @@ async fn resolve_netease_audio(id: &str, quality: &str) -> Result<ResolvedAudio,
 }
 
 async fn fetch_vkeys_qq_url(mid: &str, quality_code: &str) -> Result<Value, String> {
+    ensure_source_ready("qq")?;
     let params = [
         ("mid", mid.to_string()),
         ("quality", quality_code.to_string()),
@@ -1712,13 +1900,20 @@ async fn fetch_vkeys_qq_url(mid: &str, quality_code: &str) -> Result<Value, Stri
                     .and_then(Value::as_str)
                     .unwrap_or("QQ 音乐解析失败")
                     .to_string();
+                if is_risk_control_text(&message) {
+                    return Err(source_error_message("qq", &message));
+                }
                 if first_error.is_none() {
                     first_error = Some(message);
                 }
             }
             Err(err) => {
+                let mapped = source_error_message("qq", &err);
+                if is_risk_control_text(&err) {
+                    return Err(mapped);
+                }
                 if first_error.is_none() {
-                    first_error = Some(err);
+                    first_error = Some(mapped);
                 }
             }
         }
@@ -1727,6 +1922,7 @@ async fn fetch_vkeys_qq_url(mid: &str, quality_code: &str) -> Result<Value, Stri
 }
 
 async fn resolve_qq_audio(mid: &str, quality: &str) -> Result<ResolvedAudio, String> {
+    ensure_source_ready("qq")?;
     let plan: &[&str] = match quality {
         "lossless" => &["10", "8", "4"],
         "standard" => &["4"],
@@ -1777,6 +1973,9 @@ async fn resolve_qq_audio(mid: &str, quality: &str) -> Result<ResolvedAudio, Str
                 });
             }
             Err(err) => {
+                if is_risk_control_text(&err) || source_is_cooling_down("qq") {
+                    return Err(err);
+                }
                 last_error = Some(err);
             }
         }
@@ -1792,6 +1991,7 @@ async fn resolve_kuwo_audio(id: &str, quality: &str) -> Result<ResolvedAudio, St
 }
 
 async fn resolve_kuwo_plan(id: &str, plan: &[&str]) -> Result<ResolvedAudio, String> {
+    ensure_source_ready("kuwo")?;
     let mut last_error: Option<String> = None;
     for br in plan {
         let params = [
@@ -1803,6 +2003,11 @@ async fn resolve_kuwo_plan(id: &str, plan: &[&str]) -> Result<ResolvedAudio, Str
         ];
         match get_api_json(KUWO_MOBI_API, &params, Some("https://www.kuwo.cn/")).await {
             Ok(payload) => {
+                if let Some(message) =
+                    payload_error_text(&payload).filter(|text| is_risk_control_text(text))
+                {
+                    return Err(source_error_message("kuwo", &message));
+                }
                 let data = payload.get("data").cloned().unwrap_or(Value::Null);
                 let url = data
                     .get("url")
@@ -1837,7 +2042,11 @@ async fn resolve_kuwo_plan(id: &str, plan: &[&str]) -> Result<ResolvedAudio, Str
                 });
             }
             Err(err) => {
-                last_error = Some(err);
+                let mapped = source_error_message("kuwo", &err);
+                if is_risk_control_text(&err) || is_risk_control_text(&mapped) {
+                    return Err(mapped);
+                }
+                last_error = Some(mapped);
             }
         }
     }
@@ -2005,5 +2214,45 @@ mod tests {
             upgrade_audio_url("http://kw-er.kuwo.cn/a.mp3"),
             "https://kw-er.kuwo.cn/a.mp3"
         );
+    }
+
+    #[test]
+    fn risk_control_error_enters_and_clears_source_cooldown() {
+        clear_online_cooldown("online");
+        assert!(!source_is_cooling_down("online"));
+        assert!(is_risk_control_text("cookie异常：账号被风控无法获取"));
+        assert!(is_risk_control_text("请求过于频繁，请稍后再试"));
+        assert!(is_risk_control_text("HTTP 429 Too Many Requests"));
+        assert!(!is_risk_control_text("未找到可下载音频"));
+
+        let message = source_error_message("online", "cookie异常：账号被风控无法获取");
+        assert!(message.contains("已触发上游风控"));
+        assert!(source_is_cooling_down("online"));
+        let cooldown = source_cooldown_message("online").expect("cooldown message");
+        assert!(cooldown.contains("冷却中"));
+        assert!(ensure_source_ready("online").is_err());
+
+        clear_online_cooldown("online");
+        assert!(!source_is_cooling_down("online"));
+    }
+
+    #[test]
+    fn ordinary_parse_error_does_not_enter_cooldown() {
+        clear_online_cooldown("online");
+        let message = source_error_message("online", "网易云音乐未找到可下载音频");
+        assert_eq!(message, "网易云音乐未找到可下载音频");
+        assert!(!source_is_cooling_down("online"));
+        assert_eq!(http_status_error(429), "在线搜索失败：请求过于频繁（HTTP 429）");
+    }
+
+    #[test]
+    fn payload_error_text_reads_common_fields() {
+        let payload = serde_json::json!({"code": 500, "message": "cookie异常：账号被风控无法获取"});
+        assert_eq!(
+            payload_error_text(&payload).as_deref(),
+            Some("cookie异常：账号被风控无法获取")
+        );
+        let json = serde_json::json!({"code": 0, "data": {}});
+        assert_eq!(payload_error_text(&json), None);
     }
 }

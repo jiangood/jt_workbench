@@ -127,7 +127,7 @@ const ORGANIZE_STAGE_LABELS = {
     quality: '寻找更高音质',
 };
 
-function OrganizePanel({snapshot, onCancel, onClose}) {
+function OrganizePanel({snapshot, onCancel, onResume, onClose}) {
     if (!snapshot || (!snapshot.running && !snapshot.finishedAt && !snapshot.error)) return null;
     const total = Number(snapshot.total) || 0;
     const done = Number(snapshot.done) || 0;
@@ -142,6 +142,7 @@ function OrganizePanel({snapshot, onCancel, onClose}) {
     let title = 'AI 整理';
     if (running) title = cancelling ? 'AI 整理 · 正在取消' : 'AI 整理中';
     else if (snapshot.cancelled) title = 'AI 整理已取消';
+    else if (snapshot.interrupted) title = 'AI 整理已中断';
     else if (snapshot.error) title = 'AI 整理失败';
     else title = 'AI 整理完成';
     const currentStage = current
@@ -175,10 +176,18 @@ function OrganizePanel({snapshot, onCancel, onClose}) {
                             {cancelling ? '正在取消…' : '取消整理'}
                         </button>
                     ) : (
-                        <button className="btn" onClick={onClose}>收起结果</button>
+                        <>
+                            {snapshot.interrupted && onResume ? (
+                                <button className="btn primary" onClick={onResume}>继续整理</button>
+                            ) : null}
+                            <button className="btn" onClick={onClose}>收起结果</button>
+                        </>
                     )}
                 </div>
             </div>
+            {!running && snapshot.interrupted ? (
+                <div className="muted small">已保留已完成进度，继续整理会跳过已处理歌曲，从中断处接着处理。</div>
+            ) : null}
             <div className="music-organize-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
                 <div className="music-organize-progress-bar" style={{width: `${percent}%`}}/>
             </div>
@@ -1042,6 +1051,7 @@ export default function MusicPage({status}) {
                 <OrganizePanel
                     snapshot={organizeStatus}
                     onCancel={cancelOrganize}
+                    onResume={() => startOrganize(null)}
                     onClose={() => setOrganizeHidden(true)}
                 />
             ) : null}

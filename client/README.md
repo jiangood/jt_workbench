@@ -68,9 +68,9 @@ npm run tauri build -- --debug --no-bundle
 - `music_get_lrc` / `music_cached_bytes`：读取并缓存同名歌词（UTF-8 / GB18030 / BIG5 解码），`music_cached_bytes` 作为自定义协议不可用时的 Blob 回退；
 - `music_auto_lyrics` / `music_auto_metadata`：在线搜索歌词与曲目信息（LRCLIB 优先、网易云兜底），歌词写回网盘同名 `.lrc`，元数据写入音频文件自身标签并覆盖上传回网盘原路径（不再写入 `.meta.json`）；
 - `music_get_tags` / `music_update_tags`：读取音频文件自身标签并在「编辑音频标签」弹窗中手动修改歌名/歌手/专辑（留空歌手或专辑会清除对应标签），用 lofty 写回音频文件后覆盖上传回网盘原路径，并同步更新本机缓存与 `music/index.json`；
-- `music_online_search` / `music_online_download` / `music_online_replace`：在线聚合搜索（网易云音乐、QQ 音乐、酷我音乐）、解析并流式下载音频（`music-online-progress` 进度事件）写入标签后上传到网盘当前音乐文件夹；替换模式按在线歌曲信息将文件规范化为「歌名 - 歌手.<ext>」（同名自动追加序号），重写歌名/歌手/专辑标签、同步重命名同名 `.lrc` 歌词并删除旧文件、清理旧本地缓存；
+- `music_online_search` / `music_online_download` / `music_online_replace`：在线聚合搜索（网易云音乐、QQ 音乐、酷我音乐）、解析并流式下载音频（`music-online-progress` 进度事件）写入标签后上传到网盘当前音乐文件夹；替换模式按在线歌曲信息将文件规范化为「歌名 - 歌手.<ext>」（同名自动追加序号），重写歌名/歌手/专辑标签、同步重命名同名 `.lrc` 歌词并删除旧文件、清理旧本地缓存；在线接口请求统一限速（约 1.2–1.8 秒随机间隔），命中上游风控/cookie 异常/429 时立即短路该来源剩余音质与备用地址并进入约 15 分钟冷却，避免连续重试加剧风控；
 - `music_preview_fix_name` / `music_apply_fix`：AI 纠正歌曲信息的预览与写入；`music_ai_fix_all`：批量处理全部曲库，先以本地解析信息在音乐网站匹配（高分且有专辑时跳过 AI），未命中再调用 AI 并二次校验，仅可靠且有变化时自动写入标签并重命名，进度通过 `music-auto-progress`（`kind=fix`）推送；`ai_config_get` / `ai_config_save` 保存本机 OpenAI 兼容模型配置（默认 OpenCode 免费模型 `deepseek-v4.1-flash-free`，Base URL `https://opencode.ai/inference/openai/v1`，免费额度受限时自动回退 `https://text.pollinations.ai/v1` 的 `openai-fast` 匿名模型并进入冷却退避）；预览通过 QQ 音乐、酷狗音乐、网易云音乐与 LRCLIB 检索校验，返回可人工核对的修改项；确认后写入音频标签、重命名百度网盘音频与同名 `.lrc` 并更新本机缓存与 `music/index.json`；
-- `music_ai_organize_start` / `music_ai_organize_status` / `music_ai_organize_cancel`：统一的「AI 整理」后台任务，逐个曲目完成歌曲信息与文件名整理、音频标签更新、缺失歌词补全以及可靠的更高音质替换；状态保存在后端内存并通过 `music-organize-progress` 实时推送进度、当前阶段与逐曲结果，切换页面不中断任务；
+- `music_ai_organize_start` / `music_ai_organize_status` / `music_ai_organize_cancel`：统一的「AI 整理」后台任务，逐个曲目完成歌曲信息与文件名整理、音频标签更新、缺失歌词补全以及可靠的更高音质替换；状态保存在后端内存并通过 `music-organize-progress` 实时推送进度、当前阶段与逐曲结果，切换页面不中断任务；全部曲库整理每处理完一首即持久化到本机 `music-organize-progress.json`（按最终文件路径去重），取消、异常或应用退出后再次开始会自动跳过已处理曲目继续剩余任务，正常完成后清理进度文件，状态接口在应用重启后也会恢复并提示上次中断进度；
 - 播放器偏好保存在本机缓存 `music_player_prefs`，音效配置保存在 `music_audio_fx`，在线下载音质偏好保存在 `music_online_quality`；播放逻辑位于 `src/musicPlayer.js`（单例 HTMLAudio + Media Session 尽力适配），音效处理位于 `src/audioFx.js`（Web Audio 10 段均衡器，关闭时真正直通）。
 
 书籍模块更新与接口：

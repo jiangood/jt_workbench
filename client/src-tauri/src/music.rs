@@ -3690,6 +3690,14 @@ async fn organize_one_track(
                         let mut upgraded = false;
                         let mut quality_note = String::new();
                         for song in candidates.into_iter().take(3) {
+                            if let Some(message) =
+                                music_online::source_cooldown_message(&song.source)
+                            {
+                                if quality_note.is_empty() {
+                                    quality_note = format!("解析在线音质失败：{message}");
+                                }
+                                continue;
+                            }
                             match music_online::resolve_audio(&song.source, &song.id, "lossless")
                                 .await
                             {
@@ -3831,7 +3839,13 @@ async fn organize_one_track(
                                     }
                                 }
                                 Err(err) => {
-                                    quality_note = format!("解析在线音质失败：{err}");
+                                    let next_note = format!("解析在线音质失败：{err}");
+                                    if quality_note.is_empty()
+                                        || music_online::source_is_cooling_down(&song.source)
+                                        || !quality_note.contains("风控")
+                                    {
+                                        quality_note = next_note;
+                                    }
                                 }
                             }
                         }
@@ -5090,5 +5104,48 @@ mod tests {
         assert_eq!(cleared.album, None);
         assert!(cleared.has_tags);
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn organize_progress_keys_prefer_final_path() {
+        let track = json!({"id": "old", "path": "音乐/晴天.flac", "remotePath": "音乐/晴天.flac"});
+        assert_eq!(organize_target_key(&track), "path:音乐/晴天.flac");
+        let result = OrganizeItemResult {
+            id: "new".into(),
+            path: "音乐/晴天.flac".into(),
+            status: "success".into(),
+            ..OrganizeItemResult::default()
+        };
+        assert_eq!(organize_result_key(&result), organize_target_key(&track));
+        assert_eq!(
+            organize_key(None, Some("track-1")),
+            "id:track-1"
+        );
+        let restored = organize_progress_snapshot(OrganizeProgress {
+            scope: "all".into(),
+            updated_at: 42,
+            total: 3,
+            items: vec![
+                result,
+                OrganizeItemResult {
+                    id: "skip".into(),
+                    path: "音乐/七里香.flac".into(),
+                    status: "skipped".into(),
+                    ..OrganizeItemResult::default()
+                },
+                OrganizeItemResult {
+                    id: "fail".into(),
+                    path: "音乐/稻香.flac".into(),
+                    status: "failed".into(),
+                    ..OrganizeItemResult::default()
+                },
+            ],
+        });
+        assert!(restored.interrupted);
+        assert_eq!(restored.total, 3);
+        assert_eq!(restored.done, 3);
+        assert_eq!(restored.success, 1);
+        assert_eq!(restored.skipped, 1);
+        assert_eq!(restored.failed, 1);
     }
 }
