@@ -2920,6 +2920,10 @@ p {
     max-width: 440px;
 }
 
+.music-search-toggle {
+    display: none;
+}
+
 .music-summary {
     margin-left: auto;
     white-space: nowrap;
@@ -4010,9 +4014,33 @@ p {
         margin-bottom: 8px;
     }
 
+    .music-search-toggle {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex: 0 0 auto;
+        width: 34px;
+        height: 34px;
+        padding: 0;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--panel);
+        color: var(--text);
+    }
+
+    .music-search-toggle:active {
+        background: var(--panel-soft);
+    }
+
     .music-search {
-        flex: 1 1 100%;
+        display: none;
+        flex: 1 1 140px;
         max-width: none;
+        min-width: 0;
+    }
+
+    .music-search.is-open {
+        display: block;
     }
 
     .music-search .input {
@@ -4035,7 +4063,7 @@ p {
     }
 
     .music-summary {
-        margin-left: 0;
+        margin-left: auto;
         font-size: 11px;
         line-height: 1.4;
     }

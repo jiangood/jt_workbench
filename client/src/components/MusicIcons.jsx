@@ -40,6 +40,18 @@ const STROKE_ICONS = {
         </>
     ),
     down: <polyline points="6 9 12 15 18 9"/>,
+    search: (
+        <>
+            <circle cx="11" cy="11" r="7"/>
+            <line x1="16.5" y1="16.5" x2="21" y2="21"/>
+        </>
+    ),
+    close: (
+        <>
+            <line x1="6" y1="6" x2="18" y2="18"/>
+            <line x1="18" y1="6" x2="6" y2="18"/>
+        </>
+    ),
     folder: (
         <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
     ),
