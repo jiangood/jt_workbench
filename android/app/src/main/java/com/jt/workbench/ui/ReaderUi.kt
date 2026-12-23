@@ -77,6 +77,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -644,7 +647,7 @@ internal fun ReaderTextBlock(
     block: EpubBlock.Text,
     prefs: ReaderPrefs,
     theme: ReaderTheme,
-    highlighted: Boolean,
+    highlightRange: IntRange? = null,
 ) {
     val fontFamily = when (prefs.family) {
         "serif" -> FontFamily.Serif
@@ -658,14 +661,8 @@ internal fun ReaderTextBlock(
     }
     val size = prefs.fontSize
     val baseLineHeight = (size * prefs.lineHeight).sp
-    val highlightModifier = if (highlighted) {
-        Modifier
-            .fillMaxWidth()
-            .background(theme.fg.copy(alpha = 0.10f), RoundedCornerShape(6.dp))
-            .padding(horizontal = 6.dp, vertical = 4.dp)
-    } else {
-        Modifier.fillMaxWidth()
-    }
+    val highlightColor = Color(0x4DFFC400)
+    val baseModifier = Modifier.fillMaxWidth()
     when (block.style) {
         BlockStyle.TITLE -> BlockText(
             text = block.text,
@@ -675,7 +672,9 @@ internal fun ReaderTextBlock(
             fontStyle = FontStyle.Normal,
             fontFamily = fontFamily,
             color = theme.fg,
-            modifier = highlightModifier,
+            modifier = baseModifier,
+            highlightRange = highlightRange,
+            highlightColor = highlightColor,
         )
         BlockStyle.HEADING -> BlockText(
             text = block.text,
@@ -685,7 +684,9 @@ internal fun ReaderTextBlock(
             fontStyle = FontStyle.Normal,
             fontFamily = fontFamily,
             color = theme.fg,
-            modifier = highlightModifier,
+            modifier = baseModifier,
+            highlightRange = highlightRange,
+            highlightColor = highlightColor,
         )
         BlockStyle.SUBHEADING -> BlockText(
             text = block.text,
@@ -695,10 +696,12 @@ internal fun ReaderTextBlock(
             fontStyle = FontStyle.Normal,
             fontFamily = fontFamily,
             color = theme.fg,
-            modifier = highlightModifier,
+            modifier = baseModifier,
+            highlightRange = highlightRange,
+            highlightColor = highlightColor,
         )
         BlockStyle.QUOTE -> Row(
-            modifier = highlightModifier.height(IntrinsicSize.Min),
+            modifier = baseModifier.height(IntrinsicSize.Min),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
@@ -717,6 +720,8 @@ internal fun ReaderTextBlock(
                 fontFamily = fontFamily,
                 color = theme.sub,
                 modifier = Modifier.weight(1f),
+                highlightRange = highlightRange?.let { (it.first + 1)..(it.last + 1) },
+                highlightColor = highlightColor,
             )
         }
         BlockStyle.LIST -> BlockText(
@@ -727,10 +732,12 @@ internal fun ReaderTextBlock(
             fontStyle = FontStyle.Normal,
             fontFamily = fontFamily,
             color = theme.fg,
-            modifier = highlightModifier.padding(start = 10.dp),
+            modifier = baseModifier.padding(start = 10.dp),
+            highlightRange = highlightRange,
+            highlightColor = highlightColor,
         )
         BlockStyle.CODE -> Box(
-            modifier = highlightModifier
+            modifier = baseModifier
                 .clip(RoundedCornerShape(8.dp))
                 .background(theme.panel)
                 .border(1.dp, theme.border, RoundedCornerShape(8.dp))
@@ -745,6 +752,8 @@ internal fun ReaderTextBlock(
                 fontFamily = FontFamily.Monospace,
                 color = theme.fg,
                 modifier = Modifier.fillMaxWidth(),
+                highlightRange = highlightRange,
+                highlightColor = highlightColor,
             )
         }
         BlockStyle.BODY -> BlockText(
@@ -755,7 +764,9 @@ internal fun ReaderTextBlock(
             fontStyle = FontStyle.Normal,
             fontFamily = fontFamily,
             color = theme.fg,
-            modifier = highlightModifier,
+            modifier = baseModifier,
+            highlightRange = highlightRange,
+            highlightColor = highlightColor,
         )
     }
 }
@@ -770,9 +781,25 @@ private fun BlockText(
     fontFamily: FontFamily,
     color: Color,
     modifier: Modifier,
+    highlightRange: IntRange? = null,
+    highlightColor: Color = Color(0x4DFFC400),
 ) {
+    val content = if (highlightRange == null) {
+        AnnotatedString(text)
+    } else {
+        val start = highlightRange.first.coerceIn(0, text.length)
+        val end = (highlightRange.last + 1).coerceIn(start, text.length)
+        if (start >= end) {
+            AnnotatedString(text)
+        } else {
+            buildAnnotatedString {
+                append(text)
+                addStyle(SpanStyle(background = highlightColor), start, end)
+            }
+        }
+    }
     Text(
-        text = text,
+        text = content,
         modifier = modifier,
         color = color,
         fontSize = fontSize,

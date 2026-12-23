@@ -33,6 +33,13 @@ import {
     normalizeReaderPrefs,
     themeByKey,
 } from '../books.js';
+import {
+    cancelScroll,
+    clearSpeechHighlights,
+    findTextRange,
+    scrollRangeIntoView,
+    setSpeechHighlight,
+} from '../readerHighlight.js';
 
 function clamp(n, min, max) {
     return Math.max(min, Math.min(max, n));
@@ -40,6 +47,22 @@ function clamp(n, min, max) {
 
 function normalizeHref(href) {
     return String(href || '').split('#')[0].split('?')[0].replace(/^\.\//, '');
+}
+
+function compactSpeechText(text) {
+    return String(text || '')
+        .replace(/[\s\u00a0]+/g, '')
+        .replace(/[“”"'‘’《》〈〉【】\[\]（）()·•\-—–_:：,，.。!！?？;；、]/g, '');
+}
+
+/** 正文里已经出现章节标题（忽略空白、标点及「第X章」序号差异）时不再额外播报标题 */
+function speechTitleInBody(title, body) {
+    const key = compactSpeechText(title);
+    if (!key) return true;
+    const bodyKey = compactSpeechText(body);
+    if (bodyKey.includes(key)) return true;
+    const tail = key.replace(/^第[0-9一二三四五六七八九十百千零〇两]+[章节回卷部篇集]/, '');
+    return tail.length >= 2 && bodyKey.includes(tail);
 }
 
 function flattenToc(items, depth = 0, out = []) {
@@ -522,6 +545,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     const speechContinueRef = useRef(null);
     const chapterIndexRef = useRef(0);
     const speechStartingRef = useRef(false);
+    const speechFollowRef = useRef({doc: null, root: null, lastEnd: 0, sectionIndex: -1});
 
     useEffect(() => { speechRateRef.current = speechRate; }, [speechRate]);
     useEffect(() => { speechVolumeRef.current = speechVolume; }, [speechVolume]);
@@ -603,8 +627,11 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
         if (!node) return [];
         const title = currentTocTitle(href, spineIndex);
         const bodyText = domToText(node);
-        const text = title && !bodyText.includes(title) ? `${title}\n${bodyText}` : bodyText;
-        return splitSpeechText(text);
+        const chunks = [];
+        // 标题单独成块：既让朗读先报章节名，也避免标题和正文首句粘在一起后无法在正文中定位高亮
+        if (title && !speechTitleInBody(title, bodyText)) chunks.push(...splitSpeechText(title));
+        chunks.push(...splitSpeechText(bodyText));
+        return chunks;
     }, [currentTocTitle]);
 
     /** 当前章节读完后自动切下一章并追加朗读队列 */
@@ -639,6 +666,57 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     }, [chapterSpeechChunks, currentTocTitle]);
     speechContinueRef.current = continueSpeechNextChapter;
 
+    /** 高亮正在朗读的句子，并把正文滚到它附近 */
+    const handleSpeechChunk = useCallback((text) => {
+        const rendition = renditionRef.current;
+        const container = rendition?.manager?.container || viewerRef.current;
+        const clearAll = () => {
+            if (!rendition) return;
+            try {
+                clearSpeechHighlights(rendition.getContents ? rendition.getContents() : []);
+            } catch {
+                /* 渲染器已销毁 */
+            }
+        };
+        if (!text) {
+            clearAll();
+            if (container) cancelScroll(container);
+            speechFollowRef.current = {doc: null, root: null, lastEnd: 0, sectionIndex: -1};
+            return;
+        }
+        if (!rendition) return;
+        let contentsList = [];
+        try {
+            const contents = rendition.getContents ? rendition.getContents() : [];
+            contentsList = Array.isArray(contents) ? contents : (contents ? [contents] : []);
+        } catch {
+            contentsList = [];
+        }
+        if (!contentsList.length) return;
+        const locationIndex = Number(rendition.location?.start?.index);
+        const sectionIndex = Number.isFinite(locationIndex) ? locationIndex : chapterIndexRef.current;
+        const follow = speechFollowRef.current;
+        const sameDoc = follow.doc && contentsList.some((item) => item?.document === follow.doc);
+        const target = contentsList.find((item) => Number(item?.sectionIndex) === sectionIndex)
+            || (sameDoc ? contentsList.find((item) => item?.document === follow.doc) : null)
+            || contentsList[0];
+        const doc = target?.document;
+        const root = doc?.body || doc?.documentElement;
+        if (!doc || !root) return;
+        const from = sameDoc && follow.root === root && follow.sectionIndex === sectionIndex
+            ? Math.max(0, follow.lastEnd - 40)
+            : 0;
+        const hit = findTextRange(doc, root, text, from);
+        clearAll();
+        if (!hit) {
+            speechFollowRef.current = {doc, root, lastEnd: 0, sectionIndex};
+            return;
+        }
+        speechFollowRef.current = {doc, root, lastEnd: hit.end, sectionIndex};
+        setSpeechHighlight(doc, hit.range);
+        scrollRangeIntoView(container, hit.range, doc.defaultView?.frameElement || null);
+    }, []);
+
     // 原生 TTS 事件监听与生命周期
     useEffect(() => {
         if (!speechAvailable) return undefined;
@@ -647,6 +725,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
             onDrained: () => {
                 void speechContinueRef.current?.();
             },
+            onChunk: (text) => handleSpeechChunk(text),
             onError: (message, code) => {
                 if (code === 'no-engine' || code === 'no-voice') {
                     setSpeechAlert({
@@ -667,7 +746,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                 /* ignore */
             }
         };
-    }, [speechAvailable]);
+    }, [speechAvailable, handleSpeechChunk]);
 
     const startSpeech = useCallback(async () => {
         const player = speechRef.current;
@@ -992,6 +1071,12 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
             cancelled = true;
             autoScrollRef.current = 0;
             try { speechRef.current?.stop(); } catch { /* ignore */ }
+            try {
+                const contents = rendition?.getContents ? rendition.getContents() : [];
+                clearSpeechHighlights(contents);
+            } catch {
+                /* ignore */
+            }
             try { rendition?.destroy(); } catch { /* ignore */ }
             try { ebook?.destroy(); } catch { /* ignore */ }
             renditionRef.current = null;

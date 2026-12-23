@@ -632,6 +632,11 @@ fun ReaderScreen(
     } else {
         -1
     }
+    val speakingRange = if (ttsState != TtsUiState.IDLE && ttsChunkIndex >= 0) {
+        ttsPlan?.chunkRanges?.getOrNull(ttsChunkIndex)
+    } else {
+        null
+    }
 
     LaunchedEffect(speakingBlockIndex, ttsState) {
         if (ttsState != TtsUiState.PLAYING || speakingBlockIndex < 0) return@LaunchedEffect
@@ -771,7 +776,7 @@ fun ReaderScreen(
                                         block = block,
                                         prefs = readerPrefs,
                                         theme = theme,
-                                        highlighted = speakingBlockIndex == index,
+                                        highlightRange = if (speakingBlockIndex == index) speakingRange else null,
                                     )
                                     is EpubBlock.Image -> ReaderImageBlock(
                                         bytes = current.images[block.path],

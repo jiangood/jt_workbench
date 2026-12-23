@@ -62,6 +62,7 @@ class ReaderLogicTest {
         val plan = buildSpeechPlan(blocks, 180)
         assertEquals(listOf("第一章", "第一句。第二句。"), plan.chunks)
         assertEquals(listOf(0, 2), plan.blockIndices)
+        assertEquals(listOf(0..2, 0..7), plan.chunkRanges)
     }
 
     @Test
@@ -78,10 +79,12 @@ class ReaderLogicTest {
         val fromImage = sliceSpeechPlan(plan, 1)
         assertEquals(listOf("第一段。第二段。", "第三段。"), fromImage?.chunks)
         assertEquals(listOf(2, 3), fromImage?.blockIndices)
+        assertEquals(listOf(0..7, 0..3), fromImage?.chunkRanges)
 
         val fromLast = sliceSpeechPlan(plan, 3)
         assertEquals(listOf("第三段。"), fromLast?.chunks)
         assertEquals(listOf(3), fromLast?.blockIndices)
+        assertEquals(listOf(0..3), fromLast?.chunkRanges)
 
         assertEquals(null, sliceSpeechPlan(plan, 4))
         assertEquals(null, sliceSpeechPlan(SpeechPlan(emptyList(), emptyList()), 0))

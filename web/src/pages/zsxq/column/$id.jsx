@@ -25,6 +25,22 @@ export const pageMeta = {layout: 'blank', title: '专栏阅读'}
 /** 记住每个专栏最近读到的文章，下次进入直接续读 */
 const POS_PREFIX = 'zsxq:column:pos:'
 
+function compactSpeechText(text) {
+    return String(text || '')
+        .replace(/[\s\u00a0]+/g, '')
+        .replace(/[“”"'‘’《》〈〉【】\[\]（）()·•\-—–_:：,，.。!！?？;；、]/g, '')
+}
+
+/** 正文里已经出现文章标题（忽略空白、标点及「第X章」序号差异）时不再额外播报标题 */
+function speechTitleInBody(title, body) {
+    const key = compactSpeechText(title)
+    if (!key) return true
+    const bodyKey = compactSpeechText(body)
+    if (bodyKey.includes(key)) return true
+    const tail = key.replace(/^第[0-9一二三四五六七八九十百千零〇两]+[章节回卷部篇集]/, '')
+    return tail.length >= 2 && bodyKey.includes(tail)
+}
+
 /**
  * 专栏阅读：像书籍一样按目录阅读。
  *
@@ -282,7 +298,10 @@ export default class ZsxqColumnReaderPage extends React.Component {
 
         const title = this.state.toc[this.state.currentIndex]?.title || ''
         const body = domToText(clone)
-        return splitSpeechText(title && !body.includes(title) ? `${title}\n${body}` : body)
+        const chunks = []
+        if (title && !speechTitleInBody(title, body)) chunks.push(...splitSpeechText(title))
+        chunks.push(...splitSpeechText(body))
+        return chunks
     }
 
     startSpeech = () => {
