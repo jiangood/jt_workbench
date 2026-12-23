@@ -26,8 +26,17 @@ import android.os.PowerManager
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import com.k2fsa.sherpa.onnx.OfflineTts
+import com.k2fsa.sherpa.onnx.OfflineTtsConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlin.math.log10
 import kotlin.math.roundToInt
 
@@ -37,8 +46,11 @@ import kotlin.math.roundToInt
  * <p>朗读队列放在原生侧，网页只需在开始/续读下一章时把切好的文本发过来；后台播放时
  * WebView 的 JS 定时器可能被节流，但每句读完由原生直接续读，不依赖网页回调。</p>
  *
- * <p>优先把句子合成到临时 WAV 再用 MediaPlayer + LoudnessEnhancer 播放，以便走媒体音量流并
- * 支持音量增强；合成或播放器不可用时回退到 TextToSpeech 直接朗读。</p>
+ * <p>优先使用免费开源的端侧神经语音 sherpa-onnx + MeloTTS 中文模型（首次听书时按需下载约 60MB
+ * 模型到应用私有目录，离线可用）；模型不可用或合成失败时回退到系统 TextToSpeech 引擎。</p>
+ *
+ * <p>句子合成到临时 WAV 后用 MediaPlayer + LoudnessEnhancer 播放，以便走媒体音量流并支持
+ * 音量增强；合成或播放器不可用时回退到 TextToSpeech 直接朗读。</p>
  *
  * <p>前台服务 + 常亮锁保证锁屏/切后台后继续朗读，通知栏提供暂停/继续/停止。</p>
  */
@@ -57,7 +69,22 @@ class TtsService : Service() {
         private const val TTS_DIR = "tts"
         private const val MIN_VOLUME = 1.0f
         private const val MAX_VOLUME = 2.0f
+        private const val NEURAL_MODEL_DIR = "tts/vits-melo-tts-zh_en"
+        private const val NEURAL_MODEL_REVISION = "a0d5c6a264c0ef92d70d8661d8cc502d79627cd6"
+        private val NEURAL_MODEL_FILES = listOf(
+            ModelFile("model.int8.onnx", 53517430L),
+            ModelFile("lexicon.txt", 6837671L),
+            ModelFile("tokens.txt", 655L),
+            ModelFile("date.fst", 59154L),
+            ModelFile("number.fst", 64482L),
+        )
+        private val NEURAL_MODEL_BASES = listOf(
+            "https://hf-mirror.com/csukuangfj/vits-melo-tts-zh_en/resolve/$NEURAL_MODEL_REVISION/",
+            "https://huggingface.co/csukuangfj/vits-melo-tts-zh_en/resolve/$NEURAL_MODEL_REVISION/",
+        )
     }
+
+    private data class ModelFile(val name: String, val size: Long)
 
     interface Listener {
         fun onEvent(event: String, index: Int)
@@ -80,10 +107,25 @@ class TtsService : Service() {
     private var tts: TextToSpeech? = null
     private var ready = false
     private var unsupported = false
+    private var unsupportedReason = "no-engine"
     private var pendingPlay = false
     private val triedEngines = mutableSetOf<String>()
     private var anyEngine = false
     private var engineGeneration = 0
+
+    /* ---------------- 端侧神经语音 ---------------- */
+
+    private val neuralExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "jt-neural-tts").apply { isDaemon = true }
+    }
+    private var neuralTts: OfflineTts? = null
+    private var neuralMode = false
+    private var neuralLoading = false
+    private var neuralUnavailable = false
+    private var prepareToken = 0
+    private var downloadPercent = -1
+    private var lastReportedDownloadPercent = -1
+    private var lastReportedDownloadAt = 0L
 
     private val chunks = ArrayList<String>()
     private var cursor = 0
@@ -196,6 +238,7 @@ class TtsService : Service() {
 
     override fun onDestroy() {
         runId += 1
+        cancelNeuralPrepare()
         directUtterance = ""
         releasePlayer()
         cancelPendingSynth()
@@ -211,6 +254,16 @@ class TtsService : Service() {
         }
         tts = null
         ready = false
+        try {
+            neuralTts?.release()
+        } catch (_: Exception) {
+        }
+        neuralTts = null
+        neuralMode = false
+        try {
+            neuralExecutor.shutdownNow()
+        } catch (_: Exception) {
+        }
         releaseWakeLock()
         mediaSession?.isActive = false
         mediaSession?.release()
@@ -218,7 +271,7 @@ class TtsService : Service() {
         super.onDestroy()
     }
 
-    fun isReady(): Boolean = ready
+    fun isReady(): Boolean = speechReady()
 
     /* ---------------- 队列控制 ---------------- */
 
@@ -237,6 +290,7 @@ class TtsService : Service() {
         cleanupTempFiles()
         directFallback = false
         pausedByFocus = false
+        neuralUnavailable = false
         label = title
         this.bookTitle = bookTitle
         chunks.clear()
@@ -251,18 +305,13 @@ class TtsService : Service() {
         ensureForeground()
         if (!speaking) return
         ensureStarted()
-        if (ready) {
-            requestAudioFocus()
-            playCurrent()
-        } else {
-            pendingPlay = true
-        }
+        playOrPrepare()
         updateNotification()
         emit("start")
     }
 
     fun appendQueue(list: List<String>, title: String, bookTitle: String = "") {
-        if (list.isEmpty() || unsupported) return
+        if (list.isEmpty()) return
         if (title.isNotBlank()) label = title
         if (bookTitle.isNotBlank()) this.bookTitle = bookTitle
         val idle = !speaking && !paused
@@ -285,15 +334,234 @@ class TtsService : Service() {
             ensureForeground()
             if (!speaking) return
             ensureStarted()
+            playOrPrepare()
+            emit("start")
+        }
+        updateNotification()
+    }
+
+    /** 当前是否具备开始朗读的条件：神经语音已就绪，或系统语音引擎已就绪且不在准备神经语音 */
+    private fun speechReady(): Boolean = !neuralLoading && (neuralMode || ready)
+
+    private fun playOrPrepare() {
+        if (neuralMode) {
+            requestAudioFocus()
+            playCurrent()
+            return
+        }
+        if (neuralUnavailable) {
             if (ready) {
                 requestAudioFocus()
                 playCurrent()
             } else {
                 pendingPlay = true
             }
-            emit("start")
+            return
         }
-        updateNotification()
+        prepareNeuralThenPlay()
+    }
+
+    private fun prepareNeuralThenPlay() {
+        cancelNeuralPrepare()
+        val rid = runId
+        val token = prepareToken
+        neuralLoading = true
+        lastReportedDownloadPercent = -1
+        lastReportedDownloadAt = 0L
+        downloadPercent = if (neuralModelInstalled()) -1 else 0
+        if (downloadPercent >= 0) {
+            emit("downloading", 0)
+            updateNotification()
+        }
+        neuralExecutor.execute {
+            // JNI 库只打包了 arm64-v8a；其他 ABI 直接走系统语音，避免白下载模型
+            val dir = if (neuralAbiSupported()) ensureNeuralModel(rid) else null
+            if (rid != runId || token != prepareToken) return@execute
+            var loaded: OfflineTts? = null
+            if (dir != null) {
+                try {
+                    loaded = createNeuralTts(dir)
+                } catch (t: Throwable) {
+                    Log.e(TAG, "初始化离线神经语音失败", t)
+                }
+            }
+            if (rid != runId || token != prepareToken) {
+                try {
+                    loaded?.release()
+                } catch (_: Exception) {
+                }
+                return@execute
+            }
+            main.post {
+                if (rid != runId || token != prepareToken) {
+                    try {
+                        loaded?.release()
+                    } catch (_: Exception) {
+                    }
+                    return@post
+                }
+                neuralLoading = false
+                downloadPercent = -1
+                pendingPlay = false
+                if (loaded != null) {
+                    try {
+                        neuralTts?.release()
+                    } catch (_: Exception) {
+                    }
+                    neuralTts = loaded
+                    neuralMode = true
+                    neuralUnavailable = false
+                    updateNotification()
+                    if (speaking && !paused) {
+                        requestAudioFocus()
+                        playCurrent()
+                    }
+                } else {
+                    neuralMode = false
+                    neuralUnavailable = true
+                    Log.w(TAG, "离线神经语音不可用，回退系统语音")
+                    emit("neural-fallback")
+                    updateNotification()
+                    if (speaking && !paused) {
+                        if (ready) {
+                            requestAudioFocus()
+                            playCurrent()
+                        } else {
+                            pendingPlay = true
+                            if (unsupported) emit(unsupportedReason)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun cancelNeuralPrepare() {
+        prepareToken += 1
+        neuralLoading = false
+        downloadPercent = -1
+    }
+
+    private fun neuralAbiSupported(): Boolean =
+        Build.SUPPORTED_ABIS.any { it == "arm64-v8a" }
+
+    private fun neuralModelDir(): File = File(filesDir, NEURAL_MODEL_DIR)
+
+    private fun neuralModelInstalled(): Boolean {
+        val dir = neuralModelDir()
+        return NEURAL_MODEL_FILES.all { entry ->
+            val file = File(dir, entry.name)
+            file.isFile && file.length() == entry.size
+        }
+    }
+
+    private fun ensureNeuralModel(rid: Int): File? {
+        val dir = neuralModelDir()
+        if (!dir.isDirectory && !dir.mkdirs()) return null
+        val total = NEURAL_MODEL_FILES.sumOf { it.size }
+        var doneBefore = 0L
+        for (entry in NEURAL_MODEL_FILES) {
+            if (rid != runId) return null
+            val target = File(dir, entry.name)
+            if (target.isFile && target.length() == entry.size) {
+                doneBefore += entry.size
+                continue
+            }
+            if (target.exists()) target.delete()
+            val part = File(dir, entry.name + ".part")
+            var saved = false
+            for (base in NEURAL_MODEL_BASES) {
+                if (rid != runId) return null
+                if (part.isFile && part.length() > entry.size) part.delete()
+                val existing = if (part.isFile) part.length() else 0L
+                var conn: HttpURLConnection? = null
+                try {
+                    conn = (URL(base + entry.name).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 20_000
+                        readTimeout = 30_000
+                        instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", "jt-workbench-android")
+                        if (existing > 0L) setRequestProperty("Range", "bytes=$existing-")
+                    }
+                    val code = conn.responseCode
+                    if (code != HttpURLConnection.HTTP_OK && code != 206) {
+                        Log.w(TAG, "下载语音模型失败 ${entry.name}：HTTP $code（$base）")
+                        continue
+                    }
+                    val append = code == 206 && existing > 0L
+                    var written = if (append) doneBefore + existing else doneBefore
+                    FileOutputStream(part, append).use { out ->
+                        conn.inputStream.use { input ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                if (rid != runId) return null
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                out.write(buffer, 0, count)
+                                written += count
+                                val percent = if (total > 0) ((written * 100) / total).toInt() else 0
+                                reportNeuralDownload(percent)
+                            }
+                        }
+                    }
+                    if (part.length() == entry.size) {
+                        if (target.exists()) target.delete()
+                        if (part.renameTo(target)) {
+                            doneBefore += entry.size
+                            saved = true
+                            break
+                        }
+                    } else {
+                        Log.w(TAG, "语音模型大小不符 ${entry.name}：${part.length()} != ${entry.size}")
+                        if (part.length() > entry.size) part.delete()
+                    }
+                } catch (e: Exception) {
+                    if (rid != runId) return null
+                    Log.w(TAG, "下载语音模型失败 ${entry.name}（$base）", e)
+                } finally {
+                    try {
+                        conn?.disconnect()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            if (!saved) return null
+        }
+        return if (neuralModelInstalled()) dir else null
+    }
+
+    private fun reportNeuralDownload(percent: Int) {
+        val clamped = percent.coerceIn(0, 100)
+        val now = System.currentTimeMillis()
+        if (clamped == lastReportedDownloadPercent && now - lastReportedDownloadAt < 800) return
+        if (clamped < 100 && now - lastReportedDownloadAt < 300) return
+        lastReportedDownloadPercent = clamped
+        lastReportedDownloadAt = now
+        main.post {
+            if (!neuralLoading) return@post
+            downloadPercent = clamped
+            emit("downloading", clamped)
+            updateNotification()
+        }
+    }
+
+    private fun createNeuralTts(dir: File): OfflineTts {
+        val config = OfflineTtsConfig(
+            model = OfflineTtsModelConfig(
+                vits = OfflineTtsVitsModelConfig(
+                    model = File(dir, "model.int8.onnx").absolutePath,
+                    lexicon = File(dir, "lexicon.txt").absolutePath,
+                    tokens = File(dir, "tokens.txt").absolutePath,
+                ),
+                numThreads = 2,
+                debug = false,
+                provider = "cpu",
+            ),
+            ruleFsts = File(dir, "date.fst").absolutePath + "," + File(dir, "number.fst").absolutePath,
+            maxNumSentences = 1,
+            silenceScale = 0.2f,
+        )
+        return OfflineTts(config = config)
     }
 
     /** 标记为已启动服务：解绑 Activity 后仍继续后台朗读 */
@@ -321,7 +589,7 @@ class TtsService : Service() {
         releasePlayer()
         cancelPendingSynth()
         if (speaking && !paused) {
-            if (!ready) {
+            if (!speechReady()) {
                 pendingPlay = true
                 updateNotification()
                 return
@@ -399,6 +667,7 @@ class TtsService : Service() {
         bookTitle = ""
         directUtterance = ""
         runId += 1
+        cancelNeuralPrepare()
         releasePlayer()
         cancelPendingSynth()
         cleanupTempFiles()
@@ -420,9 +689,11 @@ class TtsService : Service() {
         val hadPrefetch = prefetch != null
         if (hadPrefetch) {
             discardPrefetch()
-            try {
-                tts?.stop()
-            } catch (_: Exception) {
+            if (!neuralMode) {
+                try {
+                    tts?.stop()
+                } catch (_: Exception) {
+                }
             }
         }
         if (!directFallback && hadPrefetch && speaking && !paused &&
@@ -503,7 +774,7 @@ class TtsService : Service() {
         })
         ready = true
         emit("ready")
-        if (pendingPlay && speaking && !paused) {
+        if (pendingPlay && speaking && !paused && !neuralLoading && !neuralMode) {
             pendingPlay = false
             requestAudioFocus()
             playCurrent()
@@ -513,7 +784,15 @@ class TtsService : Service() {
     /** reason: no-engine（没有可用引擎）/ no-voice（有引擎但没有中文语音包） */
     private fun markUnsupported(reason: String) {
         unsupported = true
+        unsupportedReason = reason
         ready = false
+        try {
+            tts?.shutdown()
+        } catch (_: Exception) {
+        }
+        tts = null
+        Log.w(TAG, "系统语音引擎不可用：$reason")
+        if (neuralMode || neuralLoading) return
         speaking = false
         waiting = false
         paused = false
@@ -523,22 +802,20 @@ class TtsService : Service() {
         cancelPendingSynth()
         cleanupTempFiles()
         abandonAudioFocus()
-        try {
-            tts?.shutdown()
-        } catch (_: Exception) {
-        }
-        tts = null
         releaseWakeLock()
         updatePlaybackState()
         removeForeground()
-        Log.w(TAG, "语音朗读不可用：$reason")
         emit(reason)
     }
 
     /* ---------------- 合成与播放 ---------------- */
 
     private fun playCurrent() {
-        if (!ready || !speaking || paused) return
+        if (!speaking || paused || neuralLoading) return
+        if (!neuralMode && !ready) {
+            if (unsupported && speaking) markUnsupported(unsupportedReason)
+            return
+        }
         if (cursor >= chunks.size) {
             onDrained()
             return
@@ -546,10 +823,6 @@ class TtsService : Service() {
         val text = chunks.getOrNull(cursor)
         if (text.isNullOrBlank()) {
             onDrained()
-            return
-        }
-        if (directFallback) {
-            speakDirect(cursor)
             return
         }
         val pending = prefetch
@@ -561,13 +834,30 @@ class TtsService : Service() {
             }
             return
         }
+        if (neuralMode) {
+            discardPrefetch()
+            startSynth(cursor, isPrefetch = false)
+            return
+        }
+        if (directFallback) {
+            speakDirect(cursor)
+            return
+        }
         discardPrefetch()
         startSynth(cursor, isPrefetch = false)
     }
 
     private fun startSynth(index: Int, isPrefetch: Boolean) {
-        val engine = tts
         val text = chunks.getOrNull(index)
+        if (neuralMode) {
+            if (text.isNullOrBlank()) {
+                if (!isPrefetch) onDrained()
+                return
+            }
+            startNeuralSynth(index, isPrefetch, text)
+            return
+        }
+        val engine = tts
         if (engine == null || text.isNullOrBlank()) {
             if (!isPrefetch) fail()
             return
@@ -598,8 +888,181 @@ class TtsService : Service() {
         }
     }
 
+    private fun startNeuralSynth(index: Int, isPrefetch: Boolean, text: String) {
+        val engine = neuralTts
+        if (engine == null) {
+            if (isPrefetch) {
+                discardPrefetch()
+            } else {
+                fallbackFromNeural(index)
+            }
+            return
+        }
+        val file = newSynthFile(index)
+        val id = "jt-n-$runId-$synthEpoch-$synthSeq-$index-${if (isPrefetch) "n" else "c"}"
+        val clip = SynthClip(index, id, file)
+        if (isPrefetch) prefetch = clip else currentSynth = clip
+        val rid = runId
+        val epoch = synthEpoch
+        val speed = rate
+        neuralExecutor.execute {
+            var ok = false
+            try {
+                if (rid == runId && epoch == synthEpoch) {
+                    val audio = engine.generate(text, 0, speed)
+                    if (audio.samples.isNotEmpty()) {
+                        ok = saveNormalizedWav(audio.samples, audio.sampleRate, file)
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "神经语音合成失败", t)
+            }
+            if (!ok) deleteFile(file)
+            main.post {
+                if (rid != runId || epoch != synthEpoch) {
+                    deleteFile(file)
+                    return@post
+                }
+                if (!ok) {
+                    onNeuralSynthError(clip)
+                    return@post
+                }
+                onSynthDone(clip.id)
+            }
+        }
+    }
+
+    /**
+     * 把神经语音 PCM 写成 16-bit WAV：按句做响度归一（目标 RMS 约 -18dBFS，峰值限幅 0.97），
+     * 并加 5ms 淡入淡出，避免逐句合成带来的音量忽大忽小和播放边界爆音。
+     */
+    private fun saveNormalizedWav(samples: FloatArray, sampleRate: Int, file: File): Boolean {
+        if (samples.isEmpty() || sampleRate <= 0) return false
+        var sumSq = 0.0
+        var peak = 0.0
+        for (sample in samples) {
+            val value = sample.toDouble()
+            sumSq += value * value
+            val magnitude = kotlin.math.abs(value)
+            if (magnitude > peak) peak = magnitude
+        }
+        val rms = kotlin.math.sqrt(sumSq / samples.size)
+        var gain = if (rms > 1e-4) (0.12 / rms).coerceIn(0.25, 4.0).toFloat() else 1.0f
+        if (peak > 1e-5 && peak * gain > 0.97) gain = (0.97 / peak).toFloat()
+        val dataSize = samples.size * 2
+        val header = ByteArray(44)
+        fun putInt(offset: Int, value: Int) {
+            header[offset] = (value and 0xff).toByte()
+            header[offset + 1] = ((value shr 8) and 0xff).toByte()
+            header[offset + 2] = ((value shr 16) and 0xff).toByte()
+            header[offset + 3] = ((value shr 24) and 0xff).toByte()
+        }
+        fun putShort(offset: Int, value: Int) {
+            header[offset] = (value and 0xff).toByte()
+            header[offset + 1] = ((value shr 8) and 0xff).toByte()
+        }
+        header[0] = 'R'.code.toByte()
+        header[1] = 'I'.code.toByte()
+        header[2] = 'F'.code.toByte()
+        header[3] = 'F'.code.toByte()
+        putInt(4, 36 + dataSize)
+        header[8] = 'W'.code.toByte()
+        header[9] = 'A'.code.toByte()
+        header[10] = 'V'.code.toByte()
+        header[11] = 'E'.code.toByte()
+        header[12] = 'f'.code.toByte()
+        header[13] = 'm'.code.toByte()
+        header[14] = 't'.code.toByte()
+        header[15] = ' '.code.toByte()
+        putInt(16, 16)
+        putShort(20, 1)
+        putShort(22, 1)
+        putInt(24, sampleRate)
+        putInt(28, sampleRate * 2)
+        putShort(32, 2)
+        putShort(34, 16)
+        header[36] = 'd'.code.toByte()
+        header[37] = 'a'.code.toByte()
+        header[38] = 't'.code.toByte()
+        header[39] = 'a'.code.toByte()
+        putInt(40, dataSize)
+        val fade = minOf(220, samples.size / 4)
+        return try {
+            FileOutputStream(file).use { out ->
+                out.write(header)
+                val chunk = ByteArray(4096 * 2)
+                var offset = 0
+                while (offset < samples.size) {
+                    val count = minOf(4096, samples.size - offset)
+                    var index = 0
+                    for (i in 0 until count) {
+                        val sourceIndex = offset + i
+                        var value = samples[sourceIndex] * gain
+                        if (fade > 0) {
+                            if (sourceIndex < fade) value *= sourceIndex.toFloat() / fade
+                            else if (sourceIndex >= samples.size - fade) {
+                                value *= (samples.size - 1 - sourceIndex).toFloat() / fade
+                            }
+                        }
+                        val pcm = (value.coerceIn(-1f, 1f) * 32767f).roundToInt()
+                        chunk[index] = (pcm and 0xff).toByte()
+                        chunk[index + 1] = ((pcm shr 8) and 0xff).toByte()
+                        index += 2
+                    }
+                    out.write(chunk, 0, index)
+                    offset += count
+                }
+            }
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "写入神经语音 WAV 失败", e)
+            deleteFile(file)
+            false
+        }
+    }
+
+    private fun onNeuralSynthError(clip: SynthClip) {
+        if (currentSynth === clip) {
+            currentSynth = null
+            deleteFile(clip.file)
+            Log.w(TAG, "神经语音合成当前句失败，回退系统语音")
+            fallbackFromNeural(clip.index)
+        } else if (prefetch === clip) {
+            prefetch = null
+            deleteFile(clip.file)
+            Log.w(TAG, "神经语音合成下一句失败，回退系统语音")
+            fallbackFromNeural(clip.index)
+        }
+    }
+
+    private fun fallbackFromNeural(index: Int) {
+        if (!neuralMode) return
+        neuralMode = false
+        neuralUnavailable = true
+        try {
+            neuralTts?.release()
+        } catch (_: Exception) {
+        }
+        neuralTts = null
+        discardPrefetch()
+        currentSynth?.let { deleteFile(it.file) }
+        currentSynth = null
+        directFallback = false
+        emit("neural-fallback")
+        if (!speaking || paused) return
+        if (player == null && cursor == index) {
+            if (ready) {
+                playCurrent()
+            } else {
+                pendingPlay = true
+                if (unsupported) emit(unsupportedReason)
+            }
+        }
+    }
+
     private fun prefetchNext() {
-        if (directFallback || !ready || paused || !speaking) return
+        if (!speechReady() || paused || !speaking) return
+        if (!neuralMode && directFallback) return
         val nextIndex = cursor + 1
         if (nextIndex >= chunks.size) return
         val existing = prefetch
@@ -778,6 +1241,7 @@ class TtsService : Service() {
         cursor = 0
         directUtterance = ""
         runId += 1
+        cancelNeuralPrepare()
         releasePlayer()
         cancelPendingSynth()
         cleanupTempFiles()
@@ -993,6 +1457,7 @@ class TtsService : Service() {
                 paused = false
                 pendingPlay = false
                 pausedByFocus = false
+                cancelNeuralPrepare()
                 releasePlayer()
                 cancelPendingSynth()
                 abandonAudioFocus()
@@ -1062,6 +1527,9 @@ class TtsService : Service() {
         val preview = currentPreview()
         val titleText = label.ifBlank { bookTitle.ifBlank { "听书" } }
         val contentText = when {
+            downloadPercent >= 0 && downloadPercent < 100 ->
+                "正在下载离线语音模型 $downloadPercent%（约 60MB）"
+            neuralLoading && downloadPercent >= 0 -> "正在加载离线语音模型…"
             paused -> if (preview.isNotBlank()) "已暂停 · $preview" else "已暂停"
             speaking -> preview.ifBlank { "正在朗读…" }
             waiting -> "已读完本章"

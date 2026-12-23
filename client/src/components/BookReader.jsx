@@ -766,6 +766,9 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                 setSpeechText(text || '');
                 handleSpeechChunk(text);
             },
+            onNotice: (message) => {
+                if (message) setNotice(message);
+            },
             onError: (message, code) => {
                 if (code === 'no-engine' || code === 'no-voice') {
                     setSpeechAlert({

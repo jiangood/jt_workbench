@@ -363,6 +363,12 @@ fun ReaderScreen(
                                 ttsChunkIndex = index
                             }
                             "progress" -> if (ttsState != TtsUiState.IDLE) ttsState = TtsUiState.PLAYING
+                            "downloading" -> if (index <= 0 && ttsState != TtsUiState.IDLE) {
+                                notice = "首次听书正在下载离线语音模型（约 60MB），请稍候…"
+                            }
+                            "neural-fallback" -> if (ttsState != TtsUiState.IDLE) {
+                                notice = "离线神经语音暂不可用，已切换系统语音继续朗读"
+                            }
                             "paused" -> if (ttsState != TtsUiState.IDLE) ttsState = TtsUiState.PAUSED
                             "stopped" -> if (!listenMode) {
                                 ttsState = TtsUiState.IDLE
@@ -378,7 +384,7 @@ fun ReaderScreen(
                                 ttsState = TtsUiState.IDLE
                                 ttsChunkIndex = -1
                                 ttsPlan = null
-                                notice = "朗读失败，请检查系统语音引擎"
+                                notice = "朗读失败，请稍后重试"
                             }
                             "no-engine" -> {
                                 listenMode = false

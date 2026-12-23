@@ -40,6 +40,13 @@ android {
         buildConfig = true
     }
 
+    sourceSets {
+        getByName("main") {
+            // 端侧神经语音（sherpa-onnx，Apache-2.0）JNI 库由原生端与 Tauri 客户端共用
+            jniLibs.srcDir("../sherpa-onnx/jniLibs")
+        }
+    }
+
     compileOptions {
         isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17

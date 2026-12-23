@@ -176,6 +176,7 @@ export class SpeechPlayer {
         this.watchdog = 0
         this.listener = null
         this.listenerPromise = null
+        this.downloadNoticeShown = false
         this.setupListener()
     }
 
@@ -249,6 +250,7 @@ export class SpeechPlayer {
         this.active = true
         this.paused = false
         this.drained = false
+        this.downloadNoticeShown = false
         this.segmentChunks = list
         this.lastProgressAt = Date.now()
         this.startWatchdog()
@@ -342,6 +344,14 @@ export class SpeechPlayer {
         return (chunks || []).map(text => String(text || '').trim()).filter(Boolean)
     }
 
+    notifyNotice(message) {
+        try {
+            this.onNotice?.(message)
+        } catch {
+            /* 调用方已卸载 */
+        }
+    }
+
     handleEvent(event, index) {
         if (!this.active && event !== 'stopped') return
         switch (event) {
@@ -349,6 +359,18 @@ export class SpeechPlayer {
                 this.paused = false
                 this.lastProgressAt = Date.now()
                 this.emit()
+                break
+            case 'downloading':
+                // 首次听书按需下载端侧神经语音模型，进度事件同时用于喂 watchdog
+                this.lastProgressAt = Date.now()
+                if (!this.downloadNoticeShown) {
+                    this.downloadNoticeShown = true
+                    this.notifyNotice('首次听书正在下载离线语音模型（约 60MB），请稍候…')
+                }
+                break
+            case 'neural-fallback':
+                this.lastProgressAt = Date.now()
+                this.notifyNotice('离线神经语音暂不可用，已切换系统语音继续朗读')
                 break
             case 'chunk': {
                 this.lastProgressAt = Date.now()
