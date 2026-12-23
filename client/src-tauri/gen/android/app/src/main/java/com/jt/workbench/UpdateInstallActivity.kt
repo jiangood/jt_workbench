@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -33,7 +32,6 @@ class UpdateInstallActivity : Activity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    super.setFinishOnTouchOutside(true)
     UpdateDownloadService.cancelNotification(this)
     val apkPath = intent?.getStringExtra(EXTRA_APK_PATH).orEmpty()
     val file = File(apkPath)

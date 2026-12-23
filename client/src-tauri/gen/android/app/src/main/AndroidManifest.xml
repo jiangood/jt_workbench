@@ -55,6 +55,13 @@
           android:exported="false"
           android:foregroundServiceType="dataSync" />
 
+        <activity
+          android:name=".UpdateInstallActivity"
+          android:exported="false"
+          android:excludeFromRecents="true"
+          android:noHistory="true"
+          android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <provider
           android:name="androidx.core.content.FileProvider"
           android:authorities="${applicationId}.fileprovider"
