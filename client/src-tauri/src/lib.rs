@@ -133,6 +133,8 @@ pub fn run() {
             baidu::baidu_download_to_file,
             book::book_list,
             book::book_get_file,
+            book::book_get_cover,
+            book::book_save_cover,
             book::book_cache_file,
             book::book_remove_cache,
             book::book_set_finished,

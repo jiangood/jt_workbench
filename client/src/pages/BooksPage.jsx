@@ -21,6 +21,7 @@ import {
 } from '../books.js';
 import {ConfirmModal} from '../components/Modal.jsx';
 import BookReader from '../components/BookReader.jsx';
+import {extractBookCover} from '../bookCovers.js';
 import {useAndroidBack} from '../useAndroidBack.js';
 
 const BOOKS_SORT_KEY = 'jt.books.sort';
@@ -55,6 +56,8 @@ export default function BooksPage({status}) {
     const [uploadStatus, setUploadStatus] = useState(null);
     const [busyBookId, setBusyBookId] = useState('');
     const [menuBookId, setMenuBookId] = useState('');
+    const [coverBusyId, setCoverBusyId] = useState('');
+    const [coverUrls, setCoverUrls] = useState({});
     const [confirm, setConfirm] = useState(null);
     const [readingBook, setReadingBook] = useState(null);
 
@@ -62,10 +65,30 @@ export default function BooksPage({status}) {
     const saveTimerRef = useRef(null);
     const authorizedRef = useRef(!!status?.authorized);
     const inputRef = useRef(null);
+    const booksRef = useRef([]);
+    const mountedRef = useRef(true);
+    const coverQueueRef = useRef([]);
+    const coverQueuedRef = useRef(new Set());
+    const coverAttemptedRef = useRef(new Set());
+    const coverFailedRef = useRef(new Set());
+    const coverLoadingRef = useRef(new Set());
+    const coverKeyUrlsRef = useRef(new Map());
+    const coverRunningRef = useRef(false);
 
     useEffect(() => {
         authorizedRef.current = !!status?.authorized;
     }, [status?.authorized]);
+
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+            for (const url of coverKeyUrlsRef.current.values()) {
+                try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+            }
+            coverKeyUrlsRef.current.clear();
+        };
+    }, []);
 
     useEffect(() => {
         try {
@@ -114,6 +137,133 @@ export default function BooksPage({status}) {
         cacheProgress(next);
         scheduleProgressSave();
     }, [cacheProgress, scheduleProgressSave]);
+
+    const coverKeyOf = (book) => `${book?.id || ''}:${book?.version || ''}`;
+
+    const invalidateCoverUrl = useCallback((book) => {
+        const key = coverKeyOf(book);
+        coverFailedRef.current.delete(key);
+        const oldUrl = coverKeyUrlsRef.current.get(key);
+        if (oldUrl) {
+            coverKeyUrlsRef.current.delete(key);
+            try { URL.revokeObjectURL(oldUrl); } catch { /* ignore */ }
+        }
+        setCoverUrls((prev) => {
+            if (!(key in prev)) return prev;
+            const next = {...prev};
+            delete next[key];
+            return next;
+        });
+    }, []);
+
+    const loadCoverUrl = useCallback(async (book) => {
+        const key = coverKeyOf(book);
+        if (!book?.id || !book?.version) return;
+        if (coverKeyUrlsRef.current.has(key) || coverLoadingRef.current.has(key) || coverFailedRef.current.has(key)) {
+            return;
+        }
+        coverLoadingRef.current.add(key);
+        try {
+            const bytes = await api.bookGetCover(book.id, book.version);
+            if (!mountedRef.current) return;
+            const blob = new Blob([bytes], {type: 'image/jpeg'});
+            const url = URL.createObjectURL(blob);
+            if (!mountedRef.current) {
+                URL.revokeObjectURL(url);
+                return;
+            }
+            coverKeyUrlsRef.current.set(key, url);
+            setCoverUrls((prev) => ({...prev, [key]: url}));
+        } catch {
+            coverFailedRef.current.add(key);
+        } finally {
+            coverLoadingRef.current.delete(key);
+        }
+    }, []);
+
+    const drainCoverQueue = useCallback(async () => {
+        if (coverRunningRef.current) return;
+        coverRunningRef.current = true;
+        try {
+            while (coverQueueRef.current.length) {
+                if (!mountedRef.current || !authorizedRef.current) {
+                    coverQueueRef.current = [];
+                    coverQueuedRef.current.clear();
+                    break;
+                }
+                const task = coverQueueRef.current.shift();
+                const book = task?.book;
+                if (!book) continue;
+                const key = coverKeyOf(book);
+                coverQueuedRef.current.delete(key);
+                coverAttemptedRef.current.add(key);
+                const current = (booksRef.current || []).find(
+                    (item) => item.id === book.id && item.version === book.version,
+                );
+                if (!current) continue;
+                if (!task.force && current.hasCover) continue;
+                if (!mountedRef.current) break;
+                setCoverBusyId(current.id);
+                try {
+                    const dataUrl = await extractBookCover(current);
+                    if (!mountedRef.current || !authorizedRef.current) break;
+                    const base64 = String(dataUrl).split(',')[1] || '';
+                    await api.bookSaveCover(current.id, current.version, base64);
+                    if (!mountedRef.current) break;
+                    if (task.force) invalidateCoverUrl(current);
+                    const nextBooks = (booksRef.current || []).map((item) => (
+                        item.id === current.id && item.version === current.version
+                            ? {...item, hasCover: true}
+                            : item
+                    ));
+                    booksRef.current = nextBooks;
+                    setBooks(nextBooks);
+                    api.cacheSet(BOOKS_LIST_CACHE, JSON.stringify(nextBooks)).catch(() => {});
+                    coverFailedRef.current.delete(key);
+                    void loadCoverUrl(current);
+                    if (task.manual) setMessage(`《${current.title}》封面抽取完成`);
+                } catch (err) {
+                    if (task.manual && mountedRef.current) {
+                        setMessage(`《${book.title}》未能抽取封面：${errorText(err)}`);
+                    }
+                } finally {
+                    if (mountedRef.current) {
+                        setCoverBusyId((prev) => (prev === current.id ? '' : prev));
+                    }
+                }
+            }
+        } finally {
+            coverRunningRef.current = false;
+        }
+    }, [invalidateCoverUrl, loadCoverUrl]);
+
+    const enqueueCoverExtraction = useCallback((items, options = {}) => {
+        for (const book of items || []) {
+            if (!book?.id || !book?.version) continue;
+            const key = coverKeyOf(book);
+            if (!options.force && (book.hasCover || coverAttemptedRef.current.has(key))) continue;
+            if (coverQueuedRef.current.has(key)) continue;
+            coverQueuedRef.current.add(key);
+            const task = {book, manual: !!options.manual, force: !!options.force};
+            if (options.priority) coverQueueRef.current.unshift(task);
+            else coverQueueRef.current.push(task);
+        }
+        if (coverQueueRef.current.length) void drainCoverQueue();
+    }, [drainCoverQueue]);
+
+    useEffect(() => {
+        booksRef.current = books;
+        if (!status?.authorized || !books.length) return;
+        const missing = books.filter((book) => !book.hasCover);
+        if (missing.length) enqueueCoverExtraction(missing);
+    }, [books, status?.authorized, enqueueCoverExtraction]);
+
+    useEffect(() => {
+        if (!status?.authorized) return;
+        for (const book of books) {
+            if (book?.hasCover) void loadCoverUrl(book);
+        }
+    }, [books, status?.authorized, loadCoverUrl]);
 
     const applyRelocatedBook = useCallback((oldBook, entry, patch) => {
         const oldKey = oldBook.r2Key;
@@ -202,6 +352,9 @@ export default function BooksPage({status}) {
             try {
                 const listed = await api.bookList();
                 const rawBooks = Array.isArray(listed) ? listed : [];
+                coverAttemptedRef.current.clear();
+                coverFailedRef.current.clear();
+                booksRef.current = rawBooks;
                 setBooks(rawBooks);
                 await api.cacheSet(BOOKS_LIST_CACHE, JSON.stringify(rawBooks)).catch(() => {});
                 setOffline(false);
@@ -238,10 +391,17 @@ export default function BooksPage({status}) {
         if (status?.authorized) {
             load();
         } else {
+            booksRef.current = [];
+            coverQueueRef.current = [];
+            coverQueuedRef.current.clear();
+            coverAttemptedRef.current.clear();
+            coverFailedRef.current.clear();
             setBooks([]);
             setProgressFile(emptyProgressFile());
             progressRef.current = emptyProgressFile();
             setReadingBook(null);
+            setCoverBusyId('');
+            setCoverUrls({});
             setError('');
             setOffline(false);
             setSyncWarning('');
@@ -311,6 +471,14 @@ export default function BooksPage({status}) {
                 }
                 : item
         )));
+    };
+
+    const extractCoverNow = (book) => {
+        setMenuBookId('');
+        const key = coverKeyOf(book);
+        coverAttemptedRef.current.delete(key);
+        coverFailedRef.current.delete(key);
+        enqueueCoverExtraction([book], {force: true, manual: true, priority: true});
     };
 
     const pickFiles = () => {
@@ -587,9 +755,11 @@ export default function BooksPage({status}) {
                         const cached = Number(book.cachedSize || 0) > 0;
                         const stale = cached && !!book.cacheStale;
                         const downloading = busyBookId === book.id;
-                        const menuOpen = menuBookId === book.id && cached && !stale && !downloading;
+                        const menuOpen = menuBookId === book.id && !downloading;
                         const initial = Array.from(String(book.title || '书'))[0] || '书';
                         const format = String(book.format || 'epub').toLowerCase();
+                        const coverUrl = coverUrls[coverKeyOf(book)] || '';
+                        const extractingCover = coverBusyId === book.id;
                         return (
                             <div
                                 key={book.id}
@@ -604,9 +774,20 @@ export default function BooksPage({status}) {
                                     }
                                 }}
                             >
-                                <div className={`book-cover book-cover-${format}`}>
-                                    <span>{initial}</span>
-                                    <em>{format.toUpperCase()}</em>
+                                <div className={`book-cover book-cover-${format}${coverUrl ? ' has-cover' : ''}${extractingCover ? ' extracting' : ''}`}>
+                                    {coverUrl ? (
+                                        <img className="book-cover-img" src={coverUrl} alt="" draggable={false}/>
+                                    ) : (
+                                        <>
+                                            <span>{initial}</span>
+                                            <em>{format.toUpperCase()}</em>
+                                        </>
+                                    )}
+                                    {extractingCover ? (
+                                        <span className="book-cover-loading" aria-label="正在抽取封面">
+                                            <span className="spinner small"/>
+                                        </span>
+                                    ) : null}
                                 </div>
                                 <div className="book-main">
                                     <div className="book-title-line">
@@ -636,46 +817,58 @@ export default function BooksPage({status}) {
                                             <span className="spinner small"/>
                                             <span>缓存中</span>
                                         </div>
-                                    ) : !cached ? (
-                                        <button
-                                            className="book-action-btn"
-                                            onClick={() => downloadCache(book)}
-                                            disabled={!!busyBookId}
-                                            title="下载到本地"
-                                            aria-label="下载到本地"
-                                        >
-                                            ↓
-                                        </button>
-                                    ) : stale ? (
-                                        <button
-                                            className="book-action-btn"
-                                            onClick={() => downloadCache(book)}
-                                            disabled={!!busyBookId}
-                                            title="更新本地缓存"
-                                            aria-label="更新本地缓存"
-                                        >
-                                            ↻
-                                        </button>
                                     ) : (
-                                        <>
+                                        <div className="book-action-buttons">
+                                            {!cached ? (
+                                                <button
+                                                    className="book-action-btn"
+                                                    onClick={() => downloadCache(book)}
+                                                    disabled={!!busyBookId}
+                                                    title="下载到本地"
+                                                    aria-label="下载到本地"
+                                                >
+                                                    ↓
+                                                </button>
+                                            ) : stale ? (
+                                                <button
+                                                    className="book-action-btn"
+                                                    onClick={() => downloadCache(book)}
+                                                    disabled={!!busyBookId}
+                                                    title="更新本地缓存"
+                                                    aria-label="更新本地缓存"
+                                                >
+                                                    ↻
+                                                </button>
+                                            ) : null}
                                             <button
                                                 className="book-action-btn"
                                                 onClick={() => setMenuBookId(menuOpen ? '' : book.id)}
-                                                title="缓存操作"
-                                                aria-label="缓存操作"
+                                                title="更多操作"
+                                                aria-label="更多操作"
                                             >
                                                 ⋯
                                             </button>
-                                            {menuOpen ? (
-                                                <div className="book-menu">
-                                                    <button onClick={() => removeCache(book)} className="danger">删除本地缓存</button>
-                                                    <button onClick={() => markBookStatus(book, book.status === 'read' ? 'unread' : 'read')}>
-                                                        {book.status === 'read' ? '标记未读' : '标记已读'}
-                                                    </button>
-                                                </div>
-                                            ) : null}
-                                        </>
+                                        </div>
                                     )}
+                                    {menuOpen ? (
+                                        <div className="book-menu">
+                                            {!cached ? (
+                                                <button onClick={() => downloadCache(book)} disabled={!!busyBookId}>下载到本地</button>
+                                            ) : stale ? (
+                                                <button onClick={() => downloadCache(book)} disabled={!!busyBookId}>更新本地缓存</button>
+                                            ) : (
+                                                <button onClick={() => removeCache(book)} className="danger">删除本地缓存</button>
+                                            )}
+                                            <button onClick={() => extractCoverNow(book)} disabled={extractingCover}>
+                                                {extractingCover ? '封面抽取中…' : (book.hasCover ? '重新抽取封面' : '抽取封面')}
+                                            </button>
+                                            {cached && !stale ? (
+                                                <button onClick={() => markBookStatus(book, book.status === 'read' ? 'unread' : 'read')}>
+                                                    {book.status === 'read' ? '标记未读' : '标记已读'}
+                                                </button>
+                                            ) : null}
+                                        </div>
+                                    ) : null}
                                 </div>
                             </div>
                         );

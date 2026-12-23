@@ -1,4 +1,5 @@
 use crate::{baidu, store};
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
@@ -22,6 +23,15 @@ struct CacheMeta {
     path: String,
     #[serde(default)]
     cached_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct CoverMeta {
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    updated_at: i64,
 }
 
 fn short_sha1(input: &str, len: usize) -> String {
@@ -158,6 +168,40 @@ fn read_meta(app: &AppHandle, id: &str) -> Option<CacheMeta> {
     serde_json::from_str::<CacheMeta>(&raw).ok()
 }
 
+fn covers_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = cache_dir(app)?.join("covers");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建封面缓存目录失败：{e}"))?;
+    Ok(dir)
+}
+
+fn cover_file(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
+    let id = safe_id(id)?;
+    Ok(covers_dir(app)?.join(format!("{id}.jpg")))
+}
+
+fn cover_meta_file(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
+    let id = safe_id(id)?;
+    Ok(covers_dir(app)?.join(format!("{id}.json")))
+}
+
+fn read_cover_meta(app: &AppHandle, id: &str) -> Option<CoverMeta> {
+    let path = cover_meta_file(app, id).ok()?;
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str::<CoverMeta>(&raw).ok()
+}
+
+fn cover_available(app: &AppHandle, id: &str, version: &str) -> bool {
+    let Ok(file) = cover_file(app, id) else {
+        return false;
+    };
+    if !file.is_file() || fs::metadata(&file).map(|m| m.len()).unwrap_or(0) == 0 {
+        return false;
+    }
+    read_cover_meta(app, id)
+        .map(|meta| !meta.version.trim().is_empty() && meta.version.trim() == version.trim())
+        .unwrap_or(false)
+}
+
 fn read_cache_file(path: &PathBuf, format: &str) -> Option<Vec<u8>> {
     let bytes = fs::read(path).ok()?;
     if validate_bytes(&bytes, format).is_ok() {
@@ -291,6 +335,7 @@ fn build_book_item(
     let id = book_id_for_key(&key);
     let version = version_for(&key, size, update_time.as_deref());
     let info = cache_info(app, &id, format, &version);
+    let has_cover = cover_available(app, &id, &version);
     json!({
         "id": id,
         "title": if title.trim().is_empty() { name.to_string() } else { title },
@@ -308,6 +353,7 @@ fn build_book_item(
         "cachedVersion": info.get("cachedVersion").cloned().unwrap_or(Value::Null),
         "cachedAt": info.get("cachedAt").cloned().unwrap_or(Value::Null),
         "cacheStale": info.get("cacheStale").cloned().unwrap_or_else(|| json!(false)),
+        "hasCover": has_cover,
     })
 }
 
@@ -406,6 +452,34 @@ fn migrate_cache_after_move(
         }
         let _ = fs::remove_file(&old_meta);
     }
+    let covers = dir.join("covers");
+    let old_cover = covers.join(format!("{old_id}.jpg"));
+    if old_cover.is_file() {
+        let new_cover = covers.join(format!("{new_id}.jpg"));
+        if new_cover.exists() {
+            let _ = fs::remove_file(&new_cover);
+        }
+        let _ = fs::rename(&old_cover, &new_cover);
+    }
+    let old_cover_meta = covers.join(format!("{old_id}.json"));
+    if old_cover_meta.is_file() {
+        let meta = read_cover_meta(app, old_id).unwrap_or_default();
+        let next = CoverMeta {
+            version: version.to_string(),
+            updated_at: if meta.updated_at > 0 {
+                meta.updated_at
+            } else {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0)
+            },
+        };
+        if let Ok(raw) = serde_json::to_vec(&next) {
+            let _ = write_atomic(&covers.join(format!("{new_id}.json")), &raw);
+        }
+        let _ = fs::remove_file(&old_cover_meta);
+    }
 }
 
 #[tauri::command]
@@ -462,6 +536,7 @@ async fn load_book_bytes(
     path: &str,
     version: &str,
     format: Option<String>,
+    store_cache: bool,
 ) -> Result<(Vec<u8>, String), String> {
     let id = safe_id(id)?;
     let (rel, detected_format) = validate_book_path(path)?;
@@ -504,7 +579,9 @@ async fn load_book_bytes(
     match baidu::read_bytes_remote(app, &cfg, &rel).await {
         Ok(Some(bytes)) => {
             validate_bytes(&bytes, &format)?;
-            write_cache(app, &id, &format, &rel, &normalized_version, &bytes)?;
+            if store_cache {
+                write_cache(app, &id, &format, &rel, &normalized_version, &bytes)?;
+            }
             Ok((bytes, format))
         }
         Ok(None) => {
@@ -529,8 +606,17 @@ pub async fn book_get_file(
     path: String,
     version: String,
     format: Option<String>,
+    cache: Option<bool>,
 ) -> Result<tauri::ipc::Response, String> {
-    let (bytes, _) = load_book_bytes(&app, &id, &path, &version, format).await?;
+    let (bytes, _) = load_book_bytes(
+        &app,
+        &id,
+        &path,
+        &version,
+        format,
+        cache.unwrap_or(true),
+    )
+    .await?;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -542,7 +628,7 @@ pub async fn book_cache_file(
     version: String,
     format: Option<String>,
 ) -> Result<Value, String> {
-    let (bytes, fmt) = load_book_bytes(&app, &id, &path, &version, format).await?;
+    let (bytes, fmt) = load_book_bytes(&app, &id, &path, &version, format, true).await?;
     let size = bytes.len() as u64;
     let meta = read_meta(&app, &id);
     let cached_version = meta
@@ -556,6 +642,72 @@ pub async fn book_cache_file(
         "cacheStale": cached_version.as_deref().map(|v| v != version.trim()).unwrap_or(false),
         "format": fmt,
     }))
+}
+
+#[tauri::command]
+pub fn book_get_cover(
+    app: AppHandle,
+    id: String,
+    version: String,
+) -> Result<tauri::ipc::Response, String> {
+    let id = safe_id(&id)?;
+    let normalized_version = version.trim();
+    let meta = read_cover_meta(&app, &id).ok_or_else(|| "尚未抽取封面".to_string())?;
+    if normalized_version.is_empty() || meta.version.trim() != normalized_version {
+        return Err("封面已过期，请重新抽取".into());
+    }
+    let path = cover_file(&app, &id)?;
+    let bytes = fs::read(&path).map_err(|e| format!("读取封面失败：{e}"))?;
+    if bytes.is_empty() {
+        return Err("封面文件为空".into());
+    }
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+pub fn book_save_cover(
+    app: AppHandle,
+    id: String,
+    version: String,
+    data_base64: String,
+) -> Result<Value, String> {
+    let id = safe_id(&id)?;
+    let normalized_version = version.trim().to_string();
+    if normalized_version.is_empty() {
+        return Err("书籍版本无效".into());
+    }
+    let trimmed = data_base64.trim();
+    let payload = trimmed
+        .strip_prefix("data:")
+        .and_then(|value| value.split_once(','))
+        .map(|(_, body)| body)
+        .unwrap_or(trimmed);
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(payload.trim())
+        .map_err(|_| "封面图片编码无效".to_string())?;
+    if bytes.is_empty() {
+        return Err("封面图片为空".into());
+    }
+    if bytes.len() > 2 * 1024 * 1024 {
+        return Err("封面图片过大".into());
+    }
+    let is_image = bytes.starts_with(&[0xff, 0xd8])
+        || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || (bytes.len() > 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP");
+    if !is_image {
+        return Err("封面图片格式无效".into());
+    }
+    write_atomic(&cover_file(&app, &id)?, &bytes)?;
+    let meta = CoverMeta {
+        version: normalized_version,
+        updated_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0),
+    };
+    let raw = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
+    write_atomic(&cover_meta_file(&app, &id)?, &raw)?;
+    Ok(json!({"hasCover": true}))
 }
 
 #[tauri::command]

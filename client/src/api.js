@@ -28,8 +28,13 @@ export const api = {
     downloadToFile: (path, targetPath) =>
         invoke('baidu_download_to_file', {path, targetPath}),
     bookList: () => invoke('book_list'),
-    bookGetFile: (id, path, version, format) =>
-        invoke('book_get_file', {id, path, version, format}),
+    bookGetFile: (id, path, version, format, cache) =>
+        invoke('book_get_file', cache === undefined
+            ? {id, path, version, format}
+            : {id, path, version, format, cache}),
+    bookGetCover: (id, version) => invoke('book_get_cover', {id, version}),
+    bookSaveCover: (id, version, dataBase64) =>
+        invoke('book_save_cover', {id, version, dataBase64}),
     bookCacheFile: (id, path, version, format) =>
         invoke('book_cache_file', {id, path, version, format}),
     bookRemoveCache: (id) => invoke('book_remove_cache', {id}),
