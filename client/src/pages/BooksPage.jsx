@@ -19,14 +19,13 @@ import {
     progressFilesEqual,
     normalizeProgressFile,
     sortBooks,
-    statusLabel,
 } from '../books.js';
 import {ConfirmModal} from '../components/Modal.jsx';
 import BookReader from '../components/BookReader.jsx';
 import {extractBookCover} from '../bookCovers.js';
 import {useAndroidBack} from '../useAndroidBack.js';
 
-const BOOKS_SORT_KEY = 'jt.books.sort';
+const BOOKS_SORT_KEY = 'jt.books.sort.v2';
 
 const SHELF_ICONS = {
     search: (
@@ -151,10 +150,8 @@ function coverPaletteOf(book) {
 }
 
 const STATUS_FILTERS = [
-    {key: 'all', label: '全部'},
-    {key: 'reading', label: statusLabel('reading')},
-    {key: 'unread', label: statusLabel('unread')},
-    {key: 'read', label: statusLabel('read')},
+    {key: 'pending', label: '待读'},
+    {key: 'read', label: '已读'},
 ];
 
 function readStoredBookSort() {
@@ -182,7 +179,7 @@ export default function BooksPage({status}) {
     const [syncWarning, setSyncWarning] = useState('');
     const [message, setMessage] = useState('');
     const [keyword, setKeyword] = useState('');
-    const [statusFilter, setStatusFilter] = useState('all');
+    const [statusFilter, setStatusFilter] = useState('pending');
     const [sort, setSort] = useState(readStoredBookSort);
     const [uploading, setUploading] = useState(false);
     const [uploadStatus, setUploadStatus] = useState(null);
@@ -574,7 +571,7 @@ export default function BooksPage({status}) {
             setError('');
             setOffline(false);
             setSyncWarning('');
-            setStatusFilter('all');
+            setStatusFilter('pending');
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [status?.authorized]);
@@ -585,10 +582,10 @@ export default function BooksPage({status}) {
     );
 
     const statusCounts = useMemo(() => {
-        const counts = {all: shelfBooks.length, unread: 0, reading: 0, read: 0};
+        const counts = {pending: 0, read: 0};
         for (const book of shelfBooks) {
-            const status = ['unread', 'reading', 'read'].includes(book.status) ? book.status : 'unread';
-            counts[status] += 1;
+            if (book.status === 'read') counts.read += 1;
+            else counts.pending += 1;
         }
         return counts;
     }, [shelfBooks]);
@@ -596,8 +593,10 @@ export default function BooksPage({status}) {
     const visibleBooks = useMemo(() => {
         const kw = keyword.trim().toLowerCase();
         let list = shelfBooks;
-        if (statusFilter !== 'all') {
-            list = list.filter((book) => (book.status || 'unread') === statusFilter);
+        if (statusFilter === 'read') {
+            list = list.filter((book) => book.status === 'read');
+        } else {
+            list = list.filter((book) => book.status !== 'read');
         }
         if (kw) {
             list = list.filter((book) => {
@@ -956,22 +955,29 @@ export default function BooksPage({status}) {
                             <div className="muted small">换个关键词试试，或清空搜索条件</div>
                             <button className="btn primary" onClick={() => setKeyword('')}>清空搜索</button>
                         </>
-                    ) : statusFilter !== 'all' ? (
-                        <>
-                            <div className="books-empty-icon"><ShelfIcon name="book" size={26}/></div>
-                            <div className="books-empty-title">
-                                暂无{STATUS_FILTERS.find((item) => item.key === statusFilter)?.label || ''}书籍
-                            </div>
-                            <div className="muted small">切换到「全部」查看书架上的其他书籍</div>
-                            <button className="btn" onClick={() => setStatusFilter('all')}>查看全部</button>
-                        </>
-                    ) : (
+                    ) : shelfBooks.length === 0 ? (
                         <>
                             <div className="books-empty-icon"><ShelfIcon name="book" size={26}/></div>
                             <div className="books-empty-title">书架还是空的</div>
                             <div className="muted small">上传 EPUB 或 PDF 电子书，支持一次多选与整本离线缓存</div>
                             <button className="btn primary" onClick={pickFiles} disabled={uploading}>
                                 {uploading ? '上传中…' : '上传电子书'}
+                            </button>
+                        </>
+                    ) : (
+                        <>
+                            <div className="books-empty-icon"><ShelfIcon name="book" size={26}/></div>
+                            <div className="books-empty-title">
+                                暂无{STATUS_FILTERS.find((item) => item.key === statusFilter)?.label || ''}书籍
+                            </div>
+                            <div className="muted small">
+                                切换到「{STATUS_FILTERS.find((item) => item.key !== statusFilter)?.label || ''}」查看其他书籍
+                            </div>
+                            <button
+                                className="btn"
+                                onClick={() => setStatusFilter(statusFilter === 'read' ? 'pending' : 'read')}
+                            >
+                                查看{STATUS_FILTERS.find((item) => item.key !== statusFilter)?.label || ''}
                             </button>
                         </>
                     )}

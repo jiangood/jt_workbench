@@ -234,7 +234,7 @@ export const BOOK_SORTS = [
     {key: 'status', label: '阅读状态', defaultDir: 'asc'},
 ];
 
-export const DEFAULT_BOOK_SORT = {key: 'updated', dir: 'desc'};
+export const DEFAULT_BOOK_SORT = {key: 'progress', dir: 'desc'};
 
 export function normalizeBookSort(value) {
     const data = value && typeof value === 'object' ? value : {};
@@ -279,8 +279,12 @@ export function sortBooks(books, sort) {
         } else {
             diff = Number(va) - Number(vb);
         }
-        // 相等时返回 0，借助稳定排序保留服务端原有顺序。
-        return diff * factor;
+        if (diff !== 0) return diff * factor;
+        // 主排序值相同时按上传（文件修改）时间正序，先上传的排在前面。
+        const uploadDiff = bookUpdatedAt(a) - bookUpdatedAt(b);
+        if (uploadDiff !== 0) return uploadDiff;
+        // 仍相等时返回 0，借助稳定排序保留服务端原有顺序。
+        return 0;
     });
 }
 
