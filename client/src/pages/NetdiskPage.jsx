@@ -236,8 +236,10 @@ export default function NetdiskPage({status}) {
             action: async () => {
                 await api.remove([item.path]);
                 setConfirm(null);
+                const nextItems = items.filter((row) => row.path !== item.path);
+                setItems(nextItems);
+                api.cacheSet(`netdisk_list_${dir || '__root__'}`, JSON.stringify(nextItems)).catch(() => {});
                 setMessage('已删除');
-                await load(dir);
             },
         });
     };
@@ -320,11 +322,6 @@ export default function NetdiskPage({status}) {
                             <td className="muted">{item.updateTime || '—'}</td>
                             <td>
                                 <div className="row-actions">
-                                    {!item.isDir ? (
-                                        <button className="link-btn" onClick={() => downloadItem(item)}>
-                                            {busy === `download:${item.path}` ? '下载中…' : '下载'}
-                                        </button>
-                                    ) : null}
                                     <div className="row-menu-wrap">
                                         <button
                                             className="link-btn row-more-btn"
@@ -335,6 +332,17 @@ export default function NetdiskPage({status}) {
                                         </button>
                                         {rowMenu?.path === item.path ? (
                                             <div className="row-menu">
+                                                {!item.isDir ? (
+                                                    <button
+                                                        disabled={busy === `download:${item.path}`}
+                                                        onClick={() => {
+                                                            setRowMenu(null);
+                                                            downloadItem(item);
+                                                        }}
+                                                    >
+                                                        {busy === `download:${item.path}` ? '下载中…' : '下载'}
+                                                    </button>
+                                                ) : null}
                                                 <button onClick={() => {
                                                     setRowMenu(null);
                                                     renameItem(item);

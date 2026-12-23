@@ -165,7 +165,7 @@ export default class NetdiskPage extends React.Component {
                 try {
                     await HttpClient.post('netdisk/delete', {paths: [item.path]})
                     message.success('已删除')
-                    await this.load()
+                    this.setState(prev => ({items: prev.items.filter(row => row.path !== item.path)}))
                 } catch (e) {
                     message.error(e?.message || '删除失败')
                 }
