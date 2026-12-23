@@ -413,7 +413,6 @@ function ReaderTopBar({
     speechAvailable = false,
     speechStatus = 'idle',
     onSpeechToggle,
-    onSpeechStop,
 }) {
     const speechLabel = speechStatus === 'speaking' ? '暂停听书'
         : speechStatus === 'paused' ? '继续听书' : '听书';
@@ -441,16 +440,6 @@ function ReaderTopBar({
                     <>
                         <div className="reader-menu-mask" onClick={onToggleMenu}/>
                         <div className="reader-menu">
-                            {speechAvailable ? (
-                                <>
-                                    <button onClick={() => { onToggleMenu(); onSpeechToggle(); }}>
-                                        {speechLabel}
-                                    </button>
-                                    {speechStatus !== 'idle' ? (
-                                        <button onClick={() => { onToggleMenu(); onSpeechStop(); }}>停止听书</button>
-                                    ) : null}
-                                </>
-                            ) : null}
                             <button onClick={() => { onToggleMenu(); onOpenSettings(); }}>阅读设置</button>
                             <button onClick={() => { onToggleMenu(); onCycleTheme(); }}>切换背景</button>
                         </div>
@@ -1247,7 +1236,6 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                 speechAvailable={speechAvailable}
                 speechStatus={speechStatus}
                 onSpeechToggle={toggleSpeech}
-                onSpeechStop={stopSpeech}
             />
             {speechStatus !== 'idle' ? (
                 <SpeechMiniBar
