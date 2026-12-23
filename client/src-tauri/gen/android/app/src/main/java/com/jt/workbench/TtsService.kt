@@ -46,7 +46,7 @@ import kotlin.math.roundToInt
  * <p>朗读队列放在原生侧，网页只需在开始/续读下一章时把切好的文本发过来；后台播放时
  * WebView 的 JS 定时器可能被节流，但每句读完由原生直接续读，不依赖网页回调。</p>
  *
- * <p>优先使用免费开源的端侧神经语音 sherpa-onnx + MeloTTS 中文模型（首次听书时按需下载约 60MB
+ * <p>优先使用免费开源的端侧神经语音 sherpa-onnx + MeloTTS 中文模型（首次听书时按需下载约 170MB
  * 模型到应用私有目录，离线可用）；模型不可用或合成失败时回退到系统 TextToSpeech 引擎。</p>
  *
  * <p>句子合成到临时 WAV 后用 MediaPlayer + LoudnessEnhancer 播放，以便走媒体音量流并支持
@@ -72,11 +72,14 @@ class TtsService : Service() {
         private const val NEURAL_MODEL_DIR = "tts/vits-melo-tts-zh_en"
         private const val NEURAL_MODEL_REVISION = "a0d5c6a264c0ef92d70d8661d8cc502d79627cd6"
         private val NEURAL_MODEL_FILES = listOf(
-            ModelFile("model.int8.onnx", 53517430L),
+            // 实测 int8 量化模型在 CPU 上反而比 fp32 慢数倍（RTF 约 2.8 vs 0.44），因此使用 fp32
+            ModelFile("model.onnx", 170429550L),
             ModelFile("lexicon.txt", 6837671L),
             ModelFile("tokens.txt", 655L),
             ModelFile("date.fst", 59154L),
             ModelFile("number.fst", 64482L),
+            ModelFile("phone.fst", 88630L),
+            ModelFile("new_heteronym.fst", 21974L),
         )
         private val NEURAL_MODEL_BASES = listOf(
             "https://hf-mirror.com/csukuangfj/vits-melo-tts-zh_en/resolve/$NEURAL_MODEL_REVISION/",
@@ -458,6 +461,14 @@ class TtsService : Service() {
     private fun ensureNeuralModel(rid: Int): File? {
         val dir = neuralModelDir()
         if (!dir.isDirectory && !dir.mkdirs()) return null
+        // 清理旧版本模型（如之前下载的 int8 模型）与残留临时文件，避免占用额外空间
+        val keep = NEURAL_MODEL_FILES.flatMap { listOf(it.name, it.name + ".part") }.toSet()
+        try {
+            dir.listFiles()?.forEach { file ->
+                if (file.isFile && file.name !in keep) file.delete()
+            }
+        } catch (_: Exception) {
+        }
         val total = NEURAL_MODEL_FILES.sumOf { it.size }
         var doneBefore = 0L
         for (entry in NEURAL_MODEL_FILES) {
@@ -549,15 +560,16 @@ class TtsService : Service() {
         val config = OfflineTtsConfig(
             model = OfflineTtsModelConfig(
                 vits = OfflineTtsVitsModelConfig(
-                    model = File(dir, "model.int8.onnx").absolutePath,
+                    model = File(dir, "model.onnx").absolutePath,
                     lexicon = File(dir, "lexicon.txt").absolutePath,
                     tokens = File(dir, "tokens.txt").absolutePath,
                 ),
-                numThreads = 2,
+                numThreads = 4,
                 debug = false,
                 provider = "cpu",
             ),
-            ruleFsts = File(dir, "date.fst").absolutePath + "," + File(dir, "number.fst").absolutePath,
+            ruleFsts = listOf("phone.fst", "date.fst", "number.fst", "new_heteronym.fst")
+                .joinToString(",") { File(dir, it).absolutePath },
             maxNumSentences = 1,
             silenceScale = 0.2f,
         )
@@ -1528,7 +1540,7 @@ class TtsService : Service() {
         val titleText = label.ifBlank { bookTitle.ifBlank { "听书" } }
         val contentText = when {
             downloadPercent >= 0 && downloadPercent < 100 ->
-                "正在下载离线语音模型 $downloadPercent%（约 60MB）"
+                "正在下载离线语音模型 $downloadPercent%（约 170MB）"
             neuralLoading && downloadPercent >= 0 -> "正在加载离线语音模型…"
             paused -> if (preview.isNotBlank()) "已暂停 · $preview" else "已暂停"
             speaking -> preview.ifBlank { "正在朗读…" }

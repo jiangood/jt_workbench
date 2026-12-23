@@ -365,7 +365,7 @@ export class SpeechPlayer {
                 this.lastProgressAt = Date.now()
                 if (!this.downloadNoticeShown) {
                     this.downloadNoticeShown = true
-                    this.notifyNotice('首次听书正在下载离线语音模型（约 60MB），请稍候…')
+                    this.notifyNotice('首次听书正在下载离线语音模型（约 170MB），请稍候…')
                 }
                 break
             case 'neural-fallback':
