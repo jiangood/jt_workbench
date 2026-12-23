@@ -3151,12 +3151,31 @@ p {
 }
 
 .music-row-sub {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
     color: var(--muted);
     font-size: 12px;
+    margin-top: 1px;
+}
+
+.music-row-sub-text {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    margin-top: 1px;
+}
+
+.music-row-sub .music-format-tag,
+.music-duration {
+    flex-shrink: 0;
+}
+
+.music-duration {
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
 }
 
 .music-row-meta {

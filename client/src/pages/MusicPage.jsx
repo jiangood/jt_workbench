@@ -5,6 +5,7 @@ import {
     MUSIC_DIR,
     MUSIC_LIST_CACHE,
     folderViewData,
+    extensionOf,
     formatDurationSeconds,
     formatSupportInfo,
     normalizeFolderPath,
@@ -23,7 +24,7 @@ import {
     updateTrackInfo,
     useMusicSelector,
 } from '../musicPlayer.js';
-import {ConfirmModal, Modal} from '../components/Modal.jsx';
+import {ConfirmModal, Modal, PromptModal} from '../components/Modal.jsx';
 import MusicArtwork from '../components/MusicArtwork.jsx';
 import MusicIcon from '../components/MusicIcons.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
@@ -128,6 +129,8 @@ export default function MusicPage({status}) {
     const [cacheStats, setCacheStats] = useState({audioBytes: 0, audioCount: 0, lyricCount: 0});
     const [confirm, setConfirm] = useState(null);
     const [tagEditor, setTagEditor] = useState(null);
+    const [renameTrack, setRenameTrack] = useState(null);
+    const [renaming, setRenaming] = useState(false);
     const messageTimerRef = useRef(null);
 
     const currentTrack = useMusicSelector((value) => value.currentTrack);
@@ -485,6 +488,72 @@ export default function MusicPage({status}) {
         }
     };
 
+    const openRenameTrack = (track) => {
+        setMenuTrackId('');
+        setRenameTrack(track);
+    };
+
+    const saveRenameTrack = async (rawName) => {
+        const track = renameTrack;
+        if (!track) return;
+        const name = String(rawName || '').trim();
+        const oldName = String(track.filename || '').trim();
+        if (!name) throw new Error('请输入文件名');
+        if (name === oldName) {
+            setRenameTrack(null);
+            return;
+        }
+        const oldExt = extensionOf(oldName || track.format);
+        const dot = name.lastIndexOf('.');
+        if (dot <= 0 || dot >= name.length - 1) {
+            throw new Error(`请保留 .${oldExt} 扩展名`);
+        }
+        const newExt = name.slice(dot + 1).toLowerCase();
+        if (newExt !== oldExt) {
+            throw new Error(`不能修改扩展名，请保留 .${oldExt}`);
+        }
+        setRenaming(true);
+        try {
+            const audioPath = track.path || track.remotePath;
+            if (!audioPath) throw new Error('音频路径无效');
+            await api.rename(audioPath, name);
+            let lrcWarning = '';
+            if (track.lrcPath && track.lrcFilename) {
+                const oldLrcName = String(track.lrcFilename || '').trim();
+                const lrcDot = oldLrcName.lastIndexOf('.');
+                const lrcExt = lrcDot > 0 ? oldLrcName.slice(lrcDot) : '.lrc';
+                const oldStem = oldName.slice(0, oldName.lastIndexOf('.'));
+                const newStem = name.slice(0, dot);
+                const newLrcName = `${newStem}${lrcExt}`;
+                if (oldLrcName && oldStem && newLrcName !== oldLrcName) {
+                    try {
+                        await api.rename(track.lrcPath, newLrcName);
+                    } catch (err) {
+                        lrcWarning = `，歌词重命名失败：${errorText(err)}`;
+                    }
+                }
+            }
+            if (currentTrack?.id === track.id) {
+                try {
+                    await removeTrackCache(track);
+                } catch {
+                    /* 旧缓存清理失败不影响云端重命名 */
+                }
+            } else {
+                try {
+                    await api.musicRemoveCache(track.id);
+                } catch {
+                    /* 旧缓存清理失败不影响云端重命名 */
+                }
+            }
+            setRenameTrack(null);
+            showMessage(`已重命名为 ${name}${lrcWarning}`, lrcWarning ? 'warn' : 'info');
+            await load();
+        } finally {
+            setRenaming(false);
+        }
+    };
+
     const askRemoveCache = (track) => {
         setMenuTrackId('');
         setConfirm({
@@ -801,21 +870,25 @@ export default function MusicPage({status}) {
                                             </span>
                                         ) : null}
                                     </div>
-                                    <div className="music-row-sub">{trackSubtitle(track)}</div>
-                                    <div className="music-row-meta">
-                                        {track.folder ? (
-                                            <span className="music-folder-tag" title={`${MUSIC_DIR}/${track.folder}`}>
-                                                {track.folder}
-                                            </span>
-                                        ) : null}
+                                    <div className="music-row-sub">
+                                        <span className="music-row-sub-text">{trackSubtitle(track)}</span>
                                         <span
                                             className={`music-format-tag ${formatInfo.supported === false ? 'is-warn' : ''}`.trim()}
                                             title={formatInfo.hint || undefined}
                                         >
                                             {String(track.format || 'audio').toUpperCase()}{formatInfo.supported === false ? ' ⚠' : ''}
                                         </span>
-                                        {Number(track.duration) > 0 ? <span>{formatDurationSeconds(track.duration)}</span> : null}
+                                        {Number(track.duration) > 0 ? (
+                                            <span className="music-duration">{formatDurationSeconds(track.duration)}</span>
+                                        ) : null}
                                     </div>
+                                    {track.folder ? (
+                                        <div className="music-row-meta">
+                                            <span className="music-folder-tag" title={`${MUSIC_DIR}/${track.folder}`}>
+                                                {track.folder}
+                                            </span>
+                                        </div>
+                                    ) : null}
                                 </div>
                                 <div className="music-row-actions" onClick={(event) => event.stopPropagation()}>
                                     <button
@@ -833,6 +906,9 @@ export default function MusicPage({status}) {
                                                     ) : null}
                                                 </div>
                                             ) : null}
+                                            <button onClick={() => openRenameTrack(track)} disabled={autoRunning || renaming}>
+                                                重命名文件
+                                            </button>
                                             <button onClick={() => openTagEditor(track)} disabled={autoRunning || tagEditor?.saving}>
                                                 编辑音频标签
                                             </button>
@@ -866,6 +942,17 @@ export default function MusicPage({status}) {
                 onClose={() => setTagEditor(null)}
                 onChange={changeTagEditor}
                 onSave={saveTagEditor}
+            />
+
+            <PromptModal
+                open={!!renameTrack}
+                title="重命名音频文件"
+                label={renameTrack ? `当前文件：${MUSIC_DIR}/${renameTrack.folder ? `${renameTrack.folder}/` : ''}${renameTrack.filename || ''}（请保留 .${extensionOf(renameTrack.filename || renameTrack.format)} 扩展名，歌词文件会同步重命名）` : ''}
+                initialValue={renameTrack?.filename || ''}
+                confirmText="保存"
+                busy={renaming}
+                onCancel={() => setRenameTrack(null)}
+                onConfirm={saveRenameTrack}
             />
 
             <ConfirmModal
