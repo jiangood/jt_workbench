@@ -438,6 +438,11 @@ export default function MusicPage({status}) {
         return orderedTracksForFolderView(filteredTracks, folderPath);
     }, [searchTracks, filteredTracks, folderPath]);
 
+    const playableTracks = useMemo(() => {
+        if (searchTracks) return searchTracks;
+        return folderView.songs;
+    }, [searchTracks, folderView]);
+
     useEffect(() => {
         if (!folderPath) return;
         const current = normalizeFolderPath(folderPath);
@@ -469,22 +474,22 @@ export default function MusicPage({status}) {
 
     const handleRowClick = (track) => {
         setMenuTrackId('');
-        playTrack(track, visibleTracks);
+        playTrack(track, playableTracks);
     };
 
-    const currentInView = !!currentTrack && visibleTracks.some((track) => track.id === currentTrack.id);
+    const currentInView = !!currentTrack && playableTracks.some((track) => track.id === currentTrack.id);
     const playAllLabel = currentInView
         ? (isPlaying ? '暂停播放' : '继续播放')
         : '播放全部';
 
     const handlePlayAll = () => {
         setMenuTrackId('');
-        if (!visibleTracks.length) return;
+        if (!playableTracks.length) return;
         if (currentInView) {
             togglePlayPause();
             return;
         }
-        playTrack(visibleTracks[0], visibleTracks);
+        playTrack(playableTracks[0], playableTracks);
     };
 
     const openFolder = (path) => {
@@ -972,7 +977,7 @@ export default function MusicPage({status}) {
                     <button
                         className="music-play-all"
                         onClick={handlePlayAll}
-                        disabled={!visibleTracks.length || (currentInView && isPreparing)}
+                        disabled={!playableTracks.length || (currentInView && isPreparing)}
                         title={playAllLabel}
                         aria-label={playAllLabel}
                     >
