@@ -296,15 +296,6 @@ fun MusicScreen(
                                 runAutoTask("metadata", target = null)
                             },
                         )
-                        DropdownMenuItem(
-                            text = { Text(if (autoRunning) "自动处理中…" else "纠正全部歌曲名") },
-                            leadingIcon = { Icon(Icons.Outlined.LibraryMusic, contentDescription = null) },
-                            enabled = !autoRunning && libraryTracks.isNotEmpty(),
-                            onClick = {
-                                headerMenuOpen = false
-                                runAutoTask("names", target = null)
-                            },
-                        )
                     }
                     DropdownMenuItem(
                         text = { Text("刷新") },

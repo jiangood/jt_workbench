@@ -731,9 +731,6 @@ export default function MusicPage({status}) {
                                 <button onClick={() => runAuto('metadata', null)} disabled={autoRunning || !mergedTracks.length}>
                                     自动编辑全部音频标签
                                 </button>
-                                <button onClick={() => runAuto('names', null)} disabled={autoRunning || !mergedTracks.length}>
-                                    纠正全部歌曲名
-                                </button>
                                 <button
                                     className="danger"
                                     onClick={askClearCache}
