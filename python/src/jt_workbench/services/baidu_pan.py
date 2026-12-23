@@ -15,8 +15,8 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 
-from open_admin import BusinessException
-from jt_workbench.services.storage_config import clear_baidu_token, load_baidu_token, load_token_error, save_baidu_token
+from jt_workbench.errors import BusinessException
+from jt_workbench.config import clear_baidu_token, load_baidu_token, load_token_error, save_baidu_token
 
 AUTH_BASE = "https://openapi.baidu.com"
 API_BASE = "https://pan.baidu.com"
@@ -123,19 +123,19 @@ class BaiduConfig:
             raise BusinessException("百度网盘存储未配置，请在「系统管理 → 系统参数 → 存储设置」填写：" + "、".join(missing))
 
     @classmethod
-    def from_env(cls, settings) -> "BaiduConfig":
-        from jt_workbench.services.storage_config import load_runtime_storage_config
-
-        runtime = load_runtime_storage_config(settings)
+    def from_settings(cls, settings) -> "BaiduConfig":
         data_dir = Path(settings.data_dir)
-        cache_dir = Path(runtime.baidu_cache_dir) if runtime.baidu_cache_dir else data_dir / "baidu-cache"
+        try:
+            cache_max_mb = int(settings.get("storage.baidu.cache-max-mb") or 2048)
+        except (TypeError, ValueError):
+            cache_max_mb = 2048
         return cls(
-            app_key=runtime.baidu_app_key,
-            secret_key=runtime.baidu_secret_key,
-            app_name=runtime.baidu_app_name.strip("/"),
-            redirect_uri=runtime.baidu_redirect_uri,
-            cache_dir=cache_dir,
-            cache_max_mb=runtime.baidu_cache_max_mb,
+            app_key=(settings.get_string("storage.baidu.app-key") or "").strip(),
+            secret_key=(settings.get_string("storage.baidu.secret-key") or "").strip(),
+            app_name=(settings.get_string("storage.baidu.app-name") or "").strip().strip("/"),
+            redirect_uri="",
+            cache_dir=data_dir / "baidu-cache",
+            cache_max_mb=cache_max_mb,
         )
 
 
@@ -218,7 +218,7 @@ def _file_lock_for(key: str) -> threading.Lock:
 class BaiduBackend:
     def __init__(self, settings):
         self.settings = settings
-        self.cfg = BaiduConfig.from_env(settings)
+        self.cfg = BaiduConfig.from_settings(settings)
 
     # ------------------------------------------------------------------ HTTP / token
     def _client(self, timeout: float | httpx.Timeout = 30.0) -> httpx.Client:
@@ -1112,10 +1112,8 @@ class BaiduBackend:
             and token_matches
             and (token.get("access_token") or token.get("refresh_token"))
         )
-        from jt_workbench.services.storage_config import load_runtime_storage_config
-
         return {
-            "storeType": load_runtime_storage_config(self.settings).store_type,
+            "storeType": "BAIDU",
             "configured": cfg.configured,
             "missing": cfg.missing(),
             "appName": cfg.app_name or None,

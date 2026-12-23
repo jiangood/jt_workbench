@@ -14,7 +14,6 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
-import androidx.core.content.FileProvider
 import java.io.File
 import java.util.Locale
 
@@ -82,16 +81,26 @@ class UpdateDownloadService : Service() {
       mainHandler.post { service.applyPendingProgress() }
     }
 
-    fun finish(context: Context, version: String, apkPath: String) {
+    fun finish(context: Context, version: String, apkPath: String, foregroundApp: Boolean = false) {
       pendingProgress = null
       val normalized = normalizeVersion(version)
       val service = instance
       if (service != null) {
-        mainHandler.post { service.finishDownload(normalized, apkPath) }
+        mainHandler.post { service.finishDownload(normalized, apkPath, !foregroundApp) }
+      } else if (foregroundApp) {
+        getNotificationManager(context)?.cancel(NOTIFICATION_ID)
       } else {
         pendingTerminal = Terminal(TERMINAL_FINISH, normalized, apkPath)
         createChannel(context)
         notify(context, buildDoneNotification(context, normalized, apkPath))
+      }
+    }
+
+    fun cancelNotification(context: Context) {
+      try {
+        getNotificationManager(context)?.cancel(NOTIFICATION_ID)
+      } catch (_: Throwable) {
+        // ignore
       }
     }
 
@@ -204,14 +213,10 @@ class UpdateDownloadService : Service() {
     private fun installPendingIntent(context: Context, apkPath: String): PendingIntent? {
       val file = File(apkPath)
       if (!file.isFile) return null
-      val uri = try {
-        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-      } catch (_: Throwable) {
-        return null
-      }
-      val intent = Intent(Intent.ACTION_VIEW)
-        .setDataAndType(uri, "application/vnd.android.package-archive")
-        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+      val intent = Intent(context, UpdateInstallActivity::class.java)
+        .setAction(UpdateInstallActivity.ACTION_INSTALL)
+        .putExtra(UpdateInstallActivity.EXTRA_APK_PATH, apkPath)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
       return PendingIntent.getActivity(
         context,
         1,
@@ -415,14 +420,18 @@ class UpdateDownloadService : Service() {
     }
   }
 
-  private fun finishDownload(version: String, apkPath: String) {
+  private fun finishDownload(version: String, apkPath: String, showNotification: Boolean = true) {
     releaseWakeLock()
     if (foreground) {
       stopForeground(STOP_FOREGROUND_REMOVE)
       foreground = false
     }
-    createChannel(this)
-    notify(this, buildDoneNotification(this, version, apkPath))
+    if (showNotification) {
+      createChannel(this)
+      notify(this, buildDoneNotification(this, version, apkPath))
+    } else {
+      cancelNotification(this)
+    }
     stopSelf()
   }
 

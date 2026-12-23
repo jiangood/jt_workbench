@@ -8,26 +8,30 @@ if (!/^\d+\.\d+\.\d+$/.test(version)) {
   process.exit(1)
 }
 const clientDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const rootDir = path.join(clientDir, '..')
 const files = {
   pkg: path.join(clientDir, 'package.json'),
+  lock: path.join(clientDir, 'package-lock.json'),
   conf: path.join(clientDir, 'src-tauri', 'tauri.conf.json'),
   cargo: path.join(clientDir, 'src-tauri', 'Cargo.toml'),
-  webPkg: path.join(clientDir, '..', 'web', 'package.json'),
-  pyProject: path.join(clientDir, '..', 'python', 'pyproject.toml'),
-  pyInit: path.join(clientDir, '..', 'python', 'src', 'jt_workbench', '__init__.py'),
-  versionFile: path.join(clientDir, '..', 'VERSION'),
+  pyProject: path.join(rootDir, 'python', 'pyproject.toml'),
+  pyInit: path.join(rootDir, 'python', 'src', 'jt_workbench', '__init__.py'),
+  versionFile: path.join(rootDir, 'VERSION'),
 }
 const pkg = JSON.parse(fs.readFileSync(files.pkg, 'utf8'))
 pkg.version = version
 fs.writeFileSync(files.pkg, JSON.stringify(pkg, null, 2) + '\n')
+try {
+  const lock = JSON.parse(fs.readFileSync(files.lock, 'utf8'))
+  lock.version = version
+  if (lock.packages && lock.packages['']) lock.packages[''].version = version
+  fs.writeFileSync(files.lock, JSON.stringify(lock, null, 2) + '\n')
+} catch { /* 旧分支可能没有 lock */ }
 const conf = JSON.parse(fs.readFileSync(files.conf, 'utf8'))
 conf.version = version
 fs.writeFileSync(files.conf, JSON.stringify(conf, null, 2) + '\n')
 const cargo = fs.readFileSync(files.cargo, 'utf8')
 fs.writeFileSync(files.cargo, cargo.replace(/(\[package\][\s\S]*?\nversion\s*=\s*")[^"]+(")/, `$1${version}$2`))
-const webPkg = JSON.parse(fs.readFileSync(files.webPkg, 'utf8'))
-webPkg.version = version
-fs.writeFileSync(files.webPkg, JSON.stringify(webPkg, null, 2) + '\n')
 try {
   const pyProject = fs.readFileSync(files.pyProject, 'utf8')
   fs.writeFileSync(files.pyProject, pyProject.replace(/(^\[project\][\s\S]*?\nversion\s*=\s*")[^"]+(")/m, `$1${version}$2`))

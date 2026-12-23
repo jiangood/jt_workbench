@@ -1,25 +1,64 @@
 from __future__ import annotations
 
+import base64
+import calendar
+import json
+import re
+import smtplib
+import socket
+import ssl
+import threading
 import time
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from email.message import EmailMessage
+from email.utils import formataddr
+from typing import Any
+from urllib.parse import unquote, urlparse
 from zoneinfo import ZoneInfo
 
 from lunar_python import Solar
-from sqlalchemy import select
 
-from open_admin import BusinessException, JobResult
-from open_admin.core.config_specs import ConfigService
-from open_admin.core.mail import MailMessage, MailService
-from open_admin.models import uuid7
-from jt_workbench.models import Reminder
-from jt_workbench.util import audit_fields, iso_date
+from jt_workbench.errors import BusinessException
+from jt_workbench.services import object_storage
+from jt_workbench.util import read_json_file, write_json_atomic
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 DEFAULT_LOOKAHEAD_DAYS = 400
 PREVIEW_LOOKAHEAD_DAYS = 366 * 5
 WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 DEFAULT_TIME = (9, 0)
-_outcome_running = False
+
+SCAN_LOCK = threading.Lock()
+
+MAIL_PROVIDERS: dict[str, dict[str, Any]] = {
+    "qq": {"host": "smtp.qq.com", "port": 465, "ssl": True, "starttls": False},
+    "exmail": {"host": "smtp.exmail.qq.com", "port": 465, "ssl": True, "starttls": False},
+    "163": {"host": "smtp.163.com", "port": 465, "ssl": True, "starttls": False},
+    "126": {"host": "smtp.126.com", "port": 465, "ssl": True, "starttls": False},
+    "outlook": {"host": "smtp.office365.com", "port": 587, "ssl": False, "starttls": True},
+    "gmail": {"host": "smtp.gmail.com", "port": 587, "ssl": False, "starttls": True},
+    "aliyun": {"host": "smtp.qiye.aliyun.com", "port": 465, "ssl": True, "starttls": False},
+}
+
+
+@dataclass
+class Reminder:
+    id: str = ""
+    title: str | None = None
+    description: str | None = None
+    type: str | None = None
+    lunar: bool = False
+    lunar_month: int | None = None
+    lunar_day: int | None = None
+    lunar_leap: bool = False
+    remind_offsets: int | None = None
+    remind_offsets_json: str | None = None
+    remind_at: str | None = None
+    event_date: date | None = None
+    enabled: bool = True
+    created_at: int | None = None
+    updated_at: int | None = None
 
 
 def normalize_type(value: str | None) -> str:
@@ -48,10 +87,65 @@ def offsets_of(row: Reminder | dict) -> list[int]:
         single = row.remind_offsets
     offsets = parse_offsets_json(raw)
     if not offsets and single is not None:
-        offsets = [max(0, int(single))]
+        try:
+            offsets = [max(0, int(single))]
+        except (TypeError, ValueError):
+            offsets = [0]
     if not offsets:
         offsets = [0]
     return offsets
+
+
+def _parse_date(value: Any) -> date | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        return None
+
+
+def _to_int(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_reminder(data: dict) -> Reminder:
+    lunar = bool(data.get("lunar"))
+    kind = normalize_type(data.get("type"))
+    if lunar:
+        kind = "yearly"
+    offsets = offsets_of(data)
+    offsets_json = ",".join(str(v) for v in offsets)
+    remind_at = normalize_time(data.get("remindAt")) or "09:00"
+    return Reminder(
+        id=str(data.get("id") or ""),
+        title=str(data.get("title") or "").strip() or None,
+        description=str(data.get("description") or "").strip() or None,
+        type=kind or None,
+        lunar=lunar,
+        lunar_month=_to_int(data.get("lunarMonth")) if lunar else None,
+        lunar_day=_to_int(data.get("lunarDay")) if lunar else None,
+        lunar_leap=bool(data.get("lunarLeap")) if lunar else False,
+        remind_offsets=max(offsets) if offsets else 0,
+        remind_offsets_json=offsets_json,
+        remind_at=_normalize_remind_at(remind_at),
+        event_date=None if lunar else _parse_date(data.get("eventDate")),
+        enabled=True if data.get("enabled") is None else bool(data.get("enabled")),
+        created_at=_to_int(data.get("createdAt")),
+        updated_at=_to_int(data.get("updatedAt")),
+    )
 
 
 def _lunar_of(day: date):
@@ -59,8 +153,6 @@ def _lunar_of(day: date):
 
 
 def _clamp_day(anchor: date, day: date) -> int:
-    import calendar
-
     return min(anchor.day, calendar.monthrange(day.year, day.month)[1])
 
 
@@ -120,197 +212,20 @@ def due_occurrence(row: Reminder, today: date, offsets: list[int]) -> date | Non
     return None
 
 
-def _preview_row(payload: dict) -> Reminder:
+def preview_occurrences(payload: dict) -> list[dict]:
     lunar = bool(payload.get("lunar"))
-    row = Reminder()
+    row = parse_reminder(payload)
     row.lunar = lunar
     row.type = "yearly" if lunar else (str(payload.get("type") or "").strip() or None)
     row.event_date = None if lunar else _parse_date(payload.get("eventDate"))
-    row.lunar_month = payload.get("lunarMonth") if lunar else None
-    row.lunar_day = payload.get("lunarDay") if lunar else None
+    row.lunar_month = _to_int(payload.get("lunarMonth")) if lunar else None
+    row.lunar_day = _to_int(payload.get("lunarDay")) if lunar else None
     row.lunar_leap = bool(payload.get("lunarLeap")) and lunar
-    return row
-
-
-def _parse_date(value) -> date | None:
-    if value is None or value == "":
-        return None
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    text = str(value).strip()
-    if not text:
-        return None
-    try:
-        return date.fromisoformat(text[:10])
-    except ValueError:
-        return None
-
-
-def _lunar_text(day: date) -> str | None:
-    try:
-        lunar = _lunar_of(day)
-        return f"{lunar.getMonthInChinese()}月{lunar.getDayInChinese()}"
-    except Exception:
-        return None
-
-
-def serialize_reminder(row: Reminder) -> dict:
-    data = audit_fields(row)
-    data.update(
-        {
-            "title": row.title,
-            "description": row.description,
-            "type": row.type,
-            "lunar": row.lunar,
-            "lunarMonth": row.lunar_month,
-            "lunarDay": row.lunar_day,
-            "lunarLeap": row.lunar_leap,
-            "remindOffsets": row.remind_offsets,
-            "remindOffsetsJson": row.remind_offsets_json,
-            "remindAt": row.remind_at,
-            "eventDate": iso_date(row.event_date),
-            "lastSentAt": row.last_sent_at,
-            "lastError": row.last_error,
-            "enabled": row.enabled,
-        }
-    )
-    return data
-
-
-def _today_local() -> date:
-    return datetime.now(SHANGHAI).date()
-
-
-def _now_local() -> datetime:
-    return datetime.now(SHANGHAI)
-
-
-def _sent_today(row: Reminder, today: date) -> bool:
-    if row.last_sent_at is None:
-        return False
-    sent = datetime.fromtimestamp(int(row.last_sent_at) / 1000.0, SHANGHAI).date()
-    return sent >= today
-
-
-def _is_single_expired(row: Reminder, today: date) -> bool:
-    return (
-        not bool(row.lunar)
-        and normalize_type(row.type) == ""
-        and row.event_date is not None
-        and row.event_date < today
-    )
-
-
-def _status_of(row: Reminder, sent_today: bool, expired: bool) -> str:
-    if row.last_error and str(row.last_error).strip():
-        return "error"
-    single = normalize_type(row.type) == ""
-    if not bool(row.enabled):
-        return "done" if single and row.last_sent_at is not None else "disabled"
-    if sent_today:
-        return "sent"
-    if expired:
-        return "expired"
-    return "pending"
-
-
-def _build_row(row: Reminder, today: date) -> dict:
-    view = serialize_reminder(row)
-    next_day = next_occurrence(row, today)
-    days = (next_day - today).days if next_day else None
-    expired = next_day is None and _is_single_expired(row, today)
-    sent_today = _sent_today(row, today)
-    view["countdownDays"] = days
-    view["nextOccurrenceDate"] = next_day.isoformat() if next_day else None
-    view["expired"] = expired
-    view["sentToday"] = sent_today
-    view["status"] = _status_of(row, sent_today, expired)
-    return {"row": row, "view": view, "next": next_day, "days": days, "expired": expired}
-
-
-def search_rows(
-    db, keyword: str | None, type_filter: str | None, enabled: bool | None
-) -> list[Reminder]:
-    stmt = select(Reminder)
-    rows = db.execute(stmt).scalars().all()
-    result: list[Reminder] = []
-    kw = (keyword or "").strip().lower()
-    for row in rows:
-        if kw and kw not in (row.title or "").lower() and kw not in (row.description or "").lower():
-            continue
-        if type_filter and row.type != type_filter:
-            continue
-        if enabled is not None and bool(row.enabled) != bool(enabled):
-            continue
-        result.append(row)
-    return result
-
-
-def page_payload_reminders(
-    db,
-    *,
-    keyword: str | None,
-    type_filter: str | None,
-    enabled: bool | None,
-    scope: str | None,
-    page_no: int,
-    size: int,
-) -> dict:
-    today = _today_local()
-    all_rows = [_build_row(row, today) for row in search_rows(db, keyword, type_filter, enabled)]
-    today_count = sum(1 for item in all_rows if item["days"] == 0)
-    week_count = sum(1 for item in all_rows if item["days"] is not None and 0 <= item["days"] <= 7)
-
-    scope_key = (scope or "").strip().lower()
-    filtered = []
-    for item in all_rows:
-        if scope_key == "today" and item["days"] != 0:
-            continue
-        if scope_key == "week" and not (item["days"] is not None and 0 <= item["days"] <= 7):
-            continue
-        if scope_key == "overdue" and not item["expired"]:
-            continue
-        filtered.append(item)
-
-    filtered.sort(key=lambda item: item["row"].update_time or datetime.min, reverse=True)
-    filtered.sort(
-        key=lambda item: (
-            not bool(item["row"].enabled),
-            item["next"] is None,
-            item["next"] or date.max,
-        )
-    )
-    total = len(filtered)
-    if page_no < 1:
-        page_no = 1
-    start = min((page_no - 1) * size, total)
-    content = [item["view"] for item in filtered[start:start + size]]
-    payload = {
-        "page": page_no,
-        "size": size,
-        "content": content,
-        "empty": total == 0,
-        "first": page_no <= 1,
-        "last": page_no >= ((total + size - 1) // size) if total else True,
-        "number": page_no,
-        "numberOfElements": len(content),
-        "totalPages": (total + size - 1) // size if total else 0,
-        "totalElements": total,
-        "summary": f"共 {len(all_rows)} 条 · 今天 {today_count} 条 · 7 天内 {week_count} 条",
-    }
-    return payload
-
-
-def preview_occurrences(payload: dict) -> list[dict]:
-    row = _preview_row(payload)
-    lunar = bool(row.lunar)
     if lunar and (row.lunar_month is None or row.lunar_day is None):
         return []
     if not lunar and row.event_date is None:
         return []
-    today = _today_local()
+    today = datetime.now(SHANGHAI).date()
     cursor = today
     result: list[dict] = []
     for _ in range(3):
@@ -323,99 +238,25 @@ def preview_occurrences(payload: dict) -> list[dict]:
             "days": (next_day - today).days,
         }
         if lunar:
-            item["lunar"] = _lunar_text(next_day)
+            try:
+                lunar_day = _lunar_of(next_day)
+                item["lunar"] = f"{lunar_day.getMonthInChinese()}月{lunar_day.getDayInChinese()}"
+            except Exception:
+                pass
         result.append(item)
         cursor = next_day + timedelta(days=1)
     return result
 
 
-def _normalize_time(value: str | None) -> str | None:
+def _normalize_remind_at(value: str | None) -> str | None:
     text = (value or "").strip()
     if not text:
         return "09:00"
-    import re
-
     return text if re.match(r"^([01]\d|2[0-3]):[0-5]\d$", text) else None
 
 
-def save_reminder(db, payload: dict) -> Reminder:
-    title = (payload.get("title") or "").strip()
-    if not title:
-        raise BusinessException("请填写标题")
-    lunar = bool(payload.get("lunar"))
-    raw_type = payload.get("type")
-    kind = "yearly" if lunar else (str(raw_type).strip() if raw_type and str(raw_type).strip() else None)
-    if lunar and (payload.get("lunarMonth") is None or payload.get("lunarDay") is None):
-        raise BusinessException("请填写农历月日")
-    event_date = None if lunar else _parse_date(payload.get("eventDate"))
-    if not lunar and event_date is None:
-        raise BusinessException("请选择事件日期")
-    remind_at = _normalize_time(payload.get("remindAt"))
-    if remind_at is None:
-        raise BusinessException("提醒时刻格式应为 HH:mm，如 09:00")
-
-    offsets = sorted(
-        {min(3650, max(0, int(v))) for v in offsets_of(payload) if isinstance(v, (int, float, str))},
-        reverse=True,
-    ) or [0]
-
-    row_id = (payload.get("id") or "").strip() if isinstance(payload.get("id"), str) else payload.get("id")
-    if not row_id:
-        row = Reminder(id=uuid7())
-    else:
-        row = db.get(Reminder, str(row_id))
-        if row is None:
-            raise BusinessException("提醒不存在")
-    row.title = title
-    row.description = (payload.get("description") or "").strip() or None
-    row.type = kind
-    row.lunar = lunar
-    if lunar:
-        row.lunar_month = payload.get("lunarMonth")
-        row.lunar_day = payload.get("lunarDay")
-        row.lunar_leap = bool(payload.get("lunarLeap"))
-    else:
-        row.lunar_month = None
-        row.lunar_day = None
-        row.lunar_leap = None
-    row.remind_offsets = max(offsets)
-    row.remind_offsets_json = ",".join(str(v) for v in offsets)
-    row.remind_at = remind_at
-    row.event_date = None if lunar else event_date
-    enabled = payload.get("enabled")
-    row.enabled = True if enabled is None else bool(enabled)
-    db.add(row)
-    db.flush()
-    return row
-
-
-def _mail_service(db, settings) -> MailService:
-    return MailService(ConfigService(db, settings))
-
-
-def is_mail_configured(db, settings) -> bool:
-    return _mail_service(db, settings).is_configured()
-
-
-def send_test_mail(db, settings) -> tuple[bool, str]:
-    service = _mail_service(db, settings)
-    if not service.is_configured():
-        return False, "邮件通道未配置"
-    try:
-        result = service.try_send(
-            MailMessage(
-                subject="【提醒】邮件通道测试",
-                html=(
-                    "<p>这是一封来自个人工作台的测试邮件。</p>"
-                    "<p style='color:#999;font-size:12px'>收到这封邮件说明提醒通道可用。</p>"
-                ),
-            )
-        )
-        if not result.get("success"):
-            return False, f"发送失败：{result.get('error')}"
-        return True, "测试邮件已发送"
-    except Exception as exc:
-        return False, f"发送异常：{exc}"
+def normalize_time(value: str | None) -> str | None:
+    return _normalize_remind_at(value)
 
 
 def _parse_time(value: str | None) -> tuple[int, int]:
@@ -464,101 +305,333 @@ def _build_html(row: Reminder, occurrence: date, today: date, offsets: list[int]
     days = (occurrence - today).days
     when = f"还有 {days} 天" if days > 0 else ("就是今天" if days == 0 else f"已过 {-days} 天")
     parts.append(f"<p>事件日期：{occurrence.isoformat()}（{when}）</p>")
-    parts.append(
-        f"<p style='color:#666'>{_repeat_label(row.type)} · {_offset_label(offsets)}</p>"
-    )
+    parts.append(f"<p style='color:#666'>{_repeat_label(row.type)} · {_offset_label(offsets)}</p>")
     parts.append("<p style='color:#999;font-size:12px'>— 个人工作台</p>")
     return "".join(parts)
 
 
-def scan(db, settings, logger, progress=None) -> JobResult:
-    global _outcome_running
-    if _outcome_running:
-        return JobResult.skip("扫描正在进行，请稍后")
-    _outcome_running = True
+def _recipients(settings) -> list[str]:
+    value = settings.get("email.default-to")
+    if isinstance(value, str):
+        return [p.strip() for p in value.replace(";", ",").split(",") if p.strip()]
+    if isinstance(value, (list, tuple)):
+        return [str(p).strip() for p in value if str(p).strip()]
+    return []
+
+
+def _mail_config(settings) -> dict[str, Any]:
+    username = (settings.get_string("email.username") or "").strip()
+    password = (settings.get_string("email.password") or "").strip()
+    if not username:
+        raise BusinessException("未配置发件邮箱（SMTP_USERNAME / email.username）")
+    if not password:
+        raise BusinessException("未配置邮箱授权码（SMTP_PASSWORD / email.password）")
+    host = (settings.get_string("email.host") or "").strip()
+    if host:
+        try:
+            port = int(settings.get("email.port") or 465)
+        except (TypeError, ValueError):
+            port = 465
+        ssl_flag = settings.get_bool("email.ssl") if settings.get("email.ssl") is not None else port == 465
+        starttls = settings.get_bool("email.starttls") if settings.get("email.starttls") is not None else False
+        provider = {"host": host, "port": port, "ssl": ssl_flag, "starttls": starttls}
+    else:
+        code = (settings.get_string("email.provider") or "").strip().lower()
+        provider = MAIL_PROVIDERS.get(code)
+        if provider is None:
+            raise BusinessException("未配置邮箱类型（SMTP_HOST 或 email.provider）")
+    return {
+        "provider": provider,
+        "username": username,
+        "password": password,
+        "from_name": (settings.get_string("email.from-name") or "").strip() or None,
+        "default_to": _recipients(settings),
+        "proxy": (settings.get_string("email.proxy") or "").strip() or None,
+    }
+
+
+def is_mail_configured(settings) -> bool:
     try:
-        rows = db.execute(select(Reminder).where(Reminder.enabled.is_(True))).scalars().all()
-        if not rows:
-            return JobResult.skip("没有启用的提醒")
-        service = _mail_service(db, settings)
-        today = _today_local()
-        current_time = _now_local()
-        sent = failed = skipped = 0
-        for index, row in enumerate(rows, start=1):
-            if progress:
-                progress(f"扫描 {index}/{len(rows)}")
-            outcome, _message = _deliver_with_service(db, service, row, today, current_time, logger)
-            db.commit()
-            if outcome == "SENT":
-                sent += 1
-            elif outcome == "FAILED":
-                failed += 1
+        cfg = _mail_config(settings)
+        return bool(cfg["default_to"] or cfg["username"])
+    except Exception:
+        return False
+
+
+
+def _proxy_socket(proxy_url: str, target_host: str, target_port: int, timeout: float) -> socket.socket:
+    parsed = urlparse(proxy_url if "://" in proxy_url else "http://" + proxy_url)
+    scheme = (parsed.scheme or "http").lower()
+    proxy_host = parsed.hostname
+    if not proxy_host:
+        raise BusinessException("邮件代理地址不正确")
+    proxy_port = parsed.port or (1080 if scheme.startswith("socks") else 8080)
+    sock = socket.create_connection((proxy_host, proxy_port), timeout=timeout)
+    try:
+        if scheme.startswith("socks"):
+            username = unquote(parsed.username) if parsed.username else None
+            password = unquote(parsed.password) if parsed.password else None
+            if username and password:
+                sock.sendall(b"\x05\x02\x00\x02")
+                reply = sock.recv(2)
+                if len(reply) < 2 or reply[1] != 2:
+                    raise BusinessException("SOCKS5 代理认证方式协商失败")
+                user_b = username.encode("utf-8")
+                pass_b = password.encode("utf-8")
+                sock.sendall(b"\x01" + bytes([len(user_b)]) + user_b + bytes([len(pass_b)]) + pass_b)
+                auth_reply = sock.recv(2)
+                if len(auth_reply) < 2 or auth_reply[1] != 0:
+                    raise BusinessException("SOCKS5 代理认证失败")
             else:
-                skipped += 1
-        message = f"扫描 {len(rows)} 条，发送 {sent} 封，失败 {failed} 封，跳过 {skipped} 条"
-        return JobResult.partial(message) if failed > 0 else JobResult.ok(message)
-    finally:
-        _outcome_running = False
+                sock.sendall(b"\x05\x01\x00")
+                reply = sock.recv(2)
+                if len(reply) < 2 or reply[1] != 0:
+                    raise BusinessException("SOCKS5 代理不支持无认证连接")
+            host_b = target_host.encode("idna")
+            sock.sendall(b"\x05\x01\x00\x03" + bytes([len(host_b)]) + host_b + target_port.to_bytes(2, "big"))
+            head = sock.recv(4)
+            if len(head) < 4 or head[1] != 0:
+                raise BusinessException("SOCKS5 代理连接目标 SMTP 失败")
+            addr_type = head[3]
+            if addr_type == 1:
+                sock.recv(6)
+            elif addr_type == 3:
+                length = sock.recv(1)
+                if length:
+                    sock.recv(length[0] + 2)
+            elif addr_type == 4:
+                sock.recv(18)
+            return sock
+        headers = [
+            f"CONNECT {target_host}:{target_port} HTTP/1.1",
+            f"Host: {target_host}:{target_port}",
+        ]
+        if parsed.username is not None:
+            user = unquote(parsed.username)
+            pwd = unquote(parsed.password or "")
+            token = base64.b64encode(f"{user}:{pwd}".encode("utf-8")).decode("ascii")
+            headers.append(f"Proxy-Authorization: Basic {token}")
+        sock.sendall(("\r\n".join(headers) + "\r\n\r\n").encode("ascii"))
+        response = b""
+        while b"\r\n\r\n" not in response:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            response += chunk
+            if len(response) > 64 * 1024:
+                break
+        status_line = response.split(b"\r\n", 1)[0].decode("ascii", errors="replace")
+        parts = status_line.split()
+        if len(parts) < 2 or not parts[1].startswith("2"):
+            raise BusinessException(f"HTTP 代理连接失败: {status_line}")
+        return sock
+    except Exception:
+        try:
+            sock.close()
+        except Exception:
+            pass
+        raise
 
 
-def scan_message(db, settings, logger=None) -> str:
-    result = scan(db, settings, logger)
-    return result.message or ""
+def _smtp_connection(host: str, port: int, ssl_flag: bool, starttls: bool, username: str, password: str, proxy_url: str | None = None):
+    timeout = 10
+    if not proxy_url:
+        if ssl_flag:
+            conn = smtplib.SMTP_SSL(host, port, timeout=timeout, context=ssl.create_default_context())
+        else:
+            conn = smtplib.SMTP(host, port, timeout=timeout)
+    else:
+        sock = _proxy_socket(proxy_url, host, port, timeout)
+        if ssl_flag:
+            sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+        conn = smtplib.SMTP(timeout=timeout)
+        conn.sock = sock
+        conn.file = None
+        code, message = conn.getreply()
+        if code != 220:
+            raise smtplib.SMTPConnectError(code, message)
+    if starttls:
+        conn.starttls(context=ssl.create_default_context())
+    conn.login(username, password)
+    return conn
 
 
-def scan_one(db, settings, reminder_id: str, logger=None) -> str:
-    global _outcome_running
-    if _outcome_running:
-        return "扫描正在进行，请稍后"
-    _outcome_running = True
+def send_mail(settings, subject: str, html: str, to: list[str] | None = None) -> None:
+    cfg = _mail_config(settings)
+    recipients = [str(v).strip() for v in (to or []) if str(v).strip()] or cfg["default_to"]
+    if not recipients:
+        recipients = [cfg["username"]]
+    if not (subject or "").strip():
+        raise BusinessException("邮件主题不能为空")
+    if not (html or "").strip():
+        raise BusinessException("邮件内容不能为空")
+    provider = cfg["provider"]
+    message = EmailMessage()
+    from_name = cfg["from_name"]
+    message["From"] = formataddr((from_name, cfg["username"])) if from_name else cfg["username"]
+    message["To"] = ", ".join(recipients)
+    message["Subject"] = subject
+    message.set_content(html, subtype="html")
+    conn = None
     try:
-        row = db.get(Reminder, reminder_id)
-        if row is None:
-            return "提醒不存在"
-        if not bool(row.enabled):
-            return "提醒已停用"
-        service = _mail_service(db, settings)
-        outcome, message = _deliver_with_service(db, service, row, _today_local(), _now_local(), logger)
+        conn = _smtp_connection(
+            provider["host"],
+            int(provider["port"]),
+            bool(provider.get("ssl")),
+            bool(provider.get("starttls")),
+            cfg["username"],
+            cfg["password"],
+            cfg.get("proxy"),
+        )
+        conn.send_message(message, to_addrs=recipients)
+    except BusinessException:
+        raise
+    except Exception as exc:
+        raise BusinessException(f"邮件发送失败：{exc}") from exc
+    finally:
+        if conn is not None:
+            try:
+                conn.quit()
+            except Exception:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+
+def _state_path(settings):
+    return settings.data_dir / "reminder-state.json"
+
+
+def load_state(settings) -> dict[str, Any]:
+    data = read_json_file(_state_path(settings))
+    if not isinstance(data, dict) or not isinstance(data.get("sent"), dict):
+        return {"sent": {}}
+    return data
+
+
+def save_state(settings, state: dict[str, Any]) -> None:
+    write_json_atomic(_state_path(settings), state, private=True)
+
+
+def _read_remote_items(settings) -> tuple[list[dict], dict[str, Any]]:
+    key = f"{object_storage.KEY_PREFIX}{settings.reminder_sidecar}"
+    raw = object_storage.read_object(settings, key)
+    data = json.loads(raw.decode("utf-8"))
+    if isinstance(data, list):
+        items = data
+    elif isinstance(data, dict):
+        items = data.get("items") or data.get("reminders") or data.get("content") or []
+    else:
+        items = []
+    return [item for item in items if isinstance(item, dict)], data if isinstance(data, dict) else {}
+
+
+def scan(settings, logger=None) -> str:
+    if not SCAN_LOCK.acquire(blocking=False):
+        return "扫描正在进行，跳过本轮"
+    try:
+        try:
+            raw_items, _ = _read_remote_items(settings)
+        except Exception as exc:
+            return f"读取网盘提醒失败：{exc}"
+        rows = [parse_reminder(item) for item in raw_items]
+        enabled = [row for row in rows if row.enabled]
+        if not enabled:
+            return "没有启用的提醒"
+        if not is_mail_configured(settings):
+            return "邮件通道未配置，跳过提醒扫描"
+        now_local = datetime.now(SHANGHAI)
+        today = now_local.date()
+        state = load_state(settings)
+        sent_map = state.setdefault("sent", {})
+        sent = failed = skipped = 0
+        for row in enabled:
+            offsets = offsets_of(row)
+            occurrence = due_occurrence(row, today, offsets)
+            if occurrence is None:
+                skipped += 1
+                continue
+            hour, minute = _parse_time(row.remind_at)
+            if (now_local.hour, now_local.minute) < (hour, minute):
+                skipped += 1
+                continue
+            today_key = today.isoformat()
+            if sent_map.get(row.id) == today_key:
+                skipped += 1
+                continue
+            try:
+                send_mail(
+                    settings,
+                    f"【提醒】{row.title or ''}",
+                    _build_html(row, occurrence, today, offsets),
+                )
+                sent_map[row.id] = today_key
+                save_state(settings, state)
+                sent += 1
+            except Exception as exc:
+                failed += 1
+                if logger is not None:
+                    logger.warning("提醒发送失败 id=%s title=%s error=%s", row.id, row.title, exc)
+        message = f"扫描 {len(enabled)} 条，发送 {sent} 封，失败 {failed} 封，跳过 {skipped} 条"
+        if logger is not None:
+            logger.info(message)
         return message
     finally:
-        _outcome_running = False
+        SCAN_LOCK.release()
 
 
-def _deliver_with_service(db, service, row: Reminder, today: date, current_time, logger) -> tuple[str, str]:
-    offsets = offsets_of(row)
-    occurrence = due_occurrence(row, today, offsets)
-    if occurrence is None:
-        return "SKIPPED", "今天不在提醒范围内（事件日期与提前天数未命中）"
-    hour, minute = _parse_time(row.remind_at)
-    if (current_time.hour, current_time.minute) < (hour, minute):
-        return "SKIPPED", f"未到提醒时刻 {hour:02d}:{minute:02d}"
-    if _sent_today(row, today):
-        return "SKIPPED", "今天已经发送过"
+def client_item_from_row(row: dict[str, Any]) -> dict[str, Any]:
+    """把旧服务端 Reminder 行转换为客户端 sidecar item 格式。"""
+    lunar = bool(row.get("lunar"))
+    raw_type = row.get("type")
+    kind = "yearly" if lunar else (str(raw_type).strip() if raw_type and str(raw_type).strip() else "")
+    offsets = offsets_of(
+        {
+            "remindOffsetsJson": row.get("remind_offsets_json"),
+            "remindOffsets": row.get("remind_offsets"),
+        }
+    )
+    created = _ms(row.get("create_time"))
+    updated = _ms(row.get("update_time")) or created
+    event = _parse_date(row.get("event_date"))
+    return {
+        "id": str(row.get("id") or ""),
+        "title": str(row.get("title") or "").strip(),
+        "description": str(row.get("description") or "").strip(),
+        "type": kind,
+        "lunar": lunar,
+        "lunarMonth": _to_int(row.get("lunar_month")) if lunar else None,
+        "lunarDay": _to_int(row.get("lunar_day")) if lunar else None,
+        "lunarLeap": bool(row.get("lunar_leap")) if lunar else False,
+        "remindOffsets": max(offsets),
+        "remindOffsetsJson": ",".join(str(v) for v in offsets),
+        "remindAt": _normalize_remind_at(row.get("remind_at")) or "09:00",
+        "eventDate": event.isoformat() if event else None,
+        "enabled": True if row.get("enabled") is None else bool(row.get("enabled")),
+        "createdAt": created or int(time.time() * 1000),
+        "updatedAt": updated or int(time.time() * 1000),
+    }
+
+
+def _ms(value: Any) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        try:
+            return int(value.timestamp() * 1000)
+        except Exception:
+            return None
+    if isinstance(value, (int, float)):
+        return int(value)
+    text = str(value).strip()
+    if not text:
+        return None
     try:
-        result = service.try_send(
-            MailMessage(
-                subject=f"【提醒】{row.title}",
-                html=_build_html(row, occurrence, today, offsets),
-            )
-        )
-        if not result.get("success"):
-            row.last_error = str(result.get("error"))
-            db.add(row)
-            db.flush()
-            if logger:
-                logger.warning(f"提醒发送失败 id={row.id} title={row.title} error={result.get('error')}")
-            return "FAILED", f"发送失败：{result.get('error')}"
-        row.last_sent_at = int(time.time() * 1000)
-        row.last_error = None
-        if normalize_type(row.type) == "":
-            row.enabled = False
-        db.add(row)
-        db.flush()
-        return "SENT", "发送成功"
-    except Exception as exc:
-        row.last_error = str(exc)
-        db.add(row)
-        db.flush()
-        if logger:
-            logger.warning(f"提醒发送异常 id={row.id} title={row.title} error={exc}")
-        return "FAILED", f"发送异常：{exc}"
+        return int(float(text))
+    except ValueError:
+        pass
+    try:
+        return int(datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp() * 1000)
+    except Exception:
+        return None

@@ -1,55 +1,82 @@
 # jt_workbench
 
-个人工作台：基于 [open-admin](https://github.com/jiangood/open-admin) 的 Python 后端应用（后端 `python/`，FastAPI + SQLAlchemy + open-admin-py，默认 SQLite / 可选 MySQL，对象存储走 R2 S3 兼容接口）+ React 前端 `web/`。
+个人工作台：**跨端客户端 `client/`（Tauri 2 + React + Vite，支持 Windows / Android）+ 极简后台任务 worker `python/`**。
+
+客户端完全以百度网盘为中心，无账号/角色/机构/权限体系、无自建服务端 API；笔记、书籍、音乐、知识星球、提醒、鱼池等用户数据统一保存在百度网盘，本机保留缓存。后台 worker 仅负责定时任务（知识星球同步/回填、提醒邮件）并直接读写百度网盘，不再包含 Web 页面、业务 API 和 open-admin 依赖。
 
 - 开发 / 约定：`AGENTS.md`
-- 旧系统参考（只读）：`D:\ws\workbench`
 
 ## 结构
 
 | 目录 | 说明 |
 |------|------|
-| `python/` | Python 后端（`open-admin-py`，业务模块、APScheduler 作业、数据迁移脚本） |
-| `resources/` | 非代码资源：业务菜单 `menu-jt.yml`、部署配置 `application.yml` / `application-prod.yml` |
-| `web/` | 前端（Vite + React 19 + antd 6） |
-| `windows/` | Windows 原生客户端（C# / .NET Framework 4.8 WinForms，无 WebView；EPUB 用 VersOne.Epub + HtmlRenderer.WinForms，Markdown 用 Markdig） |
-| `client/` | 跨端客户端（Tauri 2 + React + Vite，当前重点支持 Android / Windows；无服务端、无账号体系，数据以百度网盘为中心，已包含网盘、笔记、书籍 EPUB/PDF 阅读、提醒、音乐曲库与播放） |
-| `deploy/` | 部署基座：`docker-compose.yml`（app 服务）与部署说明；Dockerfile 位于仓库根目录 |
-| `.github/workflows/` | 发布工作流：`release.yml`（Docker 构建校验 + GHCR 镜像发布 + GitHub Release）、`clients.yml`（跨端客户端 Windows / Android 安装包） |
-| `docs/` | 项目与框架文档（`docs/open-admin/` 与业务文档） |
+| `client/` | 跨端客户端（Tauri 2 + React + Vite）：笔记、书籍 EPUB/PDF 阅读、听书、音乐曲库与播放、知识星球、提醒、鱼池（自选股行情）、网盘管理与离线缓存；桌面端/Android 应用内更新 |
+| `python/` | 后台任务 worker（`jt-worker` CLI + 容器）：知识星球定时同步/评论回填/历史回填、提醒邮件扫描；无 Web、无 API、无端口 |
+| `deploy/` | Docker Compose 部署基座（worker + Watchtower）；Dockerfile 位于仓库根目录 |
+| `docs/` | 业务与同步说明文档 |
+| `tools/` | 个人研究/辅助脚本（非主程序） |
+| `.github/workflows/` | `release.yml`（worker 检查、Docker 构建与 `:latest` 推送 GHCR、GitHub Release）、`clients.yml`（Windows / Android 客户端安装包与更新清单）、`cleanup-releases.yml`（清理旧 Release） |
 
-## 本地开发与验证
+## 客户端（client/）
 
 ```bash
-# 后端（首次自动建表 + 种子数据；初始管理员密码输出在启动日志）
-# 读取 resources/application.yml / resources/application-prod.yml（只写覆盖项，其余沿用框架默认）
-cd python && python3 -m venv .venv && . .venv/bin/activate
-pip install --no-cache-dir -e '.[dev]'
-cd .. && SYS_DATA_DIR=./data uvicorn jt_workbench.main:build_app --factory --host 127.0.0.1 --port 8080
-
-# 前端（另一个终端；Vite 只代理 /api 到 8080）
-cd web && npm install && npm run dev   # → http://localhost:7788
-
-# 自检（与发布流程对齐）
-cd python && ruff check src tests scripts && pytest -q
-cd web && npm ci --registry=https://registry.npmmirror.com && npm run build
-
-# Windows 原生客户端（C# WinForms）
-./scripts/test.sh                 # Core 单元测试 + WinForms 编译
-./scripts/build.sh                # Windows 安装包 + SHA256SUMS.txt
+cd client
+npm ci --registry=https://registry.npmmirror.com
+npm run build                       # 构建前端
+cargo test --manifest-path src-tauri/Cargo.toml   # Rust 单元测试
+npm run tauri build -- --debug --no-bundle        # 本地调试构建
 ```
 
-- Windows 原生客户端直连 `https://jt.soulsoup.cn`，登录后使用 remember-me 会话令牌（180 天滑动续期），用 DPAPI 加密保存 `%LOCALAPPDATA%\JtWorkbench\session.dat`；默认接口地址可用 `JT_API_BASE` / `-PjtApiBase` 覆盖。跨端客户端（`client/`）无账号体系，直接完成百度网盘设备码授权，配置与令牌保存在本机应用数据目录。
-- 文件访问尽量直连百度网盘：后端只签发短期票据（`/api/storage/baidu/token`、`/api/storage/baidu/ticket`、`/api/storage/baidu/upload/prepare|complete`）并校验权限/路径沙箱；Windows 客户端优先用票据直连网盘下载（支持 Range 续传）和分片上传，失败回退后端代理；跨端客户端（`client/`）直接走百度 OAuth；Web 端因浏览器限制继续走后端代理。书籍阅读进度以网盘侧车 `书籍/.jt/book-progress.json` 为准（`BookProgress` 表仅作镜像兜底）。
-- 笔记同步到百度网盘 `笔记/` 目录（`<目录>/<标题>-<id>.md` + `.jt/index.json`），应用启动/笔记与目录变更后自动导出，手动 `POST /api/note/netdisk/sync`；`note.encrypt-password`（系统参数 → 笔记）配置后网盘正文文件使用该密码加密（详见 `docs/notes-netdisk.md`）。Windows 客户端已内置 SQLite 本地笔记缓存/索引：优先从网盘索引与 Markdown 同步，支持本地搜索与离线打开；笔记写操作优先直写网盘（个人使用无并发合并，最后写入为准），失败回退后端 API。
-- 音乐：Web 端已移除音乐页面，音频与歌词文件在网盘「音乐」目录维护；跨端客户端（`client/`，重点支持 Android / Windows）在「音乐」页直接读取 `/apps/<产品名称>/音乐` 曲库，未缓存歌曲优先在线流式播放（`jtaudio` 按 Range 透传百度网盘，1MB 分段），同时后台缓存曲库音频与同名 `.lrc` 歌词到应用数据目录 `music/`（容量上限 2GB，超出按最久未用自动清理，并支持统计与一键清理），支持搜索、迷你播放条（可关闭停止）、全屏播放页、播放队列、上一首/下一首、随机播放、顺序/列表循环/单曲循环、倍速、睡眠定时、歌词滚动与点击跳转；并在客户端在线自动搜索并保存 LRC 歌词（LRCLIB 优先、网易云兜底）、自动匹配曲目信息写入音频文件自身标签（不再使用 `.meta.json`）与 `.lrc`，并支持在音乐页手动编辑音频文件自身标签（歌名/歌手/专辑）；Android 客户端接入原生前台播放服务、通知栏/锁屏媒体控制与 WakeLock。Windows 不再内置旧独立播放功能，`音乐` 目录同样可在网盘管理中操作。
-- 发布时 `.github/workflows/clients.yml` 在 `v*` tag 上构建 Windows NSIS 安装包与 Android APK，生成更新签名与 `latest.json` 并附加到同一 GitHub Release；跨端客户端桌面端通过 Tauri Updater 自动检查并安装更新，Android 客户端内下载 APK 并通过 `tauri-plugin-android-installer` 调起系统安装程序覆盖升级（首次需允许「安装未知应用」）。
+- 百度网盘配置、令牌保存在本机应用数据目录；设置页填写 AppKey / SecretKey 后使用设备码授权。
+- 用户数据位置：
+  - 笔记：`笔记/` + `.jt/index.json`
+  - 书籍：`书籍/`、`书籍/已读完/` + `.jt/book-progress.json`
+  - 音乐：`音乐/`
+  - 知识星球：`知识星球/.jt/` + `知识星球图片/`
+  - 提醒：`提醒/.jt/reminders.json`
+  - 鱼池：`鱼池/.jt/stocks.json`
+- 鱼池行情由客户端 Rust 侧请求新浪/腾讯接口解析（避免 WebView CORS/Referer 限制），交易时段自动刷新；支持标签筛选、信号、编辑/停用/删除与 CSV 导出。
 
-- 配置：`resources/application.yml` / `resources/application-prod.yml` 只写需要覆盖框架默认值的项（未配置项沿用 open-admin-py 默认值），支持环境变量覆盖。默认 SQLite 文件为 `${sys.data-dir}/open-admin.db`（容器内 `/data/open-admin.db`）；MySQL 可通过 `DATABASE_URL` 或 `database.url` 配置（见 `deploy/README.md`）。
-- S3（对象存储）不在 compose/代码硬编码，部署后在 Web 管理界面配置；R2 bucket 为 `jt-workbench`（`zll-*` 属于另一个项目，勿混用）。
+## 后台 worker（python/）
+
+```bash
+cd python && python3 -m venv .venv && . .venv/bin/activate
+pip install --no-cache-dir -e '.[dev]'
+ruff check src tests && pytest -q
+
+# 本地运行（数据目录默认 /data）
+SYS_DATA_DIR=./data jt-worker status
+SYS_DATA_DIR=./data jt-worker auth          # 百度设备码授权（新部署需要；旧库可自动导入令牌）
+SYS_DATA_DIR=./data jt-worker run           # 常驻调度
+SYS_DATA_DIR=./data jt-worker run-once zsxqSync
+SYS_DATA_DIR=./data jt-worker zsxq backfill
+SYS_DATA_DIR=./data jt-worker migrate       # 从旧 open-admin.db 迁移数据到网盘
+```
+
+### 定时任务
+
+| 任务 | 调度（Asia/Shanghai） | 说明 |
+|------|------------------------|------|
+| `zsxqSync` | 每 30 分钟（:00 / :30） | 增量同步最新话题，按 24h 间隔同步专栏 |
+| `zsxqCommentBackfill` | 每 30 分钟（:10 / :40） | 历史评论、楼中楼与评论图片回填 |
+| `zsxqBackfill` | 每小时 :20 | 历史话题/专栏/图片/附件完整回填（可设 `ZSXQ_BACKFILL_ENABLED=false` 关闭） |
+| `reminderScan` | 每 10 分钟 | 读取网盘 `提醒/.jt/reminders.json`，按提醒时刻通过 SMTP 发送邮件 |
+
+- 知识星球 Cookie 优先读取网盘 `知识星球/.jt/config.json`（客户端可修改），同步/回填结果合并导出到 `知识星球/.jt/` 与 `知识星球图片/`；共享进程内锁与风控冷却。
+- 提醒任务只读网盘 sidecar、不回写；已发送状态保存在 `/data/reminder-state.json`，避免重复发送。
+- 首次启动若 `/data/open-admin.db` 存在，会自动从旧库导入配置/百度令牌、复制知识星球表，并把旧 `reminder` / `stock_watch` 数据合并迁移到网盘 `提醒/.jt/reminders.json` 与 `鱼池/.jt/stocks.json`；旧库保持只读，可回滚。笔记/知识星球/书籍进度/音乐由旧后端或客户端直接维护在网盘。
+
+### 配置（环境变量优先，其次 `/data/worker-config.json`）
+
+- 百度：`BAIDU_APP_KEY` / `BAIDU_SECRET_KEY` / `BAIDU_APP_NAME` / `BAIDU_CACHE_MAX_MB`，兼容旧 `SYS_FILE_BAIDU_*`；令牌保存在 `/data/baidu-token.json`（或 `BAIDU_ACCESS_TOKEN` / `BAIDU_REFRESH_TOKEN`）。
+- 邮件：`SMTP_HOST` / `SMTP_PORT` / `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_FROM_NAME` / `SMTP_TO` / `SMTP_SSL` / `SMTP_STARTTLS`；未配置 `SMTP_HOST` 时使用 `EMAIL_PROVIDER`（qq/exmail/163/126/outlook/gmail/aliyun）及 `email.username/password/default-to`（可从旧库自动导入）。
+- 知识星球：`ZSXQ_COOKIE` 可作兜底，其余批次/间隔/冷却参数可用 `ZSXQ_HEAD_PAGES`、`ZSXQ_COMMENT_BACKFILL_BATCH` 等环境变量覆盖。
+- 数据目录：`SYS_DATA_DIR`（默认 `/data`）；旧库路径 `LEGACY_DB_PATH`（默认 `${SYS_DATA_DIR}/open-admin.db`）；worker 本地库 `WORKER_DB_PATH`（默认 `${SYS_DATA_DIR}/worker.db`）。
 
 ## 发布与运维
 
-- **最新镜像**：`release.yml` 在 push `v*` tag 且校验通过后构建并仅推送 `:latest` 镜像至 GHCR（仅 amd64）。
-- **版本发布与自动部署**：`release.yml` 在 push `vX.Y.Z` tag（或手动指定 tag）时创建 GitHub Release；线上目标机的 Watchtower 约每 5 分钟检查一次 `:latest`，发现新镜像后自动拉取并重建应用容器。手动 `docker compose pull && docker compose up -d` 仅用于无 Watchtower 环境或应急恢复（详见 `deploy/README.md`）。
-- **禁止直操作生产**：本地不对线上资源做写操作；线上变更走既定发布流程।
+- **版本号同步**：每次发布新版本时执行 `node client/scripts/set-version.mjs X.Y.Z`，同步 `client/package.json`、`client/src-tauri` 配置、`python/pyproject.toml`、`python/src/jt_workbench/__init__.py` 与根 `VERSION`。
+- `release.yml`：push `vX.Y.Z` tag 时运行 worker 检查并构建推送 `ghcr.io/jiangood/jt_workbench:latest`（amd64），同时创建 GitHub Release。
+- `clients.yml`：同一 tag 上构建 Windows NSIS 安装包与 Android APK、更新签名和 `latest.json`，附加到同一 GitHub Release。
+- 线上由 Watchtower 监控 `:latest` 自动更新 worker 容器；容器无端口，数据卷 `./data:/data`。详见 `deploy/README.md`。
+- **禁止直操作生产**：线上变更走发布流程；不得直接修改线上数据库/网盘数据（经明确授权的低风险内容标记除外）。

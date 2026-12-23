@@ -1,9 +1,0 @@
-server:
-  session:
-    cookie:
-      same-site: none
-
-sys:
-  allowed-origins:
-    - https://jt.soulsoup.cn
-    - https://tauri.localhost

@@ -1,0 +1,810 @@
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {api, errorText} from '../api.js';
+import {newId} from '../notes.js';
+import {ConfirmModal, Modal} from '../components/Modal.jsx';
+import {
+    CODE_PATTERN,
+    SIGNAL_CFG,
+    STOCKS_CACHE,
+    STOCKS_SIDECAR,
+    buildStockCsv,
+    diffPct,
+    emptyStockFile,
+    getSignalRank,
+    isMarketOpen,
+    normalizeCode,
+    normalizeStock,
+    normalizeStockFile,
+    refreshIntervalMs,
+    splitTags,
+} from '../stock.js';
+
+function pad(n) {
+    return String(n).padStart(2, '0');
+}
+
+function fmtNum(value, digits = 2) {
+    if (value === null || value === undefined || value === '' || !Number.isFinite(Number(value))) return null;
+    return Number(value).toFixed(digits);
+}
+
+function draftFromItem(item) {
+    return {
+        id: item?.id || '',
+        code: item?.code || '',
+        name: item?.name || '',
+        tag: item?.tag || '',
+        controllingShareholder: item?.controllingShareholder || '',
+        actualController: item?.actualController || '',
+        entryPrice: item?.entryPrice ?? '',
+        heavyPrice: item?.heavyPrice ?? '',
+        tp1: item?.tp1 ?? '',
+        tp2: item?.tp2 ?? '',
+        yearInit: item?.yearInit ?? '',
+        dividendYield: item?.dividendYield ?? '',
+        prevChg: item?.prevChg ?? '',
+        updDate: item?.updDate || '',
+        enabled: item ? item.enabled !== false : true,
+    };
+}
+
+function numOrNull(value) {
+    if (value === '' || value === null || value === undefined) return null;
+    const num = Number(value);
+    return Number.isFinite(num) ? num : null;
+}
+
+function StockEditorModal({open, item, existingTags, onClose, onSave}) {
+    const [form, setForm] = useState(() => draftFromItem(item));
+    const [error, setError] = useState('');
+    const [saving, setSaving] = useState(false);
+
+    useEffect(() => {
+        if (!open) return;
+        setForm(draftFromItem(item));
+        setError('');
+        setSaving(false);
+    }, [open, item]);
+
+    const patch = (changes) => {
+        setForm((prev) => ({...prev, ...changes}));
+        setError('');
+    };
+
+    const submit = async () => {
+        const name = form.name.trim();
+        if (!name) {
+            setError('请输入名称');
+            return;
+        }
+        const codeText = form.code.trim().toLowerCase();
+        if (codeText && !CODE_PATTERN.test(codeText)) {
+            setError('代码格式如 sh600000 / sz000001 / bj430047（可留空表示待确认）');
+            return;
+        }
+        const entryPrice = numOrNull(form.entryPrice);
+        const heavyPrice = numOrNull(form.heavyPrice);
+        if (entryPrice != null && heavyPrice != null && heavyPrice >= entryPrice) {
+            setError('重仓价应低于入场价');
+            return;
+        }
+        const now = Date.now();
+        const id = item?.id || newId();
+        const payload = {
+            id,
+            code: normalizeCode(codeText),
+            name,
+            tag: form.tag,
+            controllingShareholder: form.controllingShareholder,
+            actualController: form.actualController,
+            entryPrice,
+            heavyPrice,
+            tp1: numOrNull(form.tp1),
+            tp2: numOrNull(form.tp2),
+            yearInit: numOrNull(form.yearInit),
+            dividendYield: numOrNull(form.dividendYield),
+            prevChg: numOrNull(form.prevChg),
+            updDate: form.updDate,
+            enabled: !!form.enabled,
+            createdAt: item?.createdAt || now,
+            updatedAt: now,
+        };
+        setSaving(true);
+        setError('');
+        try {
+            await onSave(normalizeStock(payload, {id}));
+        } catch (err) {
+            setError(errorText(err));
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    return (
+        <Modal
+            open={open}
+            title={item ? '编辑自选股' : '添加自选股'}
+            onClose={saving ? undefined : onClose}
+            width={640}
+            footer={(
+                <>
+                    <button className="btn" onClick={onClose} disabled={saving}>取消</button>
+                    <button className="btn primary" onClick={submit} disabled={saving}>
+                        {saving ? '保存中…' : '保存'}
+                    </button>
+                </>
+            )}
+        >
+            <div className="stock-form">
+                <div className="stock-form-grid">
+                    <label className="stock-field">
+                        <span>代码</span>
+                        <input
+                            className="input"
+                            value={form.code}
+                            onChange={(e) => patch({code: e.target.value})}
+                            placeholder="sh600000（可留空=待确认）"
+                            disabled={saving}
+                        />
+                    </label>
+                    <label className="stock-field">
+                        <span>名称</span>
+                        <input
+                            className="input"
+                            value={form.name}
+                            onChange={(e) => patch({name: e.target.value})}
+                            placeholder="股票名称"
+                            maxLength={80}
+                            disabled={saving}
+                        />
+                    </label>
+                </div>
+                <label className="stock-field">
+                    <span>标签</span>
+                    <input
+                        className="input"
+                        value={form.tag}
+                        onChange={(e) => patch({tag: e.target.value})}
+                        placeholder="多个标签用逗号分隔，如：银行, 蓝筹"
+                        list="stock-tag-options"
+                        disabled={saving}
+                    />
+                    <datalist id="stock-tag-options">
+                        {(existingTags || []).map((tag) => <option key={tag} value={tag}/>)}
+                    </datalist>
+                </label>
+                <div className="stock-form-grid">
+                    <label className="stock-field">
+                        <span>控股股东</span>
+                        <textarea
+                            className="input stock-textarea"
+                            value={form.controllingShareholder}
+                            onChange={(e) => patch({controllingShareholder: e.target.value})}
+                            rows={2}
+                            disabled={saving}
+                        />
+                    </label>
+                    <label className="stock-field">
+                        <span>实际控制人</span>
+                        <textarea
+                            className="input stock-textarea"
+                            value={form.actualController}
+                            onChange={(e) => patch({actualController: e.target.value})}
+                            rows={2}
+                            disabled={saving}
+                        />
+                    </label>
+                </div>
+                <div className="stock-form-grid three">
+                    <label className="stock-field">
+                        <span>入场价</span>
+                        <input className="input" type="number" step="0.01" min="0" value={form.entryPrice}
+                               onChange={(e) => patch({entryPrice: e.target.value})} disabled={saving}/>
+                    </label>
+                    <label className="stock-field">
+                        <span>重仓价</span>
+                        <input className="input" type="number" step="0.01" min="0" value={form.heavyPrice}
+                               onChange={(e) => patch({heavyPrice: e.target.value})} disabled={saving}/>
+                    </label>
+                    <label className="stock-field">
+                        <span>年初价</span>
+                        <input className="input" type="number" step="0.01" min="0" value={form.yearInit}
+                               onChange={(e) => patch({yearInit: e.target.value})} disabled={saving}/>
+                    </label>
+                    <label className="stock-field">
+                        <span>止盈 1</span>
+                        <input className="input" type="number" step="0.01" min="0" value={form.tp1}
+                               onChange={(e) => patch({tp1: e.target.value})} disabled={saving}/>
+                    </label>
+                    <label className="stock-field">
+                        <span>止盈 2</span>
+                        <input className="input" type="number" step="0.01" min="0" value={form.tp2}
+                               onChange={(e) => patch({tp2: e.target.value})} disabled={saving}/>
+                    </label>
+                    <label className="stock-field">
+                        <span>股息率(%)</span>
+                        <input className="input" type="number" step="0.01" min="0" value={form.dividendYield}
+                               placeholder="留空自动获取"
+                               onChange={(e) => patch({dividendYield: e.target.value})} disabled={saving}/>
+                    </label>
+                    <label className="stock-field">
+                        <span>昨日涨跌(%)</span>
+                        <input className="input" type="number" step="0.01" value={form.prevChg}
+                               onChange={(e) => patch({prevChg: e.target.value})} disabled={saving}/>
+                    </label>
+                    <label className="stock-field">
+                        <span>更新日期</span>
+                        <input className="input" value={form.updDate} placeholder="YYYY-MM-DD"
+                               onChange={(e) => patch({updDate: e.target.value})} disabled={saving}/>
+                    </label>
+                </div>
+                <label className="stock-check">
+                    <input type="checkbox" checked={!!form.enabled}
+                           onChange={(e) => patch({enabled: e.target.checked})} disabled={saving}/>
+                    <span>启用（停用后不抓取行情）</span>
+                </label>
+                {error ? <div className="form-error">{error}</div> : null}
+            </div>
+        </Modal>
+    );
+}
+
+export default function StockPage({status}) {
+    const [file, setFile] = useState(emptyStockFile());
+    const [loading, setLoading] = useState(false);
+    const [offline, setOffline] = useState(false);
+    const [error, setError] = useState('');
+    const [syncWarning, setSyncWarning] = useState('');
+    const [message, setMessage] = useState('');
+    const [keyword, setKeyword] = useState('');
+    const [activeTag, setActiveTag] = useState('');
+    const [prices, setPrices] = useState({});
+    const [lastUpdate, setLastUpdate] = useState(null);
+    const [clock, setClock] = useState(new Date());
+    const [quoteNonce, setQuoteNonce] = useState(0);
+    const [editor, setEditor] = useState(null);
+    const [confirm, setConfirm] = useState(null);
+    const fileRef = useRef(emptyStockFile());
+
+    useEffect(() => {
+        if (!message) return undefined;
+        const timer = window.setTimeout(() => setMessage(''), 3600);
+        return () => window.clearTimeout(timer);
+    }, [message]);
+
+    useEffect(() => {
+        const timer = window.setInterval(() => setClock(new Date()), 1000);
+        return () => window.clearInterval(timer);
+    }, []);
+
+    const cacheWrite = useCallback(async (data) => {
+        try {
+            await api.cacheSet(STOCKS_CACHE, JSON.stringify(data));
+        } catch {
+            /* 本机缓存失败不影响主流程 */
+        }
+    }, []);
+
+    const pushRemote = useCallback(async (data) => {
+        try {
+            await api.writeText(STOCKS_SIDECAR, JSON.stringify(data));
+            setOffline(false);
+            setSyncWarning('');
+            return true;
+        } catch (err) {
+            setSyncWarning(`已保存到本机，暂未同步到百度网盘：${errorText(err)}`);
+            return false;
+        }
+    }, []);
+
+    const persist = useCallback(async (next) => {
+        const normalized = normalizeStockFile(next);
+        normalized.updatedAt = Date.now();
+        fileRef.current = normalized;
+        setFile(normalized);
+        await cacheWrite(normalized);
+        const synced = await pushRemote(normalized);
+        return {data: normalized, synced};
+    }, [cacheWrite, pushRemote]);
+
+    const load = useCallback(async () => {
+        if (!status?.authorized) return;
+        setLoading(true);
+        setError('');
+        let cached = null;
+        try {
+            const rawCache = await api.cacheGet(STOCKS_CACHE);
+            if (rawCache) cached = normalizeStockFile(rawCache);
+        } catch {
+            /* 忽略本机缓存读取失败 */
+        }
+        if (cached) {
+            fileRef.current = cached;
+            setFile(cached);
+        }
+        try {
+            const raw = await api.readText(STOCKS_SIDECAR);
+            let remote = emptyStockFile();
+            if (raw != null && String(raw).trim()) {
+                let parsed;
+                try {
+                    parsed = JSON.parse(raw);
+                } catch {
+                    throw new Error('网盘鱼池文件格式错误');
+                }
+                remote = normalizeStockFile(parsed);
+            }
+            let chosen = remote;
+            const cachedTs = Number(cached?.updatedAt || 0);
+            const remoteTs = Number(remote?.updatedAt || 0);
+            if (cached && cachedTs > remoteTs) {
+                chosen = cached;
+                try {
+                    await api.writeText(STOCKS_SIDECAR, JSON.stringify(chosen));
+                    setSyncWarning('');
+                } catch (err) {
+                    setSyncWarning(`已读取本机较新鱼池数据，暂未同步到百度网盘：${errorText(err)}`);
+                }
+            } else {
+                setSyncWarning('');
+            }
+            fileRef.current = chosen;
+            setFile(chosen);
+            setOffline(false);
+            await cacheWrite(chosen);
+        } catch (err) {
+            if (cached) {
+                fileRef.current = cached;
+                setFile(cached);
+                setOffline(true);
+                setError(`无法访问百度网盘，已加载本机缓存鱼池：${errorText(err)}`);
+            } else {
+                fileRef.current = emptyStockFile();
+                setFile(emptyStockFile());
+                setError(errorText(err));
+            }
+        } finally {
+            setLoading(false);
+        }
+    }, [status?.authorized, cacheWrite]);
+
+    useEffect(() => {
+        if (status?.authorized) {
+            load();
+        } else {
+            fileRef.current = emptyStockFile();
+            setFile(emptyStockFile());
+            setEditor(null);
+            setConfirm(null);
+            setError('');
+            setOffline(false);
+            setSyncWarning('');
+            setPrices({});
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [status?.authorized]);
+
+    const codes = useMemo(
+        () => Array.from(new Set(
+            file.items
+                .filter((item) => item.enabled !== false && item.code)
+                .map((item) => item.code)
+        )).sort(),
+        [file.items],
+    );
+    const codesKey = codes.join(',');
+
+    useEffect(() => {
+        if (!status?.authorized || !codes.length) {
+            setPrices({});
+            return undefined;
+        }
+        let disposed = false;
+        let timer = null;
+        const loadQuotes = async () => {
+            try {
+                const rs = await api.stockQuotes(codes);
+                if (disposed) return;
+                const map = {};
+                for (const quote of rs?.quotes || []) {
+                    if (!quote?.code) continue;
+                    map[quote.code] = quote;
+                }
+                setPrices(map);
+                setLastUpdate(new Date());
+            } catch {
+                /* 行情失败不打断页面 */
+            }
+        };
+        const schedule = () => {
+            if (disposed) return;
+            const ms = refreshIntervalMs();
+            if (ms == null) return;
+            timer = window.setTimeout(async () => {
+                await loadQuotes();
+                schedule();
+            }, ms);
+        };
+        loadQuotes();
+        schedule();
+        return () => {
+            disposed = true;
+            if (timer) window.clearTimeout(timer);
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [status?.authorized, codesKey, quoteNonce]);
+
+    const tags = useMemo(() => {
+        const counts = {};
+        for (const item of file.items) {
+            for (const tag of splitTags(item.tag)) counts[tag] = (counts[tag] || 0) + 1;
+        }
+        return {counts, list: Object.keys(counts).sort((a, b) => a.localeCompare(b, 'zh'))};
+    }, [file.items]);
+
+    const visibleItems = useMemo(() => {
+        const kw = keyword.trim().toLowerCase();
+        return file.items
+            .filter((item) => {
+                if (activeTag && !splitTags(item.tag).includes(activeTag)) return false;
+                if (kw) {
+                    const hay = `${item.name || ''} ${item.code || ''}`.toLowerCase();
+                    if (!hay.includes(kw)) return false;
+                }
+                return true;
+            })
+            .sort((a, b) => {
+                if ((a.enabled !== false) !== (b.enabled !== false)) return a.enabled === false ? 1 : -1;
+                return (a.name || '').localeCompare(b.name || '', 'zh') || (a.code || '').localeCompare(b.code || '');
+            });
+    }, [file.items, keyword, activeTag]);
+
+    const saveStock = async (item) => {
+        const current = fileRef.current;
+        const existing = current.items.find((row) => row.id === item.id);
+        const items = existing
+            ? current.items.map((row) => (row.id === item.id ? item : row))
+            : [...current.items, item];
+        const {synced} = await persist({...current, items});
+        setEditor(null);
+        setMessage(synced
+            ? (existing ? '已保存修改' : '已添加自选股')
+            : '已保存到本机（待联网同步）');
+    };
+
+    const deleteStock = async (item) => {
+        const items = fileRef.current.items.filter((row) => row.id !== item.id);
+        const {synced} = await persist({...fileRef.current, items});
+        setConfirm(null);
+        setMessage(synced ? '已删除自选股' : '已在本机删除（待联网同步）');
+    };
+
+    const refresh = () => {
+        load();
+        setQuoteNonce((n) => n + 1);
+    };
+
+    const exportCsv = () => {
+        const csv = '\uFEFF' + buildStockCsv(visibleItems, prices);
+        const blob = new Blob([csv], {type: 'text/csv;charset=utf-8'});
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        const today = new Date();
+        link.href = url;
+        link.download = `鱼池-${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}.csv`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+
+    const priceOf = (item) => (item?.code ? prices[item.code] || null : null);
+
+    const renderSignal = (item) => {
+        const pd = priceOf(item);
+        const rank = getSignalRank(item, item.code ? pd?.price : null);
+        if (rank == null) return <span className="stock-nodata">—</span>;
+        return <span className={SIGNAL_CFG[rank].cls}>{SIGNAL_CFG[rank].label}</span>;
+    };
+
+    const renderPrice = (item) => {
+        if (!item.code) return <span className="stock-pill pending">代码待确认</span>;
+        const pd = priceOf(item);
+        const price = pd?.price;
+        if (price == null || price === 0) return <span className="stock-nodata">加载中…</span>;
+        const cls = pd?.prevClose != null && price > pd.prevClose
+            ? 'up'
+            : (pd?.prevClose != null && price < pd.prevClose ? 'down' : 'neutral');
+        let today = <span className="stock-nodata">—</span>;
+        if (pd?.preOpen) today = <span className="stock-nodata">未开盘</span>;
+        else if (pd?.changePct != null && Number.isFinite(Number(pd.changePct))) {
+            const pct = Number(pd.changePct);
+            const chgCls = pct > 0 ? 'up' : (pct < 0 ? 'down' : 'neutral');
+            today = <span className={chgCls}>{pct > 0 ? '+' : ''}{pct.toFixed(2)}%</span>;
+        }
+        return (
+            <span className="stock-price">
+                <b className={cls}>{Number(price).toFixed(2)}</b>
+                <small>{today}</small>
+            </span>
+        );
+    };
+
+    const renderDiff = (item, refValue) => {
+        if (refValue == null) return <span className="stock-nodata">—</span>;
+        const price = priceOf(item)?.price;
+        if (!item.code) return <span className="stock-nodata">—</span>;
+        if (price == null || price <= 0) return <span className="stock-nodata">…</span>;
+        const pct = diffPct(price, refValue);
+        if (pct == null) return <span className="stock-nodata">—</span>;
+        const cls = pct > 0 ? 'up' : (pct < 0 ? 'down' : 'neutral');
+        return <small className={cls}>{pct > 0 ? '+' : ''}{pct.toFixed(2)}%</small>;
+    };
+
+    const dividendOf = (item) => {
+        if (item.dividendYield != null) return item.dividendYield;
+        return priceOf(item)?.dividendYield ?? null;
+    };
+
+    if (!status?.authorized) {
+        return (
+            <div className="page-pad">
+                <div className="empty-panel">
+                    <h2>鱼池</h2>
+                    <p>请先在「设置」中填写百度网盘应用配置并完成授权。</p>
+                </div>
+            </div>
+        );
+    }
+
+    const clockText = `${pad(clock.getHours())}:${pad(clock.getMinutes())}:${pad(clock.getSeconds())}`;
+    const updateText = lastUpdate
+        ? `${pad(lastUpdate.getHours())}:${pad(lastUpdate.getMinutes())}:${pad(lastUpdate.getSeconds())}`
+        : '—';
+    const marketOpen = isMarketOpen(clock);
+
+    return (
+        <div className="page-pad stock-page">
+            <div className="page-header stock-header">
+                <div className="stock-header-main">
+                    <div>
+                        <h2>鱼池</h2>
+                        <p className="muted stock-header-desc">
+                            自选股与持仓记录保存在百度网盘 <code>{STOCKS_SIDECAR}</code>，行情实时获取，仅供个人记录参考。
+                        </p>
+                    </div>
+                </div>
+                <div className="stock-header-actions">
+                    <button className="btn" onClick={refresh} disabled={loading}>
+                        {loading ? '刷新中…' : '刷新'}
+                    </button>
+                    <button className="btn" onClick={exportCsv} disabled={!visibleItems.length}>导出</button>
+                    <button className="btn primary" onClick={() => setEditor({item: null})}>添加</button>
+                </div>
+            </div>
+
+            <div className="stock-toolbar">
+                <div className="stock-search">
+                    <span className="stock-search-icon" aria-hidden="true">⌕</span>
+                    <input
+                        className="input"
+                        value={keyword}
+                        onChange={(e) => setKeyword(e.target.value)}
+                        placeholder="搜索名称或代码"
+                        aria-label="搜索名称或代码"
+                    />
+                    {keyword ? (
+                        <button className="stock-search-clear" onClick={() => setKeyword('')} aria-label="清空搜索">×</button>
+                    ) : null}
+                </div>
+                <div className="stock-tag-filter">
+                    <button
+                        type="button"
+                        className={`stock-tag-chip${activeTag ? '' : ' active'}`}
+                        onClick={() => setActiveTag('')}
+                    >
+                        全部<span>{file.items.length}</span>
+                    </button>
+                    {tags.list.map((tag) => (
+                        <button
+                            key={tag}
+                            type="button"
+                            className={`stock-tag-chip${activeTag === tag ? ' active' : ''}`}
+                            onClick={() => setActiveTag(activeTag === tag ? '' : tag)}
+                        >
+                            {tag}<span>{tags.counts[tag] || 0}</span>
+                        </button>
+                    ))}
+                </div>
+            </div>
+
+            <div className="stock-meta muted small">
+                <span>共 <b>{visibleItems.length}</b> / {file.items.length} 支</span>
+                <span>时间 <b>{clockText}</b></span>
+                <span>行情 <b>{updateText}</b>{marketOpen ? '（交易时段自动刷新）' : ''}</span>
+            </div>
+
+            {offline ? <div className="banner warn">离线缓存模式：鱼池数据来自本机缓存，联网后可刷新同步网盘。</div> : null}
+            {error ? <div className="banner error">{error}</div> : null}
+            {syncWarning ? <div className="banner warn">{syncWarning}</div> : null}
+            {message ? <div className="banner info">{message}</div> : null}
+
+            {loading && file.items.length === 0 ? (
+                <div className="stock-empty card">
+                    <span className="spinner"/>
+                    <div>正在加载鱼池…</div>
+                </div>
+            ) : visibleItems.length === 0 ? (
+                <div className="stock-empty card">
+                    <div className="stock-empty-icon">📈</div>
+                    <div>{file.items.length ? '没有符合条件的自选股' : '还没有自选股'}</div>
+                    <div className="muted small">
+                        {file.items.length ? '更换搜索关键词或清空标签筛选' : '添加股票后可在交易时段查看实时行情与信号'}
+                    </div>
+                    {file.items.length ? (
+                        <button className="btn" onClick={() => { setKeyword(''); setActiveTag(''); }}>清空筛选</button>
+                    ) : (
+                        <button className="btn primary" onClick={() => setEditor({item: null})}>添加自选股</button>
+                    )}
+                </div>
+            ) : (
+                <>
+                    <div className="stock-table-wrap card">
+                        <table className="stock-table">
+                            <thead>
+                            <tr>
+                                <th>名称</th>
+                                <th>代码</th>
+                                <th>信号</th>
+                                <th>标签</th>
+                                <th>现价</th>
+                                <th>入场</th>
+                                <th>重仓</th>
+                                <th>止盈 1</th>
+                                <th>止盈 2</th>
+                                <th>年初</th>
+                                <th>股息率</th>
+                                <th>市盈率</th>
+                                <th>市净率</th>
+                                <th>控股股东</th>
+                                <th>实控人</th>
+                                <th>昨日</th>
+                                <th>更新</th>
+                                <th>操作</th>
+                            </tr>
+                            </thead>
+                            <tbody>
+                            {visibleItems.map((item) => {
+                                const pd = priceOf(item);
+                                const div = dividendOf(item);
+                                const disabled = item.enabled === false;
+                                return (
+                                    <tr key={item.id} className={disabled ? 'is-disabled' : ''}>
+                                        <td>
+                                            <div className="stock-name">{item.name || '—'}</div>
+                                            {disabled ? <span className="stock-pill">停用</span> : null}
+                                        </td>
+                                        <td className="mono">{item.code ? item.code.replace(/^(sh|sz|bj)/i, '') : <span className="stock-pill pending">待确认</span>}</td>
+                                        <td>{renderSignal(item)}</td>
+                                        <td>
+                                            <div className="stock-tags">
+                                                {splitTags(item.tag).map((tag) => (
+                                                    <button
+                                                        key={tag}
+                                                        type="button"
+                                                        className={`stock-tag-btn${activeTag === tag ? ' active' : ''}`}
+                                                        onClick={() => setActiveTag(tag)}
+                                                    >
+                                                        {tag}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </td>
+                                        <td>{renderPrice(item)}</td>
+                                        <td className="num">{fmtNum(item.entryPrice) || '—'}{renderDiff(item, item.entryPrice)}</td>
+                                        <td className="num">{fmtNum(item.heavyPrice) || '—'}{renderDiff(item, item.heavyPrice)}</td>
+                                        <td className="num tp">{fmtNum(item.tp1) || '—'}{item.tp1 && pd?.price >= item.tp1 ? ' ✓' : ''}</td>
+                                        <td className="num tp">{fmtNum(item.tp2) || '—'}{item.tp2 && pd?.price >= item.tp2 ? ' ✓' : ''}</td>
+                                        <td className="num">{fmtNum(item.yearInit) || '—'}</td>
+                                        <td className="num">{div != null ? `${fmtNum(div)}%` : '—'}</td>
+                                        <td className="num">{fmtNum(pd?.pe) || '—'}</td>
+                                        <td className="num">{fmtNum(pd?.pb) || '—'}</td>
+                                        <td className="text-cell">{item.controllingShareholder || '—'}</td>
+                                        <td className="text-cell">{item.actualController || '—'}</td>
+                                        <td className={`num ${item.prevChg > 0 ? 'up' : (item.prevChg < 0 ? 'down' : '')}`}>
+                                            {item.prevChg != null ? `${item.prevChg > 0 ? '+' : ''}${Number(item.prevChg).toFixed(2)}%` : '—'}
+                                        </td>
+                                        <td className="small-cell">{item.updDate || '—'}</td>
+                                        <td>
+                                            <div className="stock-row-actions">
+                                                <button className="btn small" onClick={() => setEditor({item})}>编辑</button>
+                                                <button className="btn small danger" onClick={() => setConfirm({item})}>删除</button>
+                                            </div>
+                                        </td>
+                                    </tr>
+                                );
+                            })}
+                            </tbody>
+                        </table>
+                    </div>
+                    <div className="stock-cards">
+                        {visibleItems.map((item) => {
+                            const pd = priceOf(item);
+                            const div = dividendOf(item);
+                            return (
+                                <div key={item.id} className={`stock-card card${item.enabled === false ? ' is-disabled' : ''}`}>
+                                    <div className="stock-card-head">
+                                        <div>
+                                            <div className="stock-name">{item.name || '—'}</div>
+                                            <div className="muted small mono">
+                                                {item.code || '代码待确认'}{item.enabled === false ? ' · 停用' : ''}
+                                            </div>
+                                        </div>
+                                        <div className="stock-card-price">{renderPrice(item)}</div>
+                                    </div>
+                                    <div className="stock-card-tags">
+                                        {renderSignal(item)}
+                                        {splitTags(item.tag).map((tag) => (
+                                            <button
+                                                key={tag}
+                                                type="button"
+                                                className={`stock-tag-btn${activeTag === tag ? ' active' : ''}`}
+                                                onClick={() => setActiveTag(tag)}
+                                            >
+                                                {tag}
+                                            </button>
+                                        ))}
+                                    </div>
+                                    <div className="stock-card-grid">
+                                        <div><span>入场</span><b>{fmtNum(item.entryPrice) || '—'}</b>{renderDiff(item, item.entryPrice)}</div>
+                                        <div><span>重仓</span><b>{fmtNum(item.heavyPrice) || '—'}</b>{renderDiff(item, item.heavyPrice)}</div>
+                                        <div><span>止盈 1</span><b>{fmtNum(item.tp1) || '—'}</b></div>
+                                        <div><span>止盈 2</span><b>{fmtNum(item.tp2) || '—'}</b></div>
+                                        <div><span>年初</span><b>{fmtNum(item.yearInit) || '—'}</b></div>
+                                        <div><span>股息率</span><b>{div != null ? `${fmtNum(div)}%` : '—'}</b></div>
+                                        <div><span>市盈率</span><b>{fmtNum(pd?.pe) || '—'}</b></div>
+                                        <div><span>市净率</span><b>{fmtNum(pd?.pb) || '—'}</b></div>
+                                        <div><span>昨日</span><b>{item.prevChg != null ? `${item.prevChg > 0 ? '+' : ''}${Number(item.prevChg).toFixed(2)}%` : '—'}</b></div>
+                                        <div><span>更新</span><b>{item.updDate || '—'}</b></div>
+                                    </div>
+                                    {item.controllingShareholder ? (
+                                        <div className="stock-card-text"><span>控股股东</span>{item.controllingShareholder}</div>
+                                    ) : null}
+                                    {item.actualController ? (
+                                        <div className="stock-card-text"><span>实控人</span>{item.actualController}</div>
+                                    ) : null}
+                                    <div className="stock-card-actions">
+                                        <button className="btn small" onClick={() => setEditor({item})}>编辑</button>
+                                        <button className="btn small danger" onClick={() => setConfirm({item})}>删除</button>
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </>
+            )}
+
+            <div className="stock-footer muted small">
+                交易时段（09:15–11:30 / 13:00–15:00）自动刷新行情，非交易时段显示收盘价。本页面仅供个人持仓记录参考，不构成任何投资建议。
+            </div>
+
+            <StockEditorModal
+                open={!!editor}
+                item={editor?.item || null}
+                existingTags={tags.list}
+                onClose={() => setEditor(null)}
+                onSave={saveStock}
+            />
+
+            <ConfirmModal
+                open={!!confirm}
+                title="删除自选股"
+                message={confirm ? `确定删除「${confirm.item.name || ''}${confirm.item.code ? `（${confirm.item.code}）` : ''}」？` : ''}
+                confirmText="删除"
+                danger
+                onCancel={() => setConfirm(null)}
+                onConfirm={() => confirm && deleteStock(confirm.item)}
+            />
+        </div>
+    );
+}

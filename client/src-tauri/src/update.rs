@@ -438,9 +438,9 @@ fn remove_update_cache_files(cache_dir: &Path) -> u64 {
     freed
 }
 
-/// 清理残留的旧更新包与过期安装通知，避免重复安装当前版本。
+/// 清理残留的旧更新包与过期安装通知，避免重复安装当前版本或已过期的更新包。
 #[cfg(target_os = "android")]
-async fn prune_stale_update_cache(app: &AppHandle, current: &str, has_update: bool) {
+async fn prune_stale_update_cache(app: &AppHandle, current: &str, latest: &str) {
     let Ok(cache_dir) = app.path().app_cache_dir() else {
         return;
     };
@@ -448,12 +448,29 @@ async fn prune_stale_update_cache(app: &AppHandle, current: &str, has_update: bo
     let cached_version = fs::read_to_string(&meta_path)
         .map(|value| value.trim().trim_start_matches(['v', 'V']).to_string())
         .unwrap_or_default();
-    let cached_is_newer = !cached_version.is_empty()
-        && compare_versions(&cached_version, current) == Ordering::Greater;
-    if !has_update || !cached_is_newer {
+    let cached_is_latest = !cached_version.is_empty()
+        && compare_versions(&cached_version, current) == Ordering::Greater
+        && compare_versions(&cached_version, latest) == Ordering::Equal;
+    if !cached_is_latest {
         remove_update_cache_files(&cache_dir);
         crate::update_service::dismiss().await;
     }
+}
+
+/// 应用启动时清理不高于当前版本的缓存更新包标记；返回是否需要清理残留安装通知。
+#[cfg(target_os = "android")]
+pub(crate) fn prune_stale_cache_for_current(cache_dir: &Path, current: &str) -> bool {
+    let meta_path = cache_dir.join(ANDROID_UPDATE_META_FILE);
+    let cached_version = fs::read_to_string(&meta_path)
+        .map(|value| value.trim().trim_start_matches(['v', 'V']).to_string())
+        .unwrap_or_default();
+    let cached_is_newer = !cached_version.is_empty()
+        && compare_versions(&cached_version, current) == Ordering::Greater;
+    if cached_is_newer {
+        return false;
+    }
+    remove_update_cache_files(cache_dir);
+    true
 }
 
 /// 清除本机已缓存的更新包（Android 的 APK 与元数据），便于重新下载。
@@ -491,7 +508,7 @@ pub async fn check_update(app: AppHandle) -> Result<Value, String> {
     let latest = release.tag_name.trim().trim_start_matches(['v', 'V']).to_string();
     let has_update = compare_versions(&latest, current) == Ordering::Greater;
     #[cfg(target_os = "android")]
-    prune_stale_update_cache(&app, current, has_update).await;
+    prune_stale_update_cache(&app, current, &latest).await;
     #[cfg(not(target_os = "android"))]
     let _ = &app;
     let asset = pick_android_asset(&release.assets).map(|asset| {

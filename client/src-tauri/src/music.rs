@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -3076,6 +3076,8 @@ struct OrganizeSnapshot {
     error: String,
     #[serde(default)]
     scope: String,
+    #[serde(default)]
+    interrupted: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -3089,9 +3091,96 @@ pub struct OrganizeOptions {
     upgrade_quality: Option<bool>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct OrganizeProgress {
+    #[serde(default)]
+    scope: String,
+    #[serde(default)]
+    updated_at: i64,
+    #[serde(default)]
+    total: usize,
+    #[serde(default)]
+    items: Vec<OrganizeItemResult>,
+}
+
 fn organize_state() -> &'static Mutex<OrganizeSnapshot> {
     static STATE: OnceLock<Mutex<OrganizeSnapshot>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new(OrganizeSnapshot::default()))
+}
+
+fn organize_progress_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(store::app_data_dir(app)?.join("music-organize-progress.json"))
+}
+
+fn load_organize_progress(app: &AppHandle) -> Option<OrganizeProgress> {
+    let path = organize_progress_path(app).ok()?;
+    let raw = fs::read_to_string(path).ok()?;
+    let progress = serde_json::from_str::<OrganizeProgress>(&raw).ok()?;
+    if progress.items.is_empty() {
+        None
+    } else {
+        Some(progress)
+    }
+}
+
+fn save_organize_progress(app: &AppHandle, progress: &OrganizeProgress) {
+    let Ok(path) = organize_progress_path(app) else {
+        return;
+    };
+    let Ok(bytes) = serde_json::to_vec(progress) else {
+        return;
+    };
+    let _ = write_atomic(&path, &bytes);
+}
+
+fn clear_organize_progress(app: &AppHandle) {
+    if let Ok(path) = organize_progress_path(app) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn organize_key(path: Option<&str>, id: Option<&str>) -> String {
+    if let Some(path) = path.map(str::trim).filter(|value| !value.is_empty()) {
+        return format!("path:{path}");
+    }
+    if let Some(id) = id.map(str::trim).filter(|value| !value.is_empty()) {
+        return format!("id:{id}");
+    }
+    String::new()
+}
+
+fn organize_target_key(item: &Value) -> String {
+    organize_key(
+        item.get("path")
+            .or_else(|| item.get("remotePath"))
+            .and_then(Value::as_str),
+        item.get("id").and_then(Value::as_str),
+    )
+}
+
+fn organize_result_key(item: &OrganizeItemResult) -> String {
+    organize_key(Some(item.path.as_str()), Some(item.id.as_str()))
+}
+
+fn organize_progress_snapshot(progress: OrganizeProgress) -> OrganizeSnapshot {
+    let mut snapshot = OrganizeSnapshot {
+        total: progress.total.max(progress.items.len()),
+        done: progress.items.len(),
+        items: progress.items,
+        finished_at: progress.updated_at,
+        scope: progress.scope,
+        interrupted: true,
+        ..OrganizeSnapshot::default()
+    };
+    for item in &snapshot.items {
+        match item.status.as_str() {
+            "success" => snapshot.success += 1,
+            "skipped" => snapshot.skipped += 1,
+            _ => snapshot.failed += 1,
+        }
+    }
+    snapshot
 }
 
 fn update_organize_state<F>(app: &AppHandle, mutate: F) -> OrganizeSnapshot
@@ -3801,6 +3890,7 @@ async fn run_ai_organize_impl(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
+    let all_scope = target_id.is_none();
     let targets: Vec<Value> = if let Some(target_id) = target_id {
         let found = all
             .into_iter()
@@ -3814,11 +3904,53 @@ async fn run_ai_organize_impl(
         all
     };
     let total = targets.len();
+    let target_keys: HashSet<String> = if all_scope {
+        targets
+            .iter()
+            .map(organize_target_key)
+            .filter(|key| !key.is_empty())
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    let mut resumed_items: Vec<OrganizeItemResult> = Vec::new();
+    let mut completed_keys: HashSet<String> = HashSet::new();
+    if all_scope {
+        if let Some(progress) =
+            load_organize_progress(app).filter(|item| item.scope.is_empty() || item.scope == "all")
+        {
+            for item in progress.items {
+                let key = organize_result_key(&item);
+                if !key.is_empty() && target_keys.contains(&key) && completed_keys.insert(key) {
+                    resumed_items.push(item);
+                }
+            }
+        }
+    }
+    let mut persisted_items = resumed_items.clone();
+    let initial_success = resumed_items
+        .iter()
+        .filter(|item| item.status == "success")
+        .count();
+    let initial_skipped = resumed_items
+        .iter()
+        .filter(|item| item.status == "skipped")
+        .count();
+    let initial_failed = resumed_items.len().saturating_sub(initial_success + initial_skipped);
     update_organize_state(app, |snapshot| {
         snapshot.total = total;
+        snapshot.done = resumed_items.len();
+        snapshot.success = initial_success;
+        snapshot.skipped = initial_skipped;
+        snapshot.failed = initial_failed;
+        snapshot.items = resumed_items;
     });
     let mut cancelled = false;
     for (index, item) in targets.iter().enumerate() {
+        let target_key = organize_target_key(item);
+        if !target_key.is_empty() && completed_keys.contains(&target_key) {
+            continue;
+        }
         if organize_cancel_requested() {
             cancelled = true;
             break;
@@ -3829,6 +3961,27 @@ async fn run_ai_organize_impl(
         match result {
             Ok(outcome) => {
                 let status = outcome.status.clone();
+                let item_key = organize_result_key(&outcome);
+                let completed_key = if target_key.is_empty() {
+                    item_key
+                } else {
+                    target_key
+                };
+                if all_scope {
+                    persisted_items.push(outcome.clone());
+                    save_organize_progress(
+                        app,
+                        &OrganizeProgress {
+                            scope: "all".into(),
+                            updated_at: now_millis(),
+                            total,
+                            items: persisted_items.clone(),
+                        },
+                    );
+                    if !completed_key.is_empty() {
+                        completed_keys.insert(completed_key);
+                    }
+                }
                 update_organize_state(app, |snapshot| {
                     if status == "success" {
                         snapshot.success += 1;
@@ -3845,6 +3998,9 @@ async fn run_ai_organize_impl(
                 return Err(err);
             }
         }
+    }
+    if all_scope && !cancelled {
+        clear_organize_progress(app);
     }
     update_organize_state(app, |snapshot| {
         snapshot.running = false;
@@ -3905,11 +4061,24 @@ pub async fn music_ai_organize_start(
 }
 
 #[tauri::command]
-pub async fn music_ai_organize_status() -> Result<Value, String> {
-    let snapshot = organize_state()
-        .lock()
-        .map_err(|_| "读取 AI 整理状态失败".to_string())?
-        .clone();
+pub async fn music_ai_organize_status(app: AppHandle) -> Result<Value, String> {
+    let snapshot = {
+        let current = organize_state()
+            .lock()
+            .map_err(|_| "读取 AI 整理状态失败".to_string())?
+            .clone();
+        if current.running
+            || current.finished_at > 0
+            || !current.error.is_empty()
+            || !current.items.is_empty()
+        {
+            current
+        } else {
+            load_organize_progress(&app)
+                .map(organize_progress_snapshot)
+                .unwrap_or(current)
+        }
+    };
     serde_json::to_value(snapshot).map_err(|err| err.to_string())
 }
 

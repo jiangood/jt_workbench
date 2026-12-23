@@ -14,10 +14,10 @@ import uuid
 import httpx
 from sqlalchemy import select
 
-from open_admin import BusinessException
-from open_admin.core.config_specs import ConfigService
-from open_admin.core.utils import now
-from open_admin.models import uuid7
+from typing import Any
+
+from jt_workbench.errors import BusinessException
+from jt_workbench.util import now, uuid7
 from jt_workbench.models import (
     ZsxqColumn,
     ZsxqComment,
@@ -539,7 +539,7 @@ def sync_files_from_talk(db, topic_id: str, group_id: str, talk: dict | None) ->
     return saved
 
 
-def ensure_file_stored(db, settings, config: ConfigService, file: ZsxqFile) -> ZsxqFile:
+def ensure_file_stored(db, settings, config: Any, file: ZsxqFile) -> ZsxqFile:
     if file is None:
         raise BusinessException("附件不存在")
     if file.s3_key and object_storage.object_exists(settings, file.s3_key):
@@ -598,7 +598,7 @@ def ensure_file_stored(db, settings, config: ConfigService, file: ZsxqFile) -> Z
 
 
 class SyncContext:
-    def __init__(self, settings, config: ConfigService, logger):
+    def __init__(self, settings, config: Any, logger):
         self.settings = settings
         self.config = config
         self.logger = logger
@@ -649,7 +649,7 @@ def _cooldown_message(db) -> str | None:
     return f"知识星球风控冷却中，本轮跳过（约 {minutes} 分钟后重试）"
 
 
-def _enter_cooldown(db, config: ConfigService, logger, exc: ZsxqApiError) -> str:
+def _enter_cooldown(db, config: Any, logger, exc: ZsxqApiError) -> str:
     base = config.get("zsxq.risk-cooldown-minutes") or 240
     strikes = min((_state_get(db, "risk_strikes") or 0) + 1, 4)
     minutes = min(base * (2 ** (strikes - 1)), 720)
@@ -657,7 +657,7 @@ def _enter_cooldown(db, config: ConfigService, logger, exc: ZsxqApiError) -> str
     _state_set(db, "risk_until", int(time.time() * 1000) + minutes * 60000)
     message = f"触发知识星球风控（code={exc.code}，返回={exc.message}），本轮中止；冷却 {minutes} 分钟后再试（连续第 {strikes} 次）"
     try:
-        logger.warn(message)
+        logger.warning(message)
     except Exception:
         pass
     return message
@@ -1265,7 +1265,7 @@ def sync_all(settings, session_factory, logger) -> str:
         return "__SKIP__:知识星球同步跳过（另一轮同步正在执行）"
     try:
         with session_factory() as db:
-            config = ConfigService(db, settings)
+            config = settings
             if not zsxq_netdisk.resolve_cookie(settings, config):
                 return "__SKIP__:未配置知识星球 Cookie，跳过"
             cooling = _cooldown_message(db)
@@ -1326,7 +1326,7 @@ def backfill_all(settings, session_factory, logger) -> str:
         return "__SKIP__:知识星球同步跳过（另一轮同步正在执行）"
     try:
         with session_factory() as db:
-            config = ConfigService(db, settings)
+            config = settings
             if not zsxq_netdisk.resolve_cookie(settings, config):
                 return "__SKIP__:未配置知识星球 Cookie，跳过"
             cooling = _cooldown_message(db)
@@ -1379,7 +1379,7 @@ def backfill_comments_job(settings, session_factory, logger) -> str:
         return "__SKIP__:知识星球同步跳过（另一轮同步正在执行）"
     try:
         with session_factory() as db:
-            config = ConfigService(db, settings)
+            config = settings
             if not zsxq_netdisk.resolve_cookie(settings, config):
                 return "__SKIP__:未配置知识星球 Cookie，跳过"
             cooling = _cooldown_message(db)
@@ -1418,7 +1418,7 @@ def sync_one_topic(settings, session_factory, topic_id: str, logger) -> dict:
         return {"status": "SKIPPED", "message": "知识星球同步跳过（另一轮同步正在执行）"}
     try:
         with session_factory() as db:
-            config = ConfigService(db, settings)
+            config = settings
             if not zsxq_netdisk.resolve_cookie(settings, config):
                 return {"status": "SKIPPED", "message": "未配置知识星球 Cookie，跳过"}
             cooling = _cooldown_message(db)

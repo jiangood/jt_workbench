@@ -6,6 +6,8 @@ use serde_json::json;
 use std::sync::OnceLock;
 #[cfg(target_os = "android")]
 use tauri::plugin::PluginHandle;
+#[cfg(target_os = "android")]
+use tauri::Manager;
 
 #[cfg(target_os = "android")]
 static SERVICE_HANDLE: OnceLock<PluginHandle<tauri::Wry>> = OnceLock::new();
@@ -19,6 +21,14 @@ pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
                 let handle =
                     _api.register_android_plugin("com.jt.workbench", "UpdateServicePlugin")?;
                 let _ = SERVICE_HANDLE.set(handle);
+                if let Ok(cache_dir) = _app.path().app_cache_dir() {
+                    let current = env!("CARGO_PKG_VERSION");
+                    if crate::update::prune_stale_cache_for_current(&cache_dir, current) {
+                        tauri::async_runtime::spawn(async {
+                            crate::update_service::dismiss().await;
+                        });
+                    }
+                }
             }
             Ok(())
         })
@@ -78,6 +88,7 @@ pub async fn progress(received: u64, total: Option<u64>, percent: Option<u32>) -
 }
 
 /// 通知 Kotlin 侧下载完成；返回是否在后台完成（应用当时不在前台）。
+/// 前台完成时不再弹出「下载完成」通知，避免随后应用内自动安装期间残留通知。
 pub async fn finish(version: &str, path: &str) -> bool {
     #[cfg(target_os = "android")]
     {

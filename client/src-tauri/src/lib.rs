@@ -7,6 +7,7 @@ mod music;
 mod music_online;
 mod music_service;
 mod store;
+mod stock;
 mod tts_service;
 mod update;
 mod update_service;
@@ -114,6 +115,7 @@ pub fn run() {
             ai::ai_config_save,
             store::cache_get,
             store::cache_set,
+            stock::stock_quotes,
             baidu::baidu_status,
             baidu::save_config,
             baidu::baidu_logout,

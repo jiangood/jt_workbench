@@ -1,45 +1,49 @@
 # 部署
 
-## Python 后端（open-admin-py，Docker Compose）
+## 后台任务 worker（Docker Compose）
 
-`release.yml` 在 push `vX.Y.Z` tag（或手动指定 tag）时执行 Docker 多阶段构建（Node 构建前端 + Python 运行后端），仅推送 `:latest` 镜像至 GitHub Container Registry（GHCR），并创建 GitHub Release。镜像地址为 `ghcr.io/jiangood/jt_workbench`（仅 amd64），**本地不 docker build**。
+`release.yml` 在 push `vX.Y.Z` tag（或手动指定 tag）时检查 worker、构建并推送 `:latest` 镜像至 GitHub Container Registry（GHCR），并创建 GitHub Release。镜像地址为 `ghcr.io/jiangood/jt_workbench`（仅 amd64），无端口、无 Web/API；**本地不 docker build**。
 
-- 应用容器监听 `8080`，同时托管前端 SPA 与 `/api/**` 接口（前端 dist 位于镜像 `/app/static`）
-- 数据库默认 SQLite：文件位于数据卷 `/data/open-admin.db`（宿主机 `deploy/data/`）
-- 需要 MySQL 时设置 `DATABASE_URL=mysql+pymysql://用户:密码@host:3306/jt_workbench?charset=utf8mb4`（或在 `resources/application.yml` 配置 `database.url`）
-- 对象存储（R2/S3）：`resources/application.yml` 中 `sys.file.store-type` / `sys.file.s3.*`，或环境变量 `SYS_FILE_STORE_TYPE`、`SYS_FILE_S3_ENDPOINT`、`SYS_FILE_S3_REGION`、`SYS_FILE_S3_ACCESS_KEY`、`SYS_FILE_S3_SECRET_KEY`、`SYS_FILE_S3_BUCKET_NAME`、`SYS_FILE_S3_PATH_STYLE_ACCESS`
-- 调度器（APScheduler）为进程内调度，保持单 worker（uvicorn 默认单进程）；不要用多 worker 运行，否则定时任务会重复执行
-- 内嵌客户端跨源：`resources/application-prod.yml` 已配置 `sys.allowed-origins: [https://jt.soulsoup.cn, https://tauri.localhost]` 与 `server.session.cookie.same-site: none`（自动 `Secure`）
+- 容器只运行 `jt-worker run`：知识星球同步/评论回填/历史回填 + 提醒邮件扫描。
+- 数据卷 `./data:/data` 保存 worker SQLite、配置/令牌、提醒发送状态与迁移标记；用户数据（笔记/星球/提醒/鱼池等）在百度网盘。
+- 保持单副本运行，避免定时任务重复执行。
+- Watchtower 监控 `:latest` 自动重建容器；发布后查看 `docker logs workbench` 确认启动与任务日志。
 
-## 从 Java/H2 迁移到 Python（首次切换）
+## 首次从旧 Python 后端（open-admin）切换到 worker
 
-旧版本数据在 H2 文件库（容器内 `/data`，宿主机 `deploy/data/`；按线上 `db_path` 可能是 `./data/jt-workbench.mv.db` 或 `./data/db/jt-workbench.mv.db`）。切换步骤：
+旧容器使用同一个镜像名 `ghcr.io/jiangood/jt_workbench:latest` 与同一个数据卷 `./data:/data`（旧 SQLite 为 `/data/open-admin.db`）。新镜像启动后会自动迁移：
 
-1. 备份旧数据目录 `deploy/data/`（至少保留 `jt-workbench.mv.db` 与旧镜像 digest，例如 `docker tag $(docker inspect --format '{{.Image}}' workbench) jt-workbench:rollback-java`，便于回滚）
-2. **先停 Watchtower**（防止 `:latest` 更新后按旧环境变量/旧配置自动重建）：`docker compose stop watchtower`；再停旧 app：`docker compose stop app`（停止写入后再导出最终 H2 快照，避免迁移遗漏增量）
-3. 在宿主机（或有 Python 环境处）导出并迁移数据到 `./data/open-admin.db`：
-   ```bash
-   # 需要 java 与 H2 jar；脚本自动用 CSVWRITE 导出并导入 SQLite
-   python3 python/scripts/migrate_h2.py \
-     --h2-db ./data/jt-workbench \
-     --h2-jar /opt/h2/h2-2.4.240.jar \
-     --target-url sqlite:///$PWD/data/open-admin.db
-   ```
-   （旧的 H2 文件在 `./data/` 根目录时 `--h2-db ./data/jt-workbench`；若文件在 `./data/db/jt-workbench` 请按实际路径调整）
-4. 推送新 `v*` tag 等待 release workflow 推送 `:latest` 后，在线上 `docker compose pull app && docker compose up -d --force-recreate app`（使用新环境变量和新 SQLite 卷）
-5. 验证登录、书籍/笔记/鱼池/知识星球、EPUB 与 R2 附件预览下载、定时任务；确认无误后 `docker compose start watchtower`
-6. 回滚方案：保留旧镜像（`jt-workbench:rollback-java`）、旧 compose 与 `jt-workbench.mv.db`，必要时恢复后重新启动旧镜像
+1. 只读旧库 `sys_config`，导入百度配置/令牌、邮件配置、知识星球参数到 `/data/worker-config.json`、`/data/baidu-token.json`；
+2. 复制 `zsxq_*` 表到 `/data/worker.db`，并把旧 `reminder`、`stock_watch` 合并迁移到网盘 `提醒/.jt/reminders.json`、`鱼池/.jt/stocks.json`；
+3. 将知识星球数据导出到网盘 `知识星球/.jt/`，并写入共享 Cookie（若旧配置有 `zsxq.cookie`）。
 
-> 注意：Python 后端不再支持 H2；`sys_session`（旧 Tomcat 内存会话）不迁移，用户需重新登录。文件对象 key 保持不变，本地/S3 文件无需搬移。
+迁移是幂等的，失败项下次启动/手动执行 `migrate` 会重试；旧库不删除，便于回滚。
+
+```bash
+# 查看状态与迁移结果
+docker exec workbench jt-worker status
+docker exec workbench jt-worker migrate
+# 手动执行任务
+docker exec workbench jt-worker run-once zsxqSync
+docker exec workbench jt-worker zsxq backfill
+docker exec workbench jt-worker run-once reminderScan
+```
+
+### 配置
+
+环境变量（`docker-compose.yml` 中按需填写，也可在旧库导入后留空）：
+
+- 百度网盘：`SYS_FILE_BAIDU_APP_KEY`、`SYS_FILE_BAIDU_SECRET_KEY`、`SYS_FILE_BAIDU_APP_NAME`（默认 `个人工作台`），兼容 `BAIDU_*`；新部署无旧库时可先 `docker exec -it workbench jt-worker auth` 设备码授权。
+- 邮件：`SMTP_HOST`、`SMTP_PORT`、`SMTP_USERNAME`、`SMTP_PASSWORD`、`SMTP_FROM_NAME`、`SMTP_TO`、`SMTP_SSL`、`SMTP_STARTTLS`；或使用旧库导入的 `email.provider` 等配置。
+- 知识星球：优先读取网盘 `知识星球/.jt/config.json` 的 Cookie（客户端可更新）；`ZSXQ_BACKFILL_ENABLED=false` 可关闭每小时历史回填，其余参数可用 `ZSXQ_*` 环境变量覆盖。
 
 ## 线上自动更新（Watchtower）
 
 线上目标机运行 Watchtower，监控 `ghcr.io/jiangood/jt_workbench:latest`：
 
-- 约每 5 分钟检查一次新镜像。
-- 发现新镜像后自动拉取，向旧应用容器发送 `SIGTERM`，等待最多 60 秒优雅停止，再启动新容器。
-- 更新成功后删除旧镜像；因此 tag 发布成功即进入自动部署队列，通常无需手工执行 compose 更新。
-- 发布后必须监控 Watchtower/应用日志，并验证公开接口直至返回 200；构建成功不代表容器一定启动成功。
+- 约每 5 分钟检查一次新镜像；发现后自动拉取、发送 `SIGTERM`（最多等待 60 秒优雅停止）并重建容器，随后清理旧镜像。
+- 更新成功后删除旧镜像；tag 发布成功即进入自动部署队列，通常无需手工执行 compose 更新。
+- 发布后必须查看 `docker logs --tail 200 workbench`，确认 worker 启动、迁移结果与定时任务运行正常。
 
 只读排查命令（在线上 compose 项目目录执行）：
 
@@ -59,12 +63,6 @@ cd deploy
 docker compose pull && docker compose up -d
 ```
 
-## 验证
+## 回滚
 
-```bash
-curl -s http://localhost:8080/api/public/site-info
-```
-
-## 数据恢复
-
-数据恢复按实际环境执行（SQLite `deploy/data/open-admin.db` 或 MySQL 备份）；建议在升级前自行备份数据目录/数据库。
+旧镜像/旧数据库均未删除时：保留 `deploy/data/open-admin.db` 与旧镜像（例如 `docker tag $(docker inspect --format '{{.Image}}' workbench) jt-workbench:rollback`），必要时恢复旧 compose/旧镜像后重新启动，并恢复旧数据目录备份。迁移过程不会删除旧库和旧配置；网盘写入的 `提醒/.jt/reminders.json`、`鱼池/.jt/stocks.json` 与 `知识星球/.jt/` 为新增/合并数据。

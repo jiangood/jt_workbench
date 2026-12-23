@@ -110,7 +110,7 @@ class UpdateServicePlugin(private val activity: Activity) : Plugin(activity) {
   fun finish(invoke: Invoke) {
     try {
       val args = invoke.parseArgs(UpdateFinishArgs::class.java)
-      UpdateDownloadService.finish(activity.applicationContext, args.version, args.path)
+      UpdateDownloadService.finish(activity.applicationContext, args.version, args.path, appForeground)
       val ret = JSObject()
       ret.put("foreground", appForeground)
       invoke.resolve(ret)

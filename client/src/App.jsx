@@ -8,6 +8,7 @@ import BooksPage from './pages/BooksPage.jsx';
 import MusicPage from './pages/MusicPage.jsx';
 import ZsxqPage from './pages/ZsxqPage.jsx';
 import RemindersPage from './pages/RemindersPage.jsx';
+import StockPage from './pages/StockPage.jsx';
 import MusicMiniBar from './components/MusicMiniBar.jsx';
 import NowPlayingPlayer from './components/NowPlayingPlayer.jsx';
 import {initMusicPlayer, releaseMusicPlayer, useMusicSelector} from './musicPlayer.js';
@@ -17,6 +18,7 @@ const PAGES = [
     {key: 'books', label: '书籍', icon: '▤'},
     {key: 'music', label: '音乐', icon: '♫'},
     {key: 'zsxq', label: '星球', icon: '◎'},
+    {key: 'stock', label: '鱼池', icon: '↗'},
     {key: 'netdisk', label: '网盘', icon: '☁'},
 ];
 
@@ -149,6 +151,7 @@ export default function App() {
         if (page === 'music') return <MusicPage status={status} onOpenPlayer={() => setPlayerOpen(true)}/>;
         if (page === 'zsxq') return <ZsxqPage/>;
         if (page === 'reminders') return <RemindersPage status={status} onBack={goBack}/>;
+        if (page === 'stock') return <StockPage status={status}/>;
         return <NotesPage status={status}/>;
     };
 

@@ -142,6 +142,7 @@ export const api = {
         invoke('zsxq_download_file', {topicId, fileId, targetPath}),
     cacheGet: (key) => invoke('cache_get', {key}),
     cacheSet: (key, value) => invoke('cache_set', {key, value}),
+    stockQuotes: (codes) => invoke('stock_quotes', {codes}),
     encrypt: (plain, password) => invoke('crypto_encrypt', {plain, password}),
     decrypt: (stored, password) => invoke('crypto_decrypt', {stored, password}),
     checkUpdate: () => invoke('check_update'),

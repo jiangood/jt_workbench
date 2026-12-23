@@ -1,107 +1,43 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 from sqlalchemy import (
     BigInteger,
     Boolean,
     Column,
-    Date,
     DateTime,
-    Float,
     Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
+    create_engine,
+    event,
 )
+from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
-from open_admin import AuditMixin, Base
+from jt_workbench.util import uuid7
 
 
-class BookProgress(Base):
-    __tablename__ = "book_progress"
+class Base(DeclarativeBase):
+    pass
 
-    book_key = Column(String(512), primary_key=True)
-    book_id = Column(String(64), nullable=True)
-    status = Column(String(32), nullable=True)
-    progress = Column(Integer, nullable=True)
-    read_cfi = Column(Text, nullable=True)
-    read_cfi_version = Column(Text, nullable=True)
-    read_chapter = Column(String(1024), nullable=True)
-    last_read_at = Column(BigInteger, nullable=True)
-    finished_at = Column(BigInteger, nullable=True)
+
+class AuditMixin:
+    id = Column(String(36), primary_key=True, default=uuid7)
+    create_user = Column(String(36), nullable=True)
+    create_time = Column(DateTime, nullable=True)
+    update_user = Column(String(36), nullable=True)
     update_time = Column(DateTime, nullable=True)
 
 
-class Note(AuditMixin, Base):
-    __tablename__ = "note"
+class WorkerState(Base):
+    __tablename__ = "worker_state"
 
-    title = Column(String(255), nullable=True)
-    content = Column(Text, nullable=True)
-    attachments = Column(Text, nullable=True)
-    folder_id = Column(String(255), nullable=True)
-    read_state = Column(Integer, nullable=True, default=0)
-    category = Column(Integer, nullable=True)
-    source_type = Column(String(255), nullable=True)
-    source_topic_id = Column(String(255), nullable=True)
-    source_url = Column(String(1024), nullable=True)
-    encrypted = Column(Boolean, nullable=True, default=False)
-    encrypted_data = Column(Text, nullable=True)
-
-
-class NoteFolder(AuditMixin, Base):
-    __tablename__ = "note_folder"
-
-    name = Column(String(255), nullable=True)
-    parent_id = Column(String(255), nullable=True)
-    seq = Column(Integer, nullable=True)
-
-
-class NoteState(AuditMixin, Base):
-    """笔记状态：加星与回收站（独立表，便于存量库无迁移升级）。"""
-
-    __tablename__ = "note_state"
-
-    note_id = Column(String(36), unique=True, nullable=False)
-    starred = Column(Boolean, nullable=True, default=False)
-    deleted_at = Column(DateTime, nullable=True)
-
-
-class Reminder(AuditMixin, Base):
-    __tablename__ = "reminder"
-
-    title = Column(String(255), nullable=True)
-    description = Column(Text, nullable=True)
-    type = Column(String(255), nullable=True)
-    lunar = Column(Boolean, nullable=True)
-    lunar_month = Column(Integer, nullable=True)
-    lunar_day = Column(Integer, nullable=True)
-    lunar_leap = Column(Boolean, nullable=True)
-    remind_offsets = Column(Integer, nullable=True)
-    remind_offsets_json = Column(String(255), nullable=True)
-    remind_at = Column(String(255), nullable=True)
-    event_date = Column(Date, nullable=True)
-    last_sent_at = Column(BigInteger, nullable=True)
-    last_error = Column(Text, nullable=True)
-    enabled = Column(Boolean, nullable=True, default=True)
-
-
-class StockWatch(AuditMixin, Base):
-    __tablename__ = "stock_watch"
-
-    code = Column(String(255), nullable=True)
-    name = Column(String(255), nullable=True)
-    tag = Column(String(512), nullable=True)
-    controlling_shareholder = Column(String(255), nullable=True)
-    actual_controller = Column(String(255), nullable=True)
-    entry_price = Column(Float, nullable=True)
-    heavy_price = Column(Float, nullable=True)
-    tp1 = Column(Float, nullable=True)
-    tp2 = Column(Float, nullable=True)
-    year_init = Column(Float, nullable=True)
-    dividend_yield = Column(Float, nullable=True)
-    prev_chg = Column(Float, nullable=True)
-    upd_date = Column(String(255), nullable=True)
-    enabled = Column(Boolean, nullable=True, default=True)
+    state_key = Column(String(255), primary_key=True)
+    state_value = Column(Text, nullable=True)
+    update_time = Column(DateTime, nullable=True, default=datetime.now)
 
 
 class ZsxqGroup(AuditMixin, Base):
@@ -221,3 +157,37 @@ class ZsxqComment(Base):
     source_create_time = Column(String(40), nullable=True)
     create_time = Column(DateTime, nullable=True)
     update_time = Column(DateTime, nullable=True)
+
+
+ZSXQ_TABLES = (
+    "zsxq_group",
+    "zsxq_column",
+    "zsxq_topic",
+    "zsxq_file",
+    "zsxq_job_state",
+    "zsxq_sync_state",
+    "zsxq_comment",
+)
+
+
+def init_database(settings):
+    engine = create_engine(
+        f"sqlite:///{settings.db_path}",
+        future=True,
+        connect_args={"check_same_thread": False, "timeout": 30},
+    )
+
+    @event.listens_for(engine, "connect")
+    def _pragmas(dbapi_connection, _record):  # noqa: ANN001
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA busy_timeout=30000")
+        finally:
+            cursor.close()
+
+    settings.db_path.parent.mkdir(parents=True, exist_ok=True)
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    settings.session_factory = factory
+    return engine, factory

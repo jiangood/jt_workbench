@@ -2,62 +2,52 @@ from __future__ import annotations
 
 import json
 
-from open_admin.models import uuid7
 from jt_workbench.models import ZsxqColumn, ZsxqComment, ZsxqFile, ZsxqGroup, ZsxqTopic
 from jt_workbench.services import zsxq as service
+from jt_workbench.services import zsxq_netdisk
+from jt_workbench.util import uuid7
+from conftest import Logger
 
 
 def test_rich_text_and_ids():
-    html = service.rich_to_html("你好 <e type=\"web\" href=\"https%3A%2F%2Fexample.com\" title=\"%E9%93%BE%E6%8E%A5\" />\n第二行")
+    html = service.rich_to_html(
+        '你好 <e type="web" href="https%3A%2F%2Fexample.com" title="%E9%93%BE%E6%8E%A5" />\n第二行'
+    )
     assert '<a href="https://example.com"' in html
     assert "链接" in html
     assert "<br/>" in html
-    assert service.rich_to_html("javascript link <e href=\"javascript%3Aalert(1)\" title=\"x\" />") == "javascript link x"
+    assert service.rich_to_html('javascript link <e href="javascript%3Aalert(1)" title="x" />') == "javascript link x"
     assert service.normalize_id("8.4E14") == "840000000000000"
     assert service.normalize_id("123456") == "123456"
     assert service.parse_keys('["a", "b"]') == ["a", "b"]
     assert service.parse_keys("bad") == []
 
 
-def test_zsxq_read_and_manage_api(client, app):
-    with app.state.session_factory() as db:
-        db.add(
-            ZsxqGroup(
-                id="g1",
-                name="测试星球",
-                owner_id="1001",
-                owner="星主",
-                enabled=True,
-            )
-        )
+def test_zsxq_netdisk_cookie_and_export(settings, fake_baidu):
+    assert zsxq_netdisk.resolve_cookie(settings, settings) == ""
+    settings.config["zsxq.cookie"] = "zsxq_access_token=abc"
+    assert zsxq_netdisk.resolve_cookie(settings, settings) == "zsxq_access_token=abc"
+    config_path = "/apps/music-test-app/知识星球/.jt/config.json"
+    assert json.loads(fake_baidu.files[config_path].decode("utf-8"))["cookie"] == "zsxq_access_token=abc"
+    settings.config["zsxq.cookie"] = "zsxq_access_token=old"
+    assert zsxq_netdisk.resolve_cookie(settings, settings) == "zsxq_access_token=abc"
+
+    image_key = "baidu:知识星球图片/demo.png"
+    fake_baidu.files["/apps/music-test-app/知识星球图片/demo.png"] = b"\x89PNG\r\n\x1a\ndemo"
+    with settings.session_factory() as db:
+        db.add(ZsxqGroup(id="g1", name="测试星球", owner_id="1001", owner="星主", enabled=True))
         db.add(ZsxqColumn(id=uuid7(), column_id="c1", group_id="g1", name="专栏一", topics_count=1))
         db.add(
             ZsxqTopic(
-                id="t1",
+                id=uuid7(),
                 topic_id="10001",
                 group_id="g1",
                 author="成员",
-                author_id="2002",
-                digest="普通帖子内容",
+                digest="正文",
                 visible=True,
                 source_create_time="2026-12-01T10:00:00.000+0800",
-                last_comment_time="2026-12-01T11:00:00.000+0800",
-                comment_count=1,
-                has_owner_comment=True,
-                images=json.dumps(["zsxq-img/demo.jpg"]),
-                cover="zsxq-img/demo.jpg",
-            )
-        )
-        db.add(
-            ZsxqTopic(
-                id="t2",
-                topic_id="10002",
-                group_id="g1",
-                column_id="c1",
-                article_title="专栏文章",
-                article_content="<p>专栏正文</p>",
-                visible=True,
-                source_create_time="2026-12-02T10:00:00.000+0800",
+                images=json.dumps([image_key], ensure_ascii=False),
+                cover=image_key,
             )
         )
         db.add(
@@ -67,8 +57,8 @@ def test_zsxq_read_and_manage_api(client, app):
                 comment_id="c-1",
                 group_id="g1",
                 author="星主",
-                text="星主评论",
-                source_create_time="2026-12-01T11:00:00.000+0800",
+                text="评论",
+                images=json.dumps([image_key], ensure_ascii=False),
             )
         )
         db.add(
@@ -77,60 +67,79 @@ def test_zsxq_read_and_manage_api(client, app):
                 topic_id="10001",
                 group_id="g1",
                 file_id="f1",
-                name="报告.pdf",
-                file_size=3,
+                name="附件.pdf",
+                file_size=12,
                 content_type="application/pdf",
             )
         )
         db.commit()
+        result = zsxq_netdisk.export_topics(settings, db, group_ids=None, message="迁移完成", sync_at=123456)
+        assert result["groups"] == 1 and result["topics"] == 1
 
-    page = client.post("/api/zsxq/page", params={"page": 1, "size": 20}).json()["data"]
-    assert page["totalElements"] == 1
-    assert page["content"][0]["topicId"] == "10001"
-    owner_page = client.post("/api/zsxq/page", params={"page": 1, "size": 20, "ownerOnly": True}).json()["data"]
-    assert owner_page["totalElements"] == 1
-    search = client.post("/api/zsxq/page", params={"page": 1, "size": 20, "keyword": "普通"}).json()["data"]
-    assert search["totalElements"] == 1
+    meta = json.loads(fake_baidu.files["/apps/music-test-app/知识星球/.jt/meta.json"].decode("utf-8"))
+    assert meta["topicCounts"]["g1"] == 1
+    assert meta["groups"][0]["name"] == "测试星球"
+    assert meta["columns"][0]["columnId"] == "c1"
+    assert meta["lastSyncAt"] == 123456
+    assert meta["lastSyncMessage"] == "迁移完成"
+    topics = json.loads(fake_baidu.files["/apps/music-test-app/知识星球/.jt/topics/g1.json"].decode("utf-8"))
+    topic = topics["topics"]["10001"]
+    assert topic["images"] == ["demo.png"]
+    assert topic["cover"] == "demo.png"
+    assert topic["comments"][0]["images"] == ["demo.png"]
+    assert topic["files"][0]["fileId"] == "f1"
+    assert topic["sourceCreateTime"] == "2026-12-01T10:00:00.000+0800"
+    assert zsxq_netdisk.group_key("星球 abc") == "___abc"
 
-    stats = client.get("/api/zsxq/stats").json()["data"]
-    assert stats == {"topics": 1, "groups": 1, "columns": 1}
 
-    column = client.get("/api/zsxq/column/c1").json()["data"]
-    assert column["name"] == "专栏一" and column["groupOwner"] == "星主"
-    toc = client.get("/api/zsxq/column/c1/toc").json()["data"]
-    assert len(toc) == 1 and toc[0]["title"] == "专栏文章"
+def test_sync_jobs_share_lock_and_skip_without_cookie(settings):
+    message = service.sync_all(settings, settings.session_factory, None)
+    assert "__SKIP__" in message or "Cookie" in message
 
-    info = client.get("/api/zsxq/info/t1").json()["data"]
-    assert info["digest"] == "普通帖子内容"
 
-    comments = client.get("/api/zsxq/comments", params={"topicIds": ["10001"]}).json()["data"]
-    assert comments["10001"][0]["author"] == "星主"
-    assert comments["10001"][0]["owner"] is True
+def test_sync_all_collects_and_exports_to_netdisk(settings, fake_baidu, monkeypatch):
+    zsxq_netdisk.save_cookie(settings, "zsxq_access_token=test")
 
-    files = client.get("/api/zsxq/files", params={"topicIds": ["10001"]}).json()["data"]
-    assert files["10001"][0]["fileId"] == "f1"
-    assert files["10001"][0]["stored"] is False
+    class FakeApi:
+        def __init__(self, *args, **kwargs):
+            pass
 
-    groups = client.get("/api/zsxq/groups").json()["data"]
-    assert groups[0]["name"] == "测试星球"
-    cols = client.get("/api/zsxq/columns").json()["data"]
-    assert cols[0]["columnId"] == "c1"
+        def groups(self):
+            return [{
+                "group_id": "g1",
+                "name": "测试星球",
+                "owner": {"user_id": "1", "name": "星主"},
+                "members_count": 3,
+            }]
 
-    assert client.post("/api/zsxq/sync-topic", json={"topicId": "10001"}).json()["data"]["status"] == "SKIPPED"
-    sync = client.post("/api/zsxq/sync", json={}).json()["data"]
-    assert sync["logId"]
+        def topics(self, group_id, end_time=None):
+            if end_time:
+                return []
+            return [{
+                "topic_id": "10001",
+                "group_id": group_id,
+                "type": "talk",
+                "create_time": "2026-12-20T10:00:00.000+0800",
+                "talk": {"owner": {"user_id": "2", "name": "成员"}, "text": "hello"},
+                "comments_count": 0,
+                "likes_count": 1,
+            }]
 
-    assert client.post("/api/zsxq/topic/delete", json={"id": "t1"}).json()["data"]["visible"] is False
-    assert client.post("/api/zsxq/page", params={"page": 1, "size": 20}).json()["data"]["totalElements"] == 0
+        def columns(self, group_id):
+            return []
 
-    assert client.post("/api/zsxq/group/update", json={"id": "g1", "enabled": False}).json()["success"] is True
-    assert client.get("/api/zsxq/groups").json()["data"][0]["enabled"] is False
+        def column_topics(self, group_id, column_id, end_time=None):
+            return []
 
-    cleared = client.post("/api/zsxq/clear", json={}).json()["data"]
-    assert cleared["topics"] == 2
-    assert cleared["comments"] == 1
-    assert cleared["columns"] == 1
-    assert cleared["files"] == 0
+        def comments(self, topic_id, end_time=None):
+            return {"comments": []}
 
-    assert client.post("/api/zsxq/group/delete", json={"id": "g1"}).json()["success"] is True
-    assert client.get("/api/zsxq/groups").json()["data"] == []
+    monkeypatch.setattr(service, "ZsxqApiClient", FakeApi)
+    monkeypatch.setattr(service.SyncContext, "pause", lambda self, seconds: None)
+    logger = Logger()
+    message = service.sync_all(settings, settings.session_factory, logger)
+    assert "网盘数据" in message, message
+    meta = json.loads(fake_baidu.files["/apps/music-test-app/知识星球/.jt/meta.json"].decode("utf-8"))
+    assert meta["topicCounts"]["g1"] == 1
+    topics = json.loads(fake_baidu.files["/apps/music-test-app/知识星球/.jt/topics/g1.json"].decode("utf-8"))
+    assert "10001" in topics["topics"]

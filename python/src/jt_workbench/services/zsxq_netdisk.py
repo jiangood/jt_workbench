@@ -34,8 +34,8 @@ def _log(logger, message: str, *, warn: bool = False) -> None:
     if logger is None:
         return
     try:
-        if warn and hasattr(logger, "warn"):
-            logger.warn(message)
+        if warn and hasattr(logger, "warning"):
+            logger.warning(message)
         elif hasattr(logger, "info"):
             logger.info(message)
     except Exception:
