@@ -153,6 +153,18 @@ class UpdateServicePlugin(private val activity: Activity) : Plugin(activity) {
     }
   }
 
+  @Command
+  fun dismiss(invoke: Invoke) {
+    try {
+      UpdateDownloadService.dismiss(activity.applicationContext)
+      invoke.resolve()
+    } catch (ex: Exception) {
+      val message = ex.message ?: "清理更新安装通知失败"
+      Logger.error(message)
+      invoke.reject(message)
+    }
+  }
+
   private fun requestNotificationPermission() {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
     if (notificationPermissionRequested) return

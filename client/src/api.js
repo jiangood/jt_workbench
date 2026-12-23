@@ -103,6 +103,7 @@ export const api = {
         }),
     cancelAndroidUpdate: () => invoke('cancel_android_update'),
     androidUpdateIsForeground: () => invoke('android_update_is_foreground'),
+    dismissUpdateNotification: () => invoke('dismiss_update_notification'),
     restartApp: () => invoke('restart_app'),
 };
 

@@ -1,8 +1,10 @@
+use flate2::read::DeflateDecoder;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::cmp::Ordering;
 use std::fs;
-use std::io::Write;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::OnceLock;
@@ -91,6 +93,283 @@ fn compare_versions(a: &str, b: &str) -> Ordering {
     parse_version(a).cmp(&parse_version(b))
 }
 
+fn version_to_code(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    let mut parts = trimmed.split('-').next()?.split('.');
+    let major: u32 = parts.next()?.parse().ok()?;
+    let minor: u32 = parts.next()?.parse().ok()?;
+    let patch: u32 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(major * 1_000_000 + minor * 1_000 + patch)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ApkVersion {
+    name: String,
+    code: u32,
+}
+
+fn le_u16(data: &[u8], offset: usize) -> Option<u16> {
+    let bytes = data.get(offset..offset + 2)?;
+    Some(u16::from_le_bytes([bytes[0], bytes[1]]))
+}
+
+fn le_u32(data: &[u8], offset: usize) -> Option<u32> {
+    let bytes = data.get(offset..offset + 4)?;
+    Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+}
+
+fn read_varint8(data: &[u8], pos: &mut usize) -> Option<usize> {
+    let first = *data.get(*pos)? as usize;
+    *pos += 1;
+    if first & 0x80 != 0 {
+        let second = *data.get(*pos)? as usize;
+        *pos += 1;
+        Some(((first & 0x7f) << 8) | second)
+    } else {
+        Some(first)
+    }
+}
+
+fn parse_string_pool(xml: &[u8], start: usize) -> Result<Vec<String>, String> {
+    let header_size = le_u16(xml, start + 2).ok_or("XML 头不完整")? as usize;
+    let count = le_u32(xml, start + 8).ok_or("字符串池不完整")? as usize;
+    let flags = le_u32(xml, start + 16).ok_or("字符串池标记缺失")?;
+    let strings_start = le_u32(xml, start + 20).ok_or("字符串池偏移缺失")? as usize;
+    let utf8 = flags & 0x100 != 0;
+    let offset_table = start + header_size;
+    let data_start = start + strings_start;
+    let mut strings = Vec::with_capacity(count);
+    for index in 0..count {
+        let relative = le_u32(xml, offset_table + index * 4).ok_or("字符串偏移越界")? as usize;
+        let mut pos = data_start + relative;
+        if pos >= xml.len() {
+            return Err("字符串数据越界".into());
+        }
+        if utf8 {
+            let _utf16_len = read_varint8(xml, &mut pos).ok_or("UTF-8 字符串长度无效")?;
+            let byte_len = read_varint8(xml, &mut pos).ok_or("UTF-8 字符串长度无效")?;
+            let bytes = xml
+                .get(pos..pos + byte_len)
+                .ok_or("UTF-8 字符串越界")?;
+            strings.push(String::from_utf8_lossy(bytes).into_owned());
+        } else {
+            let mut len = le_u16(xml, pos).ok_or("UTF-16 字符串长度无效")? as usize;
+            pos += 2;
+            if len & 0x8000 != 0 {
+                let low = le_u16(xml, pos).ok_or("UTF-16 字符串长度无效")? as usize;
+                pos += 2;
+                len = ((len & 0x7fff) << 16) | low;
+            }
+            let bytes = xml
+                .get(pos..pos + len * 2)
+                .ok_or("UTF-16 字符串越界")?;
+            let units: Vec<u16> = bytes
+                .chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .collect();
+            strings.push(String::from_utf16_lossy(&units));
+        }
+    }
+    Ok(strings)
+}
+
+fn parse_manifest_version(xml: &[u8]) -> Result<ApkVersion, String> {
+    if xml.len() < 8 || le_u16(xml, 0) != Some(0x0003) {
+        return Err("AndroidManifest.xml 格式无效".into());
+    }
+    let mut strings: Vec<String> = Vec::new();
+    let mut pos = le_u16(xml, 2).unwrap_or(8) as usize;
+    while pos + 8 <= xml.len() {
+        let chunk_type = le_u16(xml, pos).ok_or("清单块头无效")?;
+        let chunk_size = le_u32(xml, pos + 4).ok_or("清单块大小无效")? as usize;
+        if chunk_size < 8 || pos + chunk_size > xml.len() {
+            break;
+        }
+        match chunk_type {
+            0x0001 => {
+                strings = parse_string_pool(xml, pos)?;
+            }
+            0x0102 => {
+                let name_index = le_u32(xml, pos + 20).ok_or("元素名缺失")? as usize;
+                if strings.get(name_index).map(String::as_str) == Some("manifest") {
+                    let attr_start = le_u16(xml, pos + 24).ok_or("属性区缺失")? as usize;
+                    let attr_size = le_u16(xml, pos + 26).ok_or("属性大小缺失")? as usize;
+                    let attr_count = le_u16(xml, pos + 28).ok_or("属性数量缺失")? as usize;
+                    if attr_size < 20 {
+                        return Err("清单属性大小无效".into());
+                    }
+                    let base = pos + 16 + attr_start;
+                    let mut version_name = None;
+                    let mut version_code = None;
+                    for index in 0..attr_count {
+                        let attr = base + index * attr_size;
+                        if attr + 20 > xml.len() {
+                            break;
+                        }
+                        let attr_name_index = le_u32(xml, attr + 4).unwrap_or(0) as usize;
+                        let raw_value = le_u32(xml, attr + 8).unwrap_or(u32::MAX);
+                        let value_type = xml[attr + 15];
+                        let value_data = le_u32(xml, attr + 16).unwrap_or(0);
+                        match strings.get(attr_name_index).map(String::as_str) {
+                            Some("versionName") => {
+                                version_name = if value_type == 0x03 {
+                                    strings.get(value_data as usize).cloned()
+                                } else if raw_value != u32::MAX {
+                                    strings.get(raw_value as usize).cloned()
+                                } else {
+                                    None
+                                };
+                            }
+                            Some("versionCode") => {
+                                if value_type == 0x10 || value_type == 0x11 {
+                                    version_code = Some(value_data);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let name = version_name.ok_or("APK 缺少 versionName")?;
+                    let code = version_code.ok_or("APK 缺少 versionCode")?;
+                    return Ok(ApkVersion { name, code });
+                }
+            }
+            _ => {}
+        }
+        pos += chunk_size;
+    }
+    Err("APK 清单中未找到 manifest 节点".into())
+}
+
+#[allow(dead_code)]
+fn read_apk_manifest_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    const EOCD_SIG: u32 = 0x0605_4b50;
+    const CENTRAL_SIG: u32 = 0x0201_4b50;
+    const LOCAL_SIG: u32 = 0x0403_4b50;
+    let mut file = File::open(path).map_err(|e| format!("打开 APK 失败：{e}"))?;
+    let file_len = file
+        .metadata()
+        .map_err(|e| format!("读取 APK 信息失败：{e}"))?
+        .len();
+    if file_len < 22 {
+        return Err("APK 文件不完整".into());
+    }
+    let tail_len = file_len.min(65_557) as usize;
+    file.seek(SeekFrom::Start(file_len - tail_len as u64))
+        .map_err(|e| format!("读取 APK 失败：{e}"))?;
+    let mut tail = vec![0u8; tail_len];
+    file.read_exact(&mut tail)
+        .map_err(|e| format!("读取 APK 失败：{e}"))?;
+    let mut eocd = None;
+    let mut index = tail.len().saturating_sub(22);
+    loop {
+        if le_u32(&tail, index) == Some(EOCD_SIG) {
+            eocd = Some(index);
+            break;
+        }
+        if index == 0 {
+            break;
+        }
+        index -= 1;
+    }
+    let eocd = eocd.ok_or("APK 目录无效")?;
+    let cd_size = le_u32(&tail, eocd + 12).ok_or("APK 目录大小无效")? as usize;
+    let cd_offset = le_u32(&tail, eocd + 16).ok_or("APK 目录偏移无效")? as u64;
+    if cd_size == 0 || cd_offset + cd_size as u64 > file_len {
+        return Err("APK 目录越界".into());
+    }
+    file.seek(SeekFrom::Start(cd_offset))
+        .map_err(|e| format!("读取 APK 目录失败：{e}"))?;
+    let mut cd = vec![0u8; cd_size];
+    file.read_exact(&mut cd)
+        .map_err(|e| format!("读取 APK 目录失败：{e}"))?;
+    let mut manifest = None;
+    let mut pos = 0usize;
+    while pos + 46 <= cd.len() && le_u32(&cd, pos) == Some(CENTRAL_SIG) {
+        let method = le_u16(&cd, pos + 10).unwrap_or(0);
+        let compressed_size = le_u32(&cd, pos + 20).unwrap_or(0) as usize;
+        let name_len = le_u16(&cd, pos + 28).unwrap_or(0) as usize;
+        let extra_len = le_u16(&cd, pos + 30).unwrap_or(0) as usize;
+        let comment_len = le_u16(&cd, pos + 32).unwrap_or(0) as usize;
+        let local_offset = le_u32(&cd, pos + 42).unwrap_or(0) as u64;
+        let name = cd
+            .get(pos + 46..pos + 46 + name_len)
+            .ok_or("APK 条目名越界")?;
+        if name == b"AndroidManifest.xml" {
+            manifest = Some((method, compressed_size, local_offset));
+            break;
+        }
+        pos += 46 + name_len + extra_len + comment_len;
+    }
+    let (method, compressed_size, local_offset) =
+        manifest.ok_or("APK 缺少 AndroidManifest.xml")?;
+    file.seek(SeekFrom::Start(local_offset))
+        .map_err(|e| format!("读取 APK 清单失败：{e}"))?;
+    let mut local = [0u8; 30];
+    file.read_exact(&mut local)
+        .map_err(|e| format!("读取 APK 清单失败：{e}"))?;
+    if le_u32(&local, 0) != Some(LOCAL_SIG) {
+        return Err("APK 清单头无效".into());
+    }
+    let name_len = le_u16(&local, 26).unwrap_or(0) as u64;
+    let extra_len = le_u16(&local, 28).unwrap_or(0) as u64;
+    file.seek(SeekFrom::Start(local_offset + 30 + name_len + extra_len))
+        .map_err(|e| format!("读取 APK 清单失败：{e}"))?;
+    let mut compressed = vec![0u8; compressed_size];
+    file.read_exact(&mut compressed)
+        .map_err(|e| format!("读取 APK 清单失败：{e}"))?;
+    match method {
+        0 => Ok(compressed),
+        8 => {
+            let mut xml = Vec::new();
+            DeflateDecoder::new(&compressed[..])
+                .read_to_end(&mut xml)
+                .map_err(|e| format!("解压 APK 清单失败：{e}"))?;
+            Ok(xml)
+        }
+        other => Err(format!("不支持的 APK 压缩方式：{other}")),
+    }
+}
+
+#[allow(dead_code)]
+fn read_apk_version(path: &Path) -> Result<ApkVersion, String> {
+    let xml = read_apk_manifest_bytes(path)?;
+    parse_manifest_version(&xml)
+}
+
+#[allow(dead_code)]
+fn validate_apk_for_update(
+    path: &Path,
+    requested_version: &str,
+    current_version: &str,
+) -> Result<ApkVersion, String> {
+    let apk = read_apk_version(path)?;
+    if compare_versions(&apk.name, current_version) != Ordering::Greater {
+        return Err(format!(
+            "更新包版本不高于当前已安装版本（当前 v{current_version}，安装包 v{}）",
+            apk.name
+        ));
+    }
+    let current_code = version_to_code(current_version);
+    if current_code.is_some_and(|code| apk.code <= code) {
+        return Err(format!(
+            "更新包 versionCode 不高于当前版本（当前 {current_version}，安装包 {} / {}）",
+            apk.name, apk.code
+        ));
+    }
+    if !requested_version.is_empty()
+        && compare_versions(&apk.name, requested_version) != Ordering::Equal
+    {
+        return Err(format!(
+            "更新包版本不匹配（期望 v{requested_version}，实际 v{}）",
+            apk.name
+        ));
+    }
+    Ok(apk)
+}
+
 fn pick_android_asset(assets: &[ReleaseAsset]) -> Option<ReleaseAsset> {
     assets
         .iter()
@@ -142,13 +421,37 @@ async fn fetch_release() -> Result<Release, String> {
     Err(last_err)
 }
 
+/// 清理残留的旧更新包与过期安装通知，避免重复安装当前版本。
+#[cfg(target_os = "android")]
+async fn prune_stale_update_cache(app: &AppHandle, current: &str, has_update: bool) {
+    let Ok(cache_dir) = app.path().app_cache_dir() else {
+        return;
+    };
+    let target = cache_dir.join(ANDROID_UPDATE_FILE);
+    let meta_path = cache_dir.join(ANDROID_UPDATE_META_FILE);
+    let cached_version = fs::read_to_string(&meta_path)
+        .map(|value| value.trim().trim_start_matches(['v', 'V']).to_string())
+        .unwrap_or_default();
+    let cached_is_newer = !cached_version.is_empty()
+        && compare_versions(&cached_version, current) == Ordering::Greater;
+    if !has_update || !cached_is_newer {
+        let _ = fs::remove_file(&target);
+        let _ = fs::remove_file(&meta_path);
+        crate::update_service::dismiss().await;
+    }
+}
+
 /// 供 Android 检查 GitHub Release APK（桌面端使用 tauri-plugin-updater）。
 #[tauri::command]
-pub async fn check_update() -> Result<Value, String> {
+pub async fn check_update(app: AppHandle) -> Result<Value, String> {
     let release = fetch_release().await?;
     let current = env!("CARGO_PKG_VERSION");
     let latest = release.tag_name.trim().trim_start_matches(['v', 'V']).to_string();
     let has_update = compare_versions(&latest, current) == Ordering::Greater;
+    #[cfg(target_os = "android")]
+    prune_stale_update_cache(&app, current, has_update).await;
+    #[cfg(not(target_os = "android"))]
+    let _ = &app;
     let asset = pick_android_asset(&release.assets).map(|asset| {
         json!({
             "name": asset.name,
@@ -314,6 +617,7 @@ pub async fn download_android_update(
             .trim()
             .trim_start_matches(['v', 'V'])
             .to_string();
+        let current = env!("CARGO_PKG_VERSION");
         let cache_dir = app
             .path()
             .app_cache_dir()
@@ -322,32 +626,46 @@ pub async fn download_android_update(
         let target = cache_dir.join(ANDROID_UPDATE_FILE);
         let temp = cache_dir.join(format!("{ANDROID_UPDATE_FILE}.part"));
         let meta_path = cache_dir.join(ANDROID_UPDATE_META_FILE);
+        if !version.is_empty() && compare_versions(&version, current) != Ordering::Greater {
+            let _ = fs::remove_file(&target);
+            let _ = fs::remove_file(&meta_path);
+            crate::update_service::dismiss().await;
+            return Err(format!(
+                "当前已是最新版本（v{current}），无需重复下载安装"
+            ));
+        }
         let expected = expected_size.filter(|size| *size > 0);
         let cached_version = fs::read_to_string(&meta_path)
-            .map(|value| value.trim().to_string())
+            .map(|value| value.trim().trim_start_matches(['v', 'V']).to_string())
             .unwrap_or_default();
         if !version.is_empty() && cached_version == version {
             if let Ok(meta) = fs::metadata(&target) {
                 if meta.is_file() && meta.len() > 0 && expected.map_or(true, |size| meta.len() == size) {
-                    let size = meta.len();
-                    let _ = app.emit(
-                        "update-download-progress",
-                        json!({
-                            "downloaded": size,
-                            "total": size,
-                            "percent": 100,
-                            "done": true,
-                        }),
-                    );
-                    return Ok(json!({
-                        "path": target.to_string_lossy().to_string(),
-                        "size": size,
-                        "cached": true,
-                        "background": false,
-                    }));
+                    if let Ok(apk) = validate_apk_for_update(&target, &version, current) {
+                        let size = meta.len();
+                        let _ = app.emit(
+                            "update-download-progress",
+                            json!({
+                                "downloaded": size,
+                                "total": size,
+                                "percent": 100,
+                                "done": true,
+                            }),
+                        );
+                        return Ok(json!({
+                            "path": target.to_string_lossy().to_string(),
+                            "size": size,
+                            "version": apk.name,
+                            "cached": true,
+                            "background": false,
+                        }));
+                    }
                 }
             }
         }
+        // 缓存缺失、版本不符或 APK 清单版本不匹配时，清理后重新下载。
+        let _ = fs::remove_file(&target);
+        let _ = fs::remove_file(&meta_path);
         ANDROID_DOWNLOAD_CANCEL.store(false, AtomicOrdering::SeqCst);
         let _ = crate::update_service::start(&version).await;
         let mut last_err = String::from("更新包下载失败");
@@ -359,6 +677,15 @@ pub async fn download_android_update(
             }
             match download_apk_to_file(&app, &candidate, &temp, expected).await {
                 Ok(size) => {
+                    let apk = match validate_apk_for_update(&temp, &version, current) {
+                        Ok(apk) => apk,
+                        Err(err) => {
+                            let _ = fs::remove_file(&temp);
+                            last_err = err;
+                            continue;
+                        }
+                    };
+                    let actual_version = apk.name.trim_start_matches(['v', 'V']).to_string();
                     if target.exists() {
                         let _ = fs::remove_file(&target);
                     }
@@ -367,7 +694,7 @@ pub async fn download_android_update(
                         crate::update_service::stop().await;
                         return Err(format!("保存更新包失败：{err}"));
                     }
-                    let _ = fs::write(&meta_path, &version);
+                    let _ = fs::write(&meta_path, &actual_version);
                     let _ = app.emit(
                         "update-download-progress",
                         json!({
@@ -378,10 +705,11 @@ pub async fn download_android_update(
                         }),
                     );
                     let path = target.to_string_lossy().to_string();
-                    let background = crate::update_service::finish(&version, &path).await;
+                    let background = crate::update_service::finish(&actual_version, &path).await;
                     return Ok(json!({
                         "path": path,
                         "size": size,
+                        "version": actual_version,
                         "cached": false,
                         "background": background,
                     }));
@@ -469,5 +797,94 @@ mod tests {
         assert!(android_download_candidates("https://example.com/app.apk").is_err());
         assert!(android_download_candidates("file:///etc/passwd").is_err());
         assert!(android_download_candidates("").is_err());
+    }
+
+    #[test]
+    fn version_code_matches_android_build() {
+        assert_eq!(version_to_code("2.17.0"), Some(2_017_000));
+        assert_eq!(version_to_code("v2.19.1"), Some(2_019_001));
+        assert_eq!(version_to_code("2.5.0-beta.1"), Some(2_005_000));
+        assert_eq!(version_to_code("2.5"), None);
+        assert_eq!(version_to_code("bad"), None);
+    }
+
+    fn build_manifest_xml(version_name: &str, version_code: u32) -> Vec<u8> {
+        let strings = ["versionCode", "versionName", "manifest", version_name];
+        let mut string_data = Vec::new();
+        let mut offsets = Vec::new();
+        for text in strings {
+            offsets.push(string_data.len() as u32);
+            let units: Vec<u16> = text.encode_utf16().collect();
+            string_data.extend_from_slice(&(units.len() as u16).to_le_bytes());
+            for unit in units {
+                string_data.extend_from_slice(&unit.to_le_bytes());
+            }
+        }
+        let header_size = 28u16;
+        let strings_start = header_size as usize + offsets.len() * 4;
+        let pool_size = strings_start + string_data.len();
+        let mut pool = Vec::new();
+        pool.extend_from_slice(&0x0001u16.to_le_bytes());
+        pool.extend_from_slice(&header_size.to_le_bytes());
+        pool.extend_from_slice(&(pool_size as u32).to_le_bytes());
+        pool.extend_from_slice(&(strings.len() as u32).to_le_bytes());
+        pool.extend_from_slice(&0u32.to_le_bytes());
+        pool.extend_from_slice(&0u32.to_le_bytes());
+        pool.extend_from_slice(&(strings_start as u32).to_le_bytes());
+        pool.extend_from_slice(&0u32.to_le_bytes());
+        for offset in offsets {
+            pool.extend_from_slice(&offset.to_le_bytes());
+        }
+        pool.extend_from_slice(&string_data);
+
+        let mut element = Vec::new();
+        element.extend_from_slice(&0x0102u16.to_le_bytes());
+        element.extend_from_slice(&16u16.to_le_bytes());
+        element.extend_from_slice(&76u32.to_le_bytes());
+        element.extend_from_slice(&0u32.to_le_bytes());
+        element.extend_from_slice(&0u32.to_le_bytes());
+        element.extend_from_slice(&u32::MAX.to_le_bytes());
+        element.extend_from_slice(&2u32.to_le_bytes());
+        element.extend_from_slice(&20u16.to_le_bytes());
+        element.extend_from_slice(&20u16.to_le_bytes());
+        element.extend_from_slice(&2u16.to_le_bytes());
+        element.extend_from_slice(&0u16.to_le_bytes());
+        element.extend_from_slice(&0u16.to_le_bytes());
+        element.extend_from_slice(&0u16.to_le_bytes());
+        element.extend_from_slice(&u32::MAX.to_le_bytes());
+        element.extend_from_slice(&0u32.to_le_bytes());
+        element.extend_from_slice(&u32::MAX.to_le_bytes());
+        element.extend_from_slice(&8u16.to_le_bytes());
+        element.push(0);
+        element.push(0x10);
+        element.extend_from_slice(&version_code.to_le_bytes());
+        element.extend_from_slice(&u32::MAX.to_le_bytes());
+        element.extend_from_slice(&1u32.to_le_bytes());
+        element.extend_from_slice(&u32::MAX.to_le_bytes());
+        element.extend_from_slice(&8u16.to_le_bytes());
+        element.push(0);
+        element.push(0x03);
+        element.extend_from_slice(&3u32.to_le_bytes());
+
+        let mut xml = Vec::new();
+        xml.extend_from_slice(&0x0003u16.to_le_bytes());
+        xml.extend_from_slice(&8u16.to_le_bytes());
+        xml.extend_from_slice(&((8 + pool.len() + element.len()) as u32).to_le_bytes());
+        xml.extend_from_slice(&pool);
+        xml.extend_from_slice(&element);
+        xml
+    }
+
+    #[test]
+    fn parse_manifest_version_reads_version_name_and_code() {
+        let xml = build_manifest_xml("2.17.0", 2_017_000);
+        let version = parse_manifest_version(&xml).expect("parse manifest version");
+        assert_eq!(
+            version,
+            ApkVersion {
+                name: "2.17.0".into(),
+                code: 2_017_000
+            }
+        );
     }
 }

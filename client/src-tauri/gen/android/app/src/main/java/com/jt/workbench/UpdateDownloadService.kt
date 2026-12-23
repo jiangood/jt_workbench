@@ -119,6 +119,22 @@ class UpdateDownloadService : Service() {
       }
     }
 
+    fun dismiss(context: Context) {
+      pendingProgress = null
+      pendingTerminal = null
+      val service = instance
+      if (service != null) {
+        mainHandler.post {
+          // 正在下载的前台服务通知不能直接取消，等下载结束后由 finishDownload 替换/清理。
+          if (!service.foreground) {
+            getNotificationManager(context)?.cancel(NOTIFICATION_ID)
+          }
+        }
+      } else {
+        getNotificationManager(context)?.cancel(NOTIFICATION_ID)
+      }
+    }
+
     private fun normalizeVersion(raw: String): String =
       raw.trim().trimStart('v', 'V')
 

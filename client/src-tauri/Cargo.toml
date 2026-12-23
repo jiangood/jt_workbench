@@ -37,6 +37,7 @@ hex = "0.4"
 regex = "1"
 encoding_rs = "0.8"
 lofty = "0.26"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"

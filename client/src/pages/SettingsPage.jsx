@@ -254,6 +254,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                 }
             }
             await installAndroidApk(apkPath);
+            api.dismissUpdateNotification().catch(() => {});
             setUpdateBusy('');
             setUpdateProgress(null);
             setUpdateMessage('已下载完成并启动系统安装程序，请确认安装以完成升级。');

@@ -112,6 +112,14 @@ pub async fn stop() {
     }
 }
 
+/// 清理已结束下载留下的安装通知，避免应用升级后再次点旧通知重复安装。
+pub async fn dismiss() {
+    #[cfg(target_os = "android")]
+    {
+        let _ = invoke_android("dismiss", json!({})).await;
+    }
+}
+
 pub async fn is_foreground() -> bool {
     #[cfg(target_os = "android")]
     {

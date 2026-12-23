@@ -46,6 +46,11 @@ fn restart_app(app: tauri::AppHandle) {
     app.restart();
 }
 
+#[tauri::command]
+async fn dismiss_update_notification() {
+    update_service::dismiss().await;
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
@@ -153,6 +158,7 @@ pub fn run() {
             update::download_android_update,
             update::cancel_android_update,
             update::android_update_is_foreground,
+            dismiss_update_notification,
             zsxq::zsxq_status,
             zsxq::zsxq_cloud_pull,
             zsxq::zsxq_save_config,
