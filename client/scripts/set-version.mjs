@@ -33,6 +33,15 @@ fs.writeFileSync(files.conf, JSON.stringify(conf, null, 2) + '\n')
 const cargo = fs.readFileSync(files.cargo, 'utf8')
 fs.writeFileSync(files.cargo, cargo.replace(/(\[package\][\s\S]*?\nversion\s*=\s*")[^"]+(")/, `$1${version}$2`))
 try {
+  const cargoLockPath = path.join(clientDir, 'src-tauri', 'Cargo.lock')
+  const cargoLock = fs.readFileSync(cargoLockPath, 'utf8')
+  const nextLock = cargoLock.replace(/(\[\[package\]\]\nname = "jt-workbench-client"\nversion = ")[^"]+(")/, `$1${version}$2`)
+  if (nextLock === cargoLock && !cargoLock.includes(`name = "jt-workbench-client"\nversion = "${version}"`)) {
+    throw new Error('package not found')
+  }
+  fs.writeFileSync(cargoLockPath, nextLock)
+} catch { /* 旧分支可能没有 lock */ }
+try {
   const pyProject = fs.readFileSync(files.pyProject, 'utf8')
   fs.writeFileSync(files.pyProject, pyProject.replace(/(^\[project\][\s\S]*?\nversion\s*=\s*")[^"]+(")/m, `$1${version}$2`))
 } catch { /* 旧分支可能没有 python 目录 */ }
