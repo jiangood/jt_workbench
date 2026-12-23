@@ -1687,8 +1687,9 @@ async fn fetch_vkeys_qq_url(mid: &str, quality_code: &str) -> Result<Value, Stri
         ("mid", mid.to_string()),
         ("quality", quality_code.to_string()),
     ];
-    let mut last = String::new();
+    let mut first_error: Option<String> = None;
     for url in [
+        "https://api.vkeys.cn/music/tencent/song/link".to_string(),
         format!("{VKEYS_API}/tencent/geturl"),
         format!("{VKEYS_API}/tencent"),
     ] {
@@ -1697,29 +1698,32 @@ async fn fetch_vkeys_qq_url(mid: &str, quality_code: &str) -> Result<Value, Stri
                 let code = payload
                     .get("code")
                     .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
-                if code == Some(200) {
-                    if let Some(data) = payload.get("data") {
-                        if data.get("url").and_then(Value::as_str).map(str::trim).is_some_and(|v| !v.is_empty()) {
-                            return Ok(data.clone());
-                        }
-                    }
-                    last = payload
-                        .get("message")
+                let data = payload.get("data").filter(|data| {
+                    data.get("url")
                         .and_then(Value::as_str)
-                        .unwrap_or("QQ 音乐未返回播放链接")
-                        .to_string();
-                } else {
-                    last = payload
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("QQ 音乐解析失败")
-                        .to_string();
+                        .map(str::trim)
+                        .is_some_and(|value| !value.is_empty())
+                });
+                if matches!(code, Some(0) | Some(200)) && data.is_some() {
+                    return Ok(data.cloned().unwrap_or(Value::Null));
+                }
+                let message = payload
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("QQ 音乐解析失败")
+                    .to_string();
+                if first_error.is_none() {
+                    first_error = Some(message);
                 }
             }
-            Err(err) => last = err,
+            Err(err) => {
+                if first_error.is_none() {
+                    first_error = Some(err);
+                }
+            }
         }
     }
-    Err(last)
+    Err(first_error.unwrap_or_else(|| "QQ 音乐解析失败".to_string()))
 }
 
 async fn resolve_qq_audio(mid: &str, quality: &str) -> Result<ResolvedAudio, String> {
