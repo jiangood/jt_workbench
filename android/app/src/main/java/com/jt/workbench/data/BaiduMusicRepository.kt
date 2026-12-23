@@ -408,11 +408,26 @@ class BaiduMusicRepository(
         )
     }
 
+    private fun applyNameOverride(item: MusicItem): MusicItem {
+        val cache = musicCache ?: return item
+        val override = cache.nameOverride(item.id) ?: return item
+        if (!override.version.isNullOrBlank() && !item.version.isNullOrBlank() && override.version != item.version) {
+            return item
+        }
+        return item.copy(
+            title = override.title ?: item.title,
+            artist = override.artist ?: item.artist,
+            album = override.album ?: item.album,
+            duration = override.duration ?: item.duration,
+            hasTags = override.hasTags || item.hasTags,
+        )
+    }
+
     suspend fun list(): List<MusicItem> = withContext(Dispatchers.IO) {
         val folder = musicFolder()
         val raw = listDirBlocking(folder) ?: return@withContext emptyList()
         val drafts = parseListing(folder, raw)
-        drafts.map { draft -> draft to applyCachedTags(draft.item) }
+        drafts.map { draft -> draft to applyNameOverride(applyCachedTags(draft.item)) }
             .sortedWith(
                 compareByDescending<Pair<ParsedMusicDraft, MusicItem>> { it.first.mtime }
                     .thenByDescending { it.second.filename.orEmpty() }
@@ -833,6 +848,78 @@ class BaiduMusicRepository(
     private fun failureTitle(item: MusicItem): String {
         val artist = item.artist?.trim().orEmpty()
         return if (artist.isNotEmpty()) "$artist - ${item.title}" else item.title
+    }
+
+    suspend fun fixNames(
+        items: List<MusicItem>,
+        targetId: String? = null,
+    ): MusicAutoResult = withContext(Dispatchers.IO) {
+        val targets = resolveTargets(items, targetId)
+        if (targets.size > 200) throw ApiException("一次最多处理 200 首音乐")
+        var success = 0
+        var skipped = 0
+        var failed = 0
+        val failures = ArrayList<MusicAutoFailure>()
+        for (item in targets) {
+            currentCoroutineContext().ensureActive()
+            try {
+                val remotePath = item.remotePath?.takeIf { it.isNotBlank() }
+                    ?: throw ApiException("音乐文件缺少网盘路径")
+                val filename = item.filename?.takeIf { it.isNotBlank() }
+                    ?: remotePath.substringAfterLast('/')
+                val cache = musicCache
+                val cachedAudio = cache?.audioFile(item.id)
+                    ?.takeIf { cache.info(item.id)?.version == item.version }
+                val tags = if (cachedAudio != null) {
+                    readAudioTags(cachedAudio)
+                } else {
+                    val tempFile = cache?.newTempFile(item.id)
+                        ?: File.createTempFile("music-tags-", ".audio")
+                    try {
+                        tempFile.writeBytes(downloadBytesBlocking(remotePath))
+                        readAudioTags(tempFile)
+                    } finally {
+                        if (tempFile.exists()) tempFile.delete()
+                    }
+                }
+                val corrected = correctedMusicNames(filename, tags)
+                val duration = corrected.duration ?: item.duration
+                cache?.saveNameOverride(
+                    item.id,
+                    MusicNameOverride(
+                        version = item.version,
+                        title = corrected.title,
+                        artist = corrected.artist,
+                        album = corrected.album,
+                        duration = duration,
+                        hasTags = corrected.hasTags,
+                    ),
+                )
+                val changed = corrected.title != item.title ||
+                    corrected.artist != item.artist ||
+                    corrected.album != item.album ||
+                    duration != item.duration
+                if (changed || (!item.hasTags && corrected.hasTags)) {
+                    success++
+                } else {
+                    skipped++
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: UnauthorizedException) {
+                throw e
+            } catch (e: Throwable) {
+                failed++
+                failures.add(MusicAutoFailure(item.id, failureTitle(item), e.message ?: "处理失败"))
+            }
+        }
+        MusicAutoResult(
+            total = targets.size,
+            success = success,
+            skipped = skipped,
+            failed = failed,
+            failures = failures,
+        )
     }
 
     suspend fun autoLyrics(

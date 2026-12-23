@@ -251,9 +251,10 @@ pub(crate) fn title_artist_from_filename(filename: &str) -> (String, Option<Stri
     if base.is_empty() {
         return ("未命名音乐".into(), None);
     }
-    if let Some((artist, title)) = base.split_once(" - ") {
-        let artist = artist.trim();
+    // 统一约定：`歌名 - 歌手`；无 ` - ` 时整个文件名作为歌名。
+    if let Some((title, artist)) = base.split_once(" - ") {
         let title = title.trim();
+        let artist = artist.trim();
         if !title.is_empty() {
             return (
                 title.to_string(),
@@ -266,6 +267,27 @@ pub(crate) fn title_artist_from_filename(filename: &str) -> (String, Option<Stri
         }
     }
     (base, None)
+}
+
+/// 纠正曲目名称时优先采用音频自身标签，缺失字段再回退到文件名解析结果。
+fn corrected_name_fields(
+    filename: &str,
+    tags: Option<&MetaFields>,
+) -> (String, Option<String>, Option<String>, bool) {
+    let (file_title, file_artist) = title_artist_from_filename(filename);
+    let title = tags
+        .and_then(|meta| meta.title.clone())
+        .and_then(|value| clean_meta_text_str(&value))
+        .unwrap_or(file_title);
+    let artist = tags
+        .and_then(|meta| meta.artist.clone())
+        .and_then(|value| clean_meta_text_str(&value))
+        .or(file_artist);
+    let album = tags
+        .and_then(|meta| meta.album.clone())
+        .and_then(|value| clean_meta_text_str(&value));
+    let has_tags = tags.map(|meta| meta.has_tags).unwrap_or(false);
+    (title, artist, album, has_tags)
 }
 
 fn validate_music_path(path: &str) -> Result<(String, String), String> {
@@ -2221,6 +2243,165 @@ pub async fn music_auto_metadata(
 }
 
 #[tauri::command]
+pub async fn music_fix_names(
+    app: AppHandle,
+    id: Option<String>,
+) -> Result<Value, String> {
+    let cfg = baidu::ensure_config(&app, false)?;
+    let all = music_list(app.clone()).await?;
+    let targets: Vec<Value> = if let Some(target_id) = id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let found = all
+            .as_array()
+            .and_then(|arr| {
+                arr.iter().find(|item| {
+                    item.get("id").and_then(Value::as_str) == Some(target_id)
+                })
+            })
+            .cloned()
+            .ok_or_else(|| "音乐不存在".to_string())?;
+        vec![found]
+    } else {
+        let targets = all.as_array().cloned().unwrap_or_default();
+        if targets.is_empty() {
+            return Err("未找到要处理的音乐".into());
+        }
+        if targets.len() > 200 {
+            return Err("一次最多处理 200 首音乐".into());
+        }
+        targets
+    };
+    let total = targets.len();
+    let mut success = 0usize;
+    let mut skipped = 0usize;
+    let mut failed = 0usize;
+    let mut failures: Vec<Value> = Vec::new();
+    for (index, item) in targets.iter().enumerate() {
+        let _ = app.emit(
+            "music-auto-progress",
+            json!({
+                "kind": "names",
+                "done": index,
+                "total": total,
+                "title": item.get("filename").and_then(Value::as_str).unwrap_or(""),
+            }),
+        );
+        let id_value = item.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        let audio_path = item
+            .get("path")
+            .or_else(|| item.get("remotePath"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let filename = item
+            .get("filename")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let version = item
+            .get("version")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let format = item
+            .get("format")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if audio_path.is_empty() {
+            failed += 1;
+            failures.push(json!({"id": id_value, "title": filename, "message": "音乐文件缺少网盘路径"}));
+            continue;
+        }
+        let (safe_track_id, ext) = match validate_track_request(
+            &id_value,
+            &audio_path,
+            &version,
+            format.as_deref(),
+        ) {
+            Ok(value) => value,
+            Err(err) => {
+                failed += 1;
+                failures.push(json!({"id": id_value, "title": filename, "message": err}));
+                continue;
+            }
+        };
+        let rel = match validate_music_path(&audio_path) {
+            Ok((rel, _)) => rel,
+            Err(err) => {
+                failed += 1;
+                failures.push(json!({"id": id_value, "title": filename, "message": err}));
+                continue;
+            }
+        };
+        let cache_path = match ensure_audio_cache_file(
+            &app,
+            &cfg,
+            &safe_track_id,
+            &rel,
+            &version,
+            &ext,
+        )
+        .await
+        {
+            Ok(path) => path,
+            Err(err) => {
+                if is_auth_error(&err) {
+                    return Err(err);
+                }
+                failed += 1;
+                failures.push(json!({"id": id_value, "title": filename, "message": err}));
+                continue;
+            }
+        };
+        let tags = meta_fields_from_audio(&cache_path, &version);
+        let (title, artist, album, has_tags) = corrected_name_fields(&filename, tags.as_ref());
+        let current_title = item.get("title").and_then(Value::as_str).unwrap_or("");
+        let current_artist = item
+            .get("artist")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let current_album = item
+            .get("album")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let duration = tags
+            .as_ref()
+            .and_then(|meta| meta.duration)
+            .or_else(|| item.get("duration").and_then(Value::as_i64).filter(|v| *v > 0));
+        let changed = title.trim() != current_title.trim()
+            || artist.as_deref() != current_artist
+            || album.as_deref() != current_album;
+        let fields = MetaFields {
+            version: version.clone(),
+            title: clean_meta_text_str(&title),
+            artist: artist.clone(),
+            album: album.clone(),
+            duration,
+            has_tags,
+        };
+        record_music_meta(&app, &audio_path, fields);
+        if changed || (has_tags && !item.get("hasTags").and_then(Value::as_bool).unwrap_or(false)) {
+            success += 1;
+        } else {
+            skipped += 1;
+        }
+    }
+    let _ = app.emit(
+        "music-auto-progress",
+        json!({"kind": "names", "done": total, "total": total, "title": ""}),
+    );
+    Ok(json!({
+        "total": total,
+        "success": success,
+        "skipped": skipped,
+        "failed": failed,
+        "failures": failures,
+    }))
+}
+
+#[tauri::command]
 pub async fn music_get_tags(
     app: AppHandle,
     id: String,
@@ -2354,7 +2535,7 @@ mod tests {
         assert!(is_audio_ext(&extension_of("a.FLAC")));
         assert!(!is_audio_ext(&extension_of("note.txt")));
         assert_eq!(
-            title_artist_from_filename("周杰伦 - 稻香.mp3"),
+            title_artist_from_filename("稻香 - 周杰伦.mp3"),
             ("稻香".to_string(), Some("周杰伦".to_string()))
         );
         assert_eq!(
@@ -2364,6 +2545,54 @@ mod tests {
         assert_eq!(
             title_artist_from_filename("- 无歌手.mp3"),
             ("- 无歌手".to_string(), None)
+        );
+        assert_eq!(
+            title_artist_from_filename("晴天 - 周杰伦 - Live.mp3"),
+            ("晴天".to_string(), Some("周杰伦 - Live".to_string()))
+        );
+    }
+
+    #[test]
+    fn corrected_names_prefer_audio_tags_then_filename() {
+        let tags = MetaFields {
+            version: "v".into(),
+            title: Some("标签歌名".into()),
+            artist: Some("标签歌手".into()),
+            album: Some("专辑".into()),
+            duration: Some(200),
+            has_tags: true,
+        };
+        assert_eq!(
+            corrected_name_fields("文件歌名 - 文件歌手.mp3", Some(&tags)),
+            (
+                "标签歌名".to_string(),
+                Some("标签歌手".to_string()),
+                Some("专辑".to_string()),
+                true
+            )
+        );
+        let only_title = MetaFields {
+            title: Some("标签歌名".into()),
+            has_tags: true,
+            ..MetaFields::default()
+        };
+        assert_eq!(
+            corrected_name_fields("文件歌名 - 文件歌手.mp3", Some(&only_title)),
+            (
+                "标签歌名".to_string(),
+                Some("文件歌手".to_string()),
+                None,
+                true
+            )
+        );
+        assert_eq!(
+            corrected_name_fields("文件歌名 - 文件歌手.mp3", None),
+            (
+                "文件歌名".to_string(),
+                Some("文件歌手".to_string()),
+                None,
+                false
+            )
         );
     }
 

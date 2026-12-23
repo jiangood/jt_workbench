@@ -206,9 +206,13 @@ fun MusicScreen(
         }
     }
 
-    fun runAutoTask(metadata: Boolean, target: MusicItem?) {
+    fun runAutoTask(kind: String, target: MusicItem?) {
         if (autoRunning) return
-        val label = if (metadata) "自动编辑音频标签" else "自动搜索歌词"
+        val label = when (kind) {
+            "metadata" -> "自动编辑音频标签"
+            "names" -> "纠正歌曲名"
+            else -> "自动搜索歌词"
+        }
         val subject = target?.let { "《${it.title}》" } ?: "正在处理音乐曲库…"
         requestTransferNotification()
         autoRunning = true
@@ -217,10 +221,10 @@ fun MusicScreen(
         scope.launch {
             TransferNotifications.start(context, TransferKind.UPLOAD, "正在$label", subject)
             try {
-                val result = if (metadata) {
-                    repository.autoMetadata(libraryTracks, target?.id, overwrite = target != null)
-                } else {
-                    repository.autoLyrics(libraryTracks, target?.id, overwrite = target != null)
+                val result = when (kind) {
+                    "metadata" -> repository.autoMetadata(libraryTracks, target?.id, overwrite = target != null)
+                    "names" -> repository.fixNames(libraryTracks, target?.id)
+                    else -> repository.autoLyrics(libraryTracks, target?.id, overwrite = target != null)
                 }
                 val summary = buildString {
                     append("$label 完成：成功 ${result.success} 首")
@@ -280,7 +284,7 @@ fun MusicScreen(
                             enabled = !autoRunning && libraryTracks.isNotEmpty(),
                             onClick = {
                                 headerMenuOpen = false
-                                runAutoTask(metadata = false, target = null)
+                                runAutoTask("lyrics", target = null)
                             },
                         )
                         DropdownMenuItem(
@@ -289,7 +293,16 @@ fun MusicScreen(
                             enabled = !autoRunning && libraryTracks.isNotEmpty(),
                             onClick = {
                                 headerMenuOpen = false
-                                runAutoTask(metadata = true, target = null)
+                                runAutoTask("metadata", target = null)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (autoRunning) "自动处理中…" else "纠正全部歌曲名") },
+                            leadingIcon = { Icon(Icons.Outlined.LibraryMusic, contentDescription = null) },
+                            enabled = !autoRunning && libraryTracks.isNotEmpty(),
+                            onClick = {
+                                headerMenuOpen = false
+                                runAutoTask("names", target = null)
                             },
                         )
                     }
@@ -455,7 +468,7 @@ fun MusicScreen(
                                                 enabled = !busy,
                                                 onClick = {
                                                     menuOpen = false
-                                                    runAutoTask(metadata = false, target = music)
+                                                    runAutoTask("lyrics", target = music)
                                                 },
                                             )
                                             DropdownMenuItem(
@@ -464,7 +477,16 @@ fun MusicScreen(
                                                 enabled = !busy,
                                                 onClick = {
                                                     menuOpen = false
-                                                    runAutoTask(metadata = true, target = music)
+                                                    runAutoTask("metadata", target = music)
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("纠正歌曲名") },
+                                                leadingIcon = { Icon(Icons.Outlined.LibraryMusic, contentDescription = null) },
+                                                enabled = !busy,
+                                                onClick = {
+                                                    menuOpen = false
+                                                    runAutoTask("names", target = music)
                                                 },
                                             )
                                         }

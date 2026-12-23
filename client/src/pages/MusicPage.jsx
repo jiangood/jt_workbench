@@ -121,6 +121,8 @@ export default function MusicPage({status}) {
     const [message, setMessage] = useState('');
     const [messageKind, setMessageKind] = useState('info');
     const [keyword, setKeyword] = useState('');
+    const [searchOpen, setSearchOpen] = useState(false);
+    const searchInputRef = useRef(null);
     const [folderPath, setFolderPath] = useState('');
     const [menuTrackId, setMenuTrackId] = useState('');
     const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
@@ -170,7 +172,11 @@ export default function MusicPage({status}) {
                 if (disposed) return;
                 const payload = event?.payload;
                 if (!payload) return;
-                const label = payload.kind === 'metadata' ? '自动编辑音频标签' : '自动搜索歌词';
+                const label = payload.kind === 'metadata'
+                    ? '自动编辑音频标签'
+                    : payload.kind === 'names'
+                        ? '纠正歌曲名'
+                        : '自动搜索歌词';
                 const done = Number(payload.done) || 0;
                 const total = Number(payload.total) || 0;
                 const title = payload.title ? `：${payload.title}` : '';
@@ -270,7 +276,16 @@ export default function MusicPage({status}) {
         [tracks, cacheInfo],
     );
 
+    useEffect(() => {
+        if (!searchOpen) return;
+        searchInputRef.current?.focus();
+    }, [searchOpen]);
+
     const searching = !!keyword.trim();
+    const closeSearch = useCallback(() => {
+        setSearchOpen(false);
+        setKeyword('');
+    }, []);
     const searchTracks = useMemo(() => {
         const kw = keyword.trim().toLowerCase();
         if (!kw) return null;
@@ -356,13 +371,19 @@ export default function MusicPage({status}) {
         setHeaderMenuOpen(false);
         setAutoRunning(true);
         setMessage('');
-        const label = kind === 'metadata' ? '自动编辑音频标签' : '自动搜索歌词';
+        const label = kind === 'metadata'
+            ? '自动编辑音频标签'
+            : kind === 'names'
+                ? '纠正歌曲名'
+                : '自动搜索歌词';
         const subject = target ? `《${target.title || '未命名音乐'}》` : '全部曲库';
         setAutoText(`正在${label}：${subject}，请稍候…`);
         try {
             const result = kind === 'metadata'
                 ? await api.musicAutoMetadata(target?.id || null, !!target, true)
-                : await api.musicAutoLyrics(target?.id || null, !!target);
+                : kind === 'names'
+                    ? await api.musicFixNames(target?.id || null)
+                    : await api.musicAutoLyrics(target?.id || null, !!target);
             const total = Number(result?.total) || 0;
             const success = Number(result?.success) || 0;
             const skipped = Number(result?.skipped) || 0;
@@ -645,12 +666,16 @@ export default function MusicPage({status}) {
             setMenuTrackId('');
             return true;
         }
+        if (searchOpen) {
+            closeSearch();
+            return true;
+        }
         if (folderPath) {
             goParentFolder();
             return true;
         }
         return false;
-    }, {enabled: headerMenuOpen || !!menuTrackId || !!folderPath});
+    }, {enabled: headerMenuOpen || !!menuTrackId || searchOpen || !!folderPath});
 
     if (!status?.authorized) {
         return (
@@ -706,6 +731,9 @@ export default function MusicPage({status}) {
                                 <button onClick={() => runAuto('metadata', null)} disabled={autoRunning || !mergedTracks.length}>
                                     自动编辑全部音频标签
                                 </button>
+                                <button onClick={() => runAuto('names', null)} disabled={autoRunning || !mergedTracks.length}>
+                                    纠正全部歌曲名
+                                </button>
                                 <button
                                     className="danger"
                                     onClick={askClearCache}
@@ -721,13 +749,36 @@ export default function MusicPage({status}) {
 
             {headerMenuOpen ? <div className="music-menu-mask" onClick={() => setHeaderMenuOpen(false)}/> : null}
 
-            <div className="music-toolbar">
-                <div className="music-search books-search">
+            <div className={`music-toolbar ${searchOpen || searching ? 'search-open' : ''}`}>
+                <button
+                    className="music-search-toggle"
+                    onClick={() => {
+                        if (searchOpen || searching) {
+                            closeSearch();
+                        } else {
+                            setSearchOpen(true);
+                        }
+                    }}
+                    aria-label={searchOpen || searching ? '关闭搜索' : '搜索音乐'}
+                    title={searchOpen || searching ? '关闭搜索' : '搜索音乐'}
+                >
+                    <MusicIcon name={searchOpen || searching ? 'close' : 'search'} size={18}/>
+                </button>
+                <div className={`music-search books-search ${searchOpen || searching ? 'is-open' : ''}`}>
                     <span className="books-search-icon" aria-hidden="true">⌕</span>
                     <input
+                        ref={searchInputRef}
                         className="input"
                         value={keyword}
                         onChange={(event) => setKeyword(event.target.value)}
+                        onKeyDown={(event) => {
+                            if (event.key !== 'Escape') return;
+                            if (keyword) {
+                                setKeyword('');
+                            } else {
+                                closeSearch();
+                            }
+                        }}
                         placeholder="搜索歌名、歌手、专辑或文件夹"
                         aria-label="搜索歌名、歌手、专辑或文件夹"
                     />
@@ -911,6 +962,9 @@ export default function MusicPage({status}) {
                                             </button>
                                             <button onClick={() => openTagEditor(track)} disabled={autoRunning || tagEditor?.saving}>
                                                 编辑音频标签
+                                            </button>
+                                            <button onClick={() => runAuto('names', track)} disabled={autoRunning}>
+                                                纠正歌曲名
                                             </button>
                                             <button onClick={() => runAuto('lyrics', track)} disabled={autoRunning}>
                                                 自动搜索歌词

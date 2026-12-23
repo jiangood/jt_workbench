@@ -74,10 +74,11 @@ def title_artist_from_filename(filename: str | None) -> tuple[str, str | None]:
     base = re.sub(r"\.[^.]+$", "", str(filename or "").strip()).strip()
     if not base:
         return "未命名音乐", None
+    # 统一约定：`歌名 - 歌手`；无 ` - ` 时整个文件名作为歌名。
     if " - " in base:
-        artist, title = base.split(" - ", 1)
-        artist = artist.strip()
+        title, artist = base.split(" - ", 1)
         title = title.strip()
+        artist = artist.strip()
         if title:
             return title, artist or None
     return base, None

@@ -9,10 +9,10 @@ from jt_workbench.services import music_online
 
 
 def test_music_filename_helpers_and_lrc_decode():
-    assert music_service.safe_extension("周杰伦 - 稻香.MP3") == "mp3"
+    assert music_service.safe_extension("稻香 - 周杰伦.MP3") == "mp3"
     with pytest.raises(BusinessException):
         music_service.safe_extension("note.txt")
-    assert music_service.title_artist_from_filename("周杰伦 - 稻香.mp3") == ("稻香", "周杰伦")
+    assert music_service.title_artist_from_filename("稻香 - 周杰伦.mp3") == ("稻香", "周杰伦")
     assert music_service.title_artist_from_filename("晴天.flac") == ("晴天", None)
     text = music_service.decode_lrc("[00:01.00]第一句\r\n[00:02.00]第二句".encode("gb18030"))
     assert text == "[00:01.00]第一句\n[00:02.00]第二句"

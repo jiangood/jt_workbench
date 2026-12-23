@@ -16,6 +16,15 @@ data class CachedMusic(
     val fileName: String,
 )
 
+data class MusicNameOverride(
+    val version: String?,
+    val title: String?,
+    val artist: String?,
+    val album: String?,
+    val duration: Int?,
+    val hasTags: Boolean,
+)
+
 /**
  * 音乐离线缓存：保存在应用私有 files/music 目录；未下载歌曲可在线流媒体播放，
  * 缓存用于离线收听。每首歌一个音频文件与 `.meta` 元数据，写入时先落临时文件，成功后再原子替换。
@@ -141,6 +150,40 @@ class MusicCache(private val rootDir: File) {
         )
         writeMeta(metaFile(musicId), entry)
         return entry
+    }
+
+    fun saveNameOverride(musicId: String, override: MusicNameOverride) {
+        rootDir.mkdirs()
+        val file = File(rootDir, "${safeId(musicId)}.names")
+        val tmp = File(rootDir, "${safeId(musicId)}.names.tmp-${UUID.randomUUID()}")
+        try {
+            FileOutputStream(tmp).use { out ->
+                val props = Properties()
+                override.version?.let { props.setProperty("version", it) }
+                override.title?.let { props.setProperty("title", it) }
+                override.artist?.let { props.setProperty("artist", it) }
+                override.album?.let { props.setProperty("album", it) }
+                override.duration?.let { props.setProperty("duration", it.toString()) }
+                props.setProperty("hasTags", override.hasTags.toString())
+                props.store(out, null)
+            }
+            if (file.exists()) file.delete()
+            if (!tmp.renameTo(file)) tmp.delete()
+        } catch (_: Exception) {
+            tmp.delete()
+        }
+    }
+
+    fun nameOverride(musicId: String): MusicNameOverride? {
+        val props = readMeta(File(rootDir, "${safeId(musicId)}.names")) ?: return null
+        return MusicNameOverride(
+            version = props.getProperty("version")?.trim()?.takeIf { it.isNotEmpty() },
+            title = props.getProperty("title")?.trim()?.takeIf { it.isNotEmpty() },
+            artist = props.getProperty("artist")?.trim()?.takeIf { it.isNotEmpty() },
+            album = props.getProperty("album")?.trim()?.takeIf { it.isNotEmpty() },
+            duration = props.getProperty("duration")?.trim()?.toIntOrNull(),
+            hasTags = props.getProperty("hasTags")?.trim()?.toBoolean() ?: false,
+        )
     }
 
     fun remove(musicId: String) {

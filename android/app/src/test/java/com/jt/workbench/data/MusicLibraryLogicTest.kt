@@ -11,10 +11,36 @@ import java.nio.charset.Charset
 class MusicLibraryLogicTest {
     @Test
     fun parsesTitleAndArtistFromFilename() {
-        assertEquals("晴天" to "周杰伦", titleArtistFromFilename("周杰伦 - 晴天.mp3"))
-        assertEquals("B - C" to "A", titleArtistFromFilename("A - B - C.flac"))
+        assertEquals("晴天" to "周杰伦", titleArtistFromFilename("晴天 - 周杰伦.mp3"))
+        assertEquals("A" to "B - C", titleArtistFromFilename("A - B - C.flac"))
         assertEquals("未命名歌曲" to null, titleArtistFromFilename("未命名歌曲.MP3"))
         assertEquals("未命名音乐" to null, titleArtistFromFilename("  "))
+    }
+
+    @Test
+    fun correctedNamesPreferAudioTagsThenFilename() {
+        val tagged = correctedMusicNames(
+            "文件歌名 - 文件歌手.mp3",
+            AudioTagFields(title = "标签歌名", artist = "标签歌手", album = "专辑", duration = 200, hasTags = true),
+        )
+        assertEquals("标签歌名", tagged.title)
+        assertEquals("标签歌手", tagged.artist)
+        assertEquals("专辑", tagged.album)
+        assertEquals(200, tagged.duration)
+        assertTrue(tagged.hasTags)
+
+        val titleOnly = correctedMusicNames(
+            "文件歌名 - 文件歌手.mp3",
+            AudioTagFields(title = "标签歌名", hasTags = true),
+        )
+        assertEquals("标签歌名", titleOnly.title)
+        assertEquals("文件歌手", titleOnly.artist)
+        assertNull(titleOnly.album)
+
+        val fallback = correctedMusicNames("文件歌名 - 文件歌手.mp3", AudioTagFields())
+        assertEquals("文件歌名", fallback.title)
+        assertEquals("文件歌手", fallback.artist)
+        assertFalse(fallback.hasTags)
     }
 
     @Test
@@ -105,8 +131,8 @@ class MusicLibraryLogicTest {
         val firstItem = first.item
         assertEquals(1700000000L, first.mtime)
         assertEquals("maefbf28b9443b3325be5", firstItem.id)
-        assertEquals("晴天", firstItem.title)
-        assertEquals("周杰伦", firstItem.artist)
+        assertEquals("周杰伦", firstItem.title)
+        assertEquals("晴天", firstItem.artist)
         assertEquals("mp3", firstItem.format)
         assertEquals("周杰伦 - 晴天.mp3", firstItem.filename)
         assertEquals(123456L, firstItem.size)

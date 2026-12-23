@@ -35,17 +35,37 @@ internal fun audioExtensionOf(name: String?): String? {
     return ext.takeIf { it in AUDIO_EXTENSIONS }
 }
 
-/** 与后端 services/music.py 的 title_artist_from_filename 保持一致。 */
+/** 与后端 services/music.py 的 title_artist_from_filename 保持一致；统一约定 `歌名 - 歌手`。 */
 internal fun titleArtistFromFilename(filename: String?): Pair<String, String?> {
     val base = filename.orEmpty().trim().replace(Regex("\\.[^.]+$"), "").trim()
     if (base.isEmpty()) return "未命名音乐" to null
     if (base.contains(" - ")) {
         val parts = base.split(" - ", limit = 2)
-        val artist = parts[0].trim()
-        val title = parts.getOrElse(1) { "" }.trim()
+        val title = parts[0].trim()
+        val artist = parts.getOrElse(1) { "" }.trim()
         if (title.isNotEmpty()) return title to artist.ifEmpty { null }
     }
     return base to null
+}
+
+internal data class CorrectedMusicNames(
+    val title: String,
+    val artist: String?,
+    val album: String?,
+    val duration: Int?,
+    val hasTags: Boolean,
+)
+
+/** 纠正曲目名称时优先采用音频自身标签，缺失字段再回退到文件名解析结果。 */
+internal fun correctedMusicNames(filename: String?, tags: AudioTagFields): CorrectedMusicNames {
+    val (fileTitle, fileArtist) = titleArtistFromFilename(filename)
+    return CorrectedMusicNames(
+        title = cleanMetaText(tags.title) ?: fileTitle,
+        artist = cleanMetaText(tags.artist) ?: fileArtist,
+        album = cleanMetaText(tags.album),
+        duration = tags.duration,
+        hasTags = tags.hasTags,
+    )
 }
 
 internal fun musicKeyForFilename(filename: String): String = "baidu:音乐/$filename"

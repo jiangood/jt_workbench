@@ -95,7 +95,7 @@ async def create(request: Request, _perm=Depends(require_perm("music:edit"))):
 
 @router.post("/update")
 async def update(request: Request, _perm=Depends(require_perm("music:edit"))):
-    raise BusinessException("音乐信息由网盘文件名决定，请直接在百度网盘 App 中重命名文件（如：歌手 - 歌名.mp3）")
+    raise BusinessException("音乐信息由网盘文件名决定，请直接在百度网盘 App 中重命名文件（如：歌名 - 歌手.mp3）")
 
 
 @router.post("/delete")
@@ -407,7 +407,7 @@ async def batch_upload_lrc(
         if item.get("title"):
             add_key(music_library.stem_of(item["title"]), item)
             if item.get("artist"):
-                add_key(music_library.stem_of(f"{item['artist']} - {item['title']}"), item)
+                add_key(music_library.stem_of(f"{item['title']} - {item['artist']}"), item)
 
     uploaded: list[dict] = []
     failed: list[dict] = []

@@ -392,18 +392,18 @@ def test_music_baidu_chunked_upload_download_replace_delete(fake_baidu, tmp_path
     try:
         _set_token(client)
         data = b"ID3\x04" + b"x" * (4 * 1024 * 1024) + b"tail-bytes"
-        music = _upload_by_session(client, "周杰伦 - 稻香.mp3", data)
+        music = _upload_by_session(client, "稻香 - 周杰伦.mp3", data)
         assert music["title"] == "稻香"
         assert music["artist"] == "周杰伦"
         assert music["format"] == "mp3"
         assert music["size"] == len(data)
         key = music["r2Key"]
-        assert key == "baidu:音乐/周杰伦 - 稻香.mp3"
+        assert key == "baidu:音乐/稻香 - 周杰伦.mp3"
         assert music["version"].startswith("m-")
-        remote = [path for path in fake_baidu.files if path == "/apps/music-test-app/音乐/周杰伦 - 稻香.mp3"]
+        remote = [path for path in fake_baidu.files if path == "/apps/music-test-app/音乐/稻香 - 周杰伦.mp3"]
         assert len(remote) == 1
         assert fake_baidu.files[remote[0]] == data
-        cache_file = tmp_path / "baidu-cache" / "音乐" / "周杰伦 - 稻香.mp3"
+        cache_file = tmp_path / "baidu-cache" / "音乐" / "稻香 - 周杰伦.mp3"
         assert cache_file.read_bytes() == data
 
         # 不经过 SysFile：上传后不应产生 SysFile 记录
@@ -505,13 +505,13 @@ def test_music_baidu_direct_client_tickets(fake_baidu, tmp_path):
         data = b"ID3" + b"direct-client-bytes" * 100
         prepared = client.post(
             "/api/music/upload/direct/prepare",
-            json={"filename": "周杰伦 - 晴天.mp3", "size": len(data)},
+            json={"filename": "晴天 - 周杰伦.mp3", "size": len(data)},
         ).json()
         assert prepared["success"] is True, prepared
         info = prepared["data"]
         assert info["supported"] is True
-        assert info["objectName"] == "baidu:音乐/周杰伦 - 晴天.mp3"
-        assert info["remotePath"] == "/apps/music-test-app/音乐/周杰伦 - 晴天.mp3"
+        assert info["objectName"] == "baidu:音乐/晴天 - 周杰伦.mp3"
+        assert info["remotePath"] == "/apps/music-test-app/音乐/晴天 - 周杰伦.mp3"
         assert info["accessToken"] == "access-1"
         assert info["chunkSize"] == 4 * 1024 * 1024
         assert info["totalChunks"] == 1
@@ -946,19 +946,19 @@ def test_music_lrc_upload_batch_download_and_delete(fake_baidu, tmp_path):
     app, client = _build_client(tmp_path)
     try:
         _set_token(client)
-        music = _upload_by_session(client, "周杰伦 - 晴天.mp3", b"ID3" + b"a" * 100)
+        music = _upload_by_session(client, "晴天 - 周杰伦.mp3", b"ID3" + b"a" * 100)
         assert music["hasLrc"] is False
         lrc_text = "[00:01.00]故事的小黄花\n[00:05.50]从出生那年就飘着\n"
         up = client.post(
             "/api/music/lrc/upload",
             data={"id": music["id"]},
-            files={"file": ("周杰伦 - 晴天.lrc", lrc_text.encode("gb18030"), "text/plain")},
+            files={"file": ("晴天 - 周杰伦.lrc", lrc_text.encode("gb18030"), "text/plain")},
         ).json()
         assert up["success"] is True, up
         assert up["data"]["hasLrc"] is True
-        assert up["data"]["lrcFilename"] == "周杰伦 - 晴天.lrc"
+        assert up["data"]["lrcFilename"] == "晴天 - 周杰伦.lrc"
         assert up["data"]["lrcVersion"].startswith("lrc-")
-        assert fake_baidu.files["/apps/music-test-app/音乐/周杰伦 - 晴天.lrc"].decode("utf-8") == lrc_text.strip()
+        assert fake_baidu.files["/apps/music-test-app/音乐/晴天 - 周杰伦.lrc"].decode("utf-8") == lrc_text.strip()
         got = client.get(f"/api/music/lrc/{music['id']}")
         assert got.status_code == 200
         assert got.text == lrc_text.strip()
@@ -981,7 +981,7 @@ def test_music_lrc_upload_batch_download_and_delete(fake_baidu, tmp_path):
         deleted_lrc = client.post("/api/music/lrc/delete", json={"id": music["id"]}).json()
         assert deleted_lrc["success"] is True
         assert deleted_lrc["data"]["hasLrc"] is False
-        assert "/apps/music-test-app/音乐/周杰伦 - 晴天.lrc" not in fake_baidu.files
+        assert "/apps/music-test-app/音乐/晴天 - 周杰伦.lrc" not in fake_baidu.files
         assert client.get(f"/api/music/lrc/{music['id']}").status_code == 404
 
         # 删除音乐时一并清理歌词
@@ -1032,7 +1032,7 @@ def test_music_auto_lyrics_and_metadata(fake_baidu, monkeypatch, tmp_path):
     try:
         _set_token(client)
         audio = _mp3_with_empty_id3(tmp_path)
-        music = _upload_by_session(client, "周杰伦 - 晴天.mp3", audio)
+        music = _upload_by_session(client, "晴天 - 周杰伦.mp3", audio)
         assert music["hasLrc"] is False
         assert "metaVersion" not in music
         assert "metaKey" not in music
@@ -1042,7 +1042,7 @@ def test_music_auto_lyrics_and_metadata(fake_baidu, monkeypatch, tmp_path):
         assert auto_lrc["success"] is True, auto_lrc
         assert auto_lrc["data"]["success"] == 1
         assert auto_lrc["data"]["item"]["hasLrc"] is True
-        lrc_key = "/apps/music-test-app/音乐/周杰伦 - 晴天.lrc"
+        lrc_key = "/apps/music-test-app/音乐/晴天 - 周杰伦.lrc"
         assert "故事的小黄花" in fake_baidu.files[lrc_key].decode("utf-8")
         assert "故事的小黄花" in client.get(f"/api/music/lrc/{music['id']}").text
 
@@ -1063,10 +1063,10 @@ def test_music_auto_lyrics_and_metadata(fake_baidu, monkeypatch, tmp_path):
         assert meta["data"]["item"]["duration"] is None
         assert meta["data"]["item"]["hasTags"] is True
         assert "metaVersion" not in meta["data"]["item"]
-        meta_key = "/apps/music-test-app/音乐/周杰伦 - 晴天.meta.json"
+        meta_key = "/apps/music-test-app/音乐/晴天 - 周杰伦.meta.json"
         assert meta_key not in fake_baidu.files
 
-        audio_key = "/apps/music-test-app/音乐/周杰伦 - 晴天.mp3"
+        audio_key = "/apps/music-test-app/音乐/晴天 - 周杰伦.mp3"
         check_path = tmp_path / "check-tag.mp3"
         check_path.write_bytes(fake_baidu.files[audio_key])
         tags = ID3(str(check_path))
@@ -1096,8 +1096,8 @@ def test_music_directory_scan_direct_netdisk_files(fake_baidu, tmp_path):
     app, client = _build_client(tmp_path)
     try:
         _set_token(client)
-        audio_key = "/apps/music-test-app/音乐/王菲 - 红豆.mp3"
-        lrc_key = "/apps/music-test-app/音乐/王菲 - 红豆.lrc"
+        audio_key = "/apps/music-test-app/音乐/红豆 - 王菲.mp3"
+        lrc_key = "/apps/music-test-app/音乐/红豆 - 王菲.lrc"
         fake_baidu.files[audio_key] = b"ID3" + b"red-bean" * 20
         fake_baidu.files[lrc_key] = "[00:01.00]还没好好地感受".encode("utf-8")
         page = client.post("/api/music/page", params={"page": 1, "size": 20}, json={}).json()["data"]
@@ -1105,9 +1105,9 @@ def test_music_directory_scan_direct_netdisk_files(fake_baidu, tmp_path):
         item = page["content"][0]
         assert item["title"] == "红豆"
         assert item["artist"] == "王菲"
-        assert item["r2Key"] == "baidu:音乐/王菲 - 红豆.mp3"
+        assert item["r2Key"] == "baidu:音乐/红豆 - 王菲.mp3"
         assert item["hasLrc"] is True
-        assert item["lrcFilename"] == "王菲 - 红豆.lrc"
+        assert item["lrcFilename"] == "红豆 - 王菲.lrc"
         assert client.get(f"/api/music/file/{item['id']}").content == fake_baidu.files[audio_key]
         assert client.get(f"/api/music/lrc/{item['id']}").text == "[00:01.00]还没好好地感受"
         # 直接在网盘删除文件后列表立即消失
