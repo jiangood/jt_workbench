@@ -58,6 +58,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
     const [secretVisible, setSecretVisible] = useState(false);
     const [device, setDevice] = useState(null);
     const [qrFailed, setQrFailed] = useState(false);
+    const [baiduOpen, setBaiduOpen] = useState(false);
     const [logoutOpen, setLogoutOpen] = useState(false);
     const [cacheStats, setCacheStats] = useState({audioBytes: 0, audioCount: 0, lyricCount: 0});
     const [cacheClearOpen, setCacheClearOpen] = useState(false);
@@ -514,154 +515,6 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
             {message ? <div className="banner info" role="status">{message}</div> : null}
 
             <section className="card settings-card">
-                <div className="settings-status-head">
-                    <div className={`settings-status-icon ${isAuthorized ? '' : 'warn'}`} aria-hidden="true">
-                        {isAuthorized ? '✓' : '☁'}
-                    </div>
-                    <div className="settings-status-main">
-                        <div className="settings-status-title">百度网盘连接</div>
-                        <p className="settings-status-desc">
-                            {isAuthorized
-                                ? '本机已完成授权，可直接读写百度网盘中的数据。'
-                                : isConfigured
-                                    ? '应用配置已完成，使用手机百度 App 或百度网盘扫码完成设备码授权。'
-                                    : '请先填写百度网盘开放平台的 AppKey 与 SecretKey，再完成授权。'}
-                        </p>
-                    </div>
-                    <span className={`pill ${isAuthorized ? 'ok' : ''}`}>{statusText}</span>
-                </div>
-
-                {isAuthorized ? (
-                    <div className="settings-kv-grid">
-                        <div className="settings-kv">
-                            <div className="settings-kv-label">应用目录</div>
-                            <div className="settings-kv-value">
-                                <code>{status.rootPath || `/apps/${readonlyAppName}`}</code>
-                            </div>
-                        </div>
-                        <div className="settings-kv">
-                            <div className="settings-kv-label">令牌有效期至</div>
-                            <div className="settings-kv-value">{expiresText() || '—'}</div>
-                        </div>
-                    </div>
-                ) : null}
-
-                {!device && (isAuthorized || isConfigured) ? (
-                    <div className="settings-actions">
-                        {isAuthorized ? (
-                            <>
-                                <button className="btn" onClick={startOAuth} disabled={!!busy}>
-                                    {busy === 'oauth' ? '获取设备码…' : busy === 'waiting' ? '等待授权…' : '重新授权'}
-                                </button>
-                                <button
-                                    className="btn danger-ghost"
-                                    onClick={() => setLogoutOpen(true)}
-                                    disabled={!!busy}
-                                >
-                                    清除本机授权
-                                </button>
-                            </>
-                        ) : (
-                            <button className="btn primary" onClick={startOAuth} disabled={!!busy}>
-                                {busy === 'oauth' ? '获取设备码…' : busy === 'waiting' ? '等待授权…' : '开始百度授权'}
-                            </button>
-                        )}
-                    </div>
-                ) : null}
-
-                {device ? (
-                    <div className="sub-card device-auth">
-                        <div className="sub-title">等待百度网盘授权</div>
-                        <div className="field-hint" style={{marginBottom: 8}}>
-                            使用手机百度 App 或百度网盘扫描二维码，或在浏览器页面输入下面的用户码。
-                        </div>
-                        <div className="device-code">{device.userCode}</div>
-                        <div className="actions">
-                            {device.authUrl ? (
-                                <button className="btn" onClick={() => api.openExternal(device.authUrl)}>
-                                    打开授权页
-                                </button>
-                            ) : null}
-                            <button className="btn" onClick={cancelOAuthWait}>取消等待</button>
-                        </div>
-                        {device.qrcodeUrl && !qrFailed ? (
-                            <img
-                                className="device-qr"
-                                src={device.qrcodeUrl}
-                                alt="百度授权二维码"
-                                onError={() => setQrFailed(true)}
-                            />
-                        ) : null}
-                        <div className="field-hint settings-device-wait">
-                            正在等待授权确认，完成后页面会自动更新，无需手动刷新。
-                        </div>
-                    </div>
-                ) : null}
-            </section>
-
-            <section className="card settings-card">
-                <div className="section-head settings-section-head">
-                    <div>
-                        <h3>应用配置</h3>
-                        <p className="muted small">
-                            在百度网盘开放平台创建应用后填写；凭据与授权令牌仅保存在本机应用数据目录。
-                        </p>
-                    </div>
-                    <span className={`settings-tag ${isConfigured ? 'ok' : ''}`}>
-                        {isConfigured ? '已配置' : '待配置'}
-                    </span>
-                </div>
-
-                {isConfigured ? (
-                    <>
-                        <div className="settings-kv-grid">
-                            <div className="settings-kv">
-                                <div className="settings-kv-label">AppKey</div>
-                                <div className="settings-kv-value">
-                                    <code>{status.appKey || '—'}</code>
-                                </div>
-                            </div>
-                            <div className="settings-kv">
-                                <div className="settings-kv-label">SecretKey</div>
-                                <div className="settings-kv-value">
-                                    {status.hasSecretKey ? '已保存（仅本机）' : '未保存'}
-                                </div>
-                            </div>
-                            <div className="settings-kv">
-                                <div className="settings-kv-label">产品名称与目录</div>
-                                <div className="settings-kv-value">
-                                    {readonlyAppName} · <code>/apps/{readonlyAppName}</code>
-                                </div>
-                            </div>
-                            <div className="settings-kv">
-                                <div className="settings-kv-label">授权方式</div>
-                                <div className="settings-kv-value">设备码（免回调）</div>
-                            </div>
-                        </div>
-                        <div className="settings-actions">
-                            <button className="btn" onClick={openConfigEditor} disabled={!!busy}>
-                                修改配置
-                            </button>
-                            {!status.hasSecretKey ? (
-                                <span className="field-hint warn">缺少 SecretKey，请补全后再授权</span>
-                            ) : null}
-                        </div>
-                    </>
-                ) : (
-                    <div className="settings-empty-inline">
-                        <span className="field-hint">
-                            {status?.missing?.length
-                                ? `还缺少：${(status.missing || []).join('、')}`
-                                : '尚未填写 AppKey 与 SecretKey'}
-                        </span>
-                        <button className="btn primary" onClick={openConfigEditor} disabled={!!busy}>
-                            填写应用配置
-                        </button>
-                    </div>
-                )}
-            </section>
-
-            <section className="card settings-card">
                 <div className="section-head">
                     <div>
                         <h3>版本更新</h3>
@@ -740,6 +593,164 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                         <span>当前已是最新版本（v{updateInfo.currentVersion}）</span>
                     </div>
                 )}
+            </section>
+
+            <section className="card settings-card">
+                <button
+                    type="button"
+                    className="settings-collapse-head"
+                    onClick={() => setBaiduOpen((value) => !value)}
+                    aria-expanded={baiduOpen}
+                >
+                    <div className={`settings-status-icon ${isAuthorized ? '' : 'warn'}`} aria-hidden="true">
+                        {isAuthorized ? '✓' : '☁'}
+                    </div>
+                    <div className="settings-status-main">
+                        <div className="settings-status-title">百度网盘</div>
+                        <p className="settings-status-desc">
+                            {isAuthorized
+                                ? '本机已完成授权，可直接读写百度网盘中的数据。'
+                                : isConfigured
+                                    ? '应用配置已完成，使用手机百度 App 或百度网盘扫码完成设备码授权。'
+                                    : '请先填写百度网盘开放平台的 AppKey 与 SecretKey，再完成授权。'}
+                        </p>
+                    </div>
+                    <span className={`pill ${isAuthorized ? 'ok' : ''}`}>{statusText}</span>
+                    <span className={`settings-collapse-arrow ${baiduOpen ? 'is-open' : ''}`} aria-hidden="true">▾</span>
+                </button>
+
+                {baiduOpen ? (
+                    <div className="settings-collapse-body">
+                        {isAuthorized ? (
+                            <div className="settings-kv-grid">
+                                <div className="settings-kv">
+                                    <div className="settings-kv-label">应用目录</div>
+                                    <div className="settings-kv-value">
+                                        <code>{status.rootPath || `/apps/${readonlyAppName}`}</code>
+                                    </div>
+                                </div>
+                                <div className="settings-kv">
+                                    <div className="settings-kv-label">令牌有效期至</div>
+                                    <div className="settings-kv-value">{expiresText() || '—'}</div>
+                                </div>
+                            </div>
+                        ) : null}
+
+                        {!device && (isAuthorized || isConfigured) ? (
+                            <div className="settings-actions">
+                                {isAuthorized ? (
+                                    <>
+                                        <button className="btn" onClick={startOAuth} disabled={!!busy}>
+                                            {busy === 'oauth' ? '获取设备码…' : busy === 'waiting' ? '等待授权…' : '重新授权'}
+                                        </button>
+                                        <button
+                                            className="btn danger-ghost"
+                                            onClick={() => setLogoutOpen(true)}
+                                            disabled={!!busy}
+                                        >
+                                            清除本机授权
+                                        </button>
+                                    </>
+                                ) : (
+                                    <button className="btn primary" onClick={startOAuth} disabled={!!busy}>
+                                        {busy === 'oauth' ? '获取设备码…' : busy === 'waiting' ? '等待授权…' : '开始百度授权'}
+                                    </button>
+                                )}
+                            </div>
+                        ) : null}
+
+                        {device ? (
+                            <div className="sub-card device-auth">
+                                <div className="sub-title">等待百度网盘授权</div>
+                                <div className="field-hint" style={{marginBottom: 8}}>
+                                    使用手机百度 App 或百度网盘扫描二维码，或在浏览器页面输入下面的用户码。
+                                </div>
+                                <div className="device-code">{device.userCode}</div>
+                                <div className="actions">
+                                    {device.authUrl ? (
+                                        <button className="btn" onClick={() => api.openExternal(device.authUrl)}>
+                                            打开授权页
+                                        </button>
+                                    ) : null}
+                                    <button className="btn" onClick={cancelOAuthWait}>取消等待</button>
+                                </div>
+                                {device.qrcodeUrl && !qrFailed ? (
+                                    <img
+                                        className="device-qr"
+                                        src={device.qrcodeUrl}
+                                        alt="百度授权二维码"
+                                        onError={() => setQrFailed(true)}
+                                    />
+                                ) : null}
+                                <div className="field-hint settings-device-wait">
+                                    正在等待授权确认，完成后页面会自动更新，无需手动刷新。
+                                </div>
+                            </div>
+                        ) : null}
+
+                        <div className="settings-subsection">
+                            <div className="section-head settings-section-head">
+                                <div>
+                                    <h3>应用配置</h3>
+                                    <p className="muted small">
+                                        在百度网盘开放平台创建应用后填写；凭据与授权令牌仅保存在本机应用数据目录。
+                                    </p>
+                                </div>
+                                <span className={`settings-tag ${isConfigured ? 'ok' : ''}`}>
+                                    {isConfigured ? '已配置' : '待配置'}
+                                </span>
+                            </div>
+
+                            {isConfigured ? (
+                                <>
+                                    <div className="settings-kv-grid">
+                                        <div className="settings-kv">
+                                            <div className="settings-kv-label">AppKey</div>
+                                            <div className="settings-kv-value">
+                                                <code>{status.appKey || '—'}</code>
+                                            </div>
+                                        </div>
+                                        <div className="settings-kv">
+                                            <div className="settings-kv-label">SecretKey</div>
+                                            <div className="settings-kv-value">
+                                                {status.hasSecretKey ? '已保存（仅本机）' : '未保存'}
+                                            </div>
+                                        </div>
+                                        <div className="settings-kv">
+                                            <div className="settings-kv-label">产品名称与目录</div>
+                                            <div className="settings-kv-value">
+                                                {readonlyAppName} · <code>/apps/{readonlyAppName}</code>
+                                            </div>
+                                        </div>
+                                        <div className="settings-kv">
+                                            <div className="settings-kv-label">授权方式</div>
+                                            <div className="settings-kv-value">设备码（免回调）</div>
+                                        </div>
+                                    </div>
+                                    <div className="settings-actions">
+                                        <button className="btn" onClick={openConfigEditor} disabled={!!busy}>
+                                            修改配置
+                                        </button>
+                                        {!status.hasSecretKey ? (
+                                            <span className="field-hint warn">缺少 SecretKey，请补全后再授权</span>
+                                        ) : null}
+                                    </div>
+                                </>
+                            ) : (
+                                <div className="settings-empty-inline">
+                                    <span className="field-hint">
+                                        {status?.missing?.length
+                                            ? `还缺少：${(status.missing || []).join('、')}`
+                                            : '尚未填写 AppKey 与 SecretKey'}
+                                    </span>
+                                    <button className="btn primary" onClick={openConfigEditor} disabled={!!busy}>
+                                        填写应用配置
+                                    </button>
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                ) : null}
             </section>
 
             <section className="card settings-card">

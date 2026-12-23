@@ -43,9 +43,9 @@ function BellIcon() {
 
 export default function App() {
     const [status, setStatus] = useState(null);
-    const [page, setPage] = useState('settings');
+    const [page, setPage] = useState('music');
     const [pageHistory, setPageHistory] = useState([]);
-    const pageRef = useRef('settings');
+    const pageRef = useRef('music');
     const historyRef = useRef([]);
     const [bootError, setBootError] = useState('');
     const [playerOpen, setPlayerOpen] = useState(false);
@@ -118,7 +118,7 @@ export default function App() {
                 const next = await api.status();
                 if (disposed) return;
                 setStatus(next);
-                const target = next?.authorized ? 'notes' : 'settings';
+                const target = next?.authorized ? 'music' : 'settings';
                 pageRef.current = target;
                 setPage(target);
             } catch (err) {
@@ -210,6 +210,13 @@ export default function App() {
                     </div>
                 </div>
                 <div className="mobile-header-actions">
+                    <MusicMiniBar
+                        className="music-mini-header"
+                        hidden={playerOpen}
+                        onOpen={() => {
+                            if (activeTrackId) setPlayerOpen(true);
+                        }}
+                    />
                     <button
                         className={`header-icon-btn ${page === 'reminders' ? 'active' : ''}`}
                         onClick={() => navigate('reminders')}
@@ -234,6 +241,7 @@ export default function App() {
             </div>
 
             <MusicMiniBar
+                className="music-mini-dock"
                 hidden={playerOpen}
                 onOpen={() => {
                     if (activeTrackId) setPlayerOpen(true);
