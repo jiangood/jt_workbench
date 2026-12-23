@@ -2936,6 +2936,11 @@ p {
     transition: background 0.15s, transform 0.15s;
 }
 
+.music-header-actions .music-play-all {
+    width: 36px;
+    height: 36px;
+}
+
 .music-play-all:hover:not(:disabled) {
     background: var(--accent-strong);
     transform: scale(1.04);
@@ -2944,6 +2949,109 @@ p {
 .music-play-all:disabled {
     opacity: 0.45;
     cursor: default;
+}
+
+.music-folder-nav {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+}
+
+.music-folder-back {
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--text);
+    border-radius: 999px;
+    padding: 5px 12px;
+    font-size: 12px;
+    line-height: 1.4;
+}
+
+.music-folder-back:hover {
+    background: var(--panel-soft);
+}
+
+.music-breadcrumb {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-wrap: wrap;
+    min-width: 0;
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.music-breadcrumb button {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    padding: 3px 5px;
+    border-radius: 6px;
+    font-size: 12px;
+}
+
+.music-breadcrumb button:hover {
+    background: var(--panel-soft);
+    color: var(--text);
+}
+
+.music-breadcrumb button:last-child {
+    color: var(--text);
+    font-weight: 600;
+}
+
+.music-folder-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 11px 16px;
+    border-bottom: 1px solid var(--border);
+    background: var(--panel-soft);
+    cursor: pointer;
+    transition: background 0.15s;
+    outline: none;
+}
+
+.music-folder-row:last-child {
+    border-bottom: none;
+}
+
+.music-folder-row:hover,
+.music-folder-row:focus-visible {
+    background: rgba(31, 111, 84, 0.08);
+}
+
+.music-folder-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--accent-strong);
+    flex-shrink: 0;
+}
+
+.music-folder-name {
+    font-weight: 600;
+    font-size: 14px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.music-folder-count {
+    margin-left: auto;
+    flex-shrink: 0;
+    color: var(--muted);
+    font-size: 11px;
+}
+
+.music-folder-arrow {
+    flex-shrink: 0;
+    color: var(--muted);
+    font-size: 18px;
+    line-height: 1;
 }
 
 .music-auto-banner {
@@ -3877,10 +3985,28 @@ p {
         line-height: 1.4;
     }
 
-    .music-play-all {
-        margin-left: auto;
+    .music-header-actions .music-play-all {
+        margin-left: 0;
         width: 34px;
         height: 34px;
+    }
+
+    .music-folder-nav {
+        gap: 6px;
+        margin-bottom: 8px;
+    }
+
+    .music-folder-row {
+        padding: 9px 10px;
+        gap: 8px;
+    }
+
+    .music-folder-name {
+        font-size: 14px;
+    }
+
+    .music-folder-count {
+        font-size: 10px;
     }
 
     .music-list.card.flush {

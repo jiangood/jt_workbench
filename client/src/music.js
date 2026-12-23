@@ -55,6 +55,85 @@ export function formatSpeed(speed) {
     return String(Number(value.toFixed(2))).replace(/^0\./, '.');
 }
 
+const NAME_COLLATOR = (() => {
+    try {
+        return new Intl.Collator('zh-CN', {numeric: true, sensitivity: 'base'});
+    } catch {
+        return null;
+    }
+})();
+
+export function compareNames(a, b) {
+    const left = String(a || '');
+    const right = String(b || '');
+    if (NAME_COLLATOR) return NAME_COLLATOR.compare(left, right);
+    return left.localeCompare(right, 'zh-CN', {numeric: true, sensitivity: 'base'});
+}
+
+export function trackSortName(track) {
+    return String(track?.title || track?.filename || '').trim();
+}
+
+export function compareTracksByName(a, b) {
+    return compareNames(trackSortName(a), trackSortName(b))
+        || compareNames(a?.filename || '', b?.filename || '')
+        || compareNames(a?.id || '', b?.id || '');
+}
+
+export function sortTracksByName(tracks) {
+    return [...(tracks || [])].sort(compareTracksByName);
+}
+
+export function normalizeFolderPath(value) {
+    return String(value || '')
+        .split('/')
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .join('/');
+}
+
+export function folderViewData(tracks, folderPath = '') {
+    const current = normalizeFolderPath(folderPath);
+    const prefix = current ? `${current}/` : '';
+    const folders = new Map();
+    const songs = [];
+    for (const track of tracks || []) {
+        const folder = normalizeFolderPath(track?.folder);
+        if (!folder) {
+            if (!current) songs.push(track);
+            continue;
+        }
+        if (folder === current) {
+            songs.push(track);
+            continue;
+        }
+        if (!folder.startsWith(prefix)) continue;
+        const rest = folder.slice(prefix.length);
+        const name = rest.split('/')[0];
+        const path = current ? `${current}/${name}` : name;
+        const entry = folders.get(path);
+        if (entry) {
+            entry.count += 1;
+        } else {
+            folders.set(path, {path, name, count: 1});
+        }
+    }
+    return {
+        folders: [...folders.values()].sort((a, b) => compareNames(a.name, b.name)),
+        songs: sortTracksByName(songs),
+    };
+}
+
+export function orderedTracksForFolderView(tracks, folderPath = '') {
+    const {folders, songs} = folderViewData(tracks, folderPath);
+    const ordered = [];
+    for (const folder of folders) {
+        ordered.push(...orderedTracksForFolderView(tracks, folder.path));
+    }
+    ordered.push(...songs);
+    return ordered;
+}
+
 export function extensionOf(value) {
     const text = String(value || '').trim();
     const dot = text.lastIndexOf('.');

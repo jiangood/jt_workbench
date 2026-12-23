@@ -40,13 +40,8 @@ const STROKE_ICONS = {
         </>
     ),
     down: <polyline points="6 9 12 15 18 9"/>,
-    playAll: (
-        <>
-            <line x1="3" y1="6" x2="13" y2="6"/>
-            <line x1="3" y1="11" x2="13" y2="11"/>
-            <line x1="3" y1="16" x2="9" y2="16"/>
-            <polygon points="13 10 21 14 13 18 13 10" fill="currentColor" stroke="none"/>
-        </>
+    folder: (
+        <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
     ),
 };
 

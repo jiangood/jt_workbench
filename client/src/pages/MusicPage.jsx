@@ -4,8 +4,12 @@ import {formatBytes} from '../notes.js';
 import {
     MUSIC_DIR,
     MUSIC_LIST_CACHE,
+    folderViewData,
     formatDurationSeconds,
     formatSupportInfo,
+    normalizeFolderPath,
+    orderedTracksForFolderView,
+    sortTracksByName,
     trackCacheInfo,
     trackSubtitle,
 } from '../music.js';
@@ -15,6 +19,7 @@ import {
     markCachesRemoved,
     playTrack,
     removeTrackCache,
+    togglePlayPause,
     useMusicSelector,
 } from '../musicPlayer.js';
 import {ConfirmModal} from '../components/Modal.jsx';
@@ -30,6 +35,7 @@ export default function MusicPage({status}) {
     const [message, setMessage] = useState('');
     const [messageKind, setMessageKind] = useState('info');
     const [keyword, setKeyword] = useState('');
+    const [folderPath, setFolderPath] = useState('');
     const [menuTrackId, setMenuTrackId] = useState('');
     const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
     const [autoRunning, setAutoRunning] = useState(false);
@@ -160,6 +166,7 @@ export default function MusicPage({status}) {
             setTracks([]);
             setError('');
             setOffline(false);
+            setFolderPath('');
             setMenuTrackId('');
             setHeaderMenuOpen(false);
         }
@@ -174,14 +181,39 @@ export default function MusicPage({status}) {
         [tracks, cacheInfo],
     );
 
-    const visibleTracks = useMemo(() => {
+    const searching = !!keyword.trim();
+    const searchTracks = useMemo(() => {
         const kw = keyword.trim().toLowerCase();
-        if (!kw) return mergedTracks;
-        return mergedTracks.filter((track) => {
+        if (!kw) return null;
+        return sortTracksByName(mergedTracks.filter((track) => {
             const haystack = `${track.title || ''} ${track.artist || ''} ${track.album || ''} ${track.filename || ''} ${track.folder || ''}`.toLowerCase();
             return haystack.includes(kw);
-        });
+        }));
     }, [mergedTracks, keyword]);
+
+    const folderView = useMemo(
+        () => folderViewData(mergedTracks, folderPath),
+        [mergedTracks, folderPath],
+    );
+
+    const visibleTracks = useMemo(() => {
+        if (searchTracks) return searchTracks;
+        return orderedTracksForFolderView(mergedTracks, folderPath);
+    }, [searchTracks, mergedTracks, folderPath]);
+
+    useEffect(() => {
+        if (!folderPath) return;
+        const current = normalizeFolderPath(folderPath);
+        const prefix = `${current}/`;
+        const exists = mergedTracks.some((track) => {
+            const folder = normalizeFolderPath(track.folder);
+            return folder === current || folder.startsWith(prefix);
+        });
+        if (!exists && mergedTracks.length > 0) {
+            const slash = current.lastIndexOf('/');
+            setFolderPath(slash > 0 ? current.slice(0, slash) : '');
+        }
+    }, [mergedTracks, folderPath]);
 
     const cachedCount = useMemo(
         () => mergedTracks.filter((track) => {
@@ -191,16 +223,42 @@ export default function MusicPage({status}) {
         [mergedTracks, cacheInfo],
     );
 
+    const listEntries = useMemo(() => {
+        if (searchTracks) return searchTracks.map((track) => ({type: 'track', track}));
+        const entries = folderView.folders.map((folder) => ({type: 'folder', folder}));
+        for (const track of folderView.songs) entries.push({type: 'track', track});
+        return entries;
+    }, [searchTracks, folderView]);
+
     const handleRowClick = (track) => {
         setMenuTrackId('');
-        playTrack(track, mergedTracks);
+        playTrack(track, visibleTracks);
     };
+
+    const currentInView = !!currentTrack && visibleTracks.some((track) => track.id === currentTrack.id);
+    const playAllLabel = currentInView
+        ? (isPlaying ? '暂停播放' : '继续播放')
+        : '播放全部';
 
     const handlePlayAll = () => {
         setMenuTrackId('');
-        const list = visibleTracks.length ? visibleTracks : mergedTracks;
-        if (!list.length) return;
-        playTrack(list[0], list);
+        if (!visibleTracks.length) return;
+        if (currentInView) {
+            togglePlayPause();
+            return;
+        }
+        playTrack(visibleTracks[0], visibleTracks);
+    };
+
+    const openFolder = (path) => {
+        setMenuTrackId('');
+        setFolderPath(path);
+    };
+
+    const goParentFolder = () => {
+        const current = normalizeFolderPath(folderPath);
+        const slash = current.lastIndexOf('/');
+        setFolderPath(slash > 0 ? current.slice(0, slash) : '');
     };
 
     const runAuto = async (kind, target) => {
@@ -331,8 +389,12 @@ export default function MusicPage({status}) {
             setMenuTrackId('');
             return true;
         }
+        if (folderPath) {
+            goParentFolder();
+            return true;
+        }
         return false;
-    }, {enabled: headerMenuOpen || !!menuTrackId});
+    }, {enabled: headerMenuOpen || !!menuTrackId || !!folderPath});
 
     if (!status?.authorized) {
         return (
@@ -357,6 +419,17 @@ export default function MusicPage({status}) {
                     </p>
                 </div>
                 <div className="music-header-actions">
+                    <button
+                        className="music-play-all"
+                        onClick={handlePlayAll}
+                        disabled={!visibleTracks.length || (currentInView && isPreparing)}
+                        title={playAllLabel}
+                        aria-label={playAllLabel}
+                    >
+                        {currentInView && isPreparing
+                            ? <span className="spinner small light"/>
+                            : <MusicIcon name={currentInView && isPlaying ? 'pause' : 'play'} size={18}/>}
+                    </button>
                     <button className="btn" onClick={load} disabled={loading || autoRunning}>
                         {loading ? '刷新中…' : '刷新'}
                     </button>
@@ -407,18 +480,27 @@ export default function MusicPage({status}) {
                     ) : null}
                 </div>
                 <div className="music-summary muted small">
-                    共 {mergedTracks.length} 首
+                    {searching ? `找到 ${visibleTracks.length} 首` : `共 ${visibleTracks.length} 首`}
                 </div>
-                <button
-                    className="music-play-all"
-                    onClick={handlePlayAll}
-                    disabled={!visibleTracks.length}
-                    title="播放全部"
-                    aria-label="播放全部"
-                >
-                    <MusicIcon name="playAll" size={19}/>
-                </button>
             </div>
+
+            {folderPath && !searching ? (
+                <div className="music-folder-nav">
+                    <button className="music-folder-back" onClick={goParentFolder} aria-label="返回上级文件夹">← 返回</button>
+                    <div className="music-breadcrumb">
+                        <button onClick={() => setFolderPath('')}>音乐</button>
+                        {normalizeFolderPath(folderPath).split('/').filter(Boolean).map((part, index, parts) => {
+                            const path = parts.slice(0, index + 1).join('/');
+                            return (
+                                <React.Fragment key={path}>
+                                    <span>/</span>
+                                    <button onClick={() => setFolderPath(path)}>{part}</button>
+                                </React.Fragment>
+                            );
+                        })}
+                    </div>
+                </div>
+            ) : null}
 
             {offline ? <div className="banner warn">离线缓存模式：曲库列表与已缓存歌曲来自本机，联网后可刷新同步网盘。</div> : null}
             {error ? <div className="banner error">{error}</div> : null}
@@ -455,7 +537,34 @@ export default function MusicPage({status}) {
                 </div>
             ) : (
                 <div className="music-list card flush">
-                    {visibleTracks.map((track) => {
+                    {listEntries.map((entry) => {
+                        if (entry.type === 'folder') {
+                            const folder = entry.folder;
+                            const open = () => openFolder(folder.path);
+                            return (
+                                <div
+                                    key={`folder:${folder.path}`}
+                                    className="music-folder-row"
+                                    role="button"
+                                    tabIndex={0}
+                                    onClick={open}
+                                    onKeyDown={(event) => {
+                                        if (event.key === 'Enter' || event.key === ' ') {
+                                            event.preventDefault();
+                                            open();
+                                        }
+                                    }}
+                                >
+                                    <span className="music-folder-icon" aria-hidden="true">
+                                        <MusicIcon name="folder" size={20}/>
+                                    </span>
+                                    <span className="music-folder-name">{folder.name}</span>
+                                    <span className="music-folder-count">{folder.count} 首</span>
+                                    <span className="music-folder-arrow" aria-hidden="true">›</span>
+                                </div>
+                            );
+                        }
+                        const track = entry.track;
                         const info = trackCacheInfo(track, cacheInfo);
                         const cached = Number(info.cachedSize || 0) > 0;
                         const stale = cached && !!info.cacheStale;
