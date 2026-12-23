@@ -98,6 +98,167 @@ function applyContentsStyle(contents, prefs) {
     }
 }
 
+const IMG_LIMIT_FALLBACK = 600;
+
+/**
+ * 图片（含整页封面）的高度上限必须按外层阅读区高度算成像素。
+ * 连续滚动模式下 iframe 高度跟随内容增长，在 iframe 内写 100vh 会自反馈，
+ * 最终把整页封面压成很细的一条甚至看不见。
+ */
+function imageLimitPx(rendition) {
+    const stage = rendition?.manager?.container;
+    const height = Number(stage?.clientHeight || stage?.getBoundingClientRect?.().height);
+    if (!Number.isFinite(height) || height <= 0) return IMG_LIMIT_FALLBACK;
+    return Math.max(160, Math.round(height * 0.95) - 8);
+}
+
+function applyImageLimit(doc, rendition) {
+    const limit = `${imageLimitPx(rendition)}px`;
+    try {
+        const root = doc?.documentElement;
+        if (!root || root.style.getPropertyValue('--rd-img-max') === limit) return;
+        root.style.setProperty('--rd-img-max', limit);
+    } catch {
+        /* iframe 尚未就绪：下次渲染再设置 */
+    }
+}
+
+/** 整页封面常带 preserveAspectRatio="none"，收窄后会被拉扁，改为等比缩放 */
+function keepCoverAspect(doc) {
+    try {
+        const body = doc?.body;
+        const svg = body?.querySelector('svg');
+        if (!svg?.getAttribute('viewBox')) return;
+        if (String(body.textContent || '').trim()) return;
+        if (doc.querySelectorAll('img, svg, table, p, h1, h2, h3').length !== 1) return;
+        if (String(svg.getAttribute('preserveAspectRatio') || '').trim().toLowerCase() !== 'none') return;
+        svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+    } catch {
+        /* 结构异常：保持原书样式 */
+    }
+}
+
+function tidyArchivePath(path) {
+    const out = [];
+    for (const part of String(path || '').split('/')) {
+        if (!part || part === '.') continue;
+        if (part === '..') out.pop();
+        else out.push(part);
+    }
+    return out.join('/');
+}
+
+/** 相对路径 / 大小写 / URL 编码与 manifest 不一致时，按 zip 条目逐个尝试解析图片 */
+async function resolveEpubImage(ebook, raw, chapterHref) {
+    const archive = ebook?.archive;
+    if (!archive) return null;
+    const href = String(chapterHref || '');
+    const chapterDir = href.includes('/') ? href.slice(0, href.lastIndexOf('/') + 1) : '';
+    const bare = String(raw || '').split(/[?#]/)[0];
+    if (!bare) return null;
+    const variants = new Set([tidyArchivePath(chapterDir + bare), tidyArchivePath(bare)]);
+    try {
+        variants.add(tidyArchivePath(chapterDir + decodeURIComponent(bare)));
+    } catch {
+        /* 非法百分号编码：按原样尝试 */
+    }
+    const wanted = new Set();
+    for (const rel of variants) {
+        if (!rel) continue;
+        const abs = ebook.resolve(rel, false);
+        if (!abs) continue;
+        wanted.add(String(abs).replace(/^\/+/, '').toLowerCase());
+        try {
+            const url = await archive.createUrl(abs);
+            if (typeof url === 'string' && url) return url;
+        } catch {
+            /* 不在 zip 中：尝试下一个候选路径 */
+        }
+    }
+    // 旧书常见 Windows 大小写不一致（如 COVER.JPG vs cover.jpg），按 zip 条目忽略大小写再找一次
+    const zipFiles = archive.zip?.files;
+    if (zipFiles && wanted.size) {
+        for (const name of Object.keys(zipFiles)) {
+            if (!wanted.has(String(name).replace(/^\/+/, '').toLowerCase())) continue;
+            try {
+                const url = await archive.createUrl(`/${name}`);
+                if (typeof url === 'string' && url) return url;
+            } catch {
+                /* 试下一个同名条目 */
+            }
+        }
+    }
+    return null;
+}
+
+function fixContentImages(ebook, contents, rendition, isCancelled) {
+    const doc = contents?.document;
+    if (!doc) return;
+    applyImageLimit(doc, rendition);
+    keepCoverAspect(doc);
+    if (!ebook?.archive) return;
+    const chapterHref = ebook.spine?.get(contents.sectionIndex)?.href || '';
+    const expandContents = () => {
+        if (isCancelled()) return;
+        try {
+            const views = rendition?.manager?.views?.all?.() || [];
+            const view = views.find((item) => item?.contents === contents)
+                || views.find((item) => Number(item?.section?.index) === Number(contents.sectionIndex));
+            if (view?.expand) view.expand();
+        } catch {
+            /* 视图已销毁：忽略 */
+        }
+    };
+    for (const el of Array.from(doc.querySelectorAll('img, image'))) {
+        const isSvgImage = el.tagName.toLowerCase() === 'image';
+        const raw = String(
+            (isSvgImage ? el.getAttribute('xlink:href') : el.getAttribute('src'))
+            || el.getAttribute('href')
+            || '',
+        ).trim();
+        if (!raw || /^(?:blob:|data:|https?:|javascript:)/i.test(raw)) continue;
+        resolveEpubImage(ebook, raw, chapterHref).then((url) => {
+            if (isCancelled()) return;
+            if (!url) {
+                el.setAttribute('data-rd-img', 'missing');
+                return;
+            }
+            try {
+                el.addEventListener('load', expandContents, {once: true});
+            } catch {
+                /* 个别环境不支持 load 监听 */
+            }
+            if (isSvgImage) {
+                el.setAttribute('href', url);
+                try {
+                    el.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', url);
+                } catch {
+                    el.setAttribute('xlink:href', url);
+                }
+            } else {
+                el.setAttribute('src', url);
+            }
+            el.setAttribute('data-rd-img', 'ok');
+            requestAnimationFrame(expandContents);
+        }).catch(() => {
+            if (!isCancelled()) el.setAttribute('data-rd-img', 'missing');
+        });
+    }
+}
+
+function refreshRenderedImageLimits(rendition, isCancelled) {
+    if (isCancelled()) return;
+    try {
+        const contents = rendition?.getContents ? rendition.getContents() : [];
+        for (const item of contents) {
+            applyImageLimit(item?.document, rendition);
+            keepCoverAspect(item?.document);
+        }
+    } catch {
+        /* 视图还没渲染好 */
+    }
+}
+
 function safeProgress(n) {
     const value = Number(n);
     if (!Number.isFinite(value)) return 0;
@@ -1038,6 +1199,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                 rendition.hooks.content.register((contents) => {
                     if (cancelled) return;
                     applyContentsStyle(contents, prefsRef.current);
+                    fixContentImages(ebook, contents, rendition, () => cancelled);
                     try {
                         const doc = contents.document;
                         doc.addEventListener('click', (event) => {
@@ -1073,6 +1235,10 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                     /* 定位缓存不可用时忽略，之后在后台重新生成 */
                 }
                 if (cancelled) return;
+
+                rendition.on('resized', () => {
+                    refreshRenderedImageLimits(rendition, () => cancelled);
+                });
 
                 rendition.on('relocated', (location) => {
                     if (cancelled || !location?.start) return;

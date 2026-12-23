@@ -313,7 +313,13 @@ export function createReaderCss(prefs) {
     const lineHeight = Number(prefs.lineHeight) || 1.75;
     const weight = Number(prefs.weight) || 400;
     return `
-        html, body { background: ${theme.bg} !important; color: ${theme.fg} !important; }
+        html, body {
+            background: ${theme.bg} !important;
+            color: ${theme.fg} !important;
+            overflow-x: hidden !important;
+            max-width: 100%;
+            overflow-anchor: none;
+        }
         body {
             margin: 0 !important;
             padding: 14px 0 30px !important;
@@ -328,7 +334,19 @@ export function createReaderCss(prefs) {
         }
         body * { color: inherit !important; }
         a, a * { color: #2b7a5c !important; text-decoration: none; }
-        img, svg, image { max-width: 100% !important; height: auto !important; }
+        img, svg, video, canvas, iframe, image { max-width: 100% !important; }
+        img {
+            height: auto !important;
+            max-height: var(--rd-img-max, none) !important;
+            object-fit: contain;
+        }
+        svg, image { max-height: var(--rd-img-max, none) !important; }
+        img[data-rd-img="missing"] {
+            min-width: 64px !important;
+            min-height: 64px !important;
+            background: rgba(127, 127, 127, 0.12) !important;
+            border-radius: 4px;
+        }
         p { margin: 0 0 0.85em !important; }
         h1, h2, h3, h4, h5, h6 { line-height: 1.4 !important; color: ${theme.fg} !important; }
         h1 { font-size: 1.45em !important; }
