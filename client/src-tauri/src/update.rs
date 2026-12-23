@@ -1,17 +1,18 @@
 use flate2::read::DeflateDecoder;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
 use std::fs;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
-#[cfg(target_os = "android")]
-use tauri::Manager;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
+#[cfg(desktop)]
+use tauri_plugin_updater::UpdaterExt;
 
 const TARGET_OS: &str = if cfg!(target_os = "android") {
     "android"
@@ -23,16 +24,25 @@ const TARGET_OS: &str = if cfg!(target_os = "android") {
     "unknown"
 };
 const API_URL: &str = "https://api.github.com/repos/jiangood/jt_workbench/releases/latest";
-const MIRROR_PREFIX: &str = "https://gh-proxy.com/";
+const MIRROR_PREFIXES: &[&str] = &[
+    "https://gh-proxy.com/",
+    "https://ghfast.top/",
+    "https://ghproxy.net/",
+    "https://github.moeyy.xyz/",
+];
+/// 分片下载的最小分片大小；低于该大小直接单连接下载。
+const MIN_SEGMENT_BYTES: u64 = 256 * 1024;
 #[allow(dead_code)]
 const ANDROID_UPDATE_FILE: &str = "jt-workbench-update.apk";
 #[allow(dead_code)]
 const ANDROID_UPDATE_META_FILE: &str = "jt-workbench-update.meta";
-static ANDROID_DOWNLOAD_CANCEL: AtomicBool = AtomicBool::new(false);
+#[allow(dead_code)]
+const DESKTOP_UPDATE_TEMP_FILE: &str = "jt-workbench-update-setup.part";
+static UPDATE_DOWNLOAD_CANCEL: AtomicBool = AtomicBool::new(false);
 const ANDROID_CANCEL_MESSAGE: &str = "已取消下载";
 
-fn android_download_cancelled() -> bool {
-    ANDROID_DOWNLOAD_CANCEL.load(AtomicOrdering::SeqCst)
+fn download_cancelled() -> bool {
+    UPDATE_DOWNLOAD_CANCEL.load(AtomicOrdering::SeqCst)
 }
 
 fn update_client() -> &'static reqwest::Client {
@@ -387,35 +397,57 @@ fn pick_android_asset(assets: &[ReleaseAsset]) -> Option<ReleaseAsset> {
         .cloned()
 }
 
+async fn fetch_release_from(url: &str) -> Result<Release, String> {
+    let resp = update_client()
+        .get(url)
+        .header("Accept", "application/vnd.github+json")
+        .timeout(Duration::from_secs(12))
+        .send()
+        .await
+        .map_err(|e| format!("检查更新失败：网络错误（{e}）"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("检查更新失败：HTTP {}", status.as_u16()));
+    }
+    match serde_json::from_str::<Release>(&text) {
+        Ok(release) if !release.tag_name.trim().is_empty() => Ok(release),
+        Ok(release) => Err(release
+            .message
+            .unwrap_or_else(|| "检查更新失败：未找到发布版本".into())),
+        Err(err) => Err(format!("检查更新失败：返回数据格式错误（{err}）")),
+    }
+}
+
+/// 并发请求 GitHub 直连与多个镜像，返回最先成功的结果，避免单个源卡住检查。
 async fn fetch_release() -> Result<Release, String> {
-    let urls = [API_URL.to_string(), format!("{MIRROR_PREFIX}{API_URL}")];
-    let mut last_err = String::new();
-    for (index, url) in urls.iter().enumerate() {
-        let result = update_client()
-            .get(url)
-            .header("Accept", "application/vnd.github+json")
-            .timeout(Duration::from_secs(if index == 0 { 15 } else { 25 }))
-            .send()
-            .await;
-        match result {
-            Ok(resp) => {
-                let status = resp.status();
-                let text = resp.text().await.unwrap_or_default();
-                if !status.is_success() {
-                    last_err = format!("检查更新失败：HTTP {}", status.as_u16());
-                    continue;
-                }
-                match serde_json::from_str::<Release>(&text) {
-                    Ok(release) if !release.tag_name.trim().is_empty() => return Ok(release),
-                    Ok(release) => {
-                        last_err = release
-                            .message
-                            .unwrap_or_else(|| "检查更新失败：未找到发布版本".into());
-                    }
-                    Err(err) => last_err = format!("检查更新失败：返回数据格式错误（{err}）"),
-                }
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Result<Release, String>>();
+    let mut urls = vec![API_URL.to_string()];
+    for prefix in MIRROR_PREFIXES {
+        urls.push(format!("{prefix}{API_URL}"));
+    }
+    for url in urls {
+        let tx = tx.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = tx.send(fetch_release_from(&url).await);
+        });
+    }
+    drop(tx);
+    let mut last_err = String::from("检查更新失败：网络错误");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(remaining, rx.recv()).await {
+            Ok(Some(Ok(release))) => return Ok(release),
+            Ok(Some(Err(err))) => last_err = err,
+            Ok(None) => break,
+            Err(_) => {
+                last_err = "检查更新失败：网络超时".into();
+                break;
             }
-            Err(err) => last_err = format!("检查更新失败：网络错误（{err}）"),
         }
     }
     Err(last_err)
@@ -476,7 +508,7 @@ pub(crate) fn prune_stale_cache_for_current(cache_dir: &Path, current: &str) -> 
 /// 清除本机已缓存的更新包（Android 的 APK 与元数据），便于重新下载。
 #[tauri::command]
 pub async fn clear_update_cache(app: AppHandle) -> Result<Value, String> {
-    ANDROID_DOWNLOAD_CANCEL.store(false, AtomicOrdering::SeqCst);
+    UPDATE_DOWNLOAD_CANCEL.store(false, AtomicOrdering::SeqCst);
     #[cfg(target_os = "android")]
     {
         let cache_dir = app
@@ -512,10 +544,19 @@ pub async fn check_update(app: AppHandle) -> Result<Value, String> {
     #[cfg(not(target_os = "android"))]
     let _ = &app;
     let asset = pick_android_asset(&release.assets).map(|asset| {
+        let sha256_url = release
+            .assets
+            .iter()
+            .find(|other| {
+                other.name == format!("{}.sha256", asset.name)
+                    && !other.browser_download_url.is_empty()
+            })
+            .map(|other| other.browser_download_url.clone());
         json!({
             "name": asset.name,
             "size": asset.size,
             "downloadUrl": asset.browser_download_url,
+            "sha256Url": sha256_url,
         })
     });
     Ok(json!({
@@ -533,6 +574,15 @@ pub async fn check_update(app: AppHandle) -> Result<Value, String> {
     }))
 }
 
+fn is_mirror_host(host: &str) -> bool {
+    MIRROR_PREFIXES.iter().any(|prefix| {
+        prefix
+            .trim_start_matches("https://")
+            .trim_end_matches('/')
+            .eq_ignore_ascii_case(host)
+    })
+}
+
 #[allow(dead_code)]
 fn validate_download_url(raw: &str) -> Result<url::Url, String> {
     let parsed =
@@ -542,7 +592,7 @@ fn validate_download_url(raw: &str) -> Result<url::Url, String> {
     }
     let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
     let allowed = host == "github.com"
-        || host == "gh-proxy.com"
+        || is_mirror_host(&host)
         || host.ends_with(".githubusercontent.com");
     if !allowed {
         return Err("更新包下载地址来源不受支持".into());
@@ -551,29 +601,388 @@ fn validate_download_url(raw: &str) -> Result<url::Url, String> {
 }
 
 #[allow(dead_code)]
-fn android_download_candidates(raw: &str) -> Result<Vec<String>, String> {
+fn update_download_candidates(raw: &str) -> Result<Vec<String>, String> {
     let parsed = validate_download_url(raw)?;
     let primary = parsed.to_string();
     let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
     let mut candidates = vec![primary.clone()];
-    if host == "github.com" && !primary.starts_with(MIRROR_PREFIX) {
-        candidates.push(format!("{MIRROR_PREFIX}{primary}"));
+    if host == "github.com" {
+        for prefix in MIRROR_PREFIXES {
+            if !primary.starts_with(prefix) {
+                candidates.push(format!("{prefix}{primary}"));
+            }
+        }
     }
     Ok(candidates)
 }
 
+fn rotate_candidates(candidates: &[String], primary: usize) -> Vec<String> {
+    (0..candidates.len())
+        .map(|offset| candidates[(primary + offset) % candidates.len()].clone())
+        .collect()
+}
+
+fn plan_segments(total: u64, max_connections: usize) -> Vec<(u64, u64)> {
+    if total == 0 || max_connections == 0 {
+        return Vec::new();
+    }
+    let size_cap = ((total + MIN_SEGMENT_BYTES - 1) / MIN_SEGMENT_BYTES).max(1) as usize;
+    let connections = max_connections.min(size_cap).max(1);
+    let segment_len = (total + connections as u64 - 1) / connections as u64;
+    let mut ranges = Vec::new();
+    let mut start = 0u64;
+    while start < total {
+        let end = (start + segment_len).min(total) - 1;
+        ranges.push((start, end));
+        start = end + 1;
+    }
+    ranges
+}
+
+fn download_connections() -> usize {
+    if cfg!(target_os = "android") {
+        6
+    } else {
+        8
+    }
+}
+
+#[cfg(unix)]
+fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> std::io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    while !buf.is_empty() {
+        let written = file.write_at(buf, offset)?;
+        if written == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "写入更新包失败：没有写入任何数据",
+            ));
+        }
+        buf = &buf[written..];
+        offset += written as u64;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> std::io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        let written = file.seek_write(buf, offset)?;
+        if written == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "写入更新包失败：没有写入任何数据",
+            ));
+        }
+        buf = &buf[written..];
+        offset += written as u64;
+    }
+    Ok(())
+}
+
+fn parse_content_range_total(value: &str) -> Option<u64> {
+    let (_, total) = value.rsplit_once('/')?;
+    total.trim().parse::<u64>().ok().filter(|size| *size > 0)
+}
+
 #[allow(dead_code)]
-async fn download_apk_to_file(
+fn parse_sha256_text(text: &str) -> Option<String> {
+    let digest = text.split_whitespace().next()?.trim();
+    if digest.len() == 64 && digest.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(digest.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+fn emit_update_download_done(app: &AppHandle, size: u64) {
+    let _ = app.emit(
+        "update-download-progress",
+        json!({
+            "downloaded": size,
+            "total": size,
+            "percent": 100,
+            "done": true,
+        }),
+    );
+}
+
+fn spawn_progress_reporter(
     app: &AppHandle,
+    received: Arc<AtomicU64>,
+    total_hint: Arc<AtomicU64>,
+    done: Arc<AtomicBool>,
+) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut last_service_emit = Instant::now() - Duration::from_secs(1);
+        while !done.load(AtomicOrdering::SeqCst) {
+            let got = received.load(AtomicOrdering::SeqCst);
+            let total = total_hint.load(AtomicOrdering::SeqCst);
+            let total_opt = (total > 0).then_some(total);
+            let percent = total_opt
+                .map(|total| ((got as f64 / total as f64) * 100.0).round().min(100.0) as u32);
+            let _ = app.emit(
+                "update-download-progress",
+                json!({
+                    "downloaded": got,
+                    "total": total_opt,
+                    "percent": percent,
+                    "done": false,
+                }),
+            );
+            let now = Instant::now();
+            if now.duration_since(last_service_emit).as_millis() >= 250 {
+                last_service_emit = now;
+                if crate::update_service::progress(got, total_opt, percent).await {
+                    UPDATE_DOWNLOAD_CANCEL.store(true, AtomicOrdering::SeqCst);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+    });
+}
+
+struct SourceProbe {
+    supports_range: bool,
+    total: Option<u64>,
+}
+
+async fn probe_download_source(url: &str) -> Result<SourceProbe, String> {
+    let resp = update_client()
+        .get(url)
+        .header("Accept", "application/octet-stream")
+        .header("Accept-Encoding", "identity")
+        .header("Range", "bytes=0-0")
+        .timeout(Duration::from_secs(12))
+        .send()
+        .await
+        .map_err(|e| format!("网络错误（{e}）"))?;
+    let status = resp.status().as_u16();
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if content_type.contains("text/html") {
+        return Err(format!("返回异常内容（HTTP {status}）"));
+    }
+    if status == 206 {
+        let total = resp
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(parse_content_range_total);
+        return Ok(SourceProbe {
+            supports_range: true,
+            total,
+        });
+    }
+    if (200..300).contains(&status) {
+        let total = resp.content_length().filter(|size| *size > 0);
+        return Ok(SourceProbe {
+            supports_range: false,
+            total,
+        });
+    }
+    Err(format!("HTTP {status}"))
+}
+
+async fn pick_download_source(candidates: &[String]) -> Result<(usize, SourceProbe), String> {
+    let (tx, mut rx) =
+        tokio::sync::mpsc::unbounded_channel::<(usize, Result<SourceProbe, String>)>();
+    for (index, url) in candidates.iter().enumerate() {
+        let tx = tx.clone();
+        let url = url.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = tx.send((index, probe_download_source(&url).await));
+        });
+    }
+    drop(tx);
+    let mut last_err = String::from("更新包下载失败：没有可用下载源");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(remaining, rx.recv()).await {
+            Ok(Some((index, Ok(probe)))) => return Ok((index, probe)),
+            Ok(Some((_, Err(err)))) => last_err = format!("更新包下载失败：{err}"),
+            Ok(None) => break,
+            Err(_) => break,
+        }
+    }
+    Err(last_err)
+}
+
+async fn stream_range(
+    file: &File,
+    url: &str,
+    offset: &mut u64,
+    end: u64,
+    received: &AtomicU64,
+) -> Result<(), String> {
+    let range = format!("bytes={}-{}", *offset, end);
+    let mut response = update_client()
+        .get(url)
+        .header("Accept", "application/octet-stream")
+        .header("Accept-Encoding", "identity")
+        .header("Range", range)
+        .timeout(Duration::from_secs(1800))
+        .send()
+        .await
+        .map_err(|e| format!("网络错误（{e}）"))?;
+    let status = response.status().as_u16();
+    if status != 206 {
+        if status == 200 {
+            return Err("下载源不支持分片下载".into());
+        }
+        return Err(format!("HTTP {status}"));
+    }
+    loop {
+        if download_cancelled() {
+            return Err(ANDROID_CANCEL_MESSAGE.into());
+        }
+        let next = response
+            .chunk()
+            .await
+            .map_err(|e| format!("网络错误（{e}）"))?;
+        let Some(chunk) = next else {
+            break;
+        };
+        if chunk.is_empty() {
+            continue;
+        }
+        if *offset > end {
+            break;
+        }
+        let remaining = (end - *offset + 1) as usize;
+        let take = chunk.len().min(remaining);
+        write_all_at(file, &chunk[..take], *offset)
+            .map_err(|e| format!("写入更新包失败：{e}"))?;
+        *offset += take as u64;
+        received.fetch_add(take as u64, AtomicOrdering::SeqCst);
+        if take < chunk.len() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+async fn download_segment(
+    file: Arc<File>,
+    candidates: Arc<Vec<String>>,
+    start: u64,
+    end: u64,
+    received: Arc<AtomicU64>,
+) -> Result<(), String> {
+    let mut offset = start;
+    let mut failures = 0usize;
+    let max_failures = candidates.len().max(1) * 2 + 1;
+    let mut last_err = String::from("更新包下载失败：网络错误");
+    while offset <= end {
+        if download_cancelled() {
+            return Err(ANDROID_CANCEL_MESSAGE.into());
+        }
+        let before = offset;
+        let url = &candidates[failures % candidates.len().max(1)];
+        if let Err(err) = stream_range(&file, url, &mut offset, end, &received).await {
+            if err == ANDROID_CANCEL_MESSAGE || download_cancelled() {
+                return Err(ANDROID_CANCEL_MESSAGE.into());
+            }
+            last_err = format!("更新包下载失败：{err}");
+        }
+        if offset > before {
+            failures = 0;
+            continue;
+        }
+        if offset > end {
+            break;
+        }
+        failures += 1;
+        if failures >= max_failures {
+            return Err(last_err);
+        }
+        tokio::time::sleep(Duration::from_millis(250 * failures.min(4) as u64)).await;
+    }
+    Ok(())
+}
+
+async fn download_segmented(
+    app: &AppHandle,
+    ordered: &[String],
+    total: u64,
+    target: &Path,
+) -> Result<u64, String> {
+    let file = Arc::new(
+        fs::File::create(target).map_err(|e| format!("创建更新包临时文件失败：{e}"))?,
+    );
+    file.set_len(total)
+        .map_err(|e| format!("创建更新包临时文件失败：{e}"))?;
+    let received = Arc::new(AtomicU64::new(0));
+    let total_hint = Arc::new(AtomicU64::new(total));
+    let done = Arc::new(AtomicBool::new(false));
+    spawn_progress_reporter(app, received.clone(), total_hint, done.clone());
+    let candidates = Arc::new(ordered.to_vec());
+    let mut handles = Vec::new();
+    for (start, end) in plan_segments(total, download_connections()) {
+        handles.push(tauri::async_runtime::spawn(download_segment(
+            file.clone(),
+            candidates.clone(),
+            start,
+            end,
+            received.clone(),
+        )));
+    }
+    let mut first_err: Option<String> = None;
+    for handle in handles {
+        match handle.await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
+            Err(err) => {
+                if first_err.is_none() {
+                    first_err = Some(format!("更新包下载任务异常：{err}"));
+                }
+            }
+        }
+    }
+    done.store(true, AtomicOrdering::SeqCst);
+    drop(file);
+    if let Some(err) = first_err {
+        let _ = fs::remove_file(target);
+        return Err(err);
+    }
+    if download_cancelled() {
+        let _ = fs::remove_file(target);
+        return Err(ANDROID_CANCEL_MESSAGE.into());
+    }
+    let got = received.load(AtomicOrdering::SeqCst);
+    if got != total {
+        let _ = fs::remove_file(target);
+        return Err(format!("更新包校验失败：大小不一致（{got}/{total}）"));
+    }
+    Ok(got)
+}
+
+async fn download_single_from(
     url: &str,
     target: &Path,
+    received: &AtomicU64,
+    total_hint: &AtomicU64,
     expected_size: Option<u64>,
 ) -> Result<u64, String> {
     let mut response = update_client()
         .get(url)
         .header("Accept", "application/octet-stream")
         .header("Accept-Encoding", "identity")
-        .timeout(Duration::from_secs(900))
+        .timeout(Duration::from_secs(1800))
         .send()
         .await
         .map_err(|e| format!("更新包下载失败：网络错误（{e}）"))?;
@@ -583,13 +992,17 @@ async fn download_apk_to_file(
     }
     let content_length = response.content_length().filter(|size| *size > 0);
     let known_total = content_length.or(expected_size).filter(|size| *size > 0);
+    if let Some(total) = known_total {
+        if total_hint.load(AtomicOrdering::SeqCst) == 0 {
+            total_hint.store(total, AtomicOrdering::SeqCst);
+        }
+    }
     let mut file =
         fs::File::create(target).map_err(|e| format!("创建更新包临时文件失败：{e}"))?;
-    let mut received: u64 = 0;
-    let mut last_emit = Instant::now() - Duration::from_secs(1);
-    let mut last_service_emit = Instant::now() - Duration::from_secs(1);
+    let mut local: u64 = 0;
+    received.store(0, AtomicOrdering::SeqCst);
     loop {
-        if android_download_cancelled() {
+        if download_cancelled() {
             return Err(ANDROID_CANCEL_MESSAGE.into());
         }
         let next = response
@@ -604,56 +1017,150 @@ async fn download_apk_to_file(
         }
         file.write_all(&chunk)
             .map_err(|e| format!("写入更新包失败：{e}"))?;
-        received += chunk.len() as u64;
-        if android_download_cancelled() {
-            return Err(ANDROID_CANCEL_MESSAGE.into());
-        }
-        let now = Instant::now();
-        let percent = known_total
-            .filter(|total| *total > 0)
-            .map(|total| ((received as f64 / total as f64) * 100.0).round().min(100.0) as u32);
-        if now.duration_since(last_emit).as_millis() >= 120 {
-            last_emit = now;
-            let _ = app.emit(
-                "update-download-progress",
-                json!({
-                    "downloaded": received,
-                    "total": known_total,
-                    "percent": percent,
-                    "done": false,
-                }),
-            );
-        }
-        if now.duration_since(last_service_emit).as_millis() >= 250 {
-            last_service_emit = now;
-            if crate::update_service::progress(received, known_total, percent).await {
-                ANDROID_DOWNLOAD_CANCEL.store(true, AtomicOrdering::SeqCst);
-                return Err(ANDROID_CANCEL_MESSAGE.into());
-            }
-        }
+        local += chunk.len() as u64;
+        received.store(local, AtomicOrdering::SeqCst);
     }
-    file.flush().map_err(|e| format!("写入更新包失败：{e}"))?;
+    file.flush()
+        .map_err(|e| format!("写入更新包失败：{e}"))?;
     drop(file);
-    if android_download_cancelled() {
+    if download_cancelled() {
         return Err(ANDROID_CANCEL_MESSAGE.into());
     }
     if let Some(expected) = expected_size {
-        if received != expected {
+        if local != expected {
             return Err(format!(
-                "更新包校验失败：大小不一致（{received}/{expected}）"
+                "更新包校验失败：大小不一致（{local}/{expected}）"
             ));
         }
     } else if let Some(length) = content_length {
-        if received != length {
+        if local != length {
             return Err(format!(
-                "更新包校验失败：大小不一致（{received}/{length}）"
+                "更新包校验失败：大小不一致（{local}/{length}）"
             ));
         }
     }
-    if received == 0 {
+    if local == 0 {
         return Err("更新包为空".into());
     }
-    Ok(received)
+    Ok(local)
+}
+
+async fn download_single(
+    app: &AppHandle,
+    ordered: &[String],
+    target: &Path,
+    total: Option<u64>,
+    expected_size: Option<u64>,
+) -> Result<u64, String> {
+    let received = Arc::new(AtomicU64::new(0));
+    let total_hint = Arc::new(AtomicU64::new(total.unwrap_or(0)));
+    let done = Arc::new(AtomicBool::new(false));
+    spawn_progress_reporter(app, received.clone(), total_hint.clone(), done.clone());
+    let mut last_err = String::from("更新包下载失败：网络错误");
+    for url in ordered {
+        let _ = fs::remove_file(target);
+        match download_single_from(url, target, &received, &total_hint, expected_size).await {
+            Ok(size) => {
+                done.store(true, AtomicOrdering::SeqCst);
+                return Ok(size);
+            }
+            Err(err) => {
+                if err == ANDROID_CANCEL_MESSAGE || download_cancelled() {
+                    done.store(true, AtomicOrdering::SeqCst);
+                    let _ = fs::remove_file(target);
+                    return Err(ANDROID_CANCEL_MESSAGE.into());
+                }
+                last_err = err;
+            }
+        }
+    }
+    done.store(true, AtomicOrdering::SeqCst);
+    let _ = fs::remove_file(target);
+    Err(last_err)
+}
+
+async fn download_update_file(
+    app: &AppHandle,
+    candidates: &[String],
+    target: &Path,
+    expected_size: Option<u64>,
+) -> Result<u64, String> {
+    let (primary, probe) = pick_download_source(candidates).await?;
+    let total = probe.total.or(expected_size).filter(|size| *size > 0);
+    let ordered = rotate_candidates(candidates, primary);
+    if probe.supports_range && total.is_some_and(|size| size > MIN_SEGMENT_BYTES) {
+        if let Some(size) = total {
+            return download_segmented(app, &ordered, size, target).await;
+        }
+    }
+    download_single(app, &ordered, target, total, expected_size).await
+}
+
+#[allow(dead_code)]
+async fn fetch_sha256_text(candidates: &[String]) -> Result<String, String> {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Result<String, String>>();
+    for url in candidates {
+        let tx = tx.clone();
+        let url = url.clone();
+        tauri::async_runtime::spawn(async move {
+            let result = async {
+                let resp = update_client()
+                    .get(&url)
+                    .timeout(Duration::from_secs(12))
+                    .send()
+                    .await
+                    .map_err(|e| format!("网络错误（{e}）"))?;
+                if !resp.status().is_success() {
+                    return Err(format!("HTTP {}", resp.status().as_u16()));
+                }
+                let text = resp
+                    .text()
+                    .await
+                    .map_err(|e| format!("网络错误（{e}）"))?;
+                parse_sha256_text(&text).ok_or_else(|| "校验文件内容无效".to_string())
+            }
+            .await;
+            let _ = tx.send(result);
+        });
+    }
+    drop(tx);
+    let mut last_err = String::from("无法获取更新包校验值");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(remaining, rx.recv()).await {
+            Ok(Some(Ok(hash))) => return Ok(hash),
+            Ok(Some(Err(err))) => last_err = format!("无法获取更新包校验值：{err}"),
+            Ok(None) => break,
+            Err(_) => break,
+        }
+    }
+    Err(last_err)
+}
+
+#[allow(dead_code)]
+fn verify_file_sha256(path: &Path, expected: &str) -> Result<(), String> {
+    let mut file = File::open(path).map_err(|e| format!("读取更新包失败：{e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buf)
+            .map_err(|e| format!("读取更新包失败：{e}"))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+    }
+    let actual = hex::encode(hasher.finalize());
+    if actual.eq_ignore_ascii_case(expected) {
+        Ok(())
+    } else {
+        Err("更新包校验失败：SHA256 不匹配".into())
+    }
 }
 
 #[tauri::command]
@@ -662,15 +1169,20 @@ pub async fn download_android_update(
     url: String,
     expected_size: Option<u64>,
     version: Option<String>,
+    sha256_url: Option<String>,
 ) -> Result<Value, String> {
     #[cfg(not(target_os = "android"))]
     {
-        let _ = (&app, &url, expected_size, version);
+        let _ = (&app, &url, expected_size, version, sha256_url);
         Err("仅 Android 支持应用内更新下载".into())
     }
     #[cfg(target_os = "android")]
     {
-        let candidates = android_download_candidates(&url)?;
+        let candidates = update_download_candidates(&url)?;
+        let sha256_candidates = match sha256_url.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => Some(update_download_candidates(raw)?),
+            _ => None,
+        };
         let version = version
             .unwrap_or_default()
             .trim()
@@ -702,15 +1214,7 @@ pub async fn download_android_update(
                 if meta.is_file() && meta.len() > 0 && expected.map_or(true, |size| meta.len() == size) {
                     if let Ok(apk) = validate_apk_for_update(&target, &version, current) {
                         let size = meta.len();
-                        let _ = app.emit(
-                            "update-download-progress",
-                            json!({
-                                "downloaded": size,
-                                "total": size,
-                                "percent": 100,
-                                "done": true,
-                            }),
-                        );
+                        emit_update_download_done(&app, size);
                         return Ok(json!({
                             "path": target.to_string_lossy().to_string(),
                             "size": size,
@@ -725,66 +1229,126 @@ pub async fn download_android_update(
         // 缓存缺失、版本不符或 APK 清单版本不匹配时，清理后重新下载。
         let _ = fs::remove_file(&target);
         let _ = fs::remove_file(&meta_path);
-        ANDROID_DOWNLOAD_CANCEL.store(false, AtomicOrdering::SeqCst);
+        UPDATE_DOWNLOAD_CANCEL.store(false, AtomicOrdering::SeqCst);
         let _ = crate::update_service::start(&version).await;
-        let mut last_err = String::from("更新包下载失败");
-        for candidate in candidates {
-            if android_download_cancelled() {
+        let size = match download_update_file(&app, &candidates, &temp, expected).await {
+            Ok(size) => size,
+            Err(err) => {
                 let _ = fs::remove_file(&temp);
-                crate::update_service::stop().await;
-                return Err(ANDROID_CANCEL_MESSAGE.into());
+                if err == ANDROID_CANCEL_MESSAGE {
+                    crate::update_service::stop().await;
+                    return Err(err);
+                }
+                crate::update_service::fail(&version, &err).await;
+                return Err(err);
             }
-            match download_apk_to_file(&app, &candidate, &temp, expected).await {
-                Ok(size) => {
-                    let apk = match validate_apk_for_update(&temp, &version, current) {
-                        Ok(apk) => apk,
-                        Err(err) => {
-                            let _ = fs::remove_file(&temp);
-                            last_err = err;
-                            continue;
-                        }
-                    };
-                    let actual_version = apk.name.trim_start_matches(['v', 'V']).to_string();
-                    if target.exists() {
-                        let _ = fs::remove_file(&target);
-                    }
-                    if let Err(err) = fs::rename(&temp, &target) {
-                        let _ = fs::remove_file(&temp);
-                        crate::update_service::stop().await;
-                        return Err(format!("保存更新包失败：{err}"));
-                    }
-                    let _ = fs::write(&meta_path, &actual_version);
-                    let _ = app.emit(
-                        "update-download-progress",
-                        json!({
-                            "downloaded": size,
-                            "total": size,
-                            "percent": 100,
-                            "done": true,
-                        }),
-                    );
-                    let path = target.to_string_lossy().to_string();
-                    let background = crate::update_service::finish(&actual_version, &path).await;
-                    return Ok(json!({
-                        "path": path,
-                        "size": size,
-                        "version": actual_version,
-                        "cached": false,
-                        "background": background,
-                    }));
-                }
-                Err(err) => {
-                    let _ = fs::remove_file(&temp);
-                    if err == ANDROID_CANCEL_MESSAGE {
-                        crate::update_service::stop().await;
-                        return Err(err);
-                    }
-                    last_err = err;
-                }
+        };
+        if let Some(sha_candidates) = sha256_candidates {
+            let verify_result = match fetch_sha256_text(&sha_candidates).await {
+                Ok(expected_hash) => verify_file_sha256(&temp, &expected_hash),
+                Err(err) => Err(format!("更新包校验失败：{err}")),
+            };
+            if let Err(err) = verify_result {
+                let _ = fs::remove_file(&temp);
+                crate::update_service::fail(&version, &err).await;
+                return Err(err);
             }
         }
-        crate::update_service::fail(&version, &last_err).await;
-        Err(last_err)
+        let apk = match validate_apk_for_update(&temp, &version, current) {
+            Ok(apk) => apk,
+            Err(err) => {
+                let _ = fs::remove_file(&temp);
+                crate::update_service::fail(&version, &err).await;
+                return Err(err);
+            }
+        };
+        let actual_version = apk.name.trim_start_matches(['v', 'V']).to_string();
+        if target.exists() {
+            let _ = fs::remove_file(&target);
+        }
+        if let Err(err) = fs::rename(&temp, &target) {
+            let _ = fs::remove_file(&temp);
+            crate::update_service::stop().await;
+            return Err(format!("保存更新包失败：{err}"));
+        }
+        let _ = fs::write(&meta_path, &actual_version);
+        emit_update_download_done(&app, size);
+        let path = target.to_string_lossy().to_string();
+        let background = crate::update_service::finish(&actual_version, &path).await;
+        Ok(json!({
+            "path": path,
+            "size": size,
+            "version": actual_version,
+            "cached": false,
+            "background": background,
+        }))
+    }
+}
+
+/// 桌面端通过多镜像 + 分片并发下载更新包，校验签名后启动安装。
+#[tauri::command]
+pub async fn download_desktop_update(app: AppHandle) -> Result<Value, String> {
+    #[cfg(desktop)]
+    {
+        UPDATE_DOWNLOAD_CANCEL.store(false, AtomicOrdering::SeqCst);
+        let updater = app
+            .updater_builder()
+            .timeout(Duration::from_secs(12))
+            .build()
+            .map_err(|e| format!("初始化更新器失败：{e}"))?;
+        let update = updater
+            .check()
+            .await
+            .map_err(|e| format!("检查更新失败：{e}"))?
+            .ok_or_else(|| {
+                format!(
+                    "当前已是最新版本（v{}），无需重复下载安装",
+                    env!("CARGO_PKG_VERSION")
+                )
+            })?;
+        let candidates = update_download_candidates(update.download_url.as_str())?;
+        let cache_dir = app
+            .path()
+            .app_cache_dir()
+            .map_err(|e| format!("获取应用缓存目录失败：{e}"))?;
+        fs::create_dir_all(&cache_dir).map_err(|e| format!("创建更新缓存目录失败：{e}"))?;
+        let temp = cache_dir.join(DESKTOP_UPDATE_TEMP_FILE);
+        let _ = fs::remove_file(&temp);
+        let size = match download_update_file(&app, &candidates, &temp, None).await {
+            Ok(size) => size,
+            Err(err) => {
+                let _ = fs::remove_file(&temp);
+                return Err(err);
+            }
+        };
+        let bytes = match fs::read(&temp) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                let _ = fs::remove_file(&temp);
+                return Err(format!("读取更新包失败：{err}"));
+            }
+        };
+        let _ = fs::remove_file(&temp);
+        if bytes.len() as u64 != size {
+            return Err("更新包校验失败：大小不一致".into());
+        }
+        if let Err(err) = update.verify(&bytes) {
+            return Err(format!("更新包签名校验失败：{err}"));
+        }
+        emit_update_download_done(&app, size);
+        update
+            .install(&bytes)
+            .map_err(|err| format!("启动更新安装失败：{err}"))?;
+        Ok(json!({
+            "version": update.version,
+            "size": size,
+            "installed": true,
+        }))
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        Err("当前平台不支持桌面端更新下载".into())
     }
 }
 
@@ -795,7 +1359,12 @@ pub async fn android_update_is_foreground() -> bool {
 
 #[tauri::command]
 pub fn cancel_android_update() {
-    ANDROID_DOWNLOAD_CANCEL.store(true, AtomicOrdering::SeqCst);
+    UPDATE_DOWNLOAD_CANCEL.store(true, AtomicOrdering::SeqCst);
+}
+
+#[tauri::command]
+pub fn cancel_update_download() {
+    UPDATE_DOWNLOAD_CANCEL.store(true, AtomicOrdering::SeqCst);
 }
 
 #[cfg(test)]
@@ -835,27 +1404,57 @@ mod tests {
     }
 
     #[test]
-    fn android_download_candidates_include_mirror() {
-        let urls = android_download_candidates(
+    fn update_download_candidates_include_mirrors() {
+        let urls = update_download_candidates(
             "https://github.com/jiangood/jt_workbench/releases/download/v2.7.0/app.apk",
         )
         .expect("candidates");
-        assert_eq!(urls.len(), 2);
+        assert_eq!(urls.len(), 1 + MIRROR_PREFIXES.len());
+        assert_eq!(
+            urls[0],
+            "https://github.com/jiangood/jt_workbench/releases/download/v2.7.0/app.apk"
+        );
         assert_eq!(
             urls[1],
             "https://gh-proxy.com/https://github.com/jiangood/jt_workbench/releases/download/v2.7.0/app.apk"
         );
         let mirror =
-            android_download_candidates("https://gh-proxy.com/https://github.com/a/b.apk")
+            update_download_candidates("https://gh-proxy.com/https://github.com/a/b.apk")
                 .expect("mirror candidates");
         assert_eq!(mirror.len(), 1);
     }
 
     #[test]
-    fn android_download_candidates_reject_untrusted_urls() {
-        assert!(android_download_candidates("https://example.com/app.apk").is_err());
-        assert!(android_download_candidates("file:///etc/passwd").is_err());
-        assert!(android_download_candidates("").is_err());
+    fn update_download_candidates_reject_untrusted_urls() {
+        assert!(update_download_candidates("https://example.com/app.apk").is_err());
+        assert!(update_download_candidates("file:///etc/passwd").is_err());
+        assert!(update_download_candidates("").is_err());
+    }
+
+    #[test]
+    fn plan_segments_splits_large_files() {
+        let ranges = plan_segments(10 * 1024 * 1024, 6);
+        assert_eq!(ranges.len(), 6);
+        assert_eq!(ranges[0].0, 0);
+        assert_eq!(ranges.last().expect("last range").1, 10 * 1024 * 1024 - 1);
+        for pair in ranges.windows(2) {
+            assert_eq!(pair[0].1 + 1, pair[1].0);
+        }
+        assert_eq!(plan_segments(1024, 6).len(), 1);
+        assert!(plan_segments(0, 6).is_empty());
+    }
+
+    #[test]
+    fn parse_content_range_and_sha256() {
+        assert_eq!(parse_content_range_total("bytes 0-0/12345"), Some(12345));
+        assert_eq!(parse_content_range_total("bytes 0-0/*"), None);
+        let digest = "A".repeat(64);
+        let expected = "a".repeat(64);
+        assert_eq!(
+            parse_sha256_text(&format!("{digest}  app.apk\n")).as_deref(),
+            Some(expected.as_str())
+        );
+        assert!(parse_sha256_text("not-a-digest").is_none());
     }
 
     #[test]

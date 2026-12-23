@@ -17,7 +17,6 @@ const PLATFORM_LABELS = {
     macos: 'macOS',
 };
 let updateCheckCache = null;
-let pendingUpdateHandle = null;
 let androidApkCache = null;
 
 function normalizeDesktopUpdate(update, platform, currentVersion) {
@@ -175,12 +174,15 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
             .then(({listen}) => listen('update-download-progress', (event) => {
                 if (disposed) return;
                 const payload = event?.payload;
-                if (!payload || payload.done) return;
-                const downloaded = Number(payload.downloaded) || 0;
+                if (!payload) return;
+                const done = !!payload.done;
                 const total = Number(payload.total) || 0;
-                const percent = payload.percent != null
-                    ? Math.max(0, Math.min(100, Number(payload.percent) || 0))
-                    : (total > 0 ? Math.min(100, (downloaded / total) * 100) : 0);
+                const downloaded = done && total > 0 ? total : Number(payload.downloaded) || 0;
+                const percent = done
+                    ? 100
+                    : payload.percent != null
+                        ? Math.max(0, Math.min(100, Number(payload.percent) || 0))
+                        : (total > 0 ? Math.min(100, (downloaded / total) * 100) : 0);
                 setUpdateProgress({downloaded, total, percent});
             }))
             .then((handle) => {
@@ -223,9 +225,9 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                 if (meta.platform === 'android') {
                     result = await api.checkUpdate();
                 } else {
-                    const found = await checkDesktopUpdate();
-                    pendingUpdateHandle = found || null;
+                    const found = await checkDesktopUpdate({ timeout: 12000 });
                     result = normalizeDesktopUpdate(found, meta.platform, meta.version);
+                    if (found?.close) await found.close().catch(() => {});
                 }
                 if (disposed) return;
                 updateCheckCache = result;
@@ -249,9 +251,9 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
             if (platform === 'android') {
                 result = await api.checkUpdate();
             } else {
-                const found = await checkDesktopUpdate();
-                pendingUpdateHandle = found || null;
+                const found = await checkDesktopUpdate({ timeout: 12000 });
                 result = normalizeDesktopUpdate(found, platform, appMeta.version || '');
+                if (found?.close) await found.close().catch(() => {});
             }
             updateCheckCache = result;
             setUpdateInfo(result);
@@ -282,6 +284,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                     asset.downloadUrl,
                     total || null,
                     updateInfo.latestVersion,
+                    asset.sha256Url || null,
                 );
                 apkPath = downloaded?.path || '';
                 background = !!downloaded?.background;
@@ -327,10 +330,10 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
         }
     };
 
-    const cancelAndroidDownload = async () => {
+    const cancelDownload = async () => {
         setUpdateMessage('正在取消下载…');
         try {
-            await api.cancelAndroidUpdate();
+            await api.cancelUpdateDownload();
         } catch (err) {
             setUpdateError(`取消下载失败：${errorText(err)}`);
         }
@@ -387,43 +390,26 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
             await installAndroidUpdate();
             return;
         }
-        const pending = pendingUpdateHandle;
-        if (!pending) {
-            setUpdateError('更新信息已失效，请重新检查更新');
-            return;
-        }
         setUpdateBusy('downloading');
         setUpdateError('');
         setUpdateMessage('');
-        let total = Number(updateInfo?.asset?.size || 0);
-        let downloaded = 0;
+        const total = Number(updateInfo?.asset?.size || 0);
         setUpdateProgress({downloaded: 0, total, percent: 0});
         try {
-            await pending.downloadAndInstall((event) => {
-                if (!event) return;
-                if (event.event === 'Started') {
-                    total = Number(event.data?.contentLength || total || 0);
-                    setUpdateProgress({downloaded: 0, total, percent: 0});
-                } else if (event.event === 'Progress') {
-                    downloaded += Number(event.data?.chunkLength || 0);
-                    const percent = total > 0 ? Math.min(100, (downloaded / total) * 100) : 0;
-                    setUpdateProgress({downloaded, total, percent});
-                } else if (event.event === 'Finished') {
-                    setUpdateBusy('installing');
-                    setUpdateProgress({
-                        downloaded: total || downloaded,
-                        total: total || downloaded,
-                        percent: 100,
-                    });
-                }
-            });
+            await api.downloadDesktopUpdate();
             updateCheckCache = null;
             setUpdateMessage('更新已安装，应用即将重启');
             setUpdateBusy('');
         } catch (err) {
-            setUpdateError(`更新失败：${errorText(err)}`);
+            const text = errorText(err);
+            const cancelled = text.includes('已取消');
             setUpdateBusy('');
             setUpdateProgress(null);
+            if (cancelled) {
+                setUpdateMessage('已取消下载。');
+            } else {
+                setUpdateError(`更新失败：${text}`);
+            }
         }
     };
 
@@ -726,11 +712,11 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                                         {updateBusy === 'installing'
                                             ? '下载完成，正在启动安装程序…'
                                             : updateProgress
-                                                ? `正在下载 ${formatBytes(updateProgress.downloaded)} / ${formatBytes(updateProgress.total)}（${Number(updateProgress.percent || 0).toFixed(0)}%），可最小化或锁屏，下载将在后台继续`
+                                                ? `正在下载 ${formatBytes(updateProgress.downloaded)} / ${formatBytes(updateProgress.total)}（${Number(updateProgress.percent || 0).toFixed(0)}%）${updateInfo.platform === 'android' ? '，可最小化或锁屏，下载将在后台继续' : '，自动选择最快镜像并分片并发下载'}`
                                                 : '正在连接下载服务器…'}
                                     </div>
-                                    {updateBusy === 'downloading' && updateInfo.platform === 'android' ? (
-                                        <button className="btn danger-ghost" onClick={cancelAndroidDownload}>
+                                    {updateBusy === 'downloading' ? (
+                                        <button className="btn danger-ghost" onClick={cancelDownload}>
                                             取消下载
                                         </button>
                                     ) : null}
@@ -782,7 +768,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                         ) : null}
                         {updateInfo.platform === 'android' ? (
                             <p className="field-hint" style={{marginTop: 8}}>
-                                将在应用内下载 APK，下载过程在后台运行（可最小化/锁屏），通知栏显示进度并支持取消；首次安装需允许「安装未知应用」，完成后可直接点击通知栏安装。
+                                将在应用内下载 APK（自动选择最快镜像并分片并发下载），下载过程在后台运行（可最小化/锁屏），通知栏显示进度并支持取消；首次安装需允许「安装未知应用」，完成后可直接点击通知栏安装。
                             </p>
                         ) : null}
                     </div>

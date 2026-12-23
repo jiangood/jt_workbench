@@ -28,6 +28,7 @@ npm run tauri build -- --debug --no-bundle        # 本地调试构建
 ```
 
 - 百度网盘配置、令牌保存在本机应用数据目录；设置页填写 AppKey / SecretKey 后使用设备码授权。
+- 应用内更新下载统一走 Rust 侧加速：自动并发探测 GitHub 直连与镜像源（gh-proxy / ghfast / ghproxy.net / moeyy 等），按可用源分片并发下载（Android 6 连接、桌面 8 连接，失败自动切换源并续传）；下载后 Android 按 Release `.sha256` 校验，桌面端按 Tauri Updater 签名校验后再安装。
 - 用户数据位置：
   - 笔记：`笔记/` + `.jt/index.json`
   - 书籍：`书籍/`、`书籍/已读完/` + `.jt/book-progress.json`

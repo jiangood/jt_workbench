@@ -152,13 +152,15 @@ export const api = {
     decrypt: (stored, password) => invoke('crypto_decrypt', {stored, password}),
     checkUpdate: () => invoke('check_update'),
     clearUpdateCache: () => invoke('clear_update_cache'),
-    downloadAndroidUpdate: (url, expectedSize, version) =>
+    downloadAndroidUpdate: (url, expectedSize, version, sha256Url) =>
         invoke('download_android_update', {
             url,
             expectedSize: expectedSize || null,
             version: version || null,
+            sha256Url: sha256Url || null,
         }),
-    cancelAndroidUpdate: () => invoke('cancel_android_update'),
+    downloadDesktopUpdate: () => invoke('download_desktop_update'),
+    cancelUpdateDownload: () => invoke('cancel_update_download'),
     androidUpdateIsForeground: () => invoke('android_update_is_foreground'),
     dismissUpdateNotification: () => invoke('dismiss_update_notification'),
     restartApp: () => invoke('restart_app'),
