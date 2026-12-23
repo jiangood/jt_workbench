@@ -214,7 +214,7 @@ fun ReaderScreen(
         ttsChunkIndex = -1
         ttsState = TtsUiState.PLAYING
         listenMode = true
-        service.startQueue(plan.chunks, chapter.title)
+        service.startQueue(plan.chunks, chapter.title, book.title)
     }
 
     fun toggleSpeech() {
@@ -851,6 +851,8 @@ fun ReaderScreen(
                         chunkCount = chunkCount,
                         speechRate = readerPrefs.speechRate,
                         onToggle = { toggleSpeech() },
+                        onPrev = { ttsService?.skipPrevious() },
+                        onNext = { ttsService?.skipNext() },
                         onStop = { stopSpeechInternal() },
                         onCycleRate = { cycleSpeechRate() },
                     )

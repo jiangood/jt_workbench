@@ -50,12 +50,14 @@ export const api = {
         invoke('music_cached_bytes', {id, filename}),
     musicServiceSync: (payload) => invoke('music_service_sync', payload),
     musicServiceStop: () => invoke('music_service_stop'),
-    ttsStart: (chunks, title, rate, volume) =>
-        invoke('tts_start', {chunks, title, rate, volume}),
-    ttsAppend: (chunks, title) => invoke('tts_append', {chunks, title}),
+    ttsStart: (chunks, title, rate, volume, bookTitle = '') =>
+        invoke('tts_start', {chunks, title, rate, volume, bookTitle}),
+    ttsAppend: (chunks, title, bookTitle = '') => invoke('tts_append', {chunks, title, bookTitle}),
     ttsPause: () => invoke('tts_pause'),
     ttsResume: () => invoke('tts_resume'),
     ttsStop: () => invoke('tts_stop'),
+    ttsPrev: () => invoke('tts_prev'),
+    ttsNext: () => invoke('tts_next'),
     ttsSetRate: (rate) => invoke('tts_set_rate', {rate}),
     ttsSetVolume: (volume) => invoke('tts_set_volume', {volume}),
     ttsOpenSettings: () => invoke('tts_open_settings'),
@@ -69,6 +71,38 @@ export const api = {
         invoke('music_apply_fix', {id, path, version, format, title, artist, album}),
     aiConfigGet: () => invoke('ai_config_get'),
     aiConfigSave: (payload) => invoke('ai_config_save', {payload}),
+    musicOnlineSearch: (keyword, source = '', title = '', artist = '') =>
+        invoke('music_online_search', {
+            keyword,
+            source: source || null,
+            title: title || null,
+            artist: artist || null,
+        }),
+    musicOnlineDownload: ({source, onlineId, title, artist, album, quality, folder}) =>
+        invoke('music_online_download', {
+            source,
+            onlineId,
+            title,
+            artist: artist || null,
+            album: album || null,
+            quality: quality || null,
+            folder: folder || null,
+        }),
+    musicOnlineReplace: ({
+        trackId, path, version, format, source, onlineId, title, artist, album, quality,
+    }) =>
+        invoke('music_online_replace', {
+            trackId,
+            path,
+            version,
+            format: format || null,
+            source,
+            onlineId,
+            title: title || null,
+            artist: artist || null,
+            album: album || null,
+            quality: quality || null,
+        }),
     musicGetTags: (id, path, version, format) =>
         invoke('music_get_tags', {id, path, version, format}),
     musicUpdateTags: (id, path, version, format, title, artist, album) =>

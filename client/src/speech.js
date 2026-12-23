@@ -242,7 +242,7 @@ export class SpeechPlayer {
         }
     }
 
-    start(chunks = [], label = '') {
+    start(chunks = [], label = '', bookTitle = '') {
         if (!speechSupported()) return false
         const list = this.toChunks(chunks)
         if (!list.length) return false
@@ -254,14 +254,14 @@ export class SpeechPlayer {
         this.startWatchdog()
         this.setupListener()
         this.emit()
-        Promise.resolve(api.ttsStart(list, label || '', this.rate, this.volume)).catch(() => {
+        Promise.resolve(api.ttsStart(list, label || '', this.rate, this.volume, bookTitle || '')).catch(() => {
             this.fail('无法启动语音朗读', 'error')
         })
         return true
     }
 
     /** 追加后续章节；当前章节已播完时会自动继续 */
-    append(chunks = [], label = '') {
+    append(chunks = [], label = '', bookTitle = '') {
         if (!this.active) return false
         const list = this.toChunks(chunks)
         if (!list.length) return false
@@ -271,7 +271,7 @@ export class SpeechPlayer {
         else this.segmentChunks.push(...list)
         this.drained = false
         this.lastProgressAt = Date.now()
-        Promise.resolve(api.ttsAppend(list, label || '')).catch(() => {
+        Promise.resolve(api.ttsAppend(list, label || '', bookTitle || '')).catch(() => {
             this.fail('语音朗读中断', 'error')
         })
         return true
@@ -296,6 +296,18 @@ export class SpeechPlayer {
         if (!this.active) return false
         if (this.paused) this.resume()
         else this.pause()
+        return true
+    }
+
+    prev() {
+        if (!this.active) return false
+        Promise.resolve(api.ttsPrev()).catch(() => {})
+        return true
+    }
+
+    next() {
+        if (!this.active) return false
+        Promise.resolve(api.ttsNext()).catch(() => {})
         return true
     }
 

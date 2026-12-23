@@ -25,6 +25,7 @@ import app.tauri.plugin.Plugin
 class TtsStartArgs {
   var chunks: List<String> = emptyList()
   var title: String = ""
+  var bookTitle: String = ""
   var rate: Float = 1f
   var volume: Float = 1f
 }
@@ -33,6 +34,7 @@ class TtsStartArgs {
 class TtsAppendArgs {
   var chunks: List<String> = emptyList()
   var title: String = ""
+  var bookTitle: String = ""
 }
 
 @InvokeArg
@@ -143,7 +145,7 @@ class TtsServicePlugin(private val activity: Activity) : Plugin(activity) {
       withService(invoke) { svc ->
         svc.setRate(args.rate)
         svc.setVolume(args.volume)
-        svc.startQueue(chunks, args.title)
+        svc.startQueue(chunks, args.title, args.bookTitle)
       }
     } catch (ex: Exception) {
       val message = ex.message ?: "启动语音朗读失败"
@@ -161,7 +163,7 @@ class TtsServicePlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve()
         return
       }
-      withService(invoke) { svc -> svc.appendQueue(chunks, args.title) }
+      withService(invoke) { svc -> svc.appendQueue(chunks, args.title, args.bookTitle) }
     } catch (ex: Exception) {
       val message = ex.message ?: "追加语音朗读内容失败"
       Logger.error(message)
@@ -182,6 +184,16 @@ class TtsServicePlugin(private val activity: Activity) : Plugin(activity) {
   @Command
   fun stop(invoke: Invoke) {
     withService(invoke) { svc -> svc.stop() }
+  }
+
+  @Command
+  fun prev(invoke: Invoke) {
+    withService(invoke) { svc -> svc.skipPrevious() }
+  }
+
+  @Command
+  fun next(invoke: Invoke) {
+    withService(invoke) { svc -> svc.skipNext() }
   }
 
   @Command

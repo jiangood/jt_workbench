@@ -43,6 +43,8 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -292,6 +294,8 @@ internal fun TtsMiniBar(
     chunkCount: Int,
     speechRate: Float,
     onToggle: () -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
     onStop: () -> Unit,
     onCycleRate: () -> Unit,
 ) {
@@ -335,12 +339,18 @@ internal fun TtsMiniBar(
         ) {
             Text(formatSpeechRate(speechRate), color = theme.fg, style = MaterialTheme.typography.labelMedium)
         }
+        IconButton(onClick = onPrev) {
+            Icon(Icons.Filled.SkipPrevious, contentDescription = "上一句", tint = theme.fg)
+        }
         IconButton(onClick = onToggle) {
             Icon(
                 if (state == TtsUiState.PLAYING) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                 contentDescription = if (state == TtsUiState.PLAYING) "暂停听书" else "继续听书",
                 tint = theme.fg,
             )
+        }
+        IconButton(onClick = onNext) {
+            Icon(Icons.Filled.SkipNext, contentDescription = "下一句", tint = theme.fg)
         }
         IconButton(onClick = onStop) {
             Icon(Icons.Filled.Stop, contentDescription = "停止听书", tint = theme.fg)

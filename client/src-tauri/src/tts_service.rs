@@ -43,6 +43,7 @@ pub async fn tts_start(
     title: String,
     rate: Option<f64>,
     volume: Option<f64>,
+    book_title: Option<String>,
 ) -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
@@ -51,6 +52,7 @@ pub async fn tts_start(
             json!({
                 "chunks": chunks,
                 "title": title,
+                "bookTitle": book_title.unwrap_or_default(),
                 "rate": rate.unwrap_or(1.0),
                 "volume": volume.unwrap_or(1.0),
             }),
@@ -58,18 +60,30 @@ pub async fn tts_start(
         .await?;
     }
     #[cfg(not(target_os = "android"))]
-    let _ = (chunks, title, rate, volume);
+    let _ = (chunks, title, rate, volume, book_title);
     Ok(())
 }
 
 #[tauri::command]
-pub async fn tts_append(chunks: Vec<String>, title: String) -> Result<(), String> {
+pub async fn tts_append(
+    chunks: Vec<String>,
+    title: String,
+    book_title: Option<String>,
+) -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
-        invoke_android("append", json!({ "chunks": chunks, "title": title })).await?;
+        invoke_android(
+            "append",
+            json!({
+                "chunks": chunks,
+                "title": title,
+                "bookTitle": book_title.unwrap_or_default(),
+            }),
+        )
+        .await?;
     }
     #[cfg(not(target_os = "android"))]
-    let _ = (chunks, title);
+    let _ = (chunks, title, book_title);
     Ok(())
 }
 
@@ -91,6 +105,20 @@ pub async fn tts_resume() -> Result<(), String> {
 pub async fn tts_stop() -> Result<(), String> {
     #[cfg(target_os = "android")]
     invoke_android("stop", json!({})).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn tts_prev() -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    invoke_android("prev", json!({})).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn tts_next() -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    invoke_android("next", json!({})).await?;
     Ok(())
 }
 

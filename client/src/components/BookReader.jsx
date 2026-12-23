@@ -191,6 +191,42 @@ function PauseIcon() {
     );
 }
 
+function SkipIcon({direction = 1}) {
+    return (
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"
+             style={direction < 0 ? {transform: 'scaleX(-1)'} : undefined}
+             aria-hidden="true">
+            <path d="M6 6l8 6-8 6V6z"/>
+            <rect x="16" y="6" width="2.4" height="12" rx="1"/>
+        </svg>
+    );
+}
+
+function SpeechMiniBar({theme, status, title, text, onToggle, onPrev, onNext, onStop}) {
+    const paused = status === 'paused';
+    return (
+        <div className="speech-mini" style={themeStyle(theme)} role="region" aria-label="正在听书">
+            <div className="speech-mini-info">
+                <div className="speech-mini-title">{title || '听书'}</div>
+                <div className="speech-mini-sub">
+                    {text || (paused ? '已暂停' : '正在朗读…')}
+                </div>
+            </div>
+            <button className="speech-mini-btn" onClick={onPrev} aria-label="上一句" title="上一句">
+                <SkipIcon direction={-1}/>
+            </button>
+            <button className="speech-mini-btn speech-mini-toggle" onClick={onToggle}
+                    aria-label={paused ? '继续听书' : '暂停听书'} title={paused ? '继续听书' : '暂停听书'}>
+                {paused ? <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M8 5l11 7-11 7V5z"/></svg> : <PauseIcon/>}
+            </button>
+            <button className="speech-mini-btn" onClick={onNext} aria-label="下一句" title="下一句">
+                <SkipIcon direction={1}/>
+            </button>
+            <button className="speech-mini-btn speech-mini-close" onClick={onStop} aria-label="停止听书" title="停止听书">×</button>
+        </div>
+    );
+}
+
 function ReaderSettingsModal({
     open,
     prefs,
@@ -303,7 +339,7 @@ function ReaderSettingsModal({
                 ) : null}
                 <p className="field-hint reader-settings-tip">
                     提示：轻点正文中央显示 / 隐藏工具栏；隐藏后轻点左右两侧可前后翻页。
-                    {speechAvailable ? '听书入口在顶栏喇叭按钮，暂停/停止也在「更多」菜单里。' : ''}
+                    {speechAvailable ? '听书入口在顶栏喇叭按钮；锁屏或切到后台会继续朗读，通知栏和锁屏可暂停、切句。' : ''}
                 </p>
             </div>
         </Modal>
@@ -521,6 +557,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     const [speechRate, setSpeechRate] = useState(() => loadSpeechRate());
     const [speechVolume, setSpeechVolume] = useState(() => loadSpeechVolume());
     const [speechAlert, setSpeechAlert] = useState(null);
+    const [speechText, setSpeechText] = useState('');
 
     const viewerRef = useRef(null);
     const renditionRef = useRef(null);
@@ -656,14 +693,14 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
             const chunks = await chapterSpeechChunks(next, href);
             if (!player.active) return;
             if (chunks.length) {
-                player.append(chunks, currentTocTitle(href, next));
+                player.append(chunks, currentTocTitle(href, next), book.title);
                 return;
             }
             next += 1;
         }
         player.stop();
         setNotice('已朗读到最后一章');
-    }, [chapterSpeechChunks, currentTocTitle]);
+    }, [book.title, chapterSpeechChunks, currentTocTitle]);
     speechContinueRef.current = continueSpeechNextChapter;
 
     /** 高亮正在朗读的句子，并把正文滚到它附近 */
@@ -725,7 +762,10 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
             onDrained: () => {
                 void speechContinueRef.current?.();
             },
-            onChunk: (text) => handleSpeechChunk(text),
+            onChunk: (text) => {
+                setSpeechText(text || '');
+                handleSpeechChunk(text);
+            },
             onError: (message, code) => {
                 if (code === 'no-engine' || code === 'no-voice') {
                     setSpeechAlert({
@@ -771,11 +811,11 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
             const title = currentTocTitle(href, startIndex);
             player.setRate(speechRateRef.current);
             player.setVolume(speechVolumeRef.current);
-            if (!player.start(chunks, title)) setNotice('无法启动语音朗读');
+            if (!player.start(chunks, title, book.title)) setNotice('无法启动语音朗读');
         } finally {
             speechStartingRef.current = false;
         }
-    }, [chapterSpeechChunks, currentTocTitle]);
+    }, [book.title, chapterSpeechChunks, currentTocTitle]);
 
     const toggleSpeech = useCallback(() => {
         const player = speechRef.current;
@@ -787,6 +827,23 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     const stopSpeech = useCallback(() => {
         try {
             speechRef.current?.stop();
+        } catch {
+            /* ignore */
+        }
+        setSpeechText('');
+    }, []);
+
+    const prevSpeechSentence = useCallback(() => {
+        try {
+            speechRef.current?.prev();
+        } catch {
+            /* ignore */
+        }
+    }, []);
+
+    const nextSpeechSentence = useCallback(() => {
+        try {
+            speechRef.current?.next();
         } catch {
             /* ignore */
         }
@@ -1189,6 +1246,18 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                 onSpeechToggle={toggleSpeech}
                 onSpeechStop={stopSpeech}
             />
+            {speechStatus !== 'idle' ? (
+                <SpeechMiniBar
+                    theme={theme}
+                    status={speechStatus}
+                    title={chapterTitle}
+                    text={speechText}
+                    onToggle={toggleSpeech}
+                    onPrev={prevSpeechSentence}
+                    onNext={nextSpeechSentence}
+                    onStop={stopSpeech}
+                />
+            ) : null}
             <div className="reader-stage" style={{background: theme.bg}}>
                 <div
                     ref={viewerRef}

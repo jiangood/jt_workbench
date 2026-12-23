@@ -11,11 +11,13 @@ import android.graphics.drawable.Icon
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaMetadata
 import android.media.MediaPlayer
 import android.media.audiofx.LoudnessEnhancer
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Binder
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -43,7 +45,10 @@ import kotlin.math.roundToInt
 class TtsService : Service() {
 
     companion object {
+        const val ACTION_START = "com.jt.workbench.tts.START"
         const val ACTION_TOGGLE = "com.jt.workbench.tts.TOGGLE"
+        const val ACTION_PREV = "com.jt.workbench.tts.PREV"
+        const val ACTION_NEXT = "com.jt.workbench.tts.NEXT"
         const val ACTION_STOP = "com.jt.workbench.tts.STOP"
 
         private const val CHANNEL_ID = "jt_tts"
@@ -87,6 +92,7 @@ class TtsService : Service() {
     private var paused = false
     private var rate = 1.0f
     private var label = ""
+    private var bookTitle = ""
     private var runId = 0
 
     /* ---------------- 音频输出 ---------------- */
@@ -174,14 +180,17 @@ class TtsService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            ACTION_START -> main.post { if (speaking || paused || waiting) ensureForeground() }
             ACTION_TOGGLE -> main.post { if (paused) resume() else pause() }
+            ACTION_PREV -> main.post { skipPrevious() }
+            ACTION_NEXT -> main.post { skipNext() }
             ACTION_STOP -> main.post { stop() }
         }
         return START_NOT_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        stop()
+        // 和媒体播放一样：划掉最近任务后朗读继续，由通知栏 / 锁屏控制停止
         super.onTaskRemoved(rootIntent)
     }
 
@@ -213,7 +222,7 @@ class TtsService : Service() {
 
     /* ---------------- 队列控制 ---------------- */
 
-    fun startQueue(list: List<String>, title: String) {
+    fun startQueue(list: List<String>, title: String, bookTitle: String = "") {
         if (list.isEmpty()) return
         if (unsupported) {
             // 用户可能刚安装了语音引擎：重新扫描一次
@@ -229,6 +238,7 @@ class TtsService : Service() {
         directFallback = false
         pausedByFocus = false
         label = title
+        this.bookTitle = bookTitle
         chunks.clear()
         chunks.addAll(list)
         cursor = 0
@@ -240,6 +250,7 @@ class TtsService : Service() {
         acquireWakeLock()
         ensureForeground()
         if (!speaking) return
+        ensureStarted()
         if (ready) {
             requestAudioFocus()
             playCurrent()
@@ -250,9 +261,10 @@ class TtsService : Service() {
         emit("start")
     }
 
-    fun appendQueue(list: List<String>, title: String) {
+    fun appendQueue(list: List<String>, title: String, bookTitle: String = "") {
         if (list.isEmpty() || unsupported) return
         if (title.isNotBlank()) label = title
+        if (bookTitle.isNotBlank()) this.bookTitle = bookTitle
         val idle = !speaking && !paused
         if (cursor >= chunks.size) {
             chunks.clear()
@@ -272,6 +284,7 @@ class TtsService : Service() {
             acquireWakeLock()
             ensureForeground()
             if (!speaking) return
+            ensureStarted()
             if (ready) {
                 requestAudioFocus()
                 playCurrent()
@@ -281,6 +294,42 @@ class TtsService : Service() {
             emit("start")
         }
         updateNotification()
+    }
+
+    /** 标记为已启动服务：解绑 Activity 后仍继续后台朗读 */
+    private fun ensureStarted() {
+        try {
+            startService(Intent(this, TtsService::class.java).setAction(ACTION_START))
+        } catch (_: Exception) {
+        }
+    }
+
+    /** 上一句 / 下一句（通知栏、锁屏与前端迷你条共用） */
+    fun skipPrevious() {
+        skipTo(cursor - 1, restartAtEdge = true)
+    }
+
+    fun skipNext() {
+        skipTo(cursor + 1, restartAtEdge = false)
+    }
+
+    private fun skipTo(target: Int, restartAtEdge: Boolean) {
+        if (chunks.isEmpty() || (!speaking && !paused)) return
+        val clamped = target.coerceIn(0, chunks.size - 1)
+        if (clamped == cursor && !restartAtEdge) return
+        cursor = clamped
+        releasePlayer()
+        cancelPendingSynth()
+        if (speaking && !paused) {
+            if (!ready) {
+                pendingPlay = true
+                updateNotification()
+                return
+            }
+            playCurrent()
+        } else {
+            updateNotification()
+        }
     }
 
     fun pause() {
@@ -346,6 +395,8 @@ class TtsService : Service() {
         pausedByFocus = false
         chunks.clear()
         cursor = 0
+        label = ""
+        bookTitle = ""
         directUtterance = ""
         runId += 1
         releasePlayer()
@@ -356,6 +407,7 @@ class TtsService : Service() {
         updatePlaybackState()
         removeForeground()
         if (wasActive) emit("stopped")
+        stopSelf()
     }
 
     fun setRate(value: Float) {
@@ -603,6 +655,7 @@ class TtsService : Service() {
             applyVolumeGain()
             mp.start()
             emit("chunk", index)
+            updateNotification()
         } catch (e: Exception) {
             Log.w(TAG, "合成语音播放失败，回退系统直读", e)
             releasePlayer()
@@ -654,6 +707,7 @@ class TtsService : Service() {
         val id = "jt-$runId-$synthEpoch-$synthSeq-$index-direct"
         directUtterance = id
         emit("chunk", index)
+        updateNotification()
         val params = Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
         }
@@ -907,6 +961,7 @@ class TtsService : Service() {
     /* ---------------- 前台服务 / 通知 ---------------- */
 
     private fun createChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = getSystemService(NotificationManager::class.java) ?: return
         val channel = NotificationChannel(
             CHANNEL_ID,
@@ -923,11 +978,15 @@ class TtsService : Service() {
         val notification = buildNotification()
         if (!foreground) {
             try {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                    )
+                } else {
+                    startForeground(NOTIFICATION_ID, notification)
+                }
             } catch (_: Exception) {
                 speaking = false
                 waiting = false
@@ -952,6 +1011,7 @@ class TtsService : Service() {
         if (!foreground) return
         stopForeground(STOP_FOREGROUND_REMOVE)
         foreground = false
+        getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
     }
 
     private fun updateNotification() {
@@ -970,6 +1030,11 @@ class TtsService : Service() {
             launchIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val prev = Notification.Action.Builder(
+            Icon.createWithResource(this, android.R.drawable.ic_media_previous),
+            "上一句",
+            serviceIntent(ACTION_PREV)
+        ).build()
         val toggle = if (paused) {
             Notification.Action.Builder(
                 Icon.createWithResource(this, android.R.drawable.ic_media_play),
@@ -983,27 +1048,59 @@ class TtsService : Service() {
                 serviceIntent(ACTION_TOGGLE)
             ).build()
         }
+        val next = Notification.Action.Builder(
+            Icon.createWithResource(this, android.R.drawable.ic_media_next),
+            "下一句",
+            serviceIntent(ACTION_NEXT)
+        ).build()
         val stop = Notification.Action.Builder(
             Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
             "停止",
             serviceIntent(ACTION_STOP)
         ).build()
 
-        val builder = Notification.Builder(this, CHANNEL_ID)
+        val preview = currentPreview()
+        val titleText = label.ifBlank { bookTitle.ifBlank { "听书" } }
+        val contentText = when {
+            paused -> if (preview.isNotBlank()) "已暂停 · $preview" else "已暂停"
+            speaking -> preview.ifBlank { "正在朗读…" }
+            waiting -> "已读完本章"
+            else -> preview.ifBlank { "点击返回阅读" }
+        }
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        builder
             .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle(if (paused) "听书已暂停" else "正在听书")
-            .setContentText(label.ifBlank { "点击返回阅读" })
+            .setContentTitle(titleText)
+            .setContentText(contentText)
+            .setSubText(bookTitle.takeIf { it.isNotBlank() && it != titleText })
             .setContentIntent(open)
+            .setDeleteIntent(serviceIntent(ACTION_STOP))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setShowWhen(false)
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .addAction(prev)
             .addAction(toggle)
+            .addAction(next)
             .addAction(stop)
 
-        val style = Notification.MediaStyle().setShowActionsInCompactView(0, 1)
+        val style = Notification.MediaStyle().setShowActionsInCompactView(0, 1, 2)
         mediaSession?.let { style.setMediaSession(it.sessionToken) }
         return builder.setStyle(style).build()
+    }
+
+    private fun currentPreview(): String {
+        val text = chunks.getOrNull(cursor)
+            ?.replace(Regex("\\s+"), " ")
+            ?.trim()
+            .orEmpty()
+        return if (text.length > 64) text.take(64) + "…" else text
     }
 
     private fun serviceIntent(action: String): PendingIntent =
@@ -1025,6 +1122,14 @@ class TtsService : Service() {
                     main.post { pause() }
                 }
 
+                override fun onSkipToPrevious() {
+                    main.post { skipPrevious() }
+                }
+
+                override fun onSkipToNext() {
+                    main.post { skipNext() }
+                }
+
                 override fun onStop() {
                     main.post { stop() }
                 }
@@ -1034,9 +1139,18 @@ class TtsService : Service() {
 
     private fun updatePlaybackState() {
         val session = mediaSession ?: return
+        val titleText = label.ifBlank { bookTitle.ifBlank { "听书" } }
+        session.setMetadata(
+            MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, titleText)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, bookTitle.ifBlank { "个人工作台" })
+                .putString(MediaMetadata.METADATA_KEY_ALBUM, currentPreview())
+                .build()
+        )
         val state = when {
             paused -> PlaybackState.STATE_PAUSED
             speaking -> PlaybackState.STATE_PLAYING
+            waiting -> PlaybackState.STATE_BUFFERING
             else -> PlaybackState.STATE_STOPPED
         }
         session.setPlaybackState(
@@ -1045,7 +1159,9 @@ class TtsService : Service() {
                     PlaybackState.ACTION_PLAY or
                         PlaybackState.ACTION_PAUSE or
                         PlaybackState.ACTION_PLAY_PAUSE or
-                        PlaybackState.ACTION_STOP
+                        PlaybackState.ACTION_STOP or
+                        PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+                        PlaybackState.ACTION_SKIP_TO_NEXT
                 )
                 .setState(
                     state,
