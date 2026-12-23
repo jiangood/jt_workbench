@@ -68,6 +68,35 @@ internal fun correctedMusicNames(filename: String?, tags: AudioTagFields): Corre
     )
 }
 
+internal fun sanitizeFilenamePart(value: String): String {
+    val cleaned = buildString {
+        for (ch in value) {
+            append(
+                when (ch) {
+                    '/', '\\', ':', '*', '?', '"', '<', '>', '|' -> '_'
+                    else -> if (ch.isISOControl()) '_' else ch
+                },
+            )
+        }
+    }
+    return cleaned.trim().replace(Regex("\\s+"), " ").trim('.', ' ')
+}
+
+internal fun correctedMusicFilename(filename: String?, title: String, artist: String?): String {
+    val safeTitle = sanitizeFilenamePart(title)
+    val safeArtist = artist?.let(::sanitizeFilenamePart)?.takeIf { it.isNotEmpty() }
+    val stem = when {
+        safeTitle.isNotEmpty() && safeArtist != null -> "$safeTitle - $safeArtist"
+        safeTitle.isNotEmpty() -> safeTitle
+        safeArtist != null -> safeArtist
+        else -> "未命名音乐"
+    }
+    val name = filename.orEmpty().trim()
+    val dot = name.lastIndexOf('.')
+    val ext = if (dot > 0 && dot < name.length - 1) name.substring(dot + 1).trim() else ""
+    return if (ext.isEmpty()) stem else "$stem.$ext"
+}
+
 internal fun musicKeyForFilename(filename: String): String = "baidu:音乐/$filename"
 
 internal fun musicIdForFilename(filename: String): String =

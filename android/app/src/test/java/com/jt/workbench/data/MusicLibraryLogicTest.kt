@@ -44,6 +44,22 @@ class MusicLibraryLogicTest {
     }
 
     @Test
+    fun correctedFilenameUsesTitleArtistAndOriginalExtension() {
+        assertEquals(
+            "新歌名 - 歌手.mp3",
+            correctedMusicFilename("旧名字.mp3", "新歌名", "歌手"),
+        )
+        assertEquals(
+            "A_B_C - D_E.flac",
+            correctedMusicFilename("旧名字.flac", "A/B:C", "D?E"),
+        )
+        assertEquals(
+            "纯歌名.mp3",
+            correctedMusicFilename("旧名字.mp3", "纯歌名", null),
+        )
+    }
+
+    @Test
     fun recognizesAudioExtensions() {
         assertEquals("mp3", audioExtensionOf("a.MP3"))
         assertEquals("flac", audioExtensionOf("a.b.flac"))

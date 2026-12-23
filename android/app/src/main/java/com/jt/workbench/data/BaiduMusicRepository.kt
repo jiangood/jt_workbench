@@ -850,76 +850,68 @@ class BaiduMusicRepository(
         return if (artist.isNotEmpty()) "$artist - ${item.title}" else item.title
     }
 
-    suspend fun fixNames(
-        items: List<MusicItem>,
-        targetId: String? = null,
-    ): MusicAutoResult = withContext(Dispatchers.IO) {
-        val targets = resolveTargets(items, targetId)
-        if (targets.size > 200) throw ApiException("一次最多处理 200 首音乐")
-        var success = 0
-        var skipped = 0
-        var failed = 0
-        val failures = ArrayList<MusicAutoFailure>()
-        for (item in targets) {
-            currentCoroutineContext().ensureActive()
+    suspend fun previewFixName(item: MusicItem): MusicFixNamePreview = withContext(Dispatchers.IO) {
+        val remotePath = item.remotePath?.takeIf { it.isNotBlank() }
+            ?: throw ApiException("音乐文件缺少网盘路径")
+        val filename = item.filename?.takeIf { it.isNotBlank() }
+            ?: remotePath.substringAfterLast('/')
+        val cache = musicCache
+        val cachedAudio = cache?.audioFile(item.id)
+            ?.takeIf { cache.info(item.id)?.version == item.version }
+        val tags = if (cachedAudio != null) {
+            readAudioTags(cachedAudio)
+        } else {
+            val tempFile = cache?.newTempFile(item.id)
+                ?: File.createTempFile("music-tags-", ".audio")
             try {
-                val remotePath = item.remotePath?.takeIf { it.isNotBlank() }
-                    ?: throw ApiException("音乐文件缺少网盘路径")
-                val filename = item.filename?.takeIf { it.isNotBlank() }
-                    ?: remotePath.substringAfterLast('/')
-                val cache = musicCache
-                val cachedAudio = cache?.audioFile(item.id)
-                    ?.takeIf { cache.info(item.id)?.version == item.version }
-                val tags = if (cachedAudio != null) {
-                    readAudioTags(cachedAudio)
-                } else {
-                    val tempFile = cache?.newTempFile(item.id)
-                        ?: File.createTempFile("music-tags-", ".audio")
-                    try {
-                        tempFile.writeBytes(downloadBytesBlocking(remotePath))
-                        readAudioTags(tempFile)
-                    } finally {
-                        if (tempFile.exists()) tempFile.delete()
-                    }
-                }
-                val corrected = correctedMusicNames(filename, tags)
-                val duration = corrected.duration ?: item.duration
-                cache?.saveNameOverride(
-                    item.id,
-                    MusicNameOverride(
-                        version = item.version,
-                        title = corrected.title,
-                        artist = corrected.artist,
-                        album = corrected.album,
-                        duration = duration,
-                        hasTags = corrected.hasTags,
-                    ),
-                )
-                val changed = corrected.title != item.title ||
-                    corrected.artist != item.artist ||
-                    corrected.album != item.album ||
-                    duration != item.duration
-                if (changed || (!item.hasTags && corrected.hasTags)) {
-                    success++
-                } else {
-                    skipped++
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: UnauthorizedException) {
-                throw e
-            } catch (e: Throwable) {
-                failed++
-                failures.add(MusicAutoFailure(item.id, failureTitle(item), e.message ?: "处理失败"))
+                tempFile.writeBytes(downloadBytesBlocking(remotePath))
+                readAudioTags(tempFile)
+            } finally {
+                if (tempFile.exists()) tempFile.delete()
             }
         }
-        MusicAutoResult(
-            total = targets.size,
-            success = success,
-            skipped = skipped,
-            failed = failed,
-            failures = failures,
+        val corrected = correctedMusicNames(filename, tags)
+        val nextFilename = correctedMusicFilename(filename, corrected.title, corrected.artist)
+        MusicFixNamePreview(
+            title = corrected.title,
+            artist = corrected.artist,
+            album = corrected.album,
+            duration = corrected.duration ?: item.duration,
+            hasTags = corrected.hasTags,
+            currentFilename = filename,
+            filename = nextFilename,
+            changed = nextFilename != filename,
         )
+    }
+
+    /** 重命名网盘中的音频文件（同名 .lrc 跟随），并清理旧 id 的本地缓存。 */
+    suspend fun renameMusicFile(item: MusicItem, newFilename: String): String? = withContext(Dispatchers.IO) {
+        val remotePath = item.remotePath?.takeIf { it.isNotBlank() }
+            ?: throw ApiException("音乐文件缺少网盘路径")
+        api.netdiskRename(remotePath, newFilename)
+        var lrcWarning: String? = null
+        val lrcPath = item.lrcPath?.takeIf { it.isNotBlank() }
+        if (lrcPath != null) {
+            val oldLrcName = item.lrcFilename?.takeIf { it.isNotBlank() }
+                ?: lrcPath.substringAfterLast('/')
+            val lrcDot = oldLrcName.lastIndexOf('.')
+            val lrcExt = if (lrcDot > 0) oldLrcName.substring(lrcDot) else ".lrc"
+            val newStem = newFilename.substringBeforeLast('.', newFilename)
+            val newLrcName = "$newStem$lrcExt"
+            if (newLrcName != oldLrcName) {
+                try {
+                    api.netdiskRename(lrcPath, newLrcName)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: UnauthorizedException) {
+                    throw e
+                } catch (e: Throwable) {
+                    lrcWarning = "歌词重命名失败：${e.message ?: "未知错误"}"
+                }
+            }
+        }
+        musicCache?.remove(item.id)
+        lrcWarning
     }
 
     suspend fun autoLyrics(

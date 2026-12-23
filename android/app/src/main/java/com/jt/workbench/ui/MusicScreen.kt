@@ -66,6 +66,7 @@ import com.jt.workbench.TransferNotifications
 import com.jt.workbench.data.BaiduMusicRepository
 import com.jt.workbench.data.CachedMusic
 import com.jt.workbench.data.LrcParser
+import com.jt.workbench.data.MusicFixNamePreview
 import com.jt.workbench.data.MusicItem
 import com.jt.workbench.data.UnauthorizedException
 import com.jt.workbench.data.filterMusic
@@ -115,6 +116,7 @@ fun MusicScreen(
     var pendingRemoval by remember { mutableStateOf<MusicItem?>(null) }
     var autoRunning by remember { mutableStateOf(false) }
     var lyricStatus by remember { mutableStateOf<String?>(null) }
+    var fixNamePreview by remember { mutableStateOf<Pair<MusicItem, MusicFixNamePreview>?>(null) }
     val requestTransferNotification = rememberTransferNotificationRequester()
     val searchFocus = remember { FocusRequester() }
 
@@ -208,11 +210,8 @@ fun MusicScreen(
 
     fun runAutoTask(kind: String, target: MusicItem?) {
         if (autoRunning) return
-        val label = when (kind) {
-            "metadata" -> "自动编辑音频标签"
-            "names" -> "纠正歌曲名"
-            else -> "自动搜索歌词"
-        }
+        val metadata = kind == "metadata"
+        val label = if (metadata) "自动编辑音频标签" else "自动搜索歌词"
         val subject = target?.let { "《${it.title}》" } ?: "正在处理音乐曲库…"
         requestTransferNotification()
         autoRunning = true
@@ -221,10 +220,10 @@ fun MusicScreen(
         scope.launch {
             TransferNotifications.start(context, TransferKind.UPLOAD, "正在$label", subject)
             try {
-                val result = when (kind) {
-                    "metadata" -> repository.autoMetadata(libraryTracks, target?.id, overwrite = target != null)
-                    "names" -> repository.fixNames(libraryTracks, target?.id)
-                    else -> repository.autoLyrics(libraryTracks, target?.id, overwrite = target != null)
+                val result = if (metadata) {
+                    repository.autoMetadata(libraryTracks, target?.id, overwrite = target != null)
+                } else {
+                    repository.autoLyrics(libraryTracks, target?.id, overwrite = target != null)
                 }
                 val summary = buildString {
                     append("$label 完成：成功 ${result.success} 首")
@@ -249,6 +248,54 @@ fun MusicScreen(
             } catch (e: Throwable) {
                 lyricStatus = "$label 失败：${e.message ?: "未知错误"}"
                 TransferNotifications.finish(context, "$label 失败", lyricStatus.orEmpty(), error = true)
+            } finally {
+                autoRunning = false
+            }
+        }
+    }
+
+    fun openFixName(music: MusicItem) {
+        if (autoRunning) return
+        autoRunning = true
+        error = null
+        lyricStatus = "正在读取《${music.title}》的音频标签…"
+        scope.launch {
+            try {
+                val preview = repository.previewFixName(music)
+                lyricStatus = if (preview.changed) {
+                    null
+                } else {
+                    "《${music.title}》文件名已符合「歌名 - 歌手」规范"
+                }
+                if (preview.changed) fixNamePreview = music to preview
+            } catch (e: UnauthorizedException) {
+                lyricStatus = null
+                onUnauthorized()
+            } catch (e: Throwable) {
+                lyricStatus = "读取音频标签失败：${e.message ?: "未知错误"}"
+            } finally {
+                autoRunning = false
+            }
+        }
+    }
+
+    fun applyFixName(music: MusicItem, preview: MusicFixNamePreview) {
+        if (autoRunning) return
+        autoRunning = true
+        error = null
+        lyricStatus = "正在纠正歌曲名并重命名网盘文件…"
+        scope.launch {
+            try {
+                val warning = repository.renameMusicFile(music, preview.filename)
+                MusicPlayback.stopIfCurrent(music.id)
+                val suffix = if (warning.isNullOrBlank()) "" else "（$warning）"
+                lyricStatus = "已纠正并重命名为 ${preview.filename}$suffix"
+                refreshKey++
+            } catch (e: UnauthorizedException) {
+                lyricStatus = null
+                onUnauthorized()
+            } catch (e: Throwable) {
+                lyricStatus = "纠正歌曲名失败：${e.message ?: "未知错误"}"
             } finally {
                 autoRunning = false
             }
@@ -477,7 +524,7 @@ fun MusicScreen(
                                                 enabled = !busy,
                                                 onClick = {
                                                     menuOpen = false
-                                                    runAutoTask("names", target = music)
+                                                    openFixName(music)
                                                 },
                                             )
                                         }
@@ -511,6 +558,53 @@ fun MusicScreen(
                 }
             }
         }
+    }
+
+    val fixing = fixNamePreview
+    if (fixing != null) {
+        val (music, preview) = fixing
+        AlertDialog(
+            onDismissRequest = { if (!busy) fixNamePreview = null },
+            title = { Text("纠正歌曲名") },
+            text = {
+                Column {
+                    Text("优先采用音频标签，缺失字段回退文件名解析，纠正为：")
+                    Spacer(Modifier.height(8.dp))
+                    Text("歌名：${preview.title}", fontWeight = FontWeight.SemiBold)
+                    Text("歌手：${preview.artist ?: "未知歌手"}", fontWeight = FontWeight.SemiBold)
+                    if (!preview.album.isNullOrBlank()) {
+                        Text("专辑：${preview.album}")
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text("确认后将百度网盘文件重命名为：")
+                    Spacer(Modifier.height(4.dp))
+                    Text(preview.filename, fontWeight = FontWeight.SemiBold)
+                    if (preview.currentFilename != preview.filename) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "原文件名：${preview.currentFilename}（歌词文件会同步重命名）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        fixNamePreview = null
+                        applyFixName(music, preview)
+                    },
+                ) { Text(if (busy) "处理中…" else "确认并重命名") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = { fixNamePreview = null },
+                ) { Text("取消") }
+            },
+        )
     }
 
     val removing = pendingRemoval

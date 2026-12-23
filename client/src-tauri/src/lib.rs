@@ -142,7 +142,7 @@ pub fn run() {
             music::music_cached_bytes,
             music::music_auto_lyrics,
             music::music_auto_metadata,
-            music::music_fix_names,
+            music::music_preview_fix_name,
             music::music_get_tags,
             music::music_update_tags,
             music_service::music_service_sync,

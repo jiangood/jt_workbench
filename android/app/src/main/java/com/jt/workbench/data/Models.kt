@@ -172,6 +172,17 @@ data class MusicAutoResult(
     val updatedItem: MusicItem? = null,
 )
 
+data class MusicFixNamePreview(
+    val title: String,
+    val artist: String?,
+    val album: String?,
+    val duration: Int?,
+    val hasTags: Boolean,
+    val currentFilename: String,
+    val filename: String,
+    val changed: Boolean,
+)
+
 data class ZsxqPageResult(
     val items: List<ZsxqTopicItem>,
     val hasMore: Boolean,

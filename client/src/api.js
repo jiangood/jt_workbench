@@ -63,8 +63,8 @@ export const api = {
         invoke('music_auto_lyrics', {id: id || null, overwrite: !!overwrite}),
     musicAutoMetadata: (id, overwrite = false, writeLyrics = true) =>
         invoke('music_auto_metadata', {id: id || null, overwrite: !!overwrite, writeLyrics: !!writeLyrics}),
-    musicFixNames: (id = null) =>
-        invoke('music_fix_names', {id: id || null}),
+    musicPreviewFixName: (id, path, version, format) =>
+        invoke('music_preview_fix_name', {id, path, version, format}),
     musicGetTags: (id, path, version, format) =>
         invoke('music_get_tags', {id, path, version, format}),
     musicUpdateTags: (id, path, version, format, title, artist, album) =>

@@ -371,19 +371,13 @@ export default function MusicPage({status}) {
         setHeaderMenuOpen(false);
         setAutoRunning(true);
         setMessage('');
-        const label = kind === 'metadata'
-            ? '自动编辑音频标签'
-            : kind === 'names'
-                ? '纠正歌曲名'
-                : '自动搜索歌词';
+        const label = kind === 'metadata' ? '自动编辑音频标签' : '自动搜索歌词';
         const subject = target ? `《${target.title || '未命名音乐'}》` : '全部曲库';
         setAutoText(`正在${label}：${subject}，请稍候…`);
         try {
             const result = kind === 'metadata'
                 ? await api.musicAutoMetadata(target?.id || null, !!target, true)
-                : kind === 'names'
-                    ? await api.musicFixNames(target?.id || null)
-                    : await api.musicAutoLyrics(target?.id || null, !!target);
+                : await api.musicAutoLyrics(target?.id || null, !!target);
             const total = Number(result?.total) || 0;
             const success = Number(result?.success) || 0;
             const skipped = Number(result?.skipped) || 0;
@@ -514,6 +508,44 @@ export default function MusicPage({status}) {
         setRenameTrack(track);
     };
 
+    const renameRemoteTrackFiles = async (track, name) => {
+        const oldName = String(track.filename || '').trim();
+        const dot = name.lastIndexOf('.');
+        const audioPath = track.path || track.remotePath;
+        if (!audioPath) throw new Error('音频路径无效');
+        await api.rename(audioPath, name);
+        let lrcWarning = '';
+        if (track.lrcPath && track.lrcFilename) {
+            const oldLrcName = String(track.lrcFilename || '').trim();
+            const lrcDot = oldLrcName.lastIndexOf('.');
+            const lrcExt = lrcDot > 0 ? oldLrcName.slice(lrcDot) : '.lrc';
+            const oldStem = oldName.slice(0, oldName.lastIndexOf('.'));
+            const newStem = name.slice(0, dot);
+            const newLrcName = `${newStem}${lrcExt}`;
+            if (oldLrcName && oldStem && newLrcName !== oldLrcName) {
+                try {
+                    await api.rename(track.lrcPath, newLrcName);
+                } catch (err) {
+                    lrcWarning = `，歌词重命名失败：${errorText(err)}`;
+                }
+            }
+        }
+        if (currentTrack?.id === track.id) {
+            try {
+                await removeTrackCache(track);
+            } catch {
+                /* 旧缓存清理失败不影响云端重命名 */
+            }
+        } else {
+            try {
+                await api.musicRemoveCache(track.id);
+            } catch {
+                /* 旧缓存清理失败不影响云端重命名 */
+            }
+        }
+        return lrcWarning;
+    };
+
     const saveRenameTrack = async (rawName) => {
         const track = renameTrack;
         if (!track) return;
@@ -535,44 +567,73 @@ export default function MusicPage({status}) {
         }
         setRenaming(true);
         try {
-            const audioPath = track.path || track.remotePath;
-            if (!audioPath) throw new Error('音频路径无效');
-            await api.rename(audioPath, name);
-            let lrcWarning = '';
-            if (track.lrcPath && track.lrcFilename) {
-                const oldLrcName = String(track.lrcFilename || '').trim();
-                const lrcDot = oldLrcName.lastIndexOf('.');
-                const lrcExt = lrcDot > 0 ? oldLrcName.slice(lrcDot) : '.lrc';
-                const oldStem = oldName.slice(0, oldName.lastIndexOf('.'));
-                const newStem = name.slice(0, dot);
-                const newLrcName = `${newStem}${lrcExt}`;
-                if (oldLrcName && oldStem && newLrcName !== oldLrcName) {
-                    try {
-                        await api.rename(track.lrcPath, newLrcName);
-                    } catch (err) {
-                        lrcWarning = `，歌词重命名失败：${errorText(err)}`;
-                    }
-                }
-            }
-            if (currentTrack?.id === track.id) {
-                try {
-                    await removeTrackCache(track);
-                } catch {
-                    /* 旧缓存清理失败不影响云端重命名 */
-                }
-            } else {
-                try {
-                    await api.musicRemoveCache(track.id);
-                } catch {
-                    /* 旧缓存清理失败不影响云端重命名 */
-                }
-            }
+            const lrcWarning = await renameRemoteTrackFiles(track, name);
             setRenameTrack(null);
             showMessage(`已重命名为 ${name}${lrcWarning}`, lrcWarning ? 'warn' : 'info');
             await load();
         } finally {
             setRenaming(false);
         }
+    };
+
+    const openCorrectTrackName = async (track) => {
+        setMenuTrackId('');
+        if (autoRunning) return;
+        const audioPath = track.path || track.remotePath;
+        if (!audioPath) {
+            showMessage('音频路径无效', 'error');
+            return;
+        }
+        setAutoRunning(true);
+        setMessage('');
+        setAutoText(`正在读取《${track.title || '未命名音乐'}》的音频标签…`);
+        let preview = null;
+        try {
+            preview = await api.musicPreviewFixName(
+                track.id,
+                audioPath,
+                track.version,
+                track.format,
+            );
+        } catch (err) {
+            showMessage(`读取音频标签失败：${errorText(err)}`, 'error');
+        } finally {
+            setAutoRunning(false);
+            setAutoText('');
+        }
+        if (!preview) return;
+        if (!preview.changed) {
+            showMessage(`《${track.title || '未命名音乐'}》文件名已符合「歌名 - 歌手」规范`);
+            return;
+        }
+        const nextTitle = preview.title || '未命名音乐';
+        const nextArtist = preview.artist || '未知歌手';
+        setConfirm({
+            title: '纠正歌曲名',
+            message: (
+                <div className="music-fix-confirm">
+                    <p>优先采用音频标签，缺失字段回退文件名解析，纠正为：</p>
+                    <div>歌名：<strong>{nextTitle}</strong></div>
+                    <div>歌手：<strong>{nextArtist}</strong></div>
+                    {preview.album ? <div>专辑：<strong>{preview.album}</strong></div> : null}
+                    <p>确认后将百度网盘文件重命名为：</p>
+                    <div><code>{preview.filename}</code></div>
+                    <div className="muted small">原文件名：{preview.currentFilename}（歌词文件会同步重命名）</div>
+                </div>
+            ),
+            confirmText: '确认并重命名',
+            action: async () => {
+                setRenaming(true);
+                try {
+                    const lrcWarning = await renameRemoteTrackFiles(track, preview.filename);
+                    setConfirm(null);
+                    showMessage(`已纠正并重命名为 ${preview.filename}${lrcWarning}`, lrcWarning ? 'warn' : 'info');
+                    await load();
+                } finally {
+                    setRenaming(false);
+                }
+            },
+        });
     };
 
     const askRemoveCache = (track) => {
@@ -960,7 +1021,7 @@ export default function MusicPage({status}) {
                                             <button onClick={() => openTagEditor(track)} disabled={autoRunning || tagEditor?.saving}>
                                                 编辑音频标签
                                             </button>
-                                            <button onClick={() => runAuto('names', track)} disabled={autoRunning}>
+                                            <button onClick={() => openCorrectTrackName(track)} disabled={autoRunning || renaming}>
                                                 纠正歌曲名
                                             </button>
                                             <button onClick={() => runAuto('lyrics', track)} disabled={autoRunning}>
@@ -1012,6 +1073,7 @@ export default function MusicPage({status}) {
                 message={confirm?.message}
                 confirmText={confirm?.confirmText}
                 danger={!!confirm?.danger}
+                busy={renaming}
                 onCancel={() => setConfirm(null)}
                 onConfirm={async () => {
                     try {
