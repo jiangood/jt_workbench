@@ -72,13 +72,13 @@ class TtsService : Service() {
         private const val NEURAL_MODEL_REVISION = "a0d5c6a264c0ef92d70d8661d8cc502d79627cd6"
         private val NEURAL_MODEL_FILES = listOf(
             // 实测 int8 量化模型在 CPU 上反而比 fp32 慢数倍（RTF 约 2.8 vs 0.44），因此使用 fp32
-            ModelFile("model.onnx", 170429550L),
-            ModelFile("lexicon.txt", 6837671L),
-            ModelFile("tokens.txt", 655L),
-            ModelFile("date.fst", 59154L),
-            ModelFile("number.fst", 64482L),
-            ModelFile("phone.fst", 88630L),
-            ModelFile("new_heteronym.fst", 21974L),
+            ModelFile("model.onnx", 170429550L, "bf30582eb1b012250a35b1a4a80e7dfbcf8485e7bb9de0d95efbbeef0e4ad86d"),
+            ModelFile("lexicon.txt", 6837671L, "7236884b02435ac5d10cf69b4be40a61b45aa676b5300f0e412f185748fee528"),
+            ModelFile("tokens.txt", 655L, "d18664a7e12bd7ea1022ddaf951e534e136815016c5a809d6b64156bffb4369d"),
+            ModelFile("date.fst", 59154L, "eb8aa079ae3cb81d8f4404992f39d61a0cb990947512b5b8d1e54d1f6980e718"),
+            ModelFile("number.fst", 64482L, "743f402181fcfebf76cc2f0546b71fa26476e626fbe4e460fb7b4c3a7a8bd5bd"),
+            ModelFile("phone.fst", 88630L, "1ac2b6fa56b1442320c4de7db08353bab8963a2b57f365eebcdd3a2d3562f8d7"),
+            ModelFile("new_heteronym.fst", 21974L, "ca14b2127e27baa571664e4bb791e143e7425f56a6bc29db08d74f97e6aa4e29"),
         )
         private val NEURAL_MODEL_BASES = listOf(
             "https://hf-mirror.com/csukuangfj/vits-melo-tts-zh_en/resolve/$NEURAL_MODEL_REVISION/",
@@ -94,6 +94,7 @@ class TtsService : Service() {
                     name = entry.name,
                     urls = NEURAL_MODEL_BASES.map { base -> base + entry.name },
                     size = entry.size,
+                    sha256 = entry.sha256,
                 )
             },
             completionTitle = "离线语音模型已就绪",
@@ -103,7 +104,7 @@ class TtsService : Service() {
         )
     }
 
-    private data class ModelFile(val name: String, val size: Long)
+    private data class ModelFile(val name: String, val size: Long, val sha256: String)
 
     interface Listener {
         fun onEvent(event: String, index: Int)
@@ -141,6 +142,7 @@ class TtsService : Service() {
     private var neuralMode = false
     private var neuralLoading = false
     private var neuralUnavailable = false
+    private var neuralModelVerified = false
     private var prepareToken = 0
     private var downloadPercent = -1
     private var downloadListener: DownloadListener? = null
@@ -396,6 +398,10 @@ class TtsService : Service() {
             loadNeuralAsync(rid, token)
             return
         }
+        enqueueNeuralDownload(rid, token)
+    }
+
+    private fun enqueueNeuralDownload(rid: Int, token: Int) {
         neuralLoading = true
         downloadPercent = 0
         emit("downloading", 0)
@@ -415,6 +421,8 @@ class TtsService : Service() {
                             detachDownloadListener()
                             downloadPercent = -1
                             if (neuralModelInstalled()) {
+                                // 下载服务已逐个文件校验大小与 SHA-256
+                                neuralModelVerified = true
                                 loadNeuralAsync(rid, token)
                             } else {
                                 handleNeuralUnavailable(rid, token)
@@ -444,11 +452,34 @@ class TtsService : Service() {
     private fun loadNeuralAsync(rid: Int, token: Int) {
         neuralLoading = true
         neuralExecutor.execute {
+            val dir = neuralModelDir()
+            var corrupt = false
+            // 校验完整 SHA-256，避免上次中断/异常残留的同尺寸损坏模型被交给原生引擎导致闪退
+            if (!neuralModelVerified) {
+                val invalid = NEURAL_MODEL_FILES.filter { entry ->
+                    val file = File(dir, entry.name)
+                    !file.isFile || file.length() != entry.size || !verifyFileSha256(file, entry.sha256)
+                }
+                if (invalid.isNotEmpty()) {
+                    corrupt = true
+                    Log.w(TAG, "离线神经语音模型校验失败，清理并重新下载：${invalid.joinToString(",") { it.name }}")
+                    invalid.forEach { entry ->
+                        try {
+                            File(dir, entry.name).delete()
+                        } catch (_: Exception) {
+                        }
+                    }
+                } else {
+                    neuralModelVerified = true
+                }
+            }
             var loaded: OfflineTts? = null
-            try {
-                loaded = createNeuralTts(neuralModelDir())
-            } catch (t: Throwable) {
-                Log.e(TAG, "初始化离线神经语音失败", t)
+            if (!corrupt) {
+                try {
+                    loaded = createNeuralTts(dir)
+                } catch (t: Throwable) {
+                    Log.e(TAG, "初始化离线神经语音失败", t)
+                }
             }
             if (rid != runId || token != prepareToken) {
                 try {
@@ -481,6 +512,9 @@ class TtsService : Service() {
                         requestAudioFocus()
                         playCurrent()
                     }
+                } else if (corrupt) {
+                    neuralModelVerified = false
+                    enqueueNeuralDownload(rid, token)
                 } else {
                     handleNeuralUnavailable(rid, token)
                 }
@@ -526,7 +560,9 @@ class TtsService : Service() {
 
     private fun neuralModelDir(): File = File(filesDir, NEURAL_MODEL_DIR)
 
+    /** 快速检查模型文件是否齐全且尺寸正确；完整 SHA-256 在后台加载前校验 */
     private fun neuralModelInstalled(): Boolean {
+        if (neuralModelVerified) return true
         val dir = neuralModelDir()
         return NEURAL_MODEL_FILES.all { entry ->
             val file = File(dir, entry.name)

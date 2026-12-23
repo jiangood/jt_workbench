@@ -67,6 +67,26 @@ interface DownloadListener {
     fun onDownloadState(snapshot: DownloadSnapshot)
 }
 
+/** 校验文件 SHA-256；未提供期望值时只做存在性假设 */
+internal fun verifyFileSha256(file: File, expected: String?): Boolean {
+    if (expected.isNullOrBlank()) return file.isFile
+    return try {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        val actual = digest.digest().joinToString("") { "%02x".format(it) }
+        actual.equals(expected.trim(), ignoreCase = true)
+    } catch (_: Exception) {
+        false
+    }
+}
+
 /**
  * 通用后台下载服务。
  *
@@ -417,7 +437,7 @@ class DownloadService : Service() {
                 return TaskResult(DownloadStatus.FAILED, "下载文件名无效：${entry.name}")
             }
             if (entry.size > 0L && target.isFile && target.length() == entry.size &&
-                verifySha256(target, entry.sha256)
+                verifyFileSha256(target, entry.sha256)
             ) {
                 doneBefore += entry.size
                 reportProgress(managed, doneBefore, index, force = true)
@@ -425,6 +445,18 @@ class DownloadService : Service() {
             }
             if (target.exists()) target.delete()
             val part = File(target.path + ".part")
+            // 上次进程在写完后、重命名前被终止：.part 已是完整文件，校验通过直接落盘
+            if (entry.size > 0L && part.isFile && part.length() == entry.size) {
+                if (verifyFileSha256(part, entry.sha256)) {
+                    if (target.exists()) target.delete()
+                    if (part.renameTo(target)) {
+                        doneBefore += entry.size
+                        reportProgress(managed, doneBefore, index, force = true)
+                        continue
+                    }
+                }
+                part.delete()
+            }
             var saved = false
             var lastError = "下载失败"
             reportProgress(managed, doneBefore, index, force = true)
@@ -443,12 +475,32 @@ class DownloadService : Service() {
                         if (existing > 0L) setRequestProperty("Range", "bytes=$existing-")
                     }
                     val code = conn.responseCode
+                    if (code == HttpURLConnection.HTTP_NOT_FOUND ||
+                        code == HttpURLConnection.HTTP_GONE ||
+                        code == 416
+                    ) {
+                        // 416：残留 .part 已无法续传（或服务端不支持该区间），清掉后从头下载
+                        if (code == 416) {
+                            Log.w(TAG, "续传 ${entry.name} 范围无效（HTTP 416），丢弃残片重试")
+                            part.delete()
+                        }
+                        lastError = "HTTP $code"
+                        Log.w(TAG, "下载 ${entry.name} 失败：$lastError（$url）")
+                        continue
+                    }
                     if (code != HttpURLConnection.HTTP_OK && code != 206) {
                         lastError = "HTTP $code"
                         Log.w(TAG, "下载 ${entry.name} 失败：$lastError（$url）")
                         continue
                     }
                     val append = code == 206 && existing > 0L
+                    if (append && contentRangeStart(conn.getHeaderField("Content-Range")) != existing) {
+                        // 续传起点与服务端返回不一致时丢弃残片，避免拼出损坏文件
+                        Log.w(TAG, "续传 ${entry.name} 起始位置不一致，丢弃残片重试")
+                        part.delete()
+                        lastError = "续传位置不一致"
+                        continue
+                    }
                     var current = if (append) existing else 0L
                     FileOutputStream(part, append).use { out ->
                         conn.inputStream.use { input ->
@@ -474,8 +526,9 @@ class DownloadService : Service() {
                         lastError = "下载文件为空"
                         continue
                     }
-                    if (!verifySha256(part, entry.sha256)) {
+                    if (!verifyFileSha256(part, entry.sha256)) {
                         lastError = "文件校验失败"
+                        Log.w(TAG, "下载 ${entry.name} SHA-256 校验失败")
                         part.delete()
                         continue
                     }
@@ -512,26 +565,16 @@ class DownloadService : Service() {
     private fun modelFilesComplete(spec: DownloadTaskSpec, dir: File): Boolean =
         spec.files.all { entry ->
             val file = File(dir, entry.name)
-            file.isFile && (entry.size <= 0L || file.length() == entry.size)
+            file.isFile && (entry.size <= 0L || file.length() == entry.size) &&
+                verifyFileSha256(file, entry.sha256)
         }
 
-    private fun verifySha256(file: File, expected: String?): Boolean {
-        if (expected.isNullOrBlank()) return true
-        return try {
-            val digest = MessageDigest.getInstance("SHA-256")
-            file.inputStream().use { input ->
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    digest.update(buffer, 0, count)
-                }
-            }
-            val actual = digest.digest().joinToString("") { "%02x".format(it) }
-            actual.equals(expected.trim(), ignoreCase = true)
-        } catch (_: Exception) {
-            false
-        }
+    /** 解析 Content-Range 起始字节，如 `bytes 123-456/789` */
+    private fun contentRangeStart(value: String?): Long? {
+        val text = value?.trim().orEmpty()
+        if (!text.startsWith("bytes ", ignoreCase = true)) return null
+        val range = text.substring(6).trim().substringBefore('/').trim()
+        return range.substringBefore('-').trim().toLongOrNull()
     }
 
     private fun reportProgress(
