@@ -1,0 +1,87 @@
+name: cleanup-releases
+
+# 定期清理历史 GitHub Release 与 tag，只保留版本号最新的若干个（默认 3），
+# 减少 Release 附件与 tag 占用的仓库/流量资源。最新版本始终保留，不影响线上自动更新。
+on:
+  schedule:
+    # 每周日 04:20 UTC
+    - cron: '20 4 * * 0'
+  workflow_dispatch:
+    inputs:
+      keep:
+        description: 保留的最新版本数量
+        required: false
+        default: '3'
+        type: string
+
+permissions:
+  contents: write
+
+# 与发布共享串行组，避免清理与发布/上传附件并发冲突
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+env:
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Delete old releases and tags
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KEEP: ${{ inputs.keep || '3' }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$KEEP" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Invalid keep count: $KEEP"
+            exit 1
+          fi
+
+          git fetch --tags --force origin '+refs/tags/*:refs/tags/*'
+
+          # 按语义版本倒序（vX.Y.Z），保留最新 KEEP 个 v* tag
+          mapfile -t all_tags < <(git tag -l 'v*' --sort=-version:refname)
+          kept_tags=("${all_tags[@]:0:$KEEP}")
+
+          declare -A kept=()
+          for tag in "${kept_tags[@]}"; do
+            kept["$tag"]=1
+          done
+
+          deleted_releases=()
+          deleted_tags=()
+          declare -A tag_deleted=()
+
+          # 删除不在保留集合中的 Release（--cleanup-tag 同时删除 tag）
+          mapfile -t release_tags < <(gh release list --limit 500 --json tagName --jq '.[].tagName')
+          for tag in "${release_tags[@]}"; do
+            [[ -z "$tag" ]] && continue
+            if [[ -z "${kept[$tag]:-}" ]]; then
+              gh release delete "$tag" --yes --cleanup-tag
+              deleted_releases+=("$tag")
+              tag_deleted["$tag"]=1
+            fi
+          done
+
+          # 清理没有对应 Release 的旧 tag
+          for tag in "${all_tags[@]}"; do
+            if [[ -z "${kept[$tag]:-}" && -z "${tag_deleted[$tag]:-}" ]]; then
+              gh api --method DELETE "repos/${GH_REPO}/git/refs/tags/${tag}" >/dev/null
+              deleted_tags+=("$tag")
+            fi
+          done
+
+          {
+            echo "## 清理完成"
+            echo "- 保留版本（最多 ${KEEP} 个）：${kept_tags[*]:-无}"
+            echo "- 删除 Release：${deleted_releases[*]:-无}"
+            echo "- 删除 tag：${deleted_tags[*]:-无}"
+          } >> "$GITHUB_STEP_SUMMARY"

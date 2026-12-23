@@ -12,7 +12,7 @@
 - `client/`：跨端客户端（Tauri 2 + React + Vite，当前重点支持 Android / Windows；无服务端、无账号/角色/机构/权限，数据以百度网盘为中心；已含网盘、笔记、书籍 EPUB/PDF 阅读、音乐曲库（缓存/歌词/播放）与离线缓存；桌面端内置 Tauri Updater 自动更新，Android 应用内下载 APK 并通过 `tauri-plugin-android-installer` 调起系统安装）
 - `deploy/`：Docker Compose 基座（`docker-compose.yml`、`README.md`）；仓库根 `Dockerfile` 为多阶段构建（Vite 构建前端 + Python 运行后端）
 - `docs/`：项目文档与框架文档（`docs/open-admin/`、`docs/zsxq-sync.md`）
-- `.github/workflows/`：`release.yml`（Docker 多阶段构建：前端构建 + Python 后端依赖安装；触发：push `v*` tag / `workflow_dispatch`，仅推送 `:latest` 至 GitHub Container Registry amd64，并创建 GitHub Release）、`clients.yml`（Windows / Android 安装包、更新签名与 `latest.json` 清单）
+- `.github/workflows/`：`release.yml`（Docker 多阶段构建：前端构建 + Python 后端依赖安装；触发：push `v*` tag / `workflow_dispatch`，仅推送 `:latest` 至 GitHub Container Registry amd64，并创建 GitHub Release）、`clients.yml`（Windows / Android 安装包、更新签名与 `latest.json` 清单）、`cleanup-releases.yml`（每周定时清理旧 GitHub Release 与 tag，仅保留最新 3 个版本）
 - R2 bucket 为 `jt-workbench`（`zll-*` 属于另一个项目，勿混用）
 - 参考旧项目：`D:\ws\workbench`（只读）
 
