@@ -421,13 +421,29 @@ async fn fetch_release() -> Result<Release, String> {
     Err(last_err)
 }
 
+#[allow(dead_code)]
+fn remove_update_cache_files(cache_dir: &Path) -> u64 {
+    let target = cache_dir.join(ANDROID_UPDATE_FILE);
+    let temp = cache_dir.join(format!("{ANDROID_UPDATE_FILE}.part"));
+    let meta_path = cache_dir.join(ANDROID_UPDATE_META_FILE);
+    let mut freed: u64 = 0;
+    for path in [target, temp, meta_path] {
+        if let Ok(info) = fs::metadata(&path) {
+            if info.is_file() {
+                freed += info.len();
+            }
+        }
+        let _ = fs::remove_file(&path);
+    }
+    freed
+}
+
 /// 清理残留的旧更新包与过期安装通知，避免重复安装当前版本。
 #[cfg(target_os = "android")]
 async fn prune_stale_update_cache(app: &AppHandle, current: &str, has_update: bool) {
     let Ok(cache_dir) = app.path().app_cache_dir() else {
         return;
     };
-    let target = cache_dir.join(ANDROID_UPDATE_FILE);
     let meta_path = cache_dir.join(ANDROID_UPDATE_META_FILE);
     let cached_version = fs::read_to_string(&meta_path)
         .map(|value| value.trim().trim_start_matches(['v', 'V']).to_string())
@@ -435,9 +451,35 @@ async fn prune_stale_update_cache(app: &AppHandle, current: &str, has_update: bo
     let cached_is_newer = !cached_version.is_empty()
         && compare_versions(&cached_version, current) == Ordering::Greater;
     if !has_update || !cached_is_newer {
-        let _ = fs::remove_file(&target);
-        let _ = fs::remove_file(&meta_path);
+        remove_update_cache_files(&cache_dir);
         crate::update_service::dismiss().await;
+    }
+}
+
+/// 清除本机已缓存的更新包（Android 的 APK 与元数据），便于重新下载。
+#[tauri::command]
+pub async fn clear_update_cache(app: AppHandle) -> Result<Value, String> {
+    ANDROID_DOWNLOAD_CANCEL.store(false, AtomicOrdering::SeqCst);
+    #[cfg(target_os = "android")]
+    {
+        let cache_dir = app
+            .path()
+            .app_cache_dir()
+            .map_err(|e| format!("获取应用缓存目录失败：{e}"))?;
+        let freed = remove_update_cache_files(&cache_dir);
+        crate::update_service::dismiss().await;
+        Ok(json!({
+            "cleared": freed > 0,
+            "freedBytes": freed,
+        }))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = &app;
+        Ok(json!({
+            "cleared": false,
+            "freedBytes": 0,
+        }))
     }
 }
 
@@ -873,6 +915,26 @@ mod tests {
         xml.extend_from_slice(&pool);
         xml.extend_from_slice(&element);
         xml
+    }
+
+    #[test]
+    fn remove_update_cache_files_reports_freed_bytes() {
+        let dir = std::env::temp_dir().join(format!(
+            "jt-workbench-update-cache-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create test dir");
+        fs::write(dir.join(ANDROID_UPDATE_FILE), b"12345").expect("write apk");
+        fs::write(dir.join(format!("{ANDROID_UPDATE_FILE}.part")), b"abc").expect("write part");
+        fs::write(dir.join(ANDROID_UPDATE_META_FILE), b"2.24.0").expect("write meta");
+        let freed = remove_update_cache_files(&dir);
+        assert_eq!(freed, 5 + 3 + 6);
+        assert!(!dir.join(ANDROID_UPDATE_FILE).exists());
+        assert!(!dir.join(format!("{ANDROID_UPDATE_FILE}.part")).exists());
+        assert!(!dir.join(ANDROID_UPDATE_META_FILE).exists());
+        assert_eq!(remove_update_cache_files(&dir), 0);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

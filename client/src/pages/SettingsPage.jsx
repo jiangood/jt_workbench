@@ -281,6 +281,52 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
         }
     };
 
+    const clearLocalUpdateCache = async () => {
+        androidApkCache = null;
+        setAndroidApk(null);
+        setUpdateProgress(null);
+        const result = await api.clearUpdateCache();
+        return {
+            cleared: !!result?.cleared,
+            freedBytes: Number(result?.freedBytes) || 0,
+        };
+    };
+
+    const clearAndroidUpdateCache = async () => {
+        if (updateBusy) return;
+        setUpdateBusy('clearing');
+        setUpdateError('');
+        setUpdateMessage('');
+        try {
+            const result = await clearLocalUpdateCache();
+            setUpdateMessage(
+                result.cleared
+                    ? `已清除更新包缓存（${formatBytes(result.freedBytes)}），可重新下载。`
+                    : '没有需要清除的更新包缓存。',
+            );
+        } catch (err) {
+            setUpdateError(`清除更新包失败：${errorText(err)}`);
+        } finally {
+            setUpdateBusy('');
+        }
+    };
+
+    const reDownloadAndroidUpdate = async () => {
+        if (updateBusy) return;
+        setUpdateError('');
+        setUpdateMessage('');
+        setUpdateBusy('clearing');
+        try {
+            await clearLocalUpdateCache();
+        } catch (err) {
+            setUpdateBusy('');
+            setUpdateError(`清除更新包失败：${errorText(err)}`);
+            return;
+        }
+        setUpdateBusy('');
+        await installAndroidUpdate();
+    };
+
     const installUpdate = async () => {
         if (appMeta.platform === 'android') {
             await installAndroidUpdate();
@@ -568,13 +614,35 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                                         ? '下载中…'
                                         : updateBusy === 'installing'
                                             ? '启动安装中…'
-                                            : hasReadyApk
-                                                ? '立即安装'
-                                                : '下载并安装'}
+                                            : updateBusy === 'clearing'
+                                                ? '处理中…'
+                                                : hasReadyApk
+                                                    ? '立即安装'
+                                                    : '下载并安装'}
                                 </button>
                             ) : (
                                 <span className="field-hint">当前平台暂无自动安装包</span>
                             )}
+                            {updateInfo.platform === 'android' && updateInfo.asset ? (
+                                <>
+                                    {hasReadyApk ? (
+                                        <button
+                                            className="btn"
+                                            onClick={reDownloadAndroidUpdate}
+                                            disabled={!!updateBusy}
+                                        >
+                                            重新下载
+                                        </button>
+                                    ) : null}
+                                    <button
+                                        className="btn"
+                                        onClick={clearAndroidUpdateCache}
+                                        disabled={!!updateBusy}
+                                    >
+                                        清除更新包
+                                    </button>
+                                </>
+                            ) : null}
                             {updateInfo.htmlUrl ? (
                                 <button className="btn" onClick={() => api.openExternal(updateInfo.htmlUrl)}>
                                     打开发布页

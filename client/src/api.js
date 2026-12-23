@@ -97,6 +97,7 @@ export const api = {
     encrypt: (plain, password) => invoke('crypto_encrypt', {plain, password}),
     decrypt: (stored, password) => invoke('crypto_decrypt', {stored, password}),
     checkUpdate: () => invoke('check_update'),
+    clearUpdateCache: () => invoke('clear_update_cache'),
     downloadAndroidUpdate: (url, expectedSize, version) =>
         invoke('download_android_update', {
             url,
