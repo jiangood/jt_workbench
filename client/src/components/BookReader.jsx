@@ -139,6 +139,36 @@ function progressForLocation(rendition, ebook, location, fallback = 0) {
     return safeProgress(((spineIndex + fraction) / total) * 100);
 }
 
+const LOCATIONS_CHARS = 1200;
+
+function locationsCacheKey(book) {
+    return `book_locations_${book.id}_${book.version}`;
+}
+
+/** 后台生成全书定位点：逐章解析但不再像 epubjs 那样每章强制等待 100ms */
+async function generateLocations(ebook, isCancelled) {
+    const locations = ebook.locations;
+    const items = [];
+    const sections = ebook.spine?.spineItems || [];
+    for (const section of sections) {
+        if (isCancelled()) return null;
+        if (!section?.linear) continue;
+        try {
+            const xml = await ebook.load(section.url);
+            if (isCancelled()) return null;
+            const parsed = locations.parse(xml.documentElement, section.cfiBase, LOCATIONS_CHARS);
+            if (parsed?.length) items.push(...parsed);
+        } catch {
+            /* 单章解析失败时跳过，不影响其余章节定位 */
+        }
+        // 让出主线程，避免大书定位时界面卡顿
+        await new Promise((resolve) => window.setTimeout(resolve, 0));
+    }
+    if (isCancelled() || !items.length) return null;
+    locations.load(items);
+    return items;
+}
+
 function themeStyle(theme) {
     return {
         '--reader-bg': theme.bg,
@@ -1026,12 +1056,21 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                     }
                 });
 
-                setLoadingText('正在定位阅读进度…');
+                setLoadingText('正在恢复阅读位置…');
+                const cacheKey = locationsCacheKey(book);
+                let locationsReady = false;
                 try {
-                    await ebook.locations.generate(1200);
-                    locationsRef.current = ebook.locations;
+                    const raw = await api.cacheGet(cacheKey);
+                    if (raw) {
+                        const cached = JSON.parse(raw);
+                        if (Array.isArray(cached) && cached.length > 0) {
+                            ebook.locations.load(cached);
+                            locationsRef.current = ebook.locations;
+                            locationsReady = true;
+                        }
+                    }
                 } catch {
-                    locationsRef.current = null;
+                    /* 定位缓存不可用时忽略，之后在后台重新生成 */
                 }
                 if (cancelled) return;
 
@@ -1090,6 +1129,19 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                         displayed = false;
                     }
                 }
+                if (!displayed && initial.progress > 0 && !locationsRef.current) {
+                    // 定位点尚未就绪（首次打开且缓存缺失）时按章节比例先恢复大致位置，不阻塞阅读
+                    const total = ebook.spine?.length || 0;
+                    if (total > 0) {
+                        const index = clamp(Math.floor((initial.progress / 100) * total), 0, total - 1);
+                        try {
+                            await rendition.display(index);
+                            displayed = true;
+                        } catch {
+                            displayed = false;
+                        }
+                    }
+                }
                 if (!displayed) await rendition.display();
                 if (cancelled) return;
                 setLoading(false);
@@ -1107,6 +1159,31 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                     force: true,
                     allowFinish: false,
                 });
+                if (!locationsReady) {
+                    // 后台生成并缓存定位点，生成完成后刷新百分比，避免阻塞打开速度
+                    void (async () => {
+                        try {
+                            const generated = await generateLocations(ebook, () => cancelled);
+                            if (cancelled || !generated) return;
+                            locationsRef.current = ebook.locations;
+                            api.cacheSet(cacheKey, JSON.stringify(generated)).catch(() => {});
+                            const current = rendition.location;
+                            if (!current?.start) return;
+                            const pct = progressForLocation(rendition, ebook, current, initial.progress);
+                            setProgress(pct);
+                            const href = current.start.href || '';
+                            const spineIndex = Number.isFinite(Number(current.start.index)) ? Number(current.start.index) : 0;
+                            pushProgress({
+                                cfi: current.start.cfi || '',
+                                href,
+                                title: currentTocTitle(href, spineIndex),
+                                pct,
+                            });
+                        } catch {
+                            /* 后台定位失败不影响正常阅读 */
+                        }
+                    })();
+                }
                 onCacheUpdatedRef.current?.(book.id);
             } catch (err) {
                 if (!cancelled) {
