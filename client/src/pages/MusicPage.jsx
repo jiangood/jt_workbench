@@ -256,6 +256,34 @@ export default function MusicPage({status}) {
         });
     };
 
+    const askDeleteTrack = (track) => {
+        setMenuTrackId('');
+        const paths = [track.path || track.remotePath, track.lrcPath, track.metaPath]
+            .filter(Boolean);
+        setConfirm({
+            title: '删除音乐',
+            message: `确定删除《${track.title || '未命名音乐'}》吗？将同时删除百度网盘中的音频文件${track.hasLrc ? '、歌词' : ''}${track.metaPath ? '与元数据' : ''}以及本机缓存，删除后不可恢复。`,
+            confirmText: '删除',
+            danger: true,
+            action: async () => {
+                await api.remove(paths);
+                try {
+                    await removeTrackCache(track);
+                } catch {
+                    /* 本地缓存清理失败不影响云端删除 */
+                }
+                const remaining = tracks.filter((item) => item.id !== track.id);
+                setTracks(remaining);
+                api.cacheSet(MUSIC_LIST_CACHE, JSON.stringify(remaining)).catch(() => {});
+                clearAutoCacheQueue();
+                enqueueAutoCache(remaining, currentTrack?.id || null);
+                setConfirm(null);
+                void refreshCacheStats();
+                showMessage(`已删除《${track.title || '未命名音乐'}》`);
+            },
+        });
+    };
+
     const askClearCache = () => {
         setHeaderMenuOpen(false);
         const keepId = currentTrack?.id || null;
@@ -520,6 +548,9 @@ export default function MusicPage({status}) {
                                                     删除本地缓存
                                                 </button>
                                             ) : null}
+                                            <button className="danger" onClick={() => askDeleteTrack(track)}>
+                                                删除音乐
+                                            </button>
                                         </div>
                                     ) : null}
                                 </div>
