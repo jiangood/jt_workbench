@@ -112,15 +112,10 @@ p {
 .brand-mark {
     width: 34px;
     height: 34px;
+    flex-shrink: 0;
+    display: block;
     border-radius: 9px;
-    background: linear-gradient(145deg, #58c49a, #2c8f6d);
-    color: #0d2a20;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 800;
-    font-size: 13px;
-    letter-spacing: 0.02em;
+    box-shadow: 0 2px 8px rgba(7, 20, 16, 0.22);
 }
 
 .brand-title {
@@ -238,6 +233,12 @@ p {
     border: 1px solid var(--border);
     border-radius: 16px;
     box-shadow: var(--shadow);
+}
+
+.splash-card .brand-mark {
+    width: 56px;
+    height: 56px;
+    border-radius: 15px;
 }
 
 /* ---------- common ---------- */
@@ -2626,7 +2627,6 @@ p {
         width: 32px;
         height: 32px;
         border-radius: 9px;
-        font-size: 12px;
     }
 
     .mobile-header .brand-title {

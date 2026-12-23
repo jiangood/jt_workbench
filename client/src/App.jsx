@@ -9,6 +9,7 @@ import MusicPage from './pages/MusicPage.jsx';
 import ZsxqPage from './pages/ZsxqPage.jsx';
 import RemindersPage from './pages/RemindersPage.jsx';
 import StockPage from './pages/StockPage.jsx';
+import BrandLogo from './components/Logo.jsx';
 import MusicMiniBar from './components/MusicMiniBar.jsx';
 import NowPlayingPlayer from './components/NowPlayingPlayer.jsx';
 import {initMusicPlayer, releaseMusicPlayer, useMusicSelector} from './musicPlayer.js';
@@ -136,7 +137,7 @@ export default function App() {
         return (
             <div className="splash">
                 <div className="splash-card">
-                    <div className="brand-mark">JT</div>
+                    <BrandLogo className="brand-mark"/>
                     <div>个人工作台</div>
                     {bootError ? <div className="form-error">{bootError}</div> : <div className="muted small">正在读取本机配置…</div>}
                 </div>
@@ -159,7 +160,7 @@ export default function App() {
         <div className={`app-shell ${activeTrackId ? 'has-mini' : ''}`.trim()}>
             <aside className="sidebar">
                 <div className="brand">
-                    <div className="brand-mark">JT</div>
+                    <BrandLogo className="brand-mark"/>
                     <div>
                         <div className="brand-title">个人工作台</div>
                         <div className="brand-sub">本地客户端</div>
@@ -206,7 +207,7 @@ export default function App() {
 
             <header className="mobile-header">
                 <div className="brand">
-                    <div className="brand-mark">JT</div>
+                    <BrandLogo className="brand-mark"/>
                     <div>
                         <div className="brand-title">个人工作台</div>
                         <div className="brand-sub">本地客户端</div>
