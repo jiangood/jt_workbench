@@ -3,6 +3,7 @@ package com.jt.workbench
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -13,6 +14,8 @@ import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import java.io.File
+import java.io.FileInputStream
 
 @InvokeArg
 class TaskStartArgs {
@@ -40,6 +43,12 @@ class TaskFinishArgs {
 @InvokeArg
 class TaskIdArgs {
   var id: String = ""
+}
+
+@InvokeArg
+class CopyToUriArgs {
+  var source: String = ""
+  var uri: String = ""
 }
 
 /**
@@ -133,6 +142,36 @@ class BackgroundTaskServicePlugin(private val activity: Activity) : Plugin(activ
       invoke.resolve(ret)
     } catch (ex: Exception) {
       val message = ex.message ?: "读取后台任务取消状态失败"
+      Logger.error(message)
+      invoke.reject(message)
+    }
+  }
+
+  @Command
+  fun copyToUri(invoke: Invoke) {
+    try {
+      val args = invoke.parseArgs(CopyToUriArgs::class.java)
+      if (args.source.isBlank() || args.uri.isBlank()) {
+        invoke.reject("缺少源文件或目标地址")
+        return
+      }
+      val source = File(args.source)
+      if (!source.isFile) {
+        invoke.reject("源文件不存在")
+        return
+      }
+      val target = Uri.parse(args.uri)
+      val output = activity.contentResolver.openOutputStream(target, "wt")
+        ?: throw IllegalStateException("无法打开目标文件")
+      output.use { out ->
+        FileInputStream(source).use { input -> input.copyTo(out) }
+        out.flush()
+      }
+      val ret = JSObject()
+      ret.put("size", source.length())
+      invoke.resolve(ret)
+    } catch (ex: Exception) {
+      val message = ex.message ?: "保存文件失败"
       Logger.error(message)
       invoke.reject(message)
     }

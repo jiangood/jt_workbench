@@ -4152,18 +4152,25 @@ pub async fn zsxq_download_file(
             fs::rename(&part, &cache_path).map_err(|e| format!("保存附件缓存失败：{e}"))?;
             received
         };
-        let target = PathBuf::from(&target_path);
-        if let Some(parent) = target.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent).map_err(|e| format!("创建保存目录失败：{e}"))?;
-            }
-        }
         let _ = task.progress(Some(100), "正在保存附件…").await;
-        if target != cache_path {
-            if target.exists() {
-                let _ = fs::remove_file(&target);
+        if target_path.starts_with("content://") {
+            let copied = crate::task_service::copy_file_to_android_uri(&cache_path, &target_path).await?;
+            if copied != size {
+                return Err(format!("保存附件大小不一致：{copied} != {size}"));
             }
-            fs::copy(&cache_path, &target).map_err(|e| format!("保存附件失败：{e}"))?;
+        } else {
+            let target = PathBuf::from(&target_path);
+            if let Some(parent) = target.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent).map_err(|e| format!("创建保存目录失败：{e}"))?;
+                }
+            }
+            if target != cache_path {
+                if target.exists() {
+                    let _ = fs::remove_file(&target);
+                }
+                fs::copy(&cache_path, &target).map_err(|e| format!("保存附件失败：{e}"))?;
+            }
         }
         Ok(json!({"size": size, "name": file.name}))
     }

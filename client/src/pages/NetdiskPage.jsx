@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {save} from '@tauri-apps/plugin-dialog';
 import {api, errorText} from '../api.js';
 import {formatBytes} from '../notes.js';
@@ -6,6 +6,58 @@ import {ConfirmModal, Modal, PromptModal} from '../components/Modal.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
 
 const TEXT_EXTS = new Set(['md', 'txt', 'json', 'lrc', 'csv', 'log', 'yml', 'yaml', 'xml', 'html', 'js', 'ts', 'css']);
+
+const NETDISK_SORT_KEY = 'jt.netdisk.sort.v1';
+const NETDISK_SORTS = [
+    {key: 'name', label: '按名称', defaultDir: 'asc'},
+    {key: 'time', label: '按修改时间', defaultDir: 'desc'},
+    {key: 'size', label: '按大小', defaultDir: 'desc'},
+];
+
+function readStoredSort() {
+    try {
+        const raw = window.localStorage.getItem(NETDISK_SORT_KEY);
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            const option = NETDISK_SORTS.find((item) => item.key === parsed?.key);
+            if (option) {
+                return {key: option.key, dir: parsed.dir === 'asc' ? 'asc' : 'desc'};
+            }
+        }
+    } catch {
+        /* 本地存储不可用时使用默认排序 */
+    }
+    return {key: 'name', dir: 'asc'};
+}
+
+function itemTimestamp(item) {
+    const mtime = Number(item?.mtime);
+    if (Number.isFinite(mtime) && mtime > 0) return mtime;
+    if (item?.updateTime) {
+        const parsed = Date.parse(String(item.updateTime).replace(' ', 'T'));
+        if (Number.isFinite(parsed)) return parsed;
+    }
+    return 0;
+}
+
+function sortItems(list, sort) {
+    const factor = sort.dir === 'asc' ? 1 : -1;
+    const nameCompare = (a, b) => String(a?.name || '').localeCompare(String(b?.name || ''), 'zh-CN', {numeric: true, sensitivity: 'base'});
+    return [...list].sort((a, b) => {
+        const dirDiff = Number(!!b?.isDir) - Number(!!a?.isDir);
+        if (dirDiff !== 0) return dirDiff;
+        let primary = 0;
+        if (sort.key === 'size') {
+            primary = (Number(a?.size) || 0) - (Number(b?.size) || 0);
+        } else if (sort.key === 'time') {
+            primary = itemTimestamp(a) - itemTimestamp(b);
+        } else {
+            primary = nameCompare(a, b);
+        }
+        if (primary !== 0) return primary * factor;
+        return nameCompare(a, b);
+    });
+}
 
 function isTextFile(name) {
     const idx = String(name || '').lastIndexOf('.');
@@ -25,7 +77,18 @@ export default function NetdiskPage({status}) {
     const [confirm, setConfirm] = useState(null);
     const [preview, setPreview] = useState(null);
     const [rowMenu, setRowMenu] = useState(null);
+    const [sort, setSort] = useState(readStoredSort);
     const inputRef = useRef(null);
+
+    useEffect(() => {
+        try {
+            window.localStorage.setItem(NETDISK_SORT_KEY, JSON.stringify(sort));
+        } catch {
+            /* 本地存储不可用时仅保留当前会话排序 */
+        }
+    }, [sort]);
+
+    const sortedItems = useMemo(() => sortItems(items, sort), [items, sort]);
 
     const load = useCallback(async (targetDir = '') => {
         if (!status?.authorized) return;
@@ -273,6 +336,33 @@ export default function NetdiskPage({status}) {
                     ))}
                 </div>
                 <div className="toolbar-actions">
+                    <div className="netdisk-sort">
+                        <div className="netdisk-sort-select-wrap">
+                            <select
+                                className="select netdisk-sort-select"
+                                value={sort.key}
+                                onChange={(e) => {
+                                    const option = NETDISK_SORTS.find((item) => item.key === e.target.value);
+                                    if (option) setSort({key: option.key, dir: option.defaultDir});
+                                }}
+                                aria-label="排序方式"
+                            >
+                                {NETDISK_SORTS.map((option) => (
+                                    <option key={option.key} value={option.key}>{option.label}</option>
+                                ))}
+                            </select>
+                            <span className="netdisk-sort-caret" aria-hidden="true">▾</span>
+                        </div>
+                        <button
+                            type="button"
+                            className="netdisk-sort-dir"
+                            onClick={() => setSort((prev) => ({...prev, dir: prev.dir === 'asc' ? 'desc' : 'asc'}))}
+                            title={sort.dir === 'asc' ? '当前升序，点击切换为降序' : '当前降序，点击切换为升序'}
+                            aria-label={sort.dir === 'asc' ? '升序，点击切换为降序' : '降序，点击切换为升序'}
+                        >
+                            {sort.dir === 'asc' ? '↑' : '↓'}
+                        </button>
+                    </div>
                     <button className="btn" onClick={goUp} disabled={!dir || loading}>返回上级</button>
                     <button className="btn" onClick={() => load(dir)} disabled={loading}>刷新</button>
                     <button className="btn" onClick={createFolder} disabled={!!busy}>新建文件夹</button>
@@ -304,11 +394,11 @@ export default function NetdiskPage({status}) {
                         <tr>
                             <td colSpan={4} className="table-empty">加载中…</td>
                         </tr>
-                    ) : items.length === 0 ? (
+                    ) : sortedItems.length === 0 ? (
                         <tr>
                             <td colSpan={4} className="table-empty">这个文件夹是空的</td>
                         </tr>
-                    ) : items.map((item) => (
+                    ) : sortedItems.map((item) => (
                         <tr key={item.path}>
                             <td>
                                 <button className="file-link" onClick={() => openItem(item)}>

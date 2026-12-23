@@ -1971,15 +1971,23 @@ pub async fn baidu_download_to_file(
     use crate::task_service::BackgroundTask;
 
     let cfg = ensure_config(&app, false)?;
+    let is_content_uri = target_path.starts_with("content://");
     let target = Path::new(&target_path);
-    if let Some(parent) = target.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|e| format!("创建下载目录失败：{e}"))?;
+    let part = if is_content_uri {
+        // Android 保存对话框返回 content:// URI，先下载到应用临时目录再写入目标 URI。
+        let dir = store::app_data_dir(&app)?.join("download-tmp");
+        fs::create_dir_all(&dir).map_err(|e| format!("创建下载临时目录失败：{e}"))?;
+        dir.join(format!("download-{}.part", uuid::Uuid::new_v4()))
+    } else {
+        if let Some(parent) = target.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|e| format!("创建下载目录失败：{e}"))?;
+            }
         }
-    }
-    let mut part_os = target.as_os_str().to_os_string();
-    part_os.push(".part");
-    let part = PathBuf::from(part_os);
+        let mut part_os = target.as_os_str().to_os_string();
+        part_os.push(".part");
+        PathBuf::from(part_os)
+    };
     let file_label = path
         .rsplit('/')
         .next()
@@ -1998,7 +2006,7 @@ pub async fn baidu_download_to_file(
         &cfg,
         &path,
         &part,
-        true,
+        !is_content_uri,
         |received, total| {
             let percent = total
                 .filter(|value| *value > 0)
@@ -2016,18 +2024,40 @@ pub async fn baidu_download_to_file(
         Ok(Some(size)) => size,
         Ok(None) => {
             let err = format!("百度网盘文件不存在：{path}");
+            if is_content_uri {
+                let _ = fs::remove_file(&part);
+            }
             task.finish(false, &err).await;
             return Err(err);
         }
         Err(err) => {
+            if is_content_uri {
+                let _ = fs::remove_file(&part);
+            }
             task.finish(false, &err).await;
             return Err(err);
         }
     };
-    if target.exists() {
-        fs::remove_file(target).map_err(|e| format!("替换目标文件失败：{e}"))?;
+    if is_content_uri {
+        let copy_result = crate::task_service::copy_file_to_android_uri(&part, &target_path).await;
+        let _ = fs::remove_file(&part);
+        if let Err(err) = copy_result {
+            task.finish(false, &err).await;
+            return Err(err);
+        }
+    } else {
+        if target.exists() {
+            fs::remove_file(target).map_err(|e| format!("替换目标文件失败：{e}"))?;
+        }
+        fs::rename(&part, target).map_err(|e| format!("保存下载文件失败：{e}"))?;
+        let actual = fs::metadata(target)
+            .map_err(|e| format!("校验下载文件失败：{e}"))?
+            .len();
+        if actual != size {
+            task.finish(false, "保存的下载文件大小不一致").await;
+            return Err(format!("保存的下载文件大小不一致：{actual} != {size}"));
+        }
     }
-    fs::rename(&part, target).map_err(|e| format!("保存下载文件失败：{e}"))?;
     task.finish(true, "下载完成").await;
     Ok(json!({
         "path": path,

@@ -903,6 +903,75 @@ p {
     flex-wrap: wrap;
 }
 
+.netdisk-sort {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.netdisk-sort-select-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+}
+
+.netdisk-sort-select {
+    appearance: none;
+    -webkit-appearance: none;
+    width: auto;
+    min-width: 116px;
+    height: 34px;
+    padding: 0 28px 0 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    background: var(--panel);
+    color: var(--text);
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.netdisk-sort-select:focus {
+    border-color: rgba(31, 111, 84, 0.55);
+    box-shadow: 0 0 0 3px rgba(31, 111, 84, 0.1);
+}
+
+.netdisk-sort-caret {
+    position: absolute;
+    right: 9px;
+    display: flex;
+    align-items: center;
+    color: var(--muted);
+    font-size: 12px;
+    pointer-events: none;
+}
+
+.netdisk-sort-dir {
+    width: 34px;
+    height: 34px;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    background: var(--panel);
+    color: var(--text);
+    font-size: 14px;
+    transition: background 0.15s, border-color 0.15s;
+}
+
+.netdisk-sort-dir:hover {
+    background: var(--panel-soft);
+    border-color: #b8c6bc;
+}
+
+.netdisk-sort-dir:focus-visible {
+    outline: none;
+    border-color: rgba(31, 111, 84, 0.55);
+    box-shadow: 0 0 0 3px rgba(31, 111, 84, 0.1);
+}
+
 .breadcrumb {
     display: flex;
     align-items: center;
@@ -3380,6 +3449,19 @@ p {
     .toolbar-actions .btn {
         padding: 7px 9px;
         font-size: 12px;
+    }
+
+    .netdisk-sort-select {
+        height: 31px;
+        min-width: 104px;
+        padding: 0 24px 0 8px;
+        font-size: 12px;
+    }
+
+    .netdisk-sort-dir {
+        width: 31px;
+        height: 31px;
+        font-size: 13px;
     }
 
     .table th:nth-child(3),

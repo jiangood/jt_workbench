@@ -136,6 +136,31 @@ async fn finish_task(id: &str, success: bool, message: &str) {
     let _ = (id, success, message);
 }
 
+/// 将本地文件写入 Android 系统保存对话框返回的 content:// URI。
+pub async fn copy_file_to_android_uri(source: &std::path::Path, uri: &str) -> Result<u64, String> {
+    #[cfg(target_os = "android")]
+    {
+        let source = source
+            .to_str()
+            .ok_or_else(|| "源文件路径无效".to_string())?
+            .to_string();
+        let value = invoke_android(
+            "copyToUri",
+            json!({
+                "source": source,
+                "uri": uri,
+            }),
+        )
+        .await?;
+        Ok(value.get("size").and_then(|v| v.as_u64()).unwrap_or(0))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (source, uri);
+        Err("仅 Android 支持保存到系统文档 URI".into())
+    }
+}
+
 /// 一次耗时后台任务。
 ///
 /// 在 Android 上启动 dataSync 前台服务并展示通知栏进度；其他平台为空操作。
