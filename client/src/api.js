@@ -96,6 +96,8 @@ export const api = {
     aiConfigGet: () => invoke('ai_config_get'),
     aiConfigSave: (payload) => invoke('ai_config_save', {payload}),
     bookAiAsk: (payload) => invoke('book_ai_ask', {payload}),
+    readerSelectionSuppressNativeMenu: (enabled) =>
+        invoke('reader_selection_suppress_native_menu', {enabled: !!enabled}),
     musicOnlineSearch: (keyword, source = '', title = '', artist = '') =>
         invoke('music_online_search', {
             keyword,

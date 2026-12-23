@@ -51,6 +51,20 @@ function clamp(n, min, max) {
     return Math.max(min, Math.min(max, n));
 }
 
+const IS_ANDROID = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
+let nativeSelectionMenuSuppressed = false;
+
+/** Android WebView 划词时会弹出系统复制/全选工具栏，阅读页内改为隐藏它，只保留 AI 划词栏 */
+function setNativeSelectionMenuSuppressed(enabled) {
+    if (!IS_ANDROID) return;
+    const next = !!enabled;
+    if (nativeSelectionMenuSuppressed === next) return;
+    nativeSelectionMenuSuppressed = next;
+    api.readerSelectionSuppressNativeMenu(next).catch(() => {
+        if (nativeSelectionMenuSuppressed === next) nativeSelectionMenuSuppressed = !next;
+    });
+}
+
 function normalizeHref(href) {
     return String(href || '').split('#')[0].split('?')[0].replace(/^\.\//, '');
 }
@@ -756,6 +770,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
     const [aiSelection, setAiSelection] = useState(null);
+    const [aiOpen, setAiOpen] = useState(false);
     const [seekValue, setSeekValue] = useState(null);
     const seekRef = useRef(null);
     const aiRef = useRef(null);
@@ -803,6 +818,14 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
         const timer = window.setTimeout(() => setNotice(''), 2800);
         return () => window.clearTimeout(timer);
     }, [notice]);
+
+    useEffect(() => {
+        setNativeSelectionMenuSuppressed(!loading && !error && !aiOpen);
+    }, [loading, error, aiOpen]);
+
+    useEffect(() => () => {
+        setNativeSelectionMenuSuppressed(false);
+    }, []);
 
     const pushProgress = useCallback(({cfi, href, title, pct, force = false, allowFinish = true}) => {
         const now = Date.now();
@@ -1634,6 +1657,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                 book={book}
                 chapterTitle={chapterTitle}
                 getContext={captureAiContext}
+                onOpenChange={setAiOpen}
             />
             <ReaderBottomBar
                 controlsVisible={controlsVisible}

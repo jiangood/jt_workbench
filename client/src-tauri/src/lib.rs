@@ -7,6 +7,7 @@ mod http;
 mod music;
 mod music_online;
 mod music_service;
+mod reader_selection;
 mod store;
 mod stock;
 mod task_service;
@@ -63,6 +64,7 @@ pub fn run() {
         .plugin(tauri_plugin_android_installer::init())
         .plugin(music_service::init())
         .plugin(tts_service::init())
+        .plugin(reader_selection::init())
         .plugin(update_service::init())
         .plugin(task_service::init());
     #[cfg(desktop)]
@@ -112,6 +114,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_info,
             restart_app,
+            reader_selection::reader_selection_suppress_native_menu,
             crypto_encrypt,
             crypto_decrypt,
             ai::ai_config_get,

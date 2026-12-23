@@ -64,7 +64,7 @@ export function ReaderSelectionBar({selection, onExplain, onTranslate, onAttach}
     );
 }
 
-const BookAiPanel = forwardRef(function BookAiPanel({book, chapterTitle, getContext}, ref) {
+const BookAiPanel = forwardRef(function BookAiPanel({book, chapterTitle, getContext, onOpenChange}, ref) {
     const [open, setOpen] = useState(false);
     const [messages, setMessages] = useState([]);
     const [pendingQuote, setPendingQuote] = useState('');
@@ -80,12 +80,18 @@ const BookAiPanel = forwardRef(function BookAiPanel({book, chapterTitle, getCont
     const bookRef = useRef(book);
     const chapterTitleRef = useRef(chapterTitle);
     const getContextRef = useRef(getContext);
+    const onOpenChangeRef = useRef(onOpenChange);
 
     useEffect(() => {
         bookRef.current = book;
         chapterTitleRef.current = chapterTitle;
         getContextRef.current = getContext;
-    }, [book, chapterTitle, getContext]);
+        onOpenChangeRef.current = onOpenChange;
+    }, [book, chapterTitle, getContext, onOpenChange]);
+
+    useEffect(() => {
+        onOpenChangeRef.current?.(open);
+    }, [open]);
 
     useEffect(() => () => {
         requestSeqRef.current += 1;
