@@ -97,9 +97,21 @@ function progressForLocation(rendition, ebook, location, fallback = 0) {
     const container = rendition?.manager?.container;
     let fraction = 0;
     if (container) {
-        const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
-        // 短章节一屏即可完整显示时，当前位置仍是章节开头，不能当作已读完整个章节。
-        fraction = maxScroll <= 4 ? 0 : clamp(container.scrollTop / maxScroll, 0, 1);
+        const views = rendition.manager?.views?.all?.() || [];
+        const view = views.find((item) => Number(item?.section?.index) === spineIndex);
+        if (view?.element) {
+            const viewTop = view.element.offsetTop;
+            const viewHeight = view.element.offsetHeight;
+            const viewport = container.clientHeight || 1;
+            const scrollable = Math.max(1, viewHeight - viewport);
+            fraction = viewHeight <= viewport + 4
+                ? 0
+                : clamp((container.scrollTop - viewTop) / scrollable, 0, 1);
+        } else {
+            const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+            // 短章节一屏即可完整显示时，当前位置仍是章节开头，不能当作已读完整个章节。
+            fraction = maxScroll <= 4 ? 0 : clamp(container.scrollTop / maxScroll, 0, 1);
+        }
     }
     return safeProgress(((spineIndex + fraction) / total) * 100);
 }
@@ -400,14 +412,10 @@ function ReaderBottomBar({
     seeking,
     onSeekChange,
     onSeekCommit,
-    onPrev,
-    onNext,
     canSeek,
     theme,
 }) {
     const displayPercent = safeProgress(seekValue ?? progress);
-    const canPrev = chapterIndex > 0;
-    const canNext = chapterCount > 0 && chapterIndex < chapterCount - 1;
     return (
         <div className={`reader-bottom ${controlsVisible ? '' : 'is-hidden'}`} style={themeStyle(theme)}>
             <div className="reader-bottom-head">
@@ -428,12 +436,10 @@ function ReaderBottomBar({
                 onMouseUp={onSeekCommit}
                 onKeyUp={(e) => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) onSeekCommit(); }}
             />
-            <div className="reader-bottom-row">
-                <button className="reader-pill-btn" disabled={!canPrev} onClick={onPrev}>上一章</button>
+            <div className="reader-bottom-row is-center">
                 <span className="reader-chapter-count">
                     {chapterCount > 0 ? `第 ${chapterIndex + 1} / ${chapterCount} 章` : '—'}
                 </span>
-                <button className="reader-pill-btn" disabled={!canNext} onClick={onNext}>下一章</button>
             </div>
             {seeking ? <div className="reader-seeking-hint">松开跳转到 {displayPercent}%</div> : null}
         </div>
@@ -761,14 +767,6 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
         }
     }, []);
 
-    const goRelative = useCallback((direction) => {
-        stopSpeech();
-        const rendition = renditionRef.current;
-        if (!rendition) return;
-        if (direction < 0) rendition.prev();
-        else rendition.next();
-    }, [stopSpeech]);
-
     const jumpToProgress = useCallback(async (value) => {
         const rendition = renditionRef.current;
         const ebook = ebookRef.current;
@@ -871,7 +869,8 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                 rendition = ebook.renderTo(viewer, {
                     width: '100%',
                     height: '100%',
-                    flow: 'scrolled-doc',
+                    manager: 'continuous',
+                    flow: 'scrolled',
                     spread: 'none',
                     allowScriptedContent: false,
                 });
@@ -1002,13 +1001,14 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
         };
     }, [book.id, book.path, book.version, book.format, reloadKey, currentTocTitle, pushProgress]);
 
-    // 自动滚动：隐藏工具栏后按设置速度滚动
+    // 自动滚动：隐藏工具栏后按设置速度滚动，连续滚动会在接近底部时自动追加下一章
     useEffect(() => {
         autoScrollRef.current = 0;
         if (!prefs.autoScrollSpeed || loading || error) return undefined;
         if (controlsVisible) return undefined;
         const speed = prefs.autoScrollSpeed;
         const pxPerSecond = speed === 1 ? 18 : speed === 2 ? 32 : 56;
+        let lastFillAt = 0;
         const timer = window.setInterval(() => {
             const rendition = renditionRef.current;
             const ebook = ebookRef.current;
@@ -1020,16 +1020,19 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                 const spineIndex = Number(rendition.location?.start?.index);
                 const total = ebook.spine?.length || 0;
                 if (Number.isFinite(spineIndex) && spineIndex < total - 1) {
-                    rendition.next();
-                    container.scrollTop = 0;
-                } else {
-                    autoScrollRef.current = 0;
-                    updatePrefs({...prefsRef.current, autoScrollSpeed: 0});
-                    setNotice('已读到末尾，自动滚动已关闭');
+                    const now = Date.now();
+                    if (now - lastFillAt > 800) {
+                        lastFillAt = now;
+                        rendition.manager?.fill?.();
+                    }
+                    return;
                 }
-            } else {
-                container.scrollTop += pxPerSecond / 30;
+                autoScrollRef.current = 0;
+                updatePrefs({...prefsRef.current, autoScrollSpeed: 0});
+                setNotice('已读到末尾，自动滚动已关闭');
+                return;
             }
+            container.scrollTop += pxPerSecond / 30;
         }, 33);
         return () => window.clearInterval(timer);
     }, [prefs.autoScrollSpeed, controlsVisible, loading, error, updatePrefs]);
@@ -1122,8 +1125,6 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                 canSeek={!loading && !error}
                 onSeekChange={onSeekChange}
                 onSeekCommit={onSeekCommit}
-                onPrev={() => goRelative(-1)}
-                onNext={() => goRelative(1)}
                 theme={theme}
             />
             <ReaderTocDrawer

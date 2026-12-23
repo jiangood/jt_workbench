@@ -2064,6 +2064,10 @@ p {
     gap: 8px;
 }
 
+.reader-bottom-row.is-center {
+    justify-content: center;
+}
+
 .reader-pill-btn {
     border: 1px solid var(--reader-border, #e2e7e3);
     background: transparent;
