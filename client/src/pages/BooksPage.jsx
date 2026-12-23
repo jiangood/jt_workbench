@@ -2,6 +2,7 @@ import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {api, errorText} from '../api.js';
 import {formatBytes} from '../notes.js';
 import {
+    BOOK_SORTS,
     BOOKS_DIR,
     BOOKS_LIST_CACHE,
     BOOKS_PROGRESS_CACHE,
@@ -12,13 +13,26 @@ import {
     mergeBookProgress,
     mergeProgressFiles,
     moveBookProgress,
+    normalizeBookSort,
     progressFilesEqual,
     normalizeProgressFile,
+    sortBooks,
     statusLabel,
 } from '../books.js';
 import {ConfirmModal} from '../components/Modal.jsx';
 import BookReader from '../components/BookReader.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
+
+const BOOKS_SORT_KEY = 'jt.books.sort';
+
+function readStoredBookSort() {
+    try {
+        const raw = window.localStorage.getItem(BOOKS_SORT_KEY);
+        return normalizeBookSort(raw ? JSON.parse(raw) : null);
+    } catch {
+        return normalizeBookSort(null);
+    }
+}
 
 function isSupportedBook(file) {
     const name = String(file?.name || '');
@@ -36,6 +50,7 @@ export default function BooksPage({status}) {
     const [syncWarning, setSyncWarning] = useState('');
     const [message, setMessage] = useState('');
     const [keyword, setKeyword] = useState('');
+    const [sort, setSort] = useState(readStoredBookSort);
     const [uploading, setUploading] = useState(false);
     const [uploadStatus, setUploadStatus] = useState(null);
     const [busyBookId, setBusyBookId] = useState('');
@@ -51,6 +66,14 @@ export default function BooksPage({status}) {
     useEffect(() => {
         authorizedRef.current = !!status?.authorized;
     }, [status?.authorized]);
+
+    useEffect(() => {
+        try {
+            window.localStorage.setItem(BOOKS_SORT_KEY, JSON.stringify(sort));
+        } catch {
+            /* 本地存储不可用时仅保留当前会话排序 */
+        }
+    }, [sort]);
 
     useEffect(() => {
         if (!message) return undefined;
@@ -229,12 +252,12 @@ export default function BooksPage({status}) {
     const visibleBooks = useMemo(() => {
         const list = (books || []).map((book) => bookWithProgress(book, progressFile));
         const kw = keyword.trim().toLowerCase();
-        if (!kw) return list;
-        return list.filter((book) => {
+        const filtered = !kw ? list : list.filter((book) => {
             const haystack = `${book.title || ''} ${book.filename || ''}`.toLowerCase();
             return haystack.includes(kw);
         });
-    }, [books, progressFile, keyword]);
+        return sortBooks(filtered, sort);
+    }, [books, progressFile, keyword, sort]);
 
     const cachedCount = useMemo(
         () => (books || []).filter((book) => Number(book.cachedSize || 0) > 0).length,
@@ -493,6 +516,32 @@ export default function BooksPage({status}) {
                     {keyword ? (
                         <button className="books-search-clear" onClick={() => setKeyword('')} aria-label="清空搜索">×</button>
                     ) : null}
+                </div>
+                <div className="books-sort">
+                    <label className="books-sort-label" htmlFor="books-sort-key">排序</label>
+                    <select
+                        id="books-sort-key"
+                        className="select books-sort-select"
+                        value={sort.key}
+                        onChange={(e) => {
+                            const option = BOOK_SORTS.find((item) => item.key === e.target.value);
+                            if (option) setSort({key: option.key, dir: option.defaultDir});
+                        }}
+                        aria-label="排序方式"
+                    >
+                        {BOOK_SORTS.map((option) => (
+                            <option key={option.key} value={option.key}>{option.label}</option>
+                        ))}
+                    </select>
+                    <button
+                        type="button"
+                        className="books-sort-dir"
+                        onClick={() => setSort((prev) => ({...prev, dir: prev.dir === 'asc' ? 'desc' : 'asc'}))}
+                        title={sort.dir === 'asc' ? '当前升序，点击切换为降序' : '当前降序，点击切换为升序'}
+                        aria-label={sort.dir === 'asc' ? '升序，点击切换为降序' : '降序，点击切换为升序'}
+                    >
+                        {sort.dir === 'asc' ? '↑' : '↓'}
+                    </button>
                 </div>
                 <div className="books-summary muted small">
                     共 {books.length} 本 · 已缓存 {cachedCount} 本

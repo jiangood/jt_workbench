@@ -1576,6 +1576,43 @@ p {
     color: var(--text);
 }
 
+.books-sort {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.books-sort-label {
+    color: var(--muted);
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.books-sort-select {
+    width: auto;
+    min-width: 104px;
+    height: 38px;
+    padding: 6px 8px;
+    font-size: 13px;
+}
+
+.books-sort-dir {
+    width: 34px;
+    height: 38px;
+    flex: none;
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    background: #fff;
+    color: var(--text);
+    font-size: 15px;
+    line-height: 1;
+}
+
+.books-sort-dir:hover {
+    background: var(--panel-soft);
+}
+
 .books-summary {
     margin-left: auto;
     white-space: nowrap;
@@ -2712,6 +2749,27 @@ p {
     .books-search .input {
         height: 36px;
         font-size: 13px;
+    }
+
+    .books-sort {
+        margin-left: auto;
+    }
+
+    .books-sort-label {
+        display: none;
+    }
+
+    .books-sort-select {
+        height: 34px;
+        min-width: 92px;
+        padding: 4px 6px;
+        font-size: 12px;
+    }
+
+    .books-sort-dir {
+        width: 32px;
+        height: 34px;
+        font-size: 14px;
     }
 
     .books-summary {
