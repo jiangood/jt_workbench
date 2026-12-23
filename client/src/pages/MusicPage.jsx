@@ -171,7 +171,11 @@ function FixNameModal({fix, onClose, onChange, onConfirm}) {
                         AI 会结合文件名、音频现有标签并参考音乐网站（QQ 音乐、酷狗音乐、网易云音乐、LRCLIB）完善歌曲信息；请人工核对后确认。
                     </p>
                     {preview?.aiError ? (
-                        <div className="banner warn" role="status">AI 完善未成功：{preview.aiError}</div>
+                        <div className="banner warn" role="status">
+                            {preview?.onlineSource
+                                ? `AI 未参与本次完善，已使用${sourceLabel}校验结果：${preview.aiError}`
+                                : `AI 完善未成功：${preview.aiError}`}
+                        </div>
                     ) : null}
                     <div className="field-hint">{statusText}</div>
                     <div className="form-grid music-tag-grid">
@@ -293,9 +297,11 @@ export default function MusicPage({status}) {
                 if (!payload) return;
                 const label = payload.kind === 'metadata'
                     ? '自动编辑音频标签'
-                    : payload.kind === 'names'
-                        ? '纠正歌曲名'
-                        : '自动搜索歌词';
+                    : payload.kind === 'fix'
+                        ? 'AI 纠正歌曲信息'
+                        : payload.kind === 'names'
+                            ? '纠正歌曲名'
+                            : '自动搜索歌词';
                 const done = Number(payload.done) || 0;
                 const total = Number(payload.total) || 0;
                 const title = payload.title ? `：${payload.title}` : '';
@@ -538,6 +544,50 @@ export default function MusicPage({status}) {
             setAutoRunning(false);
             setAutoText('');
         }
+    };
+
+    const runAiFixAll = async () => {
+        if (autoRunning) return;
+        setAutoRunning(true);
+        setMessage('');
+        setAutoText('正在调用 AI 与音乐网站校验全部曲库歌曲信息，请稍候…');
+        try {
+            const result = await api.musicAiFixAll();
+            const total = Number(result?.total) || 0;
+            const success = Number(result?.success) || 0;
+            const skipped = Number(result?.skipped) || 0;
+            const failed = Number(result?.failed) || 0;
+            let summary = `AI 纠正歌曲信息完成（共 ${total} 首）：成功 ${success} 首`;
+            if (skipped) summary += `，跳过 ${skipped} 首`;
+            if (failed) summary += `，失败 ${failed} 首`;
+            const failures = Array.isArray(result?.failures) ? result.failures : [];
+            if (failures.length) {
+                const detail = failures.slice(0, 2).map((item) => `${item.title || '未知曲目'}：${item.message || '失败'}`).join('；');
+                summary += `（${detail}${failures.length > 2 ? '…' : ''}）`;
+            }
+            showMessage(summary, failed > 0 && success === 0 ? 'error' : (failed > 0 ? 'warn' : 'info'));
+            if (success > 0) {
+                await load();
+            }
+        } catch (err) {
+            showMessage(`AI 纠正歌曲信息失败：${errorText(err)}`, 'error');
+        } finally {
+            setAutoRunning(false);
+            setAutoText('');
+        }
+    };
+
+    const askAiFixAll = () => {
+        setHeaderMenuOpen(false);
+        setConfirm({
+            title: 'AI 纠正全部歌曲信息',
+            message: `将依次处理全部 ${mergedTracks.length} 首歌曲：优先用本地歌曲信息在音乐网站校验，未命中时再调用 AI 完善；只有来源可靠且确有变化时才会写入音频标签，并重命名百度网盘音频与同名歌词。免费 AI 额度受限时会自动回退到音乐网站结果，处理过程可能需要一些时间，确定继续吗？`,
+            confirmText: '开始纠正',
+            action: async () => {
+                setConfirm(null);
+                void runAiFixAll();
+            },
+        });
     };
 
     const openTagEditor = async (track) => {
@@ -1004,6 +1054,9 @@ export default function MusicPage({status}) {
                                 </button>
                                 <button onClick={() => runAuto('metadata', null)} disabled={autoRunning || !mergedTracks.length}>
                                     自动编辑全部音频标签
+                                </button>
+                                <button onClick={askAiFixAll} disabled={autoRunning || !mergedTracks.length}>
+                                    AI 纠正全部歌曲信息
                                 </button>
                                 <button
                                     className={lowQualityOnly ? 'is-active' : ''}

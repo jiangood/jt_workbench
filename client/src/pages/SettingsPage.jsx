@@ -938,7 +938,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                     <div className="settings-kv">
                         <div className="settings-kv-label">API Key</div>
                         <div className="settings-kv-value">
-                            {aiConfig?.hasApiKey ? '已保存（仅本机）' : '未填写（OpenCode 免费模型可留空）'}
+                            {aiConfig?.hasApiKey ? '已保存（仅本机）' : '未填写（默认尝试免费模型，额度受限时回退音乐网站）'}
                         </div>
                     </div>
                     <div className="settings-kv">
@@ -947,7 +947,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                     </div>
                 </div>
                 <p className="field-hint" style={{marginTop: 10}}>
-                    默认使用 OpenCode 免费模型（deepseek-v4.1-flash-free）；免费额度受限或需更稳定效果时，可在「配置」中填写 OpenCode API Key 或其他 OpenAI 兼容服务的地址、模型与密钥。
+                    默认使用 OpenCode 免费模型（deepseek-v4.1-flash-free）；免费额度受限时会自动尝试备用免费模型，仍不可用时使用音乐网站校验结果。需要更稳定效果时，可在「配置」中填写 OpenCode API Key 或其他 OpenAI 兼容服务的地址、模型与密钥。
                 </p>
             </section>
 
@@ -1129,7 +1129,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                     </button>
                 </div>
                 <p className="field-hint" style={{marginTop: 10}}>
-                    请求由本机直接发送至 Base URL 的 <code>/chat/completions</code> 接口（OpenAI 兼容格式）；API Key 仅保存在本机应用数据目录。音乐网站（QQ 音乐、酷狗音乐、网易云音乐、LRCLIB）检索无需额外配置。
+                    请求由本机直接发送至 Base URL 的 <code>/chat/completions</code> 接口（OpenAI 兼容格式）；API Key 仅保存在本机应用数据目录。默认免费配置额度受限时会尝试备用免费模型；音乐网站（QQ 音乐、酷狗音乐、网易云音乐、LRCLIB）检索无需额外配置。
                 </p>
             </Modal>
 

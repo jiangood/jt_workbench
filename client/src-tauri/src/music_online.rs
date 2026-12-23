@@ -844,18 +844,24 @@ async fn search_kugou_metadata(
     Ok(best.map(|(_, track)| track))
 }
 
+#[derive(Debug, Clone)]
+pub struct OnlineMetadataMatch {
+    pub track: OnlineTrack,
+    pub score: f64,
+}
+
 /// 聚合多个音乐网站的曲目信息，优先返回匹配度高且带专辑信息的来源。
 pub async fn find_best_metadata(
     title: &str,
     artist: Option<&str>,
     duration: Option<i64>,
-) -> Result<Option<OnlineTrack>, String> {
+) -> Result<Option<OnlineMetadataMatch>, String> {
     let clean_title = title.trim();
     if clean_title.is_empty() {
         return Ok(None);
     }
     let clean_artist = artist.map(str::trim).filter(|s| !s.is_empty());
-    let mut best: Option<(f64, OnlineTrack)> = None;
+    let mut best: Option<OnlineMetadataMatch> = None;
     let mut errors: Vec<String> = Vec::new();
     for provider in 0..4 {
         let result = match provider {
@@ -877,18 +883,18 @@ pub async fn find_best_metadata(
                     false,
                 );
                 if score >= 150.0 && track.album.is_some() {
-                    return Ok(Some(track));
+                    return Ok(Some(OnlineMetadataMatch { track, score }));
                 }
-                if best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
-                    best = Some((score, track));
+                if best.as_ref().map(|found| score > found.score).unwrap_or(true) {
+                    best = Some(OnlineMetadataMatch { track, score });
                 }
             }
             Ok(None) => {}
             Err(err) => errors.push(err),
         }
     }
-    if let Some((_, track)) = best {
-        return Ok(Some(track));
+    if let Some(found) = best {
+        return Ok(Some(found));
     }
     if errors.len() == 4 {
         if let Some(last) = errors.last() {

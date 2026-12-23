@@ -2420,20 +2420,41 @@ pub async fn music_auto_metadata(
     }))
 }
 
-#[tauri::command]
-pub async fn music_preview_fix_name(
+fn apply_online_metadata_match(
+    title: &mut String,
+    artist: &mut Option<String>,
+    album: &mut Option<String>,
+    source: &mut Option<String>,
+    score: &mut Option<f64>,
+    found: &music_online::OnlineMetadataMatch,
+) {
+    let track = &found.track;
+    if let Some(value) = clean_meta_text_str(&track.title) {
+        *title = value;
+    }
+    if let Some(value) = track.artist.as_deref().and_then(clean_meta_text_str) {
+        *artist = Some(value);
+    }
+    if let Some(value) = track.album.as_deref().and_then(clean_meta_text_str) {
+        *album = Some(value);
+    }
+    *source = track.source.clone();
+    *score = Some(found.score);
+}
+
+async fn preview_fix_name_impl(
     app: AppHandle,
-    id: String,
-    path: String,
-    version: String,
-    format: Option<String>,
+    cfg: &store::AppConfig,
+    id: &str,
+    path: &str,
+    version: &str,
+    format: Option<&str>,
 ) -> Result<Value, String> {
-    let cfg = baidu::ensure_config(&app, false)?;
-    let (safe_track_id, ext) = validate_track_request(&id, &path, &version, format.as_deref())?;
-    let (rel, _) = validate_music_path(&path)?;
+    let (safe_track_id, ext) = validate_track_request(id, path, version, format)?;
+    let (rel, _) = validate_music_path(path)?;
     let version = version.trim().to_string();
     let cache_path =
-        ensure_audio_cache_file(&app, &cfg, &safe_track_id, &rel, &version, &ext).await?;
+        ensure_audio_cache_file(&app, cfg, &safe_track_id, &rel, &version, &ext).await?;
     let filename = rel.rsplit('/').next().unwrap_or(rel.as_str()).to_string();
     let tags = meta_fields_from_audio(&cache_path, &version);
     let (base_title, base_artist, base_album, has_tags) =
@@ -2448,56 +2469,120 @@ pub async fn music_preview_fix_name(
     let mut query_title = base_title.clone();
     let mut query_artist = base_artist.clone();
     let mut query_album = base_album.clone();
-    match ai::suggest_music_metadata_for_app(
-        &app,
-        &filename,
-        &base_title,
-        base_artist.as_deref(),
-        base_album.as_deref(),
-        duration,
-    )
-    .await
-    {
-        Ok(info) => {
-            ai_used = true;
-            if let Some(value) = info.title.and_then(|v| clean_meta_text_str(&v)) {
-                query_title = value;
-            }
-            if let Some(value) = info.artist.and_then(|v| clean_meta_text_str(&v)) {
-                query_artist = Some(value);
-            }
-            if let Some(value) = info.album.and_then(|v| clean_meta_text_str(&v)) {
-                query_album = Some(value);
+    let mut title = base_title.clone();
+    let mut artist = base_artist.clone();
+    let mut album = base_album.clone();
+    let mut online_source: Option<String> = None;
+    let mut online_error: Option<String> = None;
+    let mut online_score: Option<f64> = None;
+    let mut weak_online_match: Option<music_online::OnlineMetadataMatch> = None;
+    let mut confident_online = false;
+
+    // 先尝试用本地解析结果直接匹配音乐网站；高质量命中时无需消耗 AI 额度。
+    match music_online::find_best_metadata(&base_title, base_artist.as_deref(), duration).await {
+        Ok(Some(found)) => {
+            if found.score >= 150.0 && found.track.album.is_some() {
+                apply_online_metadata_match(
+                    &mut title,
+                    &mut artist,
+                    &mut album,
+                    &mut online_source,
+                    &mut online_score,
+                    &found,
+                );
+                confident_online = true;
+            } else {
+                weak_online_match = Some(found);
             }
         }
-        Err(err) => {
-            ai_error = Some(err);
+        Ok(None) => {}
+        Err(err) => online_error = Some(err),
+    }
+
+    if !confident_online {
+        match ai::suggest_music_metadata_for_app(
+            &app,
+            &filename,
+            &base_title,
+            base_artist.as_deref(),
+            base_album.as_deref(),
+            duration,
+        )
+        .await
+        {
+            Ok(info) => {
+                ai_used = true;
+                let mut query_changed = false;
+                if let Some(value) = info.title.and_then(|v| clean_meta_text_str(&v)) {
+                    if value != query_title {
+                        query_changed = true;
+                        query_title = value;
+                    }
+                }
+                if let Some(value) = info.artist.and_then(|v| clean_meta_text_str(&v)) {
+                    if query_artist.as_deref() != Some(value.as_str()) {
+                        query_changed = true;
+                        query_artist = Some(value);
+                    }
+                }
+                if let Some(value) = info.album.and_then(|v| clean_meta_text_str(&v)) {
+                    if query_album.as_deref() != Some(value.as_str()) {
+                        query_changed = true;
+                        query_album = Some(value);
+                    }
+                }
+                title = query_title.clone();
+                artist = query_artist.clone();
+                album = query_album.clone();
+                if query_changed {
+                    match music_online::find_best_metadata(
+                        &query_title,
+                        query_artist.as_deref(),
+                        duration,
+                    )
+                    .await
+                    {
+                        Ok(Some(found)) => {
+                            online_error = None;
+                            apply_online_metadata_match(
+                                &mut title,
+                                &mut artist,
+                                &mut album,
+                                &mut online_source,
+                                &mut online_score,
+                                &found,
+                            );
+                        }
+                        Ok(None) => {}
+                        Err(err) => online_error = Some(err),
+                    }
+                } else if let Some(found) = weak_online_match.as_ref() {
+                    apply_online_metadata_match(
+                        &mut title,
+                        &mut artist,
+                        &mut album,
+                        &mut online_source,
+                        &mut online_score,
+                        found,
+                    );
+                }
+            }
+            Err(err) => {
+                ai_error = Some(err);
+                if let Some(found) = weak_online_match.as_ref() {
+                    apply_online_metadata_match(
+                        &mut title,
+                        &mut artist,
+                        &mut album,
+                        &mut online_source,
+                        &mut online_score,
+                        found,
+                    );
+                }
+            }
         }
     }
 
-    let mut title = query_title.clone();
-    let mut artist = query_artist.clone();
-    let mut album = query_album.clone();
-    let mut online_source: Option<String> = None;
-    let mut online_error: Option<String> = None;
-    match music_online::find_best_metadata(&query_title, query_artist.as_deref(), duration).await {
-        Ok(Some(track)) => {
-            if let Some(value) = clean_meta_text_str(&track.title) {
-                title = value;
-            }
-            if let Some(value) = track.artist.as_deref().and_then(clean_meta_text_str) {
-                artist = Some(value);
-            }
-            if let Some(value) = track.album.as_deref().and_then(clean_meta_text_str) {
-                album = Some(value);
-            }
-            online_source = track.source;
-        }
-        Ok(None) => {}
-        Err(err) => {
-            online_error = Some(err);
-        }
-    }
     let title = clean_meta_text_str(&title).unwrap_or_else(|| "未命名音乐".to_string());
     let artist = artist.as_deref().and_then(clean_meta_text_str);
     let album = album.as_deref().and_then(clean_meta_text_str);
@@ -2506,6 +2591,8 @@ pub async fn music_preview_fix_name(
     let tags_changed = current_title.as_deref() != Some(title.as_str())
         || current_artist != artist
         || current_album != album;
+    let online_confident = online_score.is_some_and(|score| score >= 150.0);
+    let reliable = ai_used || online_confident;
     Ok(json!({
         "id": safe_track_id,
         "title": title,
@@ -2517,6 +2604,9 @@ pub async fn music_preview_fix_name(
         "aiError": ai_error,
         "onlineSource": online_source,
         "onlineError": online_error,
+        "onlineScore": online_score,
+        "onlineConfident": online_confident,
+        "reliable": reliable,
         "currentTitle": current_title.unwrap_or_default(),
         "currentArtist": current_artist.unwrap_or_default(),
         "currentAlbum": current_album.unwrap_or_default(),
@@ -2525,6 +2615,154 @@ pub async fn music_preview_fix_name(
         "filenameChanged": filename_changed,
         "tagsChanged": tags_changed,
         "changed": filename_changed || tags_changed,
+    }))
+}
+
+#[tauri::command]
+pub async fn music_preview_fix_name(
+    app: AppHandle,
+    id: String,
+    path: String,
+    version: String,
+    format: Option<String>,
+) -> Result<Value, String> {
+    let cfg = baidu::ensure_config(&app, false)?;
+    preview_fix_name_impl(app, &cfg, &id, &path, &version, format.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn music_ai_fix_all(app: AppHandle) -> Result<Value, String> {
+    let cfg = baidu::ensure_config(&app, false)?;
+    let all = music_list(app.clone()).await?;
+    let targets = all.as_array().cloned().unwrap_or_default();
+    if targets.is_empty() {
+        return Err("未找到要处理的音乐".into());
+    }
+    let total = targets.len();
+    let mut success = 0usize;
+    let mut skipped = 0usize;
+    let mut failed = 0usize;
+    let mut failures: Vec<Value> = Vec::new();
+    for (index, item) in targets.iter().enumerate() {
+        let display_title = auto_failure_title(item);
+        let _ = app.emit(
+            "music-auto-progress",
+            json!({"kind": "fix", "done": index, "total": total, "title": display_title}),
+        );
+        let id_value = item
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let audio_path = item_audio_path(item);
+        if audio_path.is_empty() {
+            failed += 1;
+            failures.push(json!({"id": id_value, "title": display_title, "message": "音乐文件缺少网盘路径"}));
+            continue;
+        }
+        let version = item
+            .get("version")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let format = item
+            .get("format")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let preview = match preview_fix_name_impl(
+            app.clone(),
+            &cfg,
+            &id_value,
+            &audio_path,
+            &version,
+            format.as_deref(),
+        )
+        .await
+        {
+            Ok(value) => value,
+            Err(err) => {
+                if is_auth_error(&err) {
+                    return Err(err);
+                }
+                failed += 1;
+                failures.push(json!({"id": id_value, "title": display_title, "message": err}));
+                continue;
+            }
+        };
+        if !preview
+            .get("changed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            skipped += 1;
+            continue;
+        }
+        let reliable = preview
+            .get("reliable")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !reliable {
+            let message = match preview
+                .get("aiError")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+            {
+                Some(err) => format!("未匹配到可靠的歌曲信息（{err}）"),
+                None => "未匹配到可靠的歌曲信息".into(),
+            };
+            failed += 1;
+            failures.push(json!({"id": id_value, "title": display_title, "message": message}));
+            continue;
+        }
+        let next_title = preview
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let next_artist = preview
+            .get("artist")
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+            .map(str::to_string);
+        let next_album = preview
+            .get("album")
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+            .map(str::to_string);
+        match apply_fix_impl(
+            app.clone(),
+            &cfg,
+            &id_value,
+            &audio_path,
+            &version,
+            format.as_deref(),
+            &next_title,
+            next_artist.as_deref(),
+            next_album.as_deref(),
+        )
+        .await
+        {
+            Ok(_) => success += 1,
+            Err(err) => {
+                if is_auth_error(&err) {
+                    return Err(err);
+                }
+                failed += 1;
+                failures.push(json!({"id": id_value, "title": display_title, "message": err}));
+            }
+        }
+    }
+    let _ = app.emit(
+        "music-auto-progress",
+        json!({"kind": "fix", "done": total, "total": total, "title": ""}),
+    );
+    Ok(json!({
+        "total": total,
+        "success": success,
+        "skipped": skipped,
+        "failed": failed,
+        "failures": failures,
     }))
 }
 
@@ -2539,12 +2777,38 @@ pub async fn music_apply_fix(
     artist: Option<String>,
     album: Option<String>,
 ) -> Result<Value, String> {
-    let (old_id, ext) = validate_track_request(&id, &path, &version, format.as_deref())?;
-    let (rel, _) = validate_music_path(&path)?;
+    let cfg = baidu::ensure_config(&app, false)?;
+    apply_fix_impl(
+        app,
+        &cfg,
+        &id,
+        &path,
+        &version,
+        format.as_deref(),
+        &title,
+        artist.as_deref(),
+        album.as_deref(),
+    )
+    .await
+}
+
+async fn apply_fix_impl(
+    app: AppHandle,
+    cfg: &store::AppConfig,
+    id: &str,
+    path: &str,
+    version: &str,
+    format: Option<&str>,
+    title: &str,
+    artist: Option<&str>,
+    album: Option<&str>,
+) -> Result<Value, String> {
+    let (old_id, ext) = validate_track_request(id, path, version, format)?;
+    let (rel, _) = validate_music_path(path)?;
     let version = version.trim().to_string();
-    let title = clean_meta_text_str(&title).ok_or_else(|| "歌名不能为空".to_string())?;
-    let artist_clean = artist.and_then(|value| clean_meta_text_str(&value));
-    let album_clean = album.and_then(|value| clean_meta_text_str(&value));
+    let title = clean_meta_text_str(title).ok_or_else(|| "歌名不能为空".to_string())?;
+    let artist_clean = artist.and_then(clean_meta_text_str);
+    let album_clean = album.and_then(clean_meta_text_str);
     let filename = rel.rsplit('/').next().unwrap_or(rel.as_str()).to_string();
     let next_filename = corrected_music_filename(&filename, &title, artist_clean.as_deref());
     let parent = rel
@@ -2560,8 +2824,7 @@ pub async fn music_apply_fix(
     if renamed && baidu::stat_rel_entry(&app, &new_rel).await?.is_some() {
         return Err(format!("已存在同名文件或文件夹：{next_filename}"));
     }
-    let cfg = baidu::ensure_config(&app, false)?;
-    let cache_path = ensure_audio_cache_file(&app, &cfg, &old_id, &rel, &version, &ext).await?;
+    let cache_path = ensure_audio_cache_file(&app, cfg, &old_id, &rel, &version, &ext).await?;
     let old_tags = meta_fields_from_audio(&cache_path, &version);
     let duration = old_tags.as_ref().and_then(|meta| meta.duration);
     let old_has_tags = old_tags.as_ref().map(|meta| meta.has_tags).unwrap_or(false);
@@ -2597,7 +2860,7 @@ pub async fn music_apply_fix(
             }
         };
         let _ = fs::remove_file(&temp);
-        if let Err(err) = baidu::save_bytes_remote(&app, &cfg, &rel, &bytes).await {
+        if let Err(err) = baidu::save_bytes_remote(&app, cfg, &rel, &bytes).await {
             if is_auth_error(&err) {
                 return Err(err);
             }

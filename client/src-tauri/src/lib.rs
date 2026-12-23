@@ -146,6 +146,7 @@ pub fn run() {
             music::music_auto_lyrics,
             music::music_auto_metadata,
             music::music_preview_fix_name,
+            music::music_ai_fix_all,
             music::music_apply_fix,
             music::music_get_tags,
             music::music_update_tags,

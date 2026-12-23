@@ -3,15 +3,60 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::OnceLock;
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tauri::AppHandle;
 use url::Url;
 
 const DEFAULT_BASE_URL: &str = "https://opencode.ai/inference/openai/v1";
 const DEFAULT_MODEL: &str = "deepseek-v4.1-flash-free";
+const FALLBACK_BASE_URL: &str = "https://text.pollinations.ai/v1";
+const FALLBACK_MODEL: &str = "openai-fast";
 const USER_AGENT: &str = "jt-workbench-client (https://github.com/jiangood/jt_workbench)";
 const REQUEST_TIMEOUT_SECS: u64 = 45;
+
+#[derive(Debug, Default)]
+struct AiCooldown {
+    primary_until: Option<Instant>,
+    all_until: Option<Instant>,
+}
+
+fn cooldown_state() -> &'static Mutex<AiCooldown> {
+    static STATE: OnceLock<Mutex<AiCooldown>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(AiCooldown::default()))
+}
+
+fn reset_default_cooldown() {
+    if let Ok(mut state) = cooldown_state().lock() {
+        *state = AiCooldown::default();
+    }
+}
+
+fn cooldown_status() -> (bool, bool) {
+    let Ok(mut state) = cooldown_state().lock() else {
+        return (false, false);
+    };
+    let now = Instant::now();
+    if state.all_until.is_some_and(|until| until <= now) {
+        state.all_until = None;
+    }
+    if state.primary_until.is_some_and(|until| until <= now) {
+        state.primary_until = None;
+    }
+    (state.primary_until.is_some(), state.all_until.is_some())
+}
+
+fn set_primary_cooldown(seconds: u64) {
+    if let Ok(mut state) = cooldown_state().lock() {
+        state.primary_until = Some(Instant::now() + Duration::from_secs(seconds.clamp(30, 3600)));
+    }
+}
+
+fn set_all_cooldown(seconds: u64) {
+    if let Ok(mut state) = cooldown_state().lock() {
+        state.all_until = Some(Instant::now() + Duration::from_secs(seconds.clamp(30, 3600)));
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -122,6 +167,7 @@ pub fn ai_config_save(app: AppHandle, payload: AiConfigInput) -> Result<Value, S
         api_key,
     };
     save_config(&app, &cfg)?;
+    reset_default_cooldown();
     ai_config_get(app)
 }
 
@@ -279,7 +325,67 @@ fn error_detail(payload: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-fn friendly_error(status: u16, payload: &Value, raw: &str) -> String {
+#[derive(Debug)]
+struct RequestError {
+    message: String,
+    retry_after_secs: Option<u64>,
+}
+
+impl RequestError {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            retry_after_secs: None,
+        }
+    }
+}
+
+fn quota_error_message(retry_after_secs: Option<u64>) -> String {
+    match retry_after_secs {
+        Some(seconds) if seconds >= 60 => format!(
+            "AI 免费额度已用尽，约 {} 分钟后可重试，或在设置中填写 OpenCode API Key / 更换其他 OpenAI 兼容模型",
+            seconds.div_ceil(60)
+        ),
+        Some(seconds) if seconds > 0 => format!(
+            "AI 免费额度已用尽，约 {seconds} 秒后可重试，或在设置中填写 OpenCode API Key / 更换其他 OpenAI 兼容模型"
+        ),
+        _ => "AI 免费额度已用尽，请稍后重试，或在设置中填写 OpenCode API Key / 更换其他 OpenAI 兼容模型"
+            .into(),
+    }
+}
+
+fn is_quota_error_text(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    text.contains("FreeUsageLimit")
+        || text.contains("FREE_LIMIT")
+        || lower.contains("free usage limit")
+        || lower.contains("free limit")
+        || lower.contains("insufficient_quota")
+}
+
+fn parse_retry_after_header(value: Option<&str>) -> Option<u64> {
+    value
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|seconds| *seconds > 0)
+}
+
+fn parse_retry_after_detail(detail: &str) -> Option<u64> {
+    let lower = detail.to_ascii_lowercase();
+    let marker = "retry after ";
+    let start = lower.find(marker)? + marker.len();
+    let digits: String = lower[start..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse::<u64>().ok().filter(|seconds| *seconds > 0)
+}
+
+fn friendly_error(
+    status: u16,
+    payload: &Value,
+    raw: &str,
+    retry_after_secs: Option<u64>,
+) -> String {
     let detail = error_detail(payload).or_else(|| {
         payload
             .get("type")
@@ -287,8 +393,8 @@ fn friendly_error(status: u16, payload: &Value, raw: &str) -> String {
             .map(str::to_string)
     });
     let text = detail.clone().unwrap_or_default();
-    if text.contains("FreeUsageLimit") || text.contains("Free usage limit") {
-        return "AI 免费额度已用尽，请稍后重试，或在设置中填写 OpenCode API Key / 更换其他 OpenAI 兼容模型".into();
+    if is_quota_error_text(&text) || status == 402 {
+        return quota_error_message(retry_after_secs);
     }
     if status == 401 || status == 403 {
         return "AI 接口认证失败，请检查 API Key".into();
@@ -297,7 +403,13 @@ fn friendly_error(status: u16, payload: &Value, raw: &str) -> String {
         return "AI 接口不存在，请检查 Base URL 与模型名称".into();
     }
     if status == 429 {
-        return "AI 请求过于频繁，请稍后重试".into();
+        return match retry_after_secs {
+            Some(seconds) if seconds >= 60 => {
+                format!("AI 请求过于频繁，约 {} 分钟后可重试", seconds.div_ceil(60))
+            }
+            Some(seconds) => format!("AI 请求过于频繁，约 {seconds} 秒后可重试"),
+            None => "AI 请求过于频繁，请稍后重试".into(),
+        };
     }
     if let Some(detail) = detail.filter(|text| !text.is_empty()) {
         let short: String = detail.chars().take(160).collect();
@@ -325,11 +437,16 @@ fn friendly_error(status: u16, payload: &Value, raw: &str) -> String {
     }
 }
 
-async fn request_metadata(cfg: &AiConfigFile, user_payload: &Value) -> Result<AiMusicInfo, String> {
-    let endpoint = chat_endpoint(&cfg.base_url)?;
+async fn post_metadata(
+    base_url: &str,
+    model: &str,
+    api_key: &str,
+    user_payload: &Value,
+) -> Result<AiMusicInfo, RequestError> {
+    let endpoint = chat_endpoint(base_url).map_err(RequestError::new)?;
     let system_prompt = "你是严谨的音乐元数据整理助手。请根据音频文件名、现有音频标签和时长，识别并纠正歌曲信息。要求：\n1. title 为规范歌名，不包含歌手、扩展名或无意义噪声；\n2. artist 为主要歌手，多位歌手用 \" / \" 分隔；\n3. album 为所属专辑，无法确认时留空字符串；\n4. 只输出一个 JSON 对象，不要输出 Markdown 或解释，格式为 {\"title\":\"歌名\",\"artist\":\"歌手\",\"album\":\"专辑\"}。";
     let body = json!({
-        "model": cfg.model,
+        "model": model,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_payload.to_string()},
@@ -339,25 +456,86 @@ async fn request_metadata(cfg: &AiConfigFile, user_payload: &Value) -> Result<Ai
         "stream": false,
     });
     let mut request = http_client().post(endpoint).json(&body);
-    let key = cfg.api_key.trim();
+    let key = api_key.trim();
     if !key.is_empty() {
         request = request.bearer_auth(key);
     }
     let response = request
         .send()
         .await
-        .map_err(|err| format!("AI 请求失败：网络错误（{err}）"))?;
+        .map_err(|err| RequestError::new(format!("AI 请求失败：网络错误（{err}）")))?;
     let status = response.status().as_u16();
+    let header_retry_after = parse_retry_after_header(
+        response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok()),
+    );
     let raw = response
         .text()
         .await
-        .map_err(|err| format!("AI 返回读取失败：{err}"))?;
+        .map_err(|err| RequestError::new(format!("AI 返回读取失败：{err}")))?;
     let payload: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
     if status >= 400 || payload.get("error").is_some() {
-        return Err(friendly_error(status, &payload, &raw));
+        let detail = error_detail(&payload).unwrap_or_default();
+        let retry_after_secs = header_retry_after.or_else(|| parse_retry_after_detail(&detail));
+        return Err(RequestError {
+            message: friendly_error(status, &payload, &raw, retry_after_secs),
+            retry_after_secs,
+        });
     }
-    let content = extract_content(&payload).ok_or_else(|| "AI 返回内容为空".to_string())?;
-    parse_metadata_json(&content)
+    let content =
+        extract_content(&payload).ok_or_else(|| RequestError::new("AI 返回内容为空"))?;
+    parse_metadata_json(&content).map_err(RequestError::new)
+}
+
+fn is_default_free_config(cfg: &AiConfigFile) -> bool {
+    cfg.api_key.trim().is_empty() && normalize_chat_base(&cfg.base_url) == DEFAULT_BASE_URL
+}
+
+async fn request_with_fallback(
+    cfg: &AiConfigFile,
+    user_payload: &Value,
+) -> Result<AiMusicInfo, String> {
+    let (primary_cooling, all_cooling) = cooldown_status();
+    if all_cooling {
+        return Err("AI 免费模型暂时冷却中，已直接使用音乐网站校验结果；稍后会自动重试".into());
+    }
+    let primary_err = if primary_cooling {
+        RequestError::new(quota_error_message(None))
+    } else {
+        match post_metadata(&cfg.base_url, &cfg.model, &cfg.api_key, user_payload).await {
+            Ok(info) => return Ok(info),
+            Err(err) => {
+                set_primary_cooldown(err.retry_after_secs.unwrap_or(60));
+                err
+            }
+        }
+    };
+    match post_metadata(FALLBACK_BASE_URL, FALLBACK_MODEL, "", user_payload).await {
+        Ok(info) => Ok(info),
+        Err(fallback_err) => {
+            let fallback_wait = fallback_err
+                .retry_after_secs
+                .unwrap_or(60);
+            set_all_cooldown(fallback_wait);
+            let combined = format!(
+                "{}；备用免费模型暂不可用：{}",
+                primary_err.message, fallback_err.message
+            );
+            let short: String = combined.chars().take(320).collect();
+            Err(short)
+        }
+    }
+}
+
+async fn request_metadata(cfg: &AiConfigFile, user_payload: &Value) -> Result<AiMusicInfo, String> {
+    if is_default_free_config(cfg) {
+        return request_with_fallback(cfg, user_payload).await;
+    }
+    post_metadata(&cfg.base_url, &cfg.model, &cfg.api_key, user_payload)
+        .await
+        .map_err(|err| err.message)
 }
 
 pub async fn suggest_music_metadata_with_config(
@@ -445,6 +623,57 @@ mod tests {
         assert_eq!(
             extract_content(&payload).as_deref(),
             Some("{\"title\":\"晴天\",\"artist\":\"周杰伦\"}")
+        );
+    }
+
+    #[test]
+    fn default_free_config_only_matches_opencode_without_key() {
+        let default_cfg = AiConfigFile::default();
+        assert!(is_default_free_config(&default_cfg));
+        let with_key = AiConfigFile {
+            api_key: "sk-test".into(),
+            ..AiConfigFile::default()
+        };
+        assert!(!is_default_free_config(&with_key));
+        let custom = AiConfigFile {
+            base_url: "https://example.com/v1".into(),
+            ..AiConfigFile::default()
+        };
+        assert!(!is_default_free_config(&custom));
+    }
+
+    #[test]
+    fn friendly_error_detects_free_quota_and_retry_window() {
+        let payload = json!({
+            "type": "error",
+            "error": {
+                "type": "FreeUsageLimitError",
+                "message": "Free usage limit reached."
+            }
+        });
+        let message = friendly_error(429, &payload, "", Some(4072));
+        assert!(message.contains("AI 免费额度已用尽"));
+        assert!(message.contains("68 分钟"));
+
+        let fallback = json!({
+            "status": 402,
+            "error": {
+                "code": "FREE_LIMIT",
+                "message": "Free limit reached: 1 reply every 45 seconds per network. Retry after 32s"
+            }
+        });
+        assert_eq!(
+            parse_retry_after_detail(&error_detail(&fallback).unwrap_or_default()),
+            Some(32)
+        );
+        assert!(friendly_error(402, &fallback, "", Some(32)).contains("32 秒"));
+    }
+
+    #[test]
+    fn fallback_endpoint_appends_chat_completions() {
+        assert_eq!(
+            chat_endpoint(FALLBACK_BASE_URL).unwrap(),
+            "https://text.pollinations.ai/v1/chat/completions"
         );
     }
 }
