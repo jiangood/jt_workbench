@@ -32,8 +32,6 @@ import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import java.io.File
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -70,6 +68,7 @@ class TtsService : Service() {
         private const val MIN_VOLUME = 1.0f
         private const val MAX_VOLUME = 2.0f
         private const val NEURAL_MODEL_DIR = "tts/vits-melo-tts-zh_en"
+        private const val NEURAL_TASK_ID = "tts-melo-model"
         private const val NEURAL_MODEL_REVISION = "a0d5c6a264c0ef92d70d8661d8cc502d79627cd6"
         private val NEURAL_MODEL_FILES = listOf(
             // 实测 int8 量化模型在 CPU 上反而比 fp32 慢数倍（RTF 约 2.8 vs 0.44），因此使用 fp32
@@ -84,6 +83,23 @@ class TtsService : Service() {
         private val NEURAL_MODEL_BASES = listOf(
             "https://hf-mirror.com/csukuangfj/vits-melo-tts-zh_en/resolve/$NEURAL_MODEL_REVISION/",
             "https://huggingface.co/csukuangfj/vits-melo-tts-zh_en/resolve/$NEURAL_MODEL_REVISION/",
+        )
+
+        private fun neuralModelTaskSpec(): DownloadTaskSpec = DownloadTaskSpec(
+            id = NEURAL_TASK_ID,
+            title = "正在下载离线语音模型",
+            destDir = NEURAL_MODEL_DIR,
+            files = NEURAL_MODEL_FILES.map { entry ->
+                DownloadFileSpec(
+                    name = entry.name,
+                    urls = NEURAL_MODEL_BASES.map { base -> base + entry.name },
+                    size = entry.size,
+                )
+            },
+            completionTitle = "离线语音模型已就绪",
+            completionText = "下次听书将使用离线神经语音，无须重新下载",
+            failureTitle = "离线语音模型下载失败",
+            cleanDestination = true,
         )
     }
 
@@ -127,8 +143,7 @@ class TtsService : Service() {
     private var neuralUnavailable = false
     private var prepareToken = 0
     private var downloadPercent = -1
-    private var lastReportedDownloadPercent = -1
-    private var lastReportedDownloadAt = 0L
+    private var downloadListener: DownloadListener? = null
 
     private val chunks = ArrayList<String>()
     private var cursor = 0
@@ -368,25 +383,72 @@ class TtsService : Service() {
         cancelNeuralPrepare()
         val rid = runId
         val token = prepareToken
+        // JNI 库只打包了 arm64-v8a；其他 ABI 直接走系统语音，避免白下载模型
+        if (!neuralAbiSupported()) {
+            neuralLoading = true
+            handleNeuralUnavailable(rid, token)
+            return
+        }
+        if (neuralModelInstalled()) {
+            neuralLoading = true
+            downloadPercent = -1
+            updateNotification()
+            loadNeuralAsync(rid, token)
+            return
+        }
         neuralLoading = true
-        lastReportedDownloadPercent = -1
-        lastReportedDownloadAt = 0L
-        downloadPercent = if (neuralModelInstalled()) -1 else 0
-        if (downloadPercent >= 0) {
-            emit("downloading", 0)
+        downloadPercent = 0
+        emit("downloading", 0)
+        updateNotification()
+        val listener = object : DownloadListener {
+            override fun onDownloadState(snapshot: DownloadSnapshot) {
+                main.post {
+                    if (rid != runId || token != prepareToken) return@post
+                    when (snapshot.status) {
+                        DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING -> {
+                            neuralLoading = true
+                            downloadPercent = snapshot.percent.coerceIn(0, 100)
+                            emit("downloading", downloadPercent)
+                            updateNotification()
+                        }
+                        DownloadStatus.COMPLETED -> {
+                            detachDownloadListener()
+                            downloadPercent = -1
+                            if (neuralModelInstalled()) {
+                                loadNeuralAsync(rid, token)
+                            } else {
+                                handleNeuralUnavailable(rid, token)
+                            }
+                        }
+                        DownloadStatus.FAILED, DownloadStatus.CANCELLED -> {
+                            detachDownloadListener()
+                            handleNeuralUnavailable(rid, token)
+                        }
+                    }
+                }
+            }
+        }
+        downloadListener = listener
+        val snapshot = DownloadService.enqueue(
+            applicationContext,
+            neuralModelTaskSpec(),
+            listener,
+        )
+        if (snapshot.status == DownloadStatus.QUEUED || snapshot.status == DownloadStatus.DOWNLOADING) {
+            downloadPercent = snapshot.percent.coerceIn(0, 100)
+            emit("downloading", downloadPercent)
             updateNotification()
         }
+    }
+
+    private fun loadNeuralAsync(rid: Int, token: Int) {
+        neuralLoading = true
         neuralExecutor.execute {
-            // JNI 库只打包了 arm64-v8a；其他 ABI 直接走系统语音，避免白下载模型
-            val dir = if (neuralAbiSupported()) ensureNeuralModel(rid) else null
-            if (rid != runId || token != prepareToken) return@execute
             var loaded: OfflineTts? = null
-            if (dir != null) {
-                try {
-                    loaded = createNeuralTts(dir)
-                } catch (t: Throwable) {
-                    Log.e(TAG, "初始化离线神经语音失败", t)
-                }
+            try {
+                loaded = createNeuralTts(neuralModelDir())
+            } catch (t: Throwable) {
+                Log.e(TAG, "初始化离线神经语音失败", t)
             }
             if (rid != runId || token != prepareToken) {
                 try {
@@ -420,29 +482,43 @@ class TtsService : Service() {
                         playCurrent()
                     }
                 } else {
-                    neuralMode = false
-                    neuralUnavailable = true
-                    Log.w(TAG, "离线神经语音不可用，回退系统语音")
-                    emit("neural-fallback")
-                    updateNotification()
-                    if (speaking && !paused) {
-                        if (ready) {
-                            requestAudioFocus()
-                            playCurrent()
-                        } else {
-                            pendingPlay = true
-                            if (unsupported) emit(unsupportedReason)
-                        }
-                    }
+                    handleNeuralUnavailable(rid, token)
                 }
             }
         }
+    }
+
+    private fun handleNeuralUnavailable(rid: Int, token: Int) {
+        if (rid != runId || token != prepareToken) return
+        neuralLoading = false
+        downloadPercent = -1
+        pendingPlay = false
+        neuralMode = false
+        neuralUnavailable = true
+        Log.w(TAG, "离线神经语音不可用，回退系统语音")
+        emit("neural-fallback")
+        updateNotification()
+        if (speaking && !paused) {
+            if (ready) {
+                requestAudioFocus()
+                playCurrent()
+            } else {
+                pendingPlay = true
+                if (unsupported) emit(unsupportedReason)
+            }
+        }
+    }
+
+    private fun detachDownloadListener() {
+        downloadListener?.let { DownloadService.removeListener(NEURAL_TASK_ID, it) }
+        downloadListener = null
     }
 
     private fun cancelNeuralPrepare() {
         prepareToken += 1
         neuralLoading = false
         downloadPercent = -1
+        detachDownloadListener()
     }
 
     private fun neuralAbiSupported(): Boolean =
@@ -455,104 +531,6 @@ class TtsService : Service() {
         return NEURAL_MODEL_FILES.all { entry ->
             val file = File(dir, entry.name)
             file.isFile && file.length() == entry.size
-        }
-    }
-
-    private fun ensureNeuralModel(rid: Int): File? {
-        val dir = neuralModelDir()
-        if (!dir.isDirectory && !dir.mkdirs()) return null
-        // 清理旧版本模型（如之前下载的 int8 模型）与残留临时文件，避免占用额外空间
-        val keep = NEURAL_MODEL_FILES.flatMap { listOf(it.name, it.name + ".part") }.toSet()
-        try {
-            dir.listFiles()?.forEach { file ->
-                if (file.isFile && file.name !in keep) file.delete()
-            }
-        } catch (_: Exception) {
-        }
-        val total = NEURAL_MODEL_FILES.sumOf { it.size }
-        var doneBefore = 0L
-        for (entry in NEURAL_MODEL_FILES) {
-            if (rid != runId) return null
-            val target = File(dir, entry.name)
-            if (target.isFile && target.length() == entry.size) {
-                doneBefore += entry.size
-                continue
-            }
-            if (target.exists()) target.delete()
-            val part = File(dir, entry.name + ".part")
-            var saved = false
-            for (base in NEURAL_MODEL_BASES) {
-                if (rid != runId) return null
-                if (part.isFile && part.length() > entry.size) part.delete()
-                val existing = if (part.isFile) part.length() else 0L
-                var conn: HttpURLConnection? = null
-                try {
-                    conn = (URL(base + entry.name).openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 20_000
-                        readTimeout = 30_000
-                        instanceFollowRedirects = true
-                        setRequestProperty("User-Agent", "jt-workbench-android")
-                        if (existing > 0L) setRequestProperty("Range", "bytes=$existing-")
-                    }
-                    val code = conn.responseCode
-                    if (code != HttpURLConnection.HTTP_OK && code != 206) {
-                        Log.w(TAG, "下载语音模型失败 ${entry.name}：HTTP $code（$base）")
-                        continue
-                    }
-                    val append = code == 206 && existing > 0L
-                    var written = if (append) doneBefore + existing else doneBefore
-                    FileOutputStream(part, append).use { out ->
-                        conn.inputStream.use { input ->
-                            val buffer = ByteArray(64 * 1024)
-                            while (true) {
-                                if (rid != runId) return null
-                                val count = input.read(buffer)
-                                if (count < 0) break
-                                out.write(buffer, 0, count)
-                                written += count
-                                val percent = if (total > 0) ((written * 100) / total).toInt() else 0
-                                reportNeuralDownload(percent)
-                            }
-                        }
-                    }
-                    if (part.length() == entry.size) {
-                        if (target.exists()) target.delete()
-                        if (part.renameTo(target)) {
-                            doneBefore += entry.size
-                            saved = true
-                            break
-                        }
-                    } else {
-                        Log.w(TAG, "语音模型大小不符 ${entry.name}：${part.length()} != ${entry.size}")
-                        if (part.length() > entry.size) part.delete()
-                    }
-                } catch (e: Exception) {
-                    if (rid != runId) return null
-                    Log.w(TAG, "下载语音模型失败 ${entry.name}（$base）", e)
-                } finally {
-                    try {
-                        conn?.disconnect()
-                    } catch (_: Exception) {
-                    }
-                }
-            }
-            if (!saved) return null
-        }
-        return if (neuralModelInstalled()) dir else null
-    }
-
-    private fun reportNeuralDownload(percent: Int) {
-        val clamped = percent.coerceIn(0, 100)
-        val now = System.currentTimeMillis()
-        if (clamped == lastReportedDownloadPercent && now - lastReportedDownloadAt < 800) return
-        if (clamped < 100 && now - lastReportedDownloadAt < 300) return
-        lastReportedDownloadPercent = clamped
-        lastReportedDownloadAt = now
-        main.post {
-            if (!neuralLoading) return@post
-            downloadPercent = clamped
-            emit("downloading", clamped)
-            updateNotification()
         }
     }
 

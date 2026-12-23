@@ -361,11 +361,11 @@ export class SpeechPlayer {
                 this.emit()
                 break
             case 'downloading':
-                // 首次听书按需下载端侧神经语音模型，进度事件同时用于喂 watchdog
+                // 首次听书由通用后台下载服务下载端侧神经语音模型，进度事件同时用于喂 watchdog
                 this.lastProgressAt = Date.now()
                 if (!this.downloadNoticeShown) {
                     this.downloadNoticeShown = true
-                    this.notifyNotice('首次听书正在下载离线语音模型（约 170MB），请稍候…')
+                    this.notifyNotice('首次听书会在后台下载离线语音模型（约 170MB），可在通知栏查看进度；期间切到其他页面也不影响下载…')
                 }
                 break
             case 'neural-fallback':
