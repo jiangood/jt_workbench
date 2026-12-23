@@ -1,6 +1,7 @@
 import {useRef, useSyncExternalStore} from 'react';
 import {api, errorText} from './api.js';
 import {
+    MUSIC_FX_CACHE,
     MUSIC_PREFS_CACHE,
     extensionOf,
     formatSupportInfo,
@@ -10,6 +11,12 @@ import {
     sidecarPath,
     trackCacheInfo,
 } from './music.js';
+import {
+    attachAudioFx,
+    configureAudioFx,
+    loadAudioFx,
+    resumeAudioFx,
+} from './audioFx.js';
 
 const initialState = {
     queue: [],
@@ -140,6 +147,12 @@ function ensureTicker() {
 function ensurePrefs() {
     if (prefsLoaded) return;
     prefsLoaded = true;
+    configureAudioFx({
+        onChange: (value) => api.cacheSet(MUSIC_FX_CACHE, JSON.stringify(value)).catch(() => {}),
+    });
+    api.cacheGet(MUSIC_FX_CACHE).then((raw) => {
+        if (raw) loadAudioFx(raw);
+    }).catch(() => {});
     api.cacheGet(MUSIC_PREFS_CACHE).then((raw) => {
         if (!raw) return;
         const prefs = normalizePlayerPrefs(raw);
@@ -309,6 +322,7 @@ function updateCacheInfo(id, info) {
         cacheStale: !!info.cacheStale,
         cachedFilename: info.cachedFilename ?? null,
         cachedFormat: info.cachedFormat ?? null,
+        audioQuality: info.audioQuality ?? state.cacheInfo?.[id]?.audioQuality ?? null,
         lyricCached: !!info.lyricCached,
         lyricCachedVersion: info.lyricCachedVersion ?? null,
     };
@@ -375,6 +389,12 @@ function ensureAudio() {
     if (audio) return audio;
     audio = new Audio();
     audio.preload = 'auto';
+    try {
+        audio.crossOrigin = 'anonymous';
+    } catch {
+        /* ignore */
+    }
+    attachAudioFx(audio);
     audio.addEventListener('loadedmetadata', () => {
         if (!audio) return;
         if (Number.isFinite(audio.duration) && audio.duration > 0) {
@@ -396,10 +416,12 @@ function ensureAudio() {
         }
     });
     audio.addEventListener('play', () => {
+        resumeAudioFx();
         setState({isPlaying: true, notice: null, playerError: null});
         syncMediaSession();
     });
     audio.addEventListener('playing', () => {
+        resumeAudioFx();
         setState({isPlaying: true, isBuffering: false});
         syncMediaSession();
     });
@@ -1088,6 +1110,7 @@ export function markCachesRemoved(ids) {
             cacheStale: false,
             cachedFilename: null,
             cachedFormat: null,
+            audioQuality: null,
             lyricCached: false,
             lyricCachedVersion: null,
         };
@@ -1100,7 +1123,7 @@ export function updateTrackInfo(track) {
     const metaKeys = [
         'title', 'artist', 'album', 'duration', 'version', 'hasTags',
         'cachedSize', 'cachedVersion', 'cachedAt', 'cacheStale',
-        'cachedFilename', 'cachedFormat', 'lyricCached', 'lyricCachedVersion',
+        'cachedFilename', 'cachedFormat', 'audioQuality', 'lyricCached', 'lyricCachedVersion',
     ];
     const patch = {};
     for (const key of metaKeys) {
@@ -1109,7 +1132,7 @@ export function updateTrackInfo(track) {
     if (autoPending.has(track.id)) {
         autoPending.set(track.id, {...autoPending.get(track.id), ...patch});
     }
-    const cacheKeys = ['cachedSize', 'cachedVersion', 'cachedAt', 'cacheStale', 'cachedFilename', 'cachedFormat'];
+    const cacheKeys = ['cachedSize', 'cachedVersion', 'cachedAt', 'cacheStale', 'cachedFilename', 'cachedFormat', 'audioQuality'];
     let nextCacheInfo = state.cacheInfo;
     const cachePatch = {};
     for (const key of cacheKeys) {
@@ -1142,6 +1165,7 @@ export async function removeTrackCache(track) {
         cacheStale: false,
         cachedFilename: null,
         cachedFormat: track.format || null,
+        audioQuality: track.audioQuality || null,
         lyricCached: false,
         lyricCachedVersion: null,
     };

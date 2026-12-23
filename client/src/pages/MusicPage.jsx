@@ -9,9 +9,14 @@ import {
     extensionOf,
     formatDurationSeconds,
     formatSupportInfo,
+    isLowQuality,
     normalizeFolderPath,
     orderedTracksForFolderView,
+    qualitySummary,
+    qualityTierClass,
+    qualityTierLabel,
     sortTracksByName,
+    trackAudioQuality,
     trackCacheInfo,
     trackSubtitle,
 } from '../music.js';
@@ -28,6 +33,7 @@ import {
 import {ConfirmModal, Modal, PromptModal} from '../components/Modal.jsx';
 import MusicArtwork from '../components/MusicArtwork.jsx';
 import MusicIcon from '../components/MusicIcons.jsx';
+import OnlineMusicModal from '../components/OnlineMusicModal.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
 
 function TagEditorModal({editor, onClose, onChange, onSave}) {
@@ -242,6 +248,8 @@ export default function MusicPage({status}) {
     const [confirm, setConfirm] = useState(null);
     const [tagEditor, setTagEditor] = useState(null);
     const [fixPreview, setFixPreview] = useState(null);
+    const [onlineModal, setOnlineModal] = useState(null);
+    const [lowQualityOnly, setLowQualityOnly] = useState(false);
     const [renameTrack, setRenameTrack] = useState(null);
     const [renaming, setRenaming] = useState(false);
     const messageTimerRef = useRef(null);
@@ -375,6 +383,8 @@ export default function MusicPage({status}) {
             setFolderPath('');
             setMenuTrackId('');
             setHeaderMenuOpen(false);
+            setOnlineModal(null);
+            setLowQualityOnly(false);
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [status?.authorized]);
@@ -385,6 +395,18 @@ export default function MusicPage({status}) {
             return override ? {...track, ...override} : track;
         }),
         [tracks, cacheInfo],
+    );
+
+    const lowQualityCount = useMemo(
+        () => mergedTracks.filter((track) => isLowQuality(track, trackCacheInfo(track, cacheInfo))).length,
+        [mergedTracks, cacheInfo],
+    );
+
+    const filteredTracks = useMemo(
+        () => (lowQualityOnly
+            ? mergedTracks.filter((track) => isLowQuality(track, trackCacheInfo(track, cacheInfo)))
+            : mergedTracks),
+        [mergedTracks, cacheInfo, lowQualityOnly],
     );
 
     useEffect(() => {
@@ -400,21 +422,21 @@ export default function MusicPage({status}) {
     const searchTracks = useMemo(() => {
         const kw = keyword.trim().toLowerCase();
         if (!kw) return null;
-        return sortTracksByName(mergedTracks.filter((track) => {
+        return sortTracksByName(filteredTracks.filter((track) => {
             const haystack = `${track.title || ''} ${track.artist || ''} ${track.album || ''} ${track.filename || ''} ${track.folder || ''}`.toLowerCase();
             return haystack.includes(kw);
         }));
-    }, [mergedTracks, keyword]);
+    }, [filteredTracks, keyword]);
 
     const folderView = useMemo(
-        () => folderViewData(mergedTracks, folderPath),
-        [mergedTracks, folderPath],
+        () => folderViewData(filteredTracks, folderPath),
+        [filteredTracks, folderPath],
     );
 
     const visibleTracks = useMemo(() => {
         if (searchTracks) return searchTracks;
-        return orderedTracksForFolderView(mergedTracks, folderPath);
-    }, [searchTracks, mergedTracks, folderPath]);
+        return orderedTracksForFolderView(filteredTracks, folderPath);
+    }, [searchTracks, filteredTracks, folderPath]);
 
     useEffect(() => {
         if (!folderPath) return;
@@ -788,6 +810,40 @@ export default function MusicPage({status}) {
         }
     };
 
+    const openOnlineSearch = (track = null) => {
+        setMenuTrackId('');
+        setHeaderMenuOpen(false);
+        setOnlineModal({track: track || null});
+    };
+
+    const handleOnlineDownloaded = async (result, song) => {
+        const label = result?.title || song?.title || '未命名音乐';
+        const detail = result?.quality ? `（${result.quality}）` : '';
+        showMessage(`已下载《${label}》到 ${result?.path || MUSIC_DIR}${detail}`);
+        await load();
+        void refreshCacheStats();
+    };
+
+    const handleOnlineReplaced = async (result, track) => {
+        try {
+            await removeTrackCache(track);
+        } catch {
+            /* 旧缓存清理失败不影响网盘替换结果 */
+        }
+        const detail = [
+            result?.format ? String(result.format).toUpperCase() : '',
+            result?.quality || '',
+        ].filter(Boolean).join(' · ');
+        let text = `已替换《${result?.title || track?.title || '未命名音乐'}》为在线版本${detail ? `（${detail}）` : ''}`;
+        if (result?.renamed && result?.filename) {
+            text += `，文件已更新为 ${result.filename}`;
+        }
+        if (result?.warning) text += `（${result.warning}）`;
+        showMessage(text, result?.warning ? 'warn' : 'info');
+        await load();
+        void refreshCacheStats();
+    };
+
     const askRemoveCache = (track) => {
         setMenuTrackId('');
         setConfirm({
@@ -945,6 +1001,16 @@ export default function MusicPage({status}) {
                                     自动编辑全部音频标签
                                 </button>
                                 <button
+                                    className={lowQualityOnly ? 'is-active' : ''}
+                                    onClick={() => {
+                                        setLowQualityOnly((value) => !value);
+                                        setHeaderMenuOpen(false);
+                                    }}
+                                    disabled={!mergedTracks.length || (!lowQualityCount && !lowQualityOnly)}
+                                >
+                                    {lowQualityOnly ? '显示全部歌曲' : `仅显示低音质歌曲（${lowQualityCount}）`}
+                                </button>
+                                <button
                                     className="danger"
                                     onClick={askClearCache}
                                     disabled={autoRunning || (!cacheStats.audioCount && !cacheStats.lyricCount && !cachedCount)}
@@ -960,6 +1026,15 @@ export default function MusicPage({status}) {
             {headerMenuOpen ? <div className="music-menu-mask" onClick={() => setHeaderMenuOpen(false)}/> : null}
 
             <div className={`music-toolbar ${searchOpen || searching ? 'search-open' : ''}`}>
+                <button
+                    className="music-online-toggle"
+                    onClick={() => openOnlineSearch(null)}
+                    disabled={autoRunning}
+                    aria-label="在线全网搜索下载歌曲"
+                    title="在线全网搜索下载歌曲"
+                >
+                    <MusicIcon name="online" size={18}/>
+                </button>
                 <button
                     className="music-search-toggle"
                     onClick={() => {
@@ -998,6 +1073,15 @@ export default function MusicPage({status}) {
                 </div>
                 <div className="music-summary muted small">
                     {searching ? `找到 ${visibleTracks.length} 首` : `共 ${visibleTracks.length} 首`}
+                    {lowQualityOnly ? (
+                        <button
+                            className="music-low-filter-chip"
+                            onClick={() => setLowQualityOnly(false)}
+                            title="清除低音质筛选"
+                        >
+                            低音质 · 清除
+                        </button>
+                    ) : null}
                 </div>
             </div>
 
@@ -1090,6 +1174,9 @@ export default function MusicPage({status}) {
                         const streaming = current && isStreaming && !isPreparing;
                         const playing = current && isPlaying && !isPreparing;
                         const formatInfo = formatSupportInfo(track.format || track.filename);
+                        const quality = trackAudioQuality(track, info);
+                        const qualityTitle = qualitySummary(track, info);
+                        const qualityKnown = quality.tier !== 'unknown';
                         const menuOpen = menuTrackId === track.id;
                         const progressPercent = current && isPreparing
                             ? (downloadProgress?.percent ?? 0)
@@ -1139,6 +1226,14 @@ export default function MusicPage({status}) {
                                         >
                                             {String(track.format || 'audio').toUpperCase()}{formatInfo.supported === false ? ' ⚠' : ''}
                                         </span>
+                                        {qualityKnown ? (
+                                            <span
+                                                className={`music-quality-tag ${qualityTierClass(quality.tier)}`.trim()}
+                                                title={qualityTitle}
+                                            >
+                                                {qualityTierLabel(quality.tier)}
+                                            </span>
+                                        ) : null}
                                         {Number(track.duration) > 0 ? (
                                             <span className="music-duration">{formatDurationSeconds(track.duration)}</span>
                                         ) : null}
@@ -1159,9 +1254,15 @@ export default function MusicPage({status}) {
                                     >⋯</button>
                                     {menuOpen ? (
                                         <div className="music-row-menu" onClick={(event) => event.stopPropagation()}>
+                                            {!cached && qualityTitle ? (
+                                                <div className="music-row-menu-info">
+                                                    <span>{qualityTitle}</span>
+                                                </div>
+                                            ) : null}
                                             {cached ? (
                                                 <div className="music-row-menu-info">
                                                     <span>{stale ? `已缓存 ${formatBytes(info.cachedSize)} · 有新版本` : `已缓存 ${formatBytes(info.cachedSize)}`}</span>
+                                                    {qualityTitle ? <span>{qualityTitle}</span> : null}
                                                     {track.hasLrc ? (
                                                         <span>{info.lyricCached ? '歌词已缓存' : '歌词未缓存'}</span>
                                                     ) : null}
@@ -1175,6 +1276,9 @@ export default function MusicPage({status}) {
                                             </button>
                                             <button onClick={() => openCorrectTrackName(track)} disabled={autoRunning || renaming}>
                                                 AI 纠正歌曲信息
+                                            </button>
+                                            <button onClick={() => openOnlineSearch(track)} disabled={autoRunning || renaming}>
+                                                在线更换更好版本
                                             </button>
                                             <button onClick={() => runAuto('lyrics', track)} disabled={autoRunning}>
                                                 自动搜索歌词
@@ -1215,6 +1319,15 @@ export default function MusicPage({status}) {
                 }}
                 onChange={changeFixPreview}
                 onConfirm={submitFixPreview}
+            />
+
+            <OnlineMusicModal
+                open={!!onlineModal}
+                replaceTrack={onlineModal?.track || null}
+                defaultFolder={folderPath}
+                onClose={() => setOnlineModal(null)}
+                onDownloaded={handleOnlineDownloaded}
+                onReplaced={handleOnlineReplaced}
             />
 
             <PromptModal

@@ -13,7 +13,20 @@ import {
     updatePlaybackSpeed,
     useMusicPlayer,
 } from '../musicPlayer.js';
-import {currentLyricIndex, trackCacheInfo, trackSubtitle} from '../music.js';
+import {currentLyricIndex, qualitySummary, qualityTierClass, qualityTierLabel, trackAudioQuality, trackCacheInfo, trackSubtitle} from '../music.js';
+import {
+    EQ_BANDS,
+    EQ_GAIN_MAX,
+    EQ_GAIN_MIN,
+    EQ_PRESETS,
+    audioFxGraphFailed,
+    resetAudioFx,
+    setAudioFxBand,
+    setAudioFxEnabled,
+    setAudioFxPreamp,
+    setAudioFxPreset,
+    useAudioFx,
+} from '../audioFx.js';
 import MusicArtwork from './MusicArtwork.jsx';
 import MusicIcon from './MusicIcons.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
@@ -25,6 +38,9 @@ export default function NowPlayingPlayer({onClose}) {
     const [showQueue, setShowQueue] = React.useState(false);
     const [showSpeed, setShowSpeed] = React.useState(false);
     const [showSleep, setShowSleep] = React.useState(false);
+    const [showFx, setShowFx] = React.useState(false);
+    const [fxError, setFxError] = React.useState('');
+    const fx = useAudioFx();
     const [seekValue, setSeekValue] = React.useState(null);
     const seekRef = React.useRef(null);
     const lyricsRef = React.useRef(null);
@@ -38,6 +54,8 @@ export default function NowPlayingPlayer({onClose}) {
         setShowLyrics(false);
         setShowSpeed(false);
         setShowSleep(false);
+        setShowFx(false);
+        setFxError('');
         seekRef.current = null;
         setSeekValue(null);
     }, [track?.id]);
@@ -73,6 +91,10 @@ export default function NowPlayingPlayer({onClose}) {
             setShowSleep(false);
             return true;
         }
+        if (showFx) {
+            setShowFx(false);
+            return true;
+        }
         onClose();
         return true;
     }, {priority: 50});
@@ -93,6 +115,9 @@ export default function NowPlayingPlayer({onClose}) {
             ? '本曲后停止'
             : '睡眠定时';
     const notice = state.playerError || state.notice;
+    const qualityInfo = trackCacheInfo(track, state.cacheInfo);
+    const audioQuality = trackAudioQuality(track, qualityInfo);
+    const qualityText = qualitySummary(track, qualityInfo);
     const statusText = isPreparing
         ? `正在缓存${state.downloadProgress?.percent != null ? ` ${state.downloadProgress.percent}%` : '…'}`
         : state.isStreaming
@@ -164,6 +189,14 @@ export default function NowPlayingPlayer({onClose}) {
                     <div className="now-playing-sub">
                         {trackSubtitle(track)} · {statusText}
                     </div>
+                    {qualityText && audioQuality.tier !== 'unknown' ? (
+                        <div className="now-playing-quality">
+                            <span className={`music-quality-tag ${qualityTierClass(audioQuality.tier)}`.trim()}>
+                                {qualityTierLabel(audioQuality.tier)}
+                            </span>
+                            <span className="muted small">{qualityText}</span>
+                        </div>
+                    ) : null}
                     {lines.length ? (
                         <div className="now-playing-lyric-row">
                             <button
@@ -258,6 +291,16 @@ export default function NowPlayingPlayer({onClose}) {
                     >
                         <MusicIcon name="timer" size={16}/>
                         <span>{sleepLabel}</span>
+                    </button>
+                    <button
+                        className={`player-action-btn ${fx.enabled ? 'is-active' : ''}`}
+                        onClick={() => {
+                            setFxError('');
+                            setShowFx(true);
+                        }}
+                    >
+                        <MusicIcon name="fx" size={16}/>
+                        <span>音效</span>
                     </button>
                 </div>
             </div>
@@ -383,6 +426,84 @@ export default function NowPlayingPlayer({onClose}) {
                                 }}
                             >
                                 <span>关闭定时</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            ) : null}
+
+            {showFx ? (
+                <div className="music-sheet-mask" onClick={() => setShowFx(false)}>
+                    <div className="music-sheet music-fx-sheet" onClick={(event) => event.stopPropagation()}>
+                        <div className="music-sheet-head">
+                            <div>
+                                <div className="music-sheet-title">均衡器 / 音效</div>
+                                <div className="muted small">关闭时完全直通，不经过任何音频处理</div>
+                            </div>
+                            <button className="icon-btn" onClick={() => setShowFx(false)} aria-label="关闭音效面板">×</button>
+                        </div>
+                        <div className="music-sheet-body">
+                            {audioFxGraphFailed() || fxError ? (
+                                <div className="music-sheet-hint accent">当前环境不支持网页音频音效，已保持直通播放</div>
+                            ) : null}
+                            <button
+                                className={`music-fx-toggle ${fx.enabled ? 'is-on' : ''}`.trim()}
+                                onClick={() => {
+                                    setFxError('');
+                                    const ok = setAudioFxEnabled(!fx.enabled);
+                                    if (!ok) setFxError('unsupported');
+                                }}
+                            >
+                                <span>启用音效</span>
+                                <span className="music-fx-switch" aria-hidden="true">{fx.enabled ? '已开启' : '已关闭'}</span>
+                            </button>
+                            <div className="music-fx-presets" role="group" aria-label="音效预设">
+                                {Object.entries(EQ_PRESETS).filter(([key]) => key !== 'custom').map(([key, preset]) => (
+                                    <button
+                                        key={key}
+                                        className={`music-fx-preset ${fx.preset === key ? 'is-selected' : ''}`.trim()}
+                                        onClick={() => setAudioFxPreset(key)}
+                                    >
+                                        {preset.label}
+                                    </button>
+                                ))}
+                            </div>
+                            <div className="music-fx-preamp">
+                                <span className="music-fx-band-label">前级增益</span>
+                                <input
+                                    type="range"
+                                    min="-6"
+                                    max="6"
+                                    step="0.5"
+                                    value={fx.preamp}
+                                    onChange={(event) => setAudioFxPreamp(Number(event.target.value))}
+                                    aria-label="前级增益"
+                                />
+                                <span className="music-fx-band-value">{fx.preamp > 0 ? `+${fx.preamp}` : fx.preamp}dB</span>
+                            </div>
+                            <div className="music-fx-bands">
+                                {EQ_BANDS.map((frequency, index) => (
+                                    <label className="music-fx-band" key={frequency}>
+                                        <span className="music-fx-band-value">
+                                            {fx.bands[index] > 0 ? `+${fx.bands[index]}` : fx.bands[index]}
+                                        </span>
+                                        <input
+                                            type="range"
+                                            min={EQ_GAIN_MIN}
+                                            max={EQ_GAIN_MAX}
+                                            step="0.5"
+                                            value={fx.bands[index]}
+                                            onChange={(event) => setAudioFxBand(index, Number(event.target.value))}
+                                            aria-label={`${frequency}Hz 增益`}
+                                        />
+                                        <span className="music-fx-band-label">
+                                            {frequency >= 1000 ? `${frequency / 1000}k` : frequency}
+                                        </span>
+                                    </label>
+                                ))}
+                            </div>
+                            <button className="music-option" onClick={() => resetAudioFx()}>
+                                <span>重置为原声</span>
                             </button>
                         </div>
                     </div>

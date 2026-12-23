@@ -55,6 +55,23 @@ const STROKE_ICONS = {
     folder: (
         <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
     ),
+    online: (
+        <>
+            <path d="M12 3v11"/>
+            <polyline points="8 10 12 14 16 10"/>
+            <path d="M4 17a4 4 0 0 1 .8-7.9A6 6 0 0 1 16.5 7a4.5 4.5 0 0 1 2.7 8.1"/>
+        </>
+    ),
+    fx: (
+        <>
+            <line x1="6" y1="4" x2="6" y2="20"/>
+            <line x1="12" y1="4" x2="12" y2="20"/>
+            <line x1="18" y1="4" x2="18" y2="20"/>
+            <circle cx="6" cy="9" r="2" fill="currentColor" stroke="none"/>
+            <circle cx="12" cy="15" r="2" fill="currentColor" stroke="none"/>
+            <circle cx="18" cy="8" r="2" fill="currentColor" stroke="none"/>
+        </>
+    ),
 };
 
 const FILL_ICONS = {

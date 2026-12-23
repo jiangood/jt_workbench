@@ -1,6 +1,8 @@
 export const MUSIC_DIR = '音乐';
 export const MUSIC_LIST_CACHE = 'music_list';
 export const MUSIC_PREFS_CACHE = 'music_player_prefs';
+export const MUSIC_ONLINE_QUALITY_CACHE = 'music_online_quality';
+export const MUSIC_FX_CACHE = 'music_audio_fx';
 
 export const AUDIO_EXTS = [
     'mp3', 'flac', 'wav', 'm4a', 'aac', 'ogg', 'opus', 'wma', 'ape', 'aif', 'aiff',
@@ -27,6 +29,109 @@ export const REPEAT_LABELS = {
     all: '列表循环',
     one: '单曲循环',
 };
+
+
+const LOSSLESS_FORMATS = new Set(['flac', 'wav', 'aiff', 'aif', 'ape', 'wv', 'dsf', 'dff']);
+
+export function formatSampleRate(value) {
+    const hz = Number(value) || 0;
+    if (hz <= 0) return '';
+    const khz = hz / 1000;
+    const text = Number.isInteger(khz) ? String(khz) : khz.toFixed(1).replace(/\.0$/, '');
+    return `${text}kHz`;
+}
+
+export function qualityTierLabel(tier) {
+    switch (String(tier || '').toLowerCase()) {
+        case 'hires': return 'Hi-Res';
+        case 'lossless': return '无损';
+        case 'high': return '高品质';
+        case 'standard': return '标准';
+        case 'low': return '低码率';
+        default: return '音质未知';
+    }
+}
+
+export function qualityTierClass(tier) {
+    const value = String(tier || '').toLowerCase();
+    if (value === 'hires') return 'is-hires';
+    if (value === 'lossless') return 'is-lossless';
+    if (value === 'high') return 'is-high';
+    if (value === 'low') return 'is-low';
+    return '';
+}
+
+function normalizeAudioQuality(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const codec = String(raw.codec || '').trim().toUpperCase();
+    const bitrate = Number(raw.bitrate) > 0 ? Math.round(Number(raw.bitrate)) : null;
+    const sampleRate = Number(raw.sampleRate) > 0 ? Math.round(Number(raw.sampleRate)) : null;
+    const bitDepth = Number(raw.bitDepth) > 0 ? Math.round(Number(raw.bitDepth)) : null;
+    const channels = Number(raw.channels) > 0 ? Math.round(Number(raw.channels)) : null;
+    const lossless = raw.lossless === true || (!!raw.lossless && raw.lossless !== 'false');
+    const tier = String(raw.tier || '').trim().toLowerCase()
+        || qualityTierFrom({lossless, bitrate, sampleRate, bitDepth});
+    return {codec, bitrate, sampleRate, bitDepth, channels, lossless, tier, estimated: false};
+}
+
+function qualityTierFrom({lossless, bitrate, sampleRate, bitDepth}) {
+    if (lossless) {
+        return (sampleRate && sampleRate > 48000) || (bitDepth && bitDepth > 16) ? 'hires' : 'lossless';
+    }
+    if (!bitrate) return 'unknown';
+    if (bitrate >= 192) return 'high';
+    if (bitrate >= 96) return 'standard';
+    return 'low';
+}
+
+export function trackAudioQuality(track, info = null) {
+    const format = extensionOf(info?.cachedFormat || track?.format || track?.filename || '');
+    const raw = info?.audioQuality || track?.audioQuality || null;
+    const known = normalizeAudioQuality(raw);
+    if (known) {
+        if (!known.codec) known.codec = format ? format.toUpperCase() : '';
+        return known;
+    }
+    const lossless = LOSSLESS_FORMATS.has(format);
+    const size = Number(info?.cachedSize || track?.size || 0);
+    const duration = Number(track?.duration || 0);
+    const bitrate = !lossless && size > 0 && duration > 0
+        ? Math.round((size * 8) / (duration * 1000))
+        : null;
+    const tier = qualityTierFrom({lossless, bitrate, sampleRate: null, bitDepth: null});
+    return {
+        codec: format ? format.toUpperCase() : '',
+        bitrate,
+        sampleRate: null,
+        bitDepth: null,
+        channels: null,
+        lossless,
+        tier,
+        estimated: bitrate != null,
+    };
+}
+
+export function qualitySummary(track, info = null) {
+    const quality = trackAudioQuality(track, info);
+    const parts = [];
+    if (quality.codec) parts.push(quality.codec);
+    if (quality.tier && quality.tier !== 'unknown') parts.push(qualityTierLabel(quality.tier));
+    if (quality.sampleRate) {
+        const bits = quality.bitDepth ? `/${quality.bitDepth}bit` : '';
+        parts.push(`${formatSampleRate(quality.sampleRate)}${bits}`);
+    } else if (quality.bitDepth) {
+        parts.push(`${quality.bitDepth}bit`);
+    }
+    if (quality.bitrate) {
+        parts.push(`${quality.estimated ? '≈' : ''}${quality.bitrate}kbps`);
+    }
+    return parts.join(' · ');
+}
+
+export function isLowQuality(track, info = null) {
+    const tier = trackAudioQuality(track, info).tier;
+    return tier === 'low' || tier === 'standard';
+}
 
 export function clampNumber(value, min, max) {
     const n = Number(value);
@@ -219,6 +324,7 @@ export function trackCacheInfo(track, cacheOverrides) {
         cacheStale: !!track?.cacheStale,
         cachedFilename: track?.cachedFilename || null,
         cachedFormat: track?.cachedFormat || track?.format || extensionOf(track?.filename) || null,
+        audioQuality: track?.audioQuality || null,
         lyricCached: !!track?.lyricCached,
         lyricCachedVersion: track?.lyricCachedVersion || null,
     };

@@ -1,13 +1,22 @@
 use regex::Regex;
+use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashSet;
+use std::fs;
+use std::io::Write;
+use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
 
 const LRCLIB_API: &str = "https://lrclib.net/api";
 const NETEASE_API: &str = "https://music.163.com/api";
+const GD_MUSIC_API: &str = "https://music-api.gdstudio.xyz/api.php";
+const VKEYS_API: &str = "https://api.vkeys.cn/v2/music";
+const KUWO_SEARCH_API: &str = "https://search.kuwo.cn/r.s";
+const KUWO_MOBI_API: &str = "https://mobi.kuwo.cn/mobi.s";
+const ONLINE_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 const USER_AGENT: &str = "jt-workbench-client (https://github.com/jiangood/jt_workbench)";
-const SEARCH_TIMEOUT_SECS: u64 = 10;
+const SEARCH_TIMEOUT_SECS: u64 = 15;
 
 #[derive(Debug, Clone, Default)]
 pub struct OnlineTrack {
@@ -948,6 +957,963 @@ pub async fn search_lyrics(
     find_track(title, artist, duration, true).await
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnlineSong {
+    pub source: String,
+    pub id: String,
+    pub title: String,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub duration: Option<i64>,
+    pub quality: Option<String>,
+    pub cover: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnlineSourceError {
+    pub source: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnlineSearchResult {
+    pub items: Vec<OnlineSong>,
+    pub errors: Vec<OnlineSourceError>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedAudio {
+    pub url: String,
+    pub format: String,
+    pub bitrate: Option<u32>,
+    pub size: Option<u64>,
+    pub quality: Option<String>,
+}
+
+fn browser_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        crate::http::client_builder(ONLINE_USER_AGENT)
+            .connect_timeout(Duration::from_secs(SEARCH_TIMEOUT_SECS))
+            .timeout(Duration::from_secs(SEARCH_TIMEOUT_SECS))
+            .build()
+            .expect("build browser client")
+    })
+}
+
+fn download_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        crate::http::client_builder(ONLINE_USER_AGENT)
+            .connect_timeout(Duration::from_secs(20))
+            .timeout(Duration::from_secs(300))
+            .build()
+            .expect("build download client")
+    })
+}
+
+async fn get_api_json(
+    url: &str,
+    params: &[(&str, String)],
+    referer: Option<&str>,
+) -> Result<Value, String> {
+    let mut request = browser_client()
+        .get(url)
+        .query(params)
+        .header("Accept", "application/json, text/plain, */*");
+    if let Some(referer) = referer {
+        request = request.header("Referer", referer);
+    }
+    let resp = request
+        .send()
+        .await
+        .map_err(|_| "在线搜索失败：网络错误".to_string())?;
+    let status = resp.status().as_u16();
+    if status >= 400 {
+        return Err(format!("在线搜索失败（HTTP {status}）"));
+    }
+    resp.json::<Value>()
+        .await
+        .map_err(|_| "在线搜索返回数据异常".to_string())
+}
+
+async fn get_api_text(
+    url: &str,
+    params: &[(&str, String)],
+    referer: Option<&str>,
+) -> Result<String, String> {
+    let mut request = browser_client().get(url).query(params);
+    if let Some(referer) = referer {
+        request = request.header("Referer", referer);
+    }
+    let resp = request
+        .send()
+        .await
+        .map_err(|_| "在线搜索失败：网络错误".to_string())?;
+    let status = resp.status().as_u16();
+    if status >= 400 {
+        return Err(format!("在线搜索失败（HTTP {status}）"));
+    }
+    resp.text()
+        .await
+        .map_err(|_| "在线搜索返回数据异常".to_string())
+}
+
+fn parse_duration_text(value: &str) -> Option<i64> {
+    let text = value.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if let Ok(number) = text.parse::<f64>() {
+        if number > 0.0 {
+            return Some(number.round() as i64);
+        }
+    }
+    let mut total = 0i64;
+    let mut number = String::new();
+    let mut any = false;
+    for ch in text.chars() {
+        if ch.is_ascii_digit() {
+            number.push(ch);
+            continue;
+        }
+        let n: i64 = number.parse().unwrap_or(0);
+        match ch {
+            '小' => {}
+            '时' => {
+                total += n * 3600;
+                any = true;
+                number.clear();
+            }
+            '分' => {
+                total += n * 60;
+                any = true;
+                number.clear();
+            }
+            '秒' => {
+                total += n;
+                any = true;
+                number.clear();
+            }
+            _ => number.clear(),
+        }
+    }
+    if any && total > 0 {
+        Some(total)
+    } else {
+        None
+    }
+}
+
+fn ms_duration_to_seconds(value: Option<&Value>) -> Option<i64> {
+    let raw = duration_seconds(value)?;
+    if raw > 10_000 {
+        Some((raw + 500) / 1000)
+    } else {
+        Some(raw)
+    }
+}
+
+fn parse_kbps(value: &str) -> Option<u32> {
+    let digits: String = value.chars().filter(|c| c.is_ascii_digit()).collect();
+    digits.parse::<u32>().ok().filter(|v| *v > 0)
+}
+
+fn parse_size_text(value: &str) -> Option<u64> {
+    let text = value.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let lower = text.to_ascii_lowercase();
+    let (num_part, multiplier) = if let Some(part) = lower.strip_suffix("gb") {
+        (part, 1024.0 * 1024.0 * 1024.0)
+    } else if let Some(part) = lower.strip_suffix("mb") {
+        (part, 1024.0 * 1024.0)
+    } else if let Some(part) = lower.strip_suffix("kb") {
+        (part, 1024.0)
+    } else if let Some(part) = lower.strip_suffix('b') {
+        (part, 1.0)
+    } else {
+        (lower.as_str(), 1.0)
+    };
+    let number = num_part.trim().parse::<f64>().ok()?;
+    if !number.is_finite() || number <= 0.0 {
+        return None;
+    }
+    Some((number * multiplier).round() as u64)
+}
+
+fn decode_unicode_escapes(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    let mut out = String::new();
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] != '\\' {
+            out.push(chars[index]);
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < chars.len() && chars[index] == '\\' {
+            index += 1;
+        }
+        if index + 4 < chars.len() && chars[index] == 'u' {
+            let hex: String = chars[index + 1..index + 5].iter().collect();
+            if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                if let Some(ch) = char::from_u32(code) {
+                    out.push(ch);
+                    index += 5;
+                    continue;
+                }
+            }
+        }
+        for _ in start..index {
+            out.push('\\');
+        }
+    }
+    out
+}
+
+fn decode_entities(value: &str) -> String {
+    let text = value
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">");
+    decode_unicode_escapes(&text).trim().to_string()
+}
+
+fn kuwo_entries(text: &str) -> Vec<String> {
+    let Some(start) = text.find("'abslist':[") else {
+        return Vec::new();
+    };
+    let rest = &text[start + "'abslist':[".len()..];
+    let mut entries = Vec::new();
+    let mut depth = 0i32;
+    let mut current = String::new();
+    for ch in rest.chars() {
+        if depth == 0 && ch != '{' {
+            if ch == ']' {
+                break;
+            }
+            continue;
+        }
+        if ch == '{' {
+            depth += 1;
+            if depth == 1 {
+                current.clear();
+            }
+        }
+        if depth > 0 {
+            current.push(ch);
+        }
+        if ch == '}' {
+            depth -= 1;
+            if depth == 0 && !current.is_empty() {
+                entries.push(std::mem::take(&mut current));
+            }
+        }
+        if entries.len() >= 60 {
+            break;
+        }
+    }
+    entries
+}
+
+fn kuwo_field(entry: &str, key: &str) -> Option<String> {
+    let pattern = format!("'{key}':'");
+    let start = entry.find(&pattern)? + pattern.len();
+    let rest = &entry[start..];
+    let mut out = String::new();
+    let mut chars = rest.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        if ch == '\\' {
+            if let Some((_, next)) = chars.next() {
+                out.push(next);
+            }
+            continue;
+        }
+        if ch == '\'' {
+            let next = rest[index + 1..].trim_start().chars().next();
+            if matches!(next, Some(',') | Some('}')) {
+                break;
+            }
+        }
+        out.push(ch);
+    }
+    Some(decode_entities(&out))
+}
+
+fn netease_song_artists(obj: &Value) -> Option<String> {
+    let arr = obj
+        .get("artists")
+        .or_else(|| obj.get("ar"))
+        .and_then(Value::as_array)?;
+    let names: Vec<String> = arr
+        .iter()
+        .filter_map(|item| item.get("name").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect();
+    if names.is_empty() {
+        None
+    } else {
+        Some(names.join(" / "))
+    }
+}
+
+fn netease_song_album(obj: &Value) -> Option<String> {
+    obj.get("album")
+        .or_else(|| obj.get("al"))
+        .and_then(|a| a.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+}
+
+async fn search_netease_songs(keyword: &str, limit: usize) -> Result<Vec<OnlineSong>, String> {
+    let payload = get_api_json(
+        &format!("{NETEASE_API}/search/get/web"),
+        &[
+            ("s", keyword.to_string()),
+            ("type", "1".into()),
+            ("limit", limit.to_string()),
+            ("offset", "0".into()),
+        ],
+        Some("https://music.163.com/"),
+    )
+    .await?;
+    let songs = payload
+        .get("result")
+        .and_then(|r| r.get("songs"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for song in songs {
+        let Some(id) = value_text(song.get("id")) else {
+            continue;
+        };
+        let title = song
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("")
+            .to_string();
+        if title.is_empty() {
+            continue;
+        }
+        let artist = netease_song_artists(&song);
+        let album = netease_song_album(&song);
+        let duration = ms_duration_to_seconds(song.get("duration"))
+            .or_else(|| ms_duration_to_seconds(song.get("dt")));
+        out.push(OnlineSong {
+            source: "netease".into(),
+            id,
+            title,
+            artist,
+            album,
+            duration,
+            quality: None,
+            cover: None,
+        });
+    }
+    out.truncate(limit);
+    Ok(out)
+}
+
+async fn search_qq_songs(keyword: &str, limit: usize) -> Result<Vec<OnlineSong>, String> {
+    let payload = get_api_json(
+        &format!("{VKEYS_API}/tencent"),
+        &[
+            ("word", keyword.to_string()),
+            ("page", "1".into()),
+            ("num", limit.to_string()),
+        ],
+        None,
+    )
+    .await?;
+    let code = payload
+        .get("code")
+        .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
+    if code != Some(200) {
+        let message = payload
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("QQ 音乐搜索失败");
+        return Err(message.to_string());
+    }
+    let items: Vec<Value> = match payload.get("data") {
+        Some(Value::Array(list)) => list.clone(),
+        Some(Value::Object(_)) => vec![payload.get("data").cloned().unwrap_or(Value::Null)],
+        _ => Vec::new(),
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let mid = value_text(item.get("mid"))
+            .or_else(|| value_text(item.get("id")))
+            .unwrap_or_default();
+        if mid.is_empty() {
+            continue;
+        }
+        let title = item
+            .get("song")
+            .or_else(|| item.get("title"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("")
+            .to_string();
+        if title.is_empty() {
+            continue;
+        }
+        let artist = value_text(item.get("singer"));
+        let album = value_text(item.get("album"));
+        let duration = item
+            .get("interval")
+            .and_then(Value::as_str)
+            .and_then(parse_duration_text);
+        let quality = value_text(item.get("quality"));
+        let cover = value_text(item.get("cover"));
+        out.push(OnlineSong {
+            source: "qq".into(),
+            id: mid,
+            title,
+            artist,
+            album,
+            duration,
+            quality,
+            cover,
+        });
+    }
+    out.truncate(limit);
+    Ok(out)
+}
+
+fn kuwo_quality_hint(entry: &str) -> Option<String> {
+    static BITRATE_RE: OnceLock<Regex> = OnceLock::new();
+    let re = BITRATE_RE.get_or_init(|| Regex::new(r"bitrate:(\d+)").expect("bitrate regex"));
+    let minfo = format!(
+        "{} {}",
+        kuwo_field(entry, "N_MINFO").unwrap_or_default(),
+        kuwo_field(entry, "MINFO").unwrap_or_default()
+    );
+    let lower = minfo.to_ascii_lowercase();
+    if lower.contains("flac") || lower.contains("zpga") {
+        return Some("含无损".into());
+    }
+    let max = re
+        .captures_iter(&lower)
+        .filter_map(|cap| cap.get(1).and_then(|m| m.as_str().parse::<u32>().ok()))
+        .max();
+    match max {
+        Some(value) if value >= 320 => Some("最高 320kbps".into()),
+        Some(value) if value >= 128 => Some("最高 128kbps".into()),
+        _ => None,
+    }
+}
+
+async fn search_kuwo_songs(keyword: &str, limit: usize) -> Result<Vec<OnlineSong>, String> {
+    let text = get_api_text(
+        KUWO_SEARCH_API,
+        &[
+            ("all", keyword.to_string()),
+            ("ft", "music".into()),
+            ("itemset", "web_2013".into()),
+            ("client", "kt".into()),
+            ("pn", "0".into()),
+            ("rn", limit.to_string()),
+            ("rformat", "json".into()),
+            ("encoding", "utf8".into()),
+        ],
+        Some("https://www.kuwo.cn/"),
+    )
+    .await?;
+    let mut out = Vec::new();
+    for entry in kuwo_entries(&text) {
+        let raw_id = kuwo_field(&entry, "MUSICRID")
+            .or_else(|| kuwo_field(&entry, "DC_TARGETID"))
+            .unwrap_or_default();
+        let id = raw_id
+            .trim()
+            .trim_start_matches("MUSIC_")
+            .trim()
+            .to_string();
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let title = kuwo_field(&entry, "SONGNAME")
+            .or_else(|| kuwo_field(&entry, "NAME"))
+            .unwrap_or_default();
+        if title.is_empty() {
+            continue;
+        }
+        let artist = kuwo_field(&entry, "ARTIST").filter(|v| !v.is_empty());
+        let album = kuwo_field(&entry, "ALBUM").filter(|v| !v.is_empty());
+        let duration = kuwo_field(&entry, "DURATION")
+            .and_then(|value| parse_duration_text(&value));
+        let quality = kuwo_quality_hint(&entry);
+        out.push(OnlineSong {
+            source: "kuwo".into(),
+            id,
+            title,
+            artist,
+            album,
+            duration,
+            quality,
+            cover: None,
+        });
+    }
+    out.truncate(limit);
+    Ok(out)
+}
+
+fn source_label(source: &str) -> &'static str {
+    match source {
+        "netease" => "网易云音乐",
+        "qq" => "QQ 音乐",
+        "kuwo" => "酷我音乐",
+        _ => "音乐来源",
+    }
+}
+
+pub async fn search_songs(
+    keyword: &str,
+    source: &str,
+    per_source_limit: usize,
+    focus_title: Option<&str>,
+    focus_artist: Option<&str>,
+) -> Result<OnlineSearchResult, String> {
+    let keyword = keyword.trim();
+    if keyword.is_empty() {
+        return Err("请输入搜索关键词".into());
+    }
+    let limit = per_source_limit.clamp(1, 30);
+    let source = source.trim().to_ascii_lowercase();
+    let providers: Vec<&str> = match source.as_str() {
+        "netease" | "qq" | "kuwo" => vec![source.as_str()],
+        _ => vec!["netease", "qq", "kuwo"],
+    };
+    let mut items: Vec<OnlineSong> = Vec::new();
+    let mut errors: Vec<OnlineSourceError> = Vec::new();
+    for provider in &providers {
+        let result = match *provider {
+            "netease" => search_netease_songs(keyword, limit).await,
+            "qq" => search_qq_songs(keyword, limit).await,
+            _ => search_kuwo_songs(keyword, limit).await,
+        };
+        match result {
+            Ok(mut list) => items.append(&mut list),
+            Err(message) => errors.push(OnlineSourceError {
+                source: (*provider).to_string(),
+                message,
+            }),
+        }
+    }
+    if let Some(title) = focus_title.map(str::trim).filter(|v| !v.is_empty()) {
+        let artist = focus_artist.map(str::trim).filter(|v| !v.is_empty());
+        items.sort_by(|a, b| {
+            let score_a = score_candidate(
+                title,
+                artist,
+                None,
+                &a.title,
+                a.artist.as_deref(),
+                a.duration,
+                false,
+                false,
+            );
+            let score_b = score_candidate(
+                title,
+                artist,
+                None,
+                &b.title,
+                b.artist.as_deref(),
+                b.duration,
+                false,
+                false,
+            );
+            score_b
+                .partial_cmp(&score_a)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+    }
+    if items.is_empty() && !errors.is_empty() && errors.len() == providers.len() {
+        let detail = errors
+            .iter()
+            .map(|item| format!("{}：{}", source_label(&item.source), item.message))
+            .collect::<Vec<_>>()
+            .join("；");
+        return Err(format!("在线搜索失败：{detail}"));
+    }
+    Ok(OnlineSearchResult { items, errors })
+}
+
+fn extension_from_url(url: &str) -> Option<String> {
+    let without_query = url.split(['?', '#']).next().unwrap_or(url);
+    let name = without_query.rsplit('/').next().unwrap_or(without_query);
+    let (_, ext) = name.rsplit_once('.')?;
+    let ext = ext.to_ascii_lowercase();
+    if matches!(
+        ext.as_str(),
+        "mp3" | "flac" | "m4a" | "aac" | "ogg" | "opus" | "wav"
+    ) {
+        Some(ext)
+    } else {
+        None
+    }
+}
+
+fn upgrade_audio_url(url: &str) -> String {
+    let trimmed = url.trim();
+    if let Some(rest) = trimmed.strip_prefix("http://") {
+        let host = rest.split('/').next().unwrap_or("");
+        if host.contains("qqmusic.qq.com")
+            || host.contains("kuwo.cn")
+            || host.contains("126.net")
+        {
+            return format!("https://{rest}");
+        }
+    }
+    trimmed.to_string()
+}
+
+fn quality_label_from_br(br: u32) -> String {
+    if br >= 600 {
+        format!("无损 FLAC · {br}kbps")
+    } else if br >= 192 {
+        format!("高品质 · {br}kbps")
+    } else if br > 0 {
+        format!("标准 · {br}kbps")
+    } else {
+        "在线音源".into()
+    }
+}
+
+async fn gd_netease_url(id: &str, br: &str) -> Result<Value, String> {
+    let params = [
+        ("types", "url".to_string()),
+        ("source", "netease".to_string()),
+        ("id", id.to_string()),
+        ("br", br.to_string()),
+    ];
+    let mut last = String::new();
+    for attempt in 0..4 {
+        match get_api_json(GD_MUSIC_API, &params, None).await {
+            Ok(payload) => return Ok(payload),
+            Err(err) => {
+                last = err;
+                if attempt < 3 {
+                    let delay = match attempt {
+                        0 => 250,
+                        1 => 600,
+                        _ => 1000,
+                    };
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                }
+            }
+        }
+    }
+    Err(last)
+}
+
+async fn resolve_netease_audio(id: &str, quality: &str) -> Result<ResolvedAudio, String> {
+    let plan: &[&str] = match quality {
+        "lossless" => &["999", "320", "128"],
+        "standard" => &["128"],
+        _ => &["320", "128"],
+    };
+    let mut last_error: Option<String> = None;
+    for br in plan {
+        match gd_netease_url(id, br).await {
+            Ok(payload) => {
+                let url = payload
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string);
+                let Some(url) = url else {
+                    last_error = Some("网易云音乐未找到可下载音频（可能受版权或会员限制）".into());
+                    continue;
+                };
+                let actual_br = payload
+                    .get("br")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as u32)
+                    .or_else(|| br.parse::<u32>().ok())
+                    .unwrap_or(0);
+                let format = extension_from_url(&url).unwrap_or_else(|| {
+                    if actual_br >= 600 {
+                        "flac".into()
+                    } else {
+                        "mp3".into()
+                    }
+                });
+                let size = payload.get("size").and_then(|v| v.as_u64()).filter(|v| *v > 0);
+                return Ok(ResolvedAudio {
+                    url: upgrade_audio_url(&url),
+                    format,
+                    bitrate: if actual_br > 0 { Some(actual_br) } else { None },
+                    size,
+                    quality: Some(quality_label_from_br(actual_br)),
+                });
+            }
+            Err(err) => {
+                last_error = Some(err);
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| "网易云音乐解析失败".into()))
+}
+
+async fn fetch_vkeys_qq_url(mid: &str, quality_code: &str) -> Result<Value, String> {
+    let params = [
+        ("mid", mid.to_string()),
+        ("quality", quality_code.to_string()),
+    ];
+    let mut last = String::new();
+    for url in [
+        format!("{VKEYS_API}/tencent/geturl"),
+        format!("{VKEYS_API}/tencent"),
+    ] {
+        match get_api_json(&url, &params, None).await {
+            Ok(payload) => {
+                let code = payload
+                    .get("code")
+                    .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
+                if code == Some(200) {
+                    if let Some(data) = payload.get("data") {
+                        if data.get("url").and_then(Value::as_str).map(str::trim).is_some_and(|v| !v.is_empty()) {
+                            return Ok(data.clone());
+                        }
+                    }
+                    last = payload
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("QQ 音乐未返回播放链接")
+                        .to_string();
+                } else {
+                    last = payload
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("QQ 音乐解析失败")
+                        .to_string();
+                }
+            }
+            Err(err) => last = err,
+        }
+    }
+    Err(last)
+}
+
+async fn resolve_qq_audio(mid: &str, quality: &str) -> Result<ResolvedAudio, String> {
+    let plan: &[&str] = match quality {
+        "lossless" => &["10", "8", "4"],
+        "standard" => &["4"],
+        _ => &["8", "4"],
+    };
+    let mut last_error: Option<String> = None;
+    for code in plan {
+        match fetch_vkeys_qq_url(mid, code).await {
+            Ok(data) => {
+                let url = data
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or("");
+                if url.is_empty() {
+                    last_error = Some("QQ 音乐未找到可下载音频".into());
+                    continue;
+                }
+                let label = value_text(data.get("quality")).unwrap_or_default();
+                let kbps = value_text(data.get("kbps")).and_then(|v| parse_kbps(&v));
+                if label.contains("试听") || kbps.map(|v| v <= 64).unwrap_or(false) {
+                    return Err("QQ 音乐仅提供付费歌曲试听片段，请选择其他来源".into());
+                }
+                let format = extension_from_url(url).unwrap_or_else(|| {
+                    if label.contains("无损") || label.contains("SQ") || label.contains("母带") {
+                        "flac".into()
+                    } else {
+                        "mp3".into()
+                    }
+                });
+                let size = value_text(data.get("size")).and_then(|v| parse_size_text(&v));
+                let quality_label = if label.is_empty() {
+                    kbps.map(|v| format!("高品质 · {v}kbps"))
+                } else {
+                    Some(format!(
+                        "{}{}",
+                        label,
+                        kbps.map(|v| format!(" · {v}kbps")).unwrap_or_default()
+                    ))
+                };
+                return Ok(ResolvedAudio {
+                    url: upgrade_audio_url(url),
+                    format,
+                    bitrate: kbps,
+                    size,
+                    quality: quality_label,
+                });
+            }
+            Err(err) => {
+                last_error = Some(err);
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| "QQ 音乐解析失败".into()))
+}
+
+async fn resolve_kuwo_audio(id: &str, quality: &str) -> Result<ResolvedAudio, String> {
+    if quality == "standard" {
+        return resolve_kuwo_plan(id, &["128kmp3", "192kmp3", "320kmp3"]).await;
+    }
+    resolve_kuwo_plan(id, &["320kmp3", "192kmp3", "128kmp3"]).await
+}
+
+async fn resolve_kuwo_plan(id: &str, plan: &[&str]) -> Result<ResolvedAudio, String> {
+    let mut last_error: Option<String> = None;
+    for br in plan {
+        let params = [
+            ("f", "web".to_string()),
+            ("source", "kwplayer_ar_5.1.0.0_B_jiakong_vh.apk".to_string()),
+            ("type", "convert_url_with_sign".to_string()),
+            ("br", (*br).to_string()),
+            ("rid", id.to_string()),
+        ];
+        match get_api_json(KUWO_MOBI_API, &params, Some("https://www.kuwo.cn/")).await {
+            Ok(payload) => {
+                let data = payload.get("data").cloned().unwrap_or(Value::Null);
+                let url = data
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or("");
+                let bitrate = data
+                    .get("bitrate")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as u32)
+                    .unwrap_or(0);
+                if url.is_empty() || bitrate <= 1 {
+                    last_error = Some("酷我音乐未找到可下载音频".into());
+                    continue;
+                }
+                let format = value_text(data.get("format"))
+                    .map(|v| v.to_ascii_lowercase())
+                    .or_else(|| extension_from_url(url))
+                    .unwrap_or_else(|| "mp3".into());
+                let quality_label = match bitrate {
+                    value if value >= 320 => Some(format!("高品质 · {value}kbps")),
+                    value if value >= 128 => Some(format!("标准 · {value}kbps")),
+                    _ => None,
+                };
+                return Ok(ResolvedAudio {
+                    url: upgrade_audio_url(url),
+                    format,
+                    bitrate: Some(bitrate),
+                    size: None,
+                    quality: quality_label,
+                });
+            }
+            Err(err) => {
+                last_error = Some(err);
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| "酷我音乐解析失败".into()))
+}
+
+pub async fn resolve_audio(
+    source: &str,
+    id: &str,
+    quality: &str,
+) -> Result<ResolvedAudio, String> {
+    let id = id.trim();
+    if id.is_empty() {
+        return Err("在线歌曲 ID 无效".into());
+    }
+    match source.trim().to_ascii_lowercase().as_str() {
+        "netease" => resolve_netease_audio(id, quality).await,
+        "qq" => resolve_qq_audio(id, quality).await,
+        "kuwo" => resolve_kuwo_audio(id, quality).await,
+        _ => Err("不支持的在线音乐来源".into()),
+    }
+}
+
+pub async fn download_audio<F>(
+    source: &str,
+    url: &str,
+    target: &Path,
+    mut on_progress: F,
+) -> Result<u64, String>
+where
+    F: FnMut(u64, Option<u64>),
+{
+    let referer = match source.trim().to_ascii_lowercase().as_str() {
+        "netease" => Some("https://music.163.com/"),
+        "qq" => Some("https://y.qq.com/"),
+        "kuwo" => Some("https://www.kuwo.cn/"),
+        _ => None,
+    };
+    let mut request = download_client()
+        .get(url)
+        .header("Accept", "*/*");
+    if let Some(referer) = referer {
+        request = request.header("Referer", referer);
+    }
+    let mut resp = request
+        .send()
+        .await
+        .map_err(|_| "下载音频失败：网络错误".to_string())?;
+    let status = resp.status().as_u16();
+    if status >= 400 {
+        return Err(format!("下载音频失败（HTTP {status}）"));
+    }
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if content_type.contains("text/html") || content_type.contains("application/json") {
+        return Err("下载链接未返回音频文件（可能无版权或链接已失效）".into());
+    }
+    let total = resp.content_length().filter(|value| *value > 0);
+    let mut file = fs::File::create(target).map_err(|err| format!("创建音频临时文件失败：{err}"))?;
+    let mut received: u64 = 0;
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|_| "下载音频失败：网络中断".to_string())?
+    {
+        if chunk.is_empty() {
+            continue;
+        }
+        file.write_all(&chunk)
+            .map_err(|err| format!("写入音频临时文件失败：{err}"))?;
+        received += chunk.len() as u64;
+        on_progress(received, total);
+    }
+    file.flush()
+        .map_err(|err| format!("写入音频临时文件失败：{err}"))?;
+    drop(file);
+    if received == 0 {
+        return Err("下载的音频文件为空".into());
+    }
+    Ok(received)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -994,5 +1960,40 @@ mod tests {
         let (lyrics, synced) = clean_online_lyrics(Some(raw), Some(269));
         assert!(synced);
         assert_eq!(lyrics.as_deref(), Some(raw));
+    }
+
+    #[test]
+    fn online_duration_and_size_text_are_parsed() {
+        assert_eq!(parse_duration_text("4分29秒"), Some(269));
+        assert_eq!(parse_duration_text("3分"), Some(180));
+        assert_eq!(parse_duration_text("245"), Some(245));
+        assert_eq!(parse_size_text("11.94MB"), Some((11.94_f64 * 1024.0 * 1024.0).round() as u64));
+        assert_eq!(parse_size_text("812KB"), Some(812 * 1024));
+        assert_eq!(parse_kbps("320kbps"), Some(320));
+    }
+
+    #[test]
+    fn kuwo_search_payload_is_parsed() {
+        let raw = "{'abslist':[{'NAME':'晴天&nbsp;(Live)','SONGNAME':'晴天&nbsp;(Live)','ARTIST':'周杰伦','ALBUM':'','DURATION':'269','MUSICRID':'MUSIC_51685512','MINFO':'level:p,bitrate:320,format:mp3,size:10Mb'}]}";
+        let entries = kuwo_entries(raw);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(kuwo_field(&entries[0], "SONGNAME").as_deref(), Some("晴天 (Live)"));
+        assert_eq!(kuwo_field(&entries[0], "MUSICRID").as_deref(), Some("MUSIC_51685512"));
+        assert_eq!(kuwo_field(&entries[0], "DURATION").as_deref(), Some("269"));
+        assert_eq!(kuwo_quality_hint(&entries[0]).as_deref(), Some("最高 320kbps"));
+    }
+
+    #[test]
+    fn online_url_helpers_detect_format_and_upgrade_https() {
+        assert_eq!(extension_from_url("https://a/b/c.flac?x=1").as_deref(), Some("flac"));
+        assert_eq!(extension_from_url("http://a/b/c.mp3").as_deref(), Some("mp3"));
+        assert_eq!(
+            upgrade_audio_url("http://ws.stream.qqmusic.qq.com/a.mp3"),
+            "https://ws.stream.qqmusic.qq.com/a.mp3"
+        );
+        assert_eq!(
+            upgrade_audio_url("http://kw-er.kuwo.cn/a.mp3"),
+            "https://kw-er.kuwo.cn/a.mp3"
+        );
     }
 }
