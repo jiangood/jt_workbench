@@ -201,7 +201,6 @@ export default function BooksPage({status}) {
     const mountedRef = useRef(true);
     const coverQueueRef = useRef([]);
     const coverQueuedRef = useRef(new Set());
-    const coverAttemptedRef = useRef(new Set());
     const coverFailedRef = useRef(new Set());
     const coverLoadingRef = useRef(new Set());
     const coverKeyUrlsRef = useRef(new Map());
@@ -361,7 +360,6 @@ export default function BooksPage({status}) {
                 processed += 1;
                 const key = coverKeyOf(book);
                 coverQueuedRef.current.delete(key);
-                coverAttemptedRef.current.add(key);
                 const current = (booksRef.current || []).find(
                     (item) => item.id === book.id && item.version === book.version,
                 );
@@ -417,7 +415,7 @@ export default function BooksPage({status}) {
         for (const book of items || []) {
             if (!book?.id || !book?.version) continue;
             const key = coverKeyOf(book);
-            if (!options.force && (book.hasCover || coverAttemptedRef.current.has(key))) continue;
+            if (!options.force && book.hasCover) continue;
             if (coverQueuedRef.current.has(key)) continue;
             coverQueuedRef.current.add(key);
             const task = {book, manual: !!options.manual, force: !!options.force};
@@ -429,10 +427,7 @@ export default function BooksPage({status}) {
 
     useEffect(() => {
         booksRef.current = books;
-        if (!status?.authorized || !books.length) return;
-        const missing = books.filter((book) => !book.hasCover);
-        if (missing.length) enqueueCoverExtraction(missing);
-    }, [books, status?.authorized, enqueueCoverExtraction]);
+    }, [books]);
 
     useEffect(() => {
         if (!status?.authorized) return;
@@ -528,7 +523,6 @@ export default function BooksPage({status}) {
             try {
                 const listed = await api.bookList();
                 const rawBooks = Array.isArray(listed) ? listed : [];
-                coverAttemptedRef.current.clear();
                 coverFailedRef.current.clear();
                 booksRef.current = rawBooks;
                 setBooks(rawBooks);
@@ -570,7 +564,6 @@ export default function BooksPage({status}) {
             booksRef.current = [];
             coverQueueRef.current = [];
             coverQueuedRef.current.clear();
-            coverAttemptedRef.current.clear();
             coverFailedRef.current.clear();
             setBooks([]);
             setProgressFile(emptyProgressFile());
@@ -672,7 +665,6 @@ export default function BooksPage({status}) {
     const extractCoverNow = (book) => {
         setMenuBookId('');
         const key = coverKeyOf(book);
-        coverAttemptedRef.current.delete(key);
         coverFailedRef.current.delete(key);
         enqueueCoverExtraction([book], {force: true, manual: true, priority: true});
     };
