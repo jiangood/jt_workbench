@@ -312,6 +312,150 @@ pub(crate) fn title_artist_from_filename(filename: &str) -> (String, Option<Stri
     (base, None)
 }
 
+fn strip_audio_extension(value: &str) -> &str {
+    if let Some((stem, ext)) = value.rsplit_once('.') {
+        if !stem.trim().is_empty() && is_audio_ext(ext) {
+            return stem;
+        }
+    }
+    value
+}
+
+fn metadata_separator(ch: char) -> bool {
+    matches!(
+        ch,
+        '-' | '－' | '–' | '—' | '_' | ':' | '：' | '·' | '|' | '/' | '／'
+    )
+}
+
+/// 去掉文件名/标签中常见的曲目序号前缀，如 `054.`、`07 - `、`03、`。
+fn strip_leading_track_number(value: &str) -> &str {
+    let trimmed = value.trim_start();
+    let digits_len = trimmed.chars().take_while(char::is_ascii_digit).count();
+    if digits_len == 0 || digits_len > 3 {
+        return value;
+    }
+    let after_digits = &trimmed[digits_len..];
+    let Some(first) = after_digits.chars().next() else {
+        return value;
+    };
+    let rest = &after_digits[first.len_utf8()..];
+    let remainder = if matches!(first, '.' | '．' | '。' | '、' | '﹒') || metadata_separator(first)
+    {
+        rest.trim_start()
+    } else if digits_len <= 2 && trimmed.starts_with('0') && first.is_whitespace() {
+        rest.trim_start()
+    } else {
+        return value;
+    };
+    if remainder.is_empty() {
+        value
+    } else {
+        remainder
+    }
+}
+
+fn artist_name_tokens(artist: &str) -> Vec<String> {
+    let mut tokens: Vec<String> = Vec::new();
+    let whole = artist.trim();
+    if !whole.is_empty() {
+        tokens.push(whole.to_string());
+    }
+    for piece in whole
+        .split(|ch: char| matches!(ch, '/' | '／' | '&' | ',' | '，' | '、' | ';' | '；' | '|'))
+    {
+        let piece = piece.trim();
+        if !piece.is_empty() && !tokens.iter().any(|item| item == piece) {
+            tokens.push(piece.to_string());
+        }
+    }
+    tokens.sort_by_key(|item| std::cmp::Reverse(item.chars().count()));
+    tokens
+}
+
+fn separator_remainder(value: &str) -> Option<&str> {
+    let first = value.chars().next()?;
+    if !metadata_separator(first) {
+        return None;
+    }
+    let remainder = value[first.len_utf8()..]
+        .trim_start_matches(|ch: char| metadata_separator(ch) || ch.is_whitespace());
+    if remainder.is_empty() {
+        None
+    } else {
+        Some(remainder)
+    }
+}
+
+fn strip_artist_prefix<'a>(value: &'a str, token: &str) -> Option<&'a str> {
+    let rest = value.strip_prefix(token)?;
+    separator_remainder(rest.trim_start())
+}
+
+fn strip_artist_suffix<'a>(value: &'a str, token: &str) -> Option<&'a str> {
+    let before = value.strip_suffix(token)?.trim_end();
+    let last = before.chars().next_back()?;
+    if !metadata_separator(last) {
+        return None;
+    }
+    let base = before[..before.len() - last.len_utf8()]
+        .trim_end_matches(|ch: char| metadata_separator(ch) || ch.is_whitespace());
+    if base.is_empty() {
+        None
+    } else {
+        Some(base)
+    }
+}
+
+fn strip_artist_parenthetical<'a>(value: &'a str, token: &str) -> Option<&'a str> {
+    let trimmed = value.trim_end();
+    for (open, close) in [('(', ')'), ('（', '）'), ('[', ']'), ('【', '】')] {
+        let suffix = format!("{open}{token}{close}");
+        if let Some(base) = trimmed.strip_suffix(&suffix) {
+            let base = base.trim_end();
+            if !base.is_empty() {
+                return Some(base);
+            }
+        }
+    }
+    None
+}
+
+/// 规范化歌名与歌手：剥离曲目编号、音频扩展名，以及标题中重复出现的歌手名。
+fn normalize_song_identity(title: &str, artist: Option<&str>) -> (String, Option<String>) {
+    let cleaned_artist = artist.and_then(clean_meta_text_str);
+    let original = clean_meta_text_str(title).unwrap_or_else(|| "未命名音乐".to_string());
+    let tokens = cleaned_artist
+        .as_deref()
+        .map(artist_name_tokens)
+        .unwrap_or_default();
+    let mut current = strip_audio_extension(original.as_str()).trim();
+    for _ in 0..4 {
+        let stripped = strip_leading_track_number(current);
+        if stripped != current {
+            current = stripped.trim();
+            continue;
+        }
+        let mut next = None;
+        for token in &tokens {
+            next = strip_artist_prefix(current, token)
+                .or_else(|| strip_artist_suffix(current, token))
+                .or_else(|| strip_artist_parenthetical(current, token));
+            if next.is_some() {
+                break;
+            }
+        }
+        match next {
+            Some(value) => current = value.trim(),
+            None => break,
+        }
+    }
+    let title = clean_meta_text_str(current)
+        .or_else(|| clean_meta_text_str(&original))
+        .unwrap_or_else(|| "未命名音乐".to_string());
+    (title, cleaned_artist)
+}
+
 /// 纠正曲目名称时优先采用音频自身标签，缺失字段再回退到文件名解析结果。
 fn corrected_name_fields(
     filename: &str,
@@ -329,6 +473,7 @@ fn corrected_name_fields(
     let album = tags
         .and_then(|meta| meta.album.clone())
         .and_then(|value| clean_meta_text_str(&value));
+    let (title, artist) = normalize_song_identity(&title, artist.as_deref());
     let has_tags = tags.map(|meta| meta.has_tags).unwrap_or(false);
     (title, artist, album, has_tags)
 }
@@ -2602,7 +2747,7 @@ async fn preview_fix_name_impl(
         }
     }
 
-    let title = clean_meta_text_str(&title).unwrap_or_else(|| "未命名音乐".to_string());
+    let (title, artist) = normalize_song_identity(&title, artist.as_deref());
     let artist = artist.as_deref().and_then(clean_meta_text_str);
     let album = album.as_deref().and_then(clean_meta_text_str);
     let next_filename = corrected_music_filename(&filename, &title, artist.as_deref());
@@ -2825,8 +2970,8 @@ async fn apply_fix_impl(
     let (old_id, ext) = validate_track_request(id, path, version, format)?;
     let (rel, _) = validate_music_path(path)?;
     let version = version.trim().to_string();
-    let title = clean_meta_text_str(title).ok_or_else(|| "歌名不能为空".to_string())?;
-    let artist_clean = artist.and_then(clean_meta_text_str);
+    let (title, artist_clean) = normalize_song_identity(title, artist);
+    let title = clean_meta_text_str(&title).ok_or_else(|| "歌名不能为空".to_string())?;
     let album_clean = album.and_then(clean_meta_text_str);
     let filename = rel.rsplit('/').next().unwrap_or(rel.as_str()).to_string();
     let next_filename = corrected_music_filename(&filename, &title, artist_clean.as_deref());
@@ -4928,6 +5073,54 @@ mod tests {
         assert_eq!(numbered_music_filename("晴天 - 周杰伦.flac", 1), "晴天 - 周杰伦.flac");
         assert_eq!(numbered_music_filename("晴天 - 周杰伦.flac", 2), "晴天 - 周杰伦 (2).flac");
         assert_eq!(numbered_music_filename("晴天", 3), "晴天 (3)");
+    }
+
+    #[test]
+    fn normalize_song_identity_removes_track_numbers_and_artist_noise() {
+        assert_eq!(
+            normalize_song_identity("054.刘德华 - 孤星泪", Some("刘德华")),
+            ("孤星泪".to_string(), Some("刘德华".to_string()))
+        );
+        assert_eq!(
+            normalize_song_identity("刘德华 - 孤星泪", Some("刘德华")),
+            ("孤星泪".to_string(), Some("刘德华".to_string()))
+        );
+        assert_eq!(
+            normalize_song_identity("孤星泪 - 刘德华", Some("刘德华")),
+            ("孤星泪".to_string(), Some("刘德华".to_string()))
+        );
+        assert_eq!(
+            normalize_song_identity("054. 孤星泪.flac", Some("刘德华")),
+            ("孤星泪".to_string(), Some("刘德华".to_string()))
+        );
+        assert_eq!(
+            normalize_song_identity("2002年的第一场雪", Some("刀郎")),
+            ("2002年的第一场雪".to_string(), Some("刀郎".to_string()))
+        );
+        assert_eq!(
+            corrected_music_filename(
+                "054.刘德华 - 孤星泪.flac",
+                "孤星泪",
+                Some("刘德华")
+            ),
+            "孤星泪 - 刘德华.flac"
+        );
+        let tags = MetaFields {
+            title: Some("054.刘德华 - 孤星泪".into()),
+            artist: Some("刘德华".into()),
+            album: Some("我们的刘德华 (国语版)".into()),
+            has_tags: true,
+            ..MetaFields::default()
+        };
+        assert_eq!(
+            corrected_name_fields("054.刘德华 - 孤星泪.flac", Some(&tags)),
+            (
+                "孤星泪".to_string(),
+                Some("刘德华".to_string()),
+                Some("我们的刘德华 (国语版)".to_string()),
+                true
+            )
+        );
     }
 
     #[test]

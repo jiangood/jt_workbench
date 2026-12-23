@@ -444,7 +444,7 @@ async fn post_metadata(
     user_payload: &Value,
 ) -> Result<AiMusicInfo, RequestError> {
     let endpoint = chat_endpoint(base_url).map_err(RequestError::new)?;
-    let system_prompt = "你是严谨的音乐元数据整理助手。请根据音频文件名、现有音频标签和时长，识别并纠正歌曲信息。要求：\n1. title 为规范歌名，不包含歌手、扩展名或无意义噪声；\n2. artist 为主要歌手，多位歌手用 \" / \" 分隔；\n3. album 为所属专辑，无法确认时留空字符串；\n4. 只输出一个 JSON 对象，不要输出 Markdown 或解释，格式为 {\"title\":\"歌名\",\"artist\":\"歌手\",\"album\":\"专辑\"}。";
+    let system_prompt = "你是严谨的音乐元数据整理助手。请根据音频文件名、现有音频标签和时长，识别并纠正歌曲信息。要求：\n1. title 为规范歌名，不要包含曲目编号（如 054.）、歌手名、扩展名或无意义噪声，不要把“歌手 - 歌名”或“歌名 - 歌手”整段当作歌名；\n2. artist 为主要歌手，多位歌手用 \" / \" 分隔；\n3. album 为所属专辑，无法确认时留空字符串；\n4. 只输出一个 JSON 对象，不要输出 Markdown 或解释，格式为 {\"title\":\"歌名\",\"artist\":\"歌手\",\"album\":\"专辑\"}。";
     let body = json!({
         "model": model,
         "messages": [
