@@ -211,9 +211,9 @@ export default function OnlineMusicModal({
                 format: replaceTrack.format,
                 source: song.source,
                 onlineId: song.id,
-                title: replaceTrack.title || song.title,
-                artist: replaceTrack.artist || song.artist || '',
-                album: replaceTrack.album || song.album || '',
+                title: song.title || replaceTrack.title || '',
+                artist: song.artist || replaceTrack.artist || '',
+                album: song.album || replaceTrack.album || '',
                 quality,
             });
             replaced = true;
@@ -304,7 +304,7 @@ export default function OnlineMusicModal({
                             {currentDuration ? ` · ${currentDuration}` : ''}
                         </div>
                         <div className="muted small">
-                            替换后保留当前文件名，重新写入音频标签与网盘文件，并清理旧本地缓存。
+                            替换后会按在线歌曲信息规范化文件名为「歌名 - 歌手」，重新写入歌名/歌手/专辑标签与网盘文件，同步重命名同名歌词并清理旧本地缓存。
                         </div>
                     </div>
                 ) : (

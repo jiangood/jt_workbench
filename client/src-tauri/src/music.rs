@@ -3011,6 +3011,918 @@ async fn apply_fix_impl(
     Ok(payload)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct OrganizeCurrent {
+    #[serde(default)]
+    index: usize,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    stage: String,
+    #[serde(default)]
+    stage_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct OrganizeItemResult {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    filename: String,
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    actions: Vec<String>,
+    #[serde(default)]
+    warnings: Vec<String>,
+    #[serde(default)]
+    error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct OrganizeSnapshot {
+    #[serde(default)]
+    running: bool,
+    #[serde(default)]
+    cancelled: bool,
+    #[serde(default)]
+    cancel_requested: bool,
+    #[serde(default)]
+    started_at: i64,
+    #[serde(default)]
+    finished_at: i64,
+    #[serde(default)]
+    total: usize,
+    #[serde(default)]
+    done: usize,
+    #[serde(default)]
+    success: usize,
+    #[serde(default)]
+    skipped: usize,
+    #[serde(default)]
+    failed: usize,
+    #[serde(default)]
+    current: Option<OrganizeCurrent>,
+    #[serde(default)]
+    items: Vec<OrganizeItemResult>,
+    #[serde(default)]
+    error: String,
+    #[serde(default)]
+    scope: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrganizeOptions {
+    #[serde(default)]
+    track_id: Option<String>,
+    #[serde(default)]
+    overwrite_lyrics: Option<bool>,
+    #[serde(default)]
+    upgrade_quality: Option<bool>,
+}
+
+fn organize_state() -> &'static Mutex<OrganizeSnapshot> {
+    static STATE: OnceLock<Mutex<OrganizeSnapshot>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(OrganizeSnapshot::default()))
+}
+
+fn update_organize_state<F>(app: &AppHandle, mutate: F) -> OrganizeSnapshot
+where
+    F: FnOnce(&mut OrganizeSnapshot),
+{
+    let snapshot = {
+        let mut state = organize_state()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        mutate(&mut state);
+        state.clone()
+    };
+    let _ = app.emit("music-organize-progress", &snapshot);
+    snapshot
+}
+
+fn organize_cancel_requested() -> bool {
+    organize_state()
+        .lock()
+        .map(|state| state.cancel_requested)
+        .unwrap_or(false)
+}
+
+fn organize_stage(
+    app: &AppHandle,
+    index: usize,
+    title: &str,
+    stage: &str,
+    stage_text: &str,
+) {
+    update_organize_state(app, |snapshot| {
+        snapshot.current = Some(OrganizeCurrent {
+            index,
+            title: title.to_string(),
+            stage: stage.to_string(),
+            stage_text: stage_text.to_string(),
+        });
+    });
+}
+
+fn organize_quality_rank_from_label(value: &str) -> u8 {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "hires" => 4,
+        "lossless" => 3,
+        "high" => 2,
+        "standard" => 1,
+        "low" => 0,
+        _ => 0,
+    }
+}
+
+fn organize_track_quality_rank(item: &Value) -> u8 {
+    if let Some(tier) = item
+        .get("audioQuality")
+        .and_then(|quality| quality.get("tier"))
+        .and_then(Value::as_str)
+        .filter(|tier| !tier.trim().is_empty())
+    {
+        return organize_quality_rank_from_label(tier);
+    }
+    let format = item
+        .get("format")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| item.get("filename").and_then(Value::as_str).map(extension_of))
+        .unwrap_or_default();
+    if is_lossless_audio_format(&format) {
+        3
+    } else {
+        1
+    }
+}
+
+fn organize_resolved_quality_rank(format: &str, bitrate: Option<u32>) -> u8 {
+    if is_lossless_audio_format(format) {
+        return 3;
+    }
+    match bitrate.unwrap_or(0) {
+        value if value >= 192 => 2,
+        value if value >= 96 => 1,
+        _ => 0,
+    }
+}
+
+fn organize_quality_label(format: &str, quality: Option<&Value>) -> String {
+    let format_text = format.trim().to_ascii_uppercase();
+    let Some(quality) = quality.and_then(Value::as_object) else {
+        return if format_text.is_empty() {
+            "未知音质".to_string()
+        } else {
+            format_text
+        };
+    };
+    let tier = quality
+        .get("tier")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let tier_text = match tier.to_ascii_lowercase().as_str() {
+        "hires" => "Hi-Res",
+        "lossless" => "无损",
+        "high" => "高品质",
+        "standard" => "标准",
+        "low" => "低码率",
+        _ => "",
+    };
+    let bitrate = quality
+        .get("bitrate")
+        .and_then(Value::as_u64)
+        .filter(|value| *value > 0);
+    let mut parts: Vec<String> = Vec::new();
+    if !format_text.is_empty() {
+        parts.push(format_text);
+    }
+    if !tier_text.is_empty() {
+        parts.push(tier_text.to_string());
+    }
+    if let Some(bitrate) = bitrate {
+        parts.push(format!("{bitrate}kbps"));
+    }
+    if parts.is_empty() {
+        "未知音质".to_string()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+fn organize_track_quality_label(item: &Value) -> String {
+    let format = item
+        .get("format")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    organize_quality_label(format, item.get("audioQuality"))
+}
+
+fn organize_update_track(track: &mut Value, saved: &Value) {
+    let Some(saved_obj) = saved.as_object() else {
+        return;
+    };
+    let Some(obj) = track.as_object_mut() else {
+        return;
+    };
+    for key in [
+        "id",
+        "path",
+        "version",
+        "format",
+        "filename",
+        "title",
+        "artist",
+        "album",
+        "duration",
+        "hasTags",
+        "audioQuality",
+        "lrcPath",
+        "hasLrc",
+    ] {
+        if let Some(value) = saved_obj.get(key) {
+            obj.insert(key.to_string(), value.clone());
+        }
+    }
+    if let Some(path) = saved_obj.get("path").and_then(Value::as_str) {
+        obj.insert("remotePath".to_string(), json!(path));
+    }
+}
+
+fn organize_result_text(track: &Value, fallback_title: &str) -> (String, String, String) {
+    let title = track
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or(fallback_title)
+        .to_string();
+    let filename = track
+        .get("filename")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let path = track
+        .get("path")
+        .or_else(|| track.get("remotePath"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    (title, filename, path)
+}
+
+async fn organize_one_track(
+    app: &AppHandle,
+    cfg: &store::AppConfig,
+    index: usize,
+    item: &Value,
+    options: &OrganizeOptions,
+) -> Result<OrganizeItemResult, String> {
+    let origin_title = auto_failure_title(item);
+    let mut track = item.clone();
+    let mut actions: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+
+    organize_stage(app, index, &origin_title, "metadata", "正在识别歌曲信息与标签");
+    let original_id = item
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let original_path = item_audio_path(item);
+    let original_version = item
+        .get("version")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let original_format = item
+        .get("format")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    let preview = match preview_fix_name_impl(
+        app.clone(),
+        cfg,
+        &original_id,
+        &original_path,
+        &original_version,
+        original_format.as_deref(),
+    )
+    .await
+    {
+        Ok(value) => Some(value),
+        Err(err) => {
+            if is_auth_error(&err) {
+                return Err(err);
+            }
+            errors.push(format!("识别歌曲信息失败：{err}"));
+            None
+        }
+    };
+
+    if let Some(preview) = preview {
+        let changed = preview
+            .get("changed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let reliable = preview
+            .get("reliable")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if changed && !reliable {
+            warnings.push("未找到可靠的歌曲信息，保留现有歌名、标签与文件名".into());
+        } else if changed {
+            organize_stage(app, index, &origin_title, "apply", "正在更新音频标签与文件名");
+            let title = preview
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let artist = preview
+                .get("artist")
+                .and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty())
+                .map(str::to_string);
+            let album = preview
+                .get("album")
+                .and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty())
+                .map(str::to_string);
+            match apply_fix_impl(
+                app.clone(),
+                cfg,
+                &original_id,
+                &original_path,
+                &original_version,
+                original_format.as_deref(),
+                &title,
+                artist.as_deref(),
+                album.as_deref(),
+            )
+            .await
+            {
+                Ok(saved) => {
+                    let renamed = saved
+                        .get("renamed")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if renamed {
+                        let next_name = saved
+                            .get("filename")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        actions.push(format!("重命名为 {next_name}"));
+                    }
+                    let tags_changed = preview
+                        .get("tagsChanged")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                        || saved
+                            .get("tagsUpdated")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                    if tags_changed {
+                        let info_title = saved
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .unwrap_or(&title);
+                        let info_artist = saved
+                            .get("artist")
+                            .and_then(Value::as_str)
+                            .filter(|text| !text.trim().is_empty());
+                        let info_album = saved
+                            .get("album")
+                            .and_then(Value::as_str)
+                            .filter(|text| !text.trim().is_empty());
+                        let mut parts = vec![info_title.to_string()];
+                        if let Some(artist) = info_artist {
+                            parts.push(artist.to_string());
+                        }
+                        if let Some(album) = info_album {
+                            parts.push(album.to_string());
+                        }
+                        actions.push(format!("更新歌曲信息：{}", parts.join(" · ")));
+                    }
+                    if let Some(warning) = saved
+                        .get("warning")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                    {
+                        warnings.push(warning.to_string());
+                    }
+                    organize_update_track(&mut track, &saved);
+                }
+                Err(err) => {
+                    if is_auth_error(&err) {
+                        return Err(err);
+                    }
+                    errors.push(format!("更新歌曲信息或标签失败：{err}"));
+                }
+            }
+        }
+    }
+
+    let current_title = track
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or(&origin_title)
+        .to_string();
+    let current_artist = track
+        .get("artist")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string);
+    let current_album = track
+        .get("album")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string);
+    let current_duration = track.get("duration").and_then(Value::as_i64);
+    let current_path = track
+        .get("path")
+        .or_else(|| track.get("remotePath"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let overwrite_lyrics = options.overwrite_lyrics.unwrap_or(false);
+
+    if current_path.is_empty() {
+        errors.push("音乐文件缺少网盘路径".into());
+    } else {
+        organize_stage(app, index, &current_title, "lyrics", "正在匹配歌词");
+        let has_lrc = item
+            .get("hasLrc")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if has_lrc && !overwrite_lyrics {
+            /* 已有歌词且未要求覆盖时保留原歌词 */
+        } else {
+            match music_online::search_lyrics(
+                &current_title,
+                current_artist.as_deref(),
+                current_duration,
+            )
+            .await
+            {
+                Ok(Some(found)) => {
+                    let lyrics = found.lyrics.unwrap_or_default().trim().to_string();
+                    if lyrics.is_empty() {
+                        warnings.push("未找到匹配的歌词".into());
+                    } else {
+                        let lrc_rel = sidecar_rel(&current_path, ".lrc");
+                        match baidu::save_bytes_remote(app, cfg, &lrc_rel, lyrics.as_bytes()).await {
+                            Ok(()) => {
+                                actions.push(if has_lrc {
+                                    "已更新歌词".to_string()
+                                } else {
+                                    "已补全歌词".to_string()
+                                });
+                                if let Some(obj) = track.as_object_mut() {
+                                    obj.insert("hasLrc".to_string(), json!(true));
+                                    obj.insert("lrcPath".to_string(), json!(lrc_rel));
+                                }
+                            }
+                            Err(err) => {
+                                if is_auth_error(&err) {
+                                    return Err(err);
+                                }
+                                errors.push(format!("保存歌词失败：{err}"));
+                            }
+                        }
+                    }
+                }
+                Ok(None) => {
+                    warnings.push("未找到匹配的歌词".into());
+                }
+                Err(err) => {
+                    errors.push(format!("匹配歌词失败：{err}"));
+                }
+            }
+        }
+
+        if options.upgrade_quality.unwrap_or(true) {
+            let current_rank = organize_track_quality_rank(&track);
+            if current_rank < 3 {
+                organize_stage(app, index, &current_title, "quality", "正在寻找并升级更高音质");
+                let keyword = match current_artist.as_deref() {
+                    Some(artist) => format!("{current_title} {artist}"),
+                    None => current_title.clone(),
+                };
+                match music_online::search_songs(
+                    &keyword,
+                    "",
+                    5,
+                    Some(&current_title),
+                    current_artist.as_deref(),
+                )
+                .await
+                {
+                    Ok(result) => {
+                        let threshold = if current_artist.is_some() { 145.0 } else { 95.0 };
+                        let mut candidates: Vec<music_online::OnlineSong> = result
+                            .items
+                            .into_iter()
+                            .filter(|song| {
+                                music_online::score_candidate(
+                                    &current_title,
+                                    current_artist.as_deref(),
+                                    current_duration,
+                                    &song.title,
+                                    song.artist.as_deref(),
+                                    song.duration,
+                                    false,
+                                    false,
+                                ) >= threshold
+                            })
+                            .collect();
+                        candidates.sort_by(|a, b| {
+                            let hint = |song: &music_online::OnlineSong| -> u8 {
+                                let text = song
+                                    .quality
+                                    .as_deref()
+                                    .unwrap_or("")
+                                    .to_ascii_lowercase();
+                                if text.contains("无损")
+                                    || text.contains("flac")
+                                    || text.contains("sq")
+                                    || text.contains("母带")
+                                {
+                                    2
+                                } else if text.contains("320") || text.contains("高") {
+                                    1
+                                } else {
+                                    0
+                                }
+                            };
+                            hint(b)
+                                .cmp(&hint(a))
+                                .then_with(|| {
+                                    let score_a = music_online::score_candidate(
+                                        &current_title,
+                                        current_artist.as_deref(),
+                                        current_duration,
+                                        &a.title,
+                                        a.artist.as_deref(),
+                                        a.duration,
+                                        false,
+                                        false,
+                                    );
+                                    let score_b = music_online::score_candidate(
+                                        &current_title,
+                                        current_artist.as_deref(),
+                                        current_duration,
+                                        &b.title,
+                                        b.artist.as_deref(),
+                                        b.duration,
+                                        false,
+                                        false,
+                                    );
+                                    score_b
+                                        .partial_cmp(&score_a)
+                                        .unwrap_or(std::cmp::Ordering::Equal)
+                                })
+                        });
+                        let mut upgraded = false;
+                        let mut quality_note = String::new();
+                        for song in candidates.into_iter().take(3) {
+                            match music_online::resolve_audio(&song.source, &song.id, "lossless")
+                                .await
+                            {
+                                Ok(resolved) => {
+                                    let next_rank = organize_resolved_quality_rank(
+                                        &resolved.format,
+                                        resolved.bitrate,
+                                    );
+                                    if next_rank <= current_rank {
+                                        quality_note = "在线来源未提供更高音质".into();
+                                        continue;
+                                    }
+                                    let before = organize_track_quality_label(&track);
+                                    let replace_title = clean_meta_text_str(&song.title)
+                                        .unwrap_or_else(|| current_title.clone());
+                                    let replace_artist = song
+                                        .artist
+                                        .as_deref()
+                                        .and_then(clean_meta_text_str)
+                                        .or_else(|| current_artist.clone());
+                                    let replace_album = song
+                                        .album
+                                        .as_deref()
+                                        .and_then(clean_meta_text_str)
+                                        .or_else(|| current_album.clone());
+                                    let old_id = track
+                                        .get("id")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let old_path = track
+                                        .get("path")
+                                        .or_else(|| track.get("remotePath"))
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let old_version = track
+                                        .get("version")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let old_format = track
+                                        .get("format")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_string);
+                                    match music_online_replace(
+                                        app.clone(),
+                                        old_id,
+                                        old_path,
+                                        old_version,
+                                        old_format,
+                                        song.source.clone(),
+                                        song.id.clone(),
+                                        Some(replace_title),
+                                        replace_artist,
+                                        replace_album,
+                                        Some("lossless".into()),
+                                    )
+                                    .await
+                                    {
+                                        Ok(saved) => {
+                                            let new_format = saved
+                                                .get("format")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or(&resolved.format)
+                                                .to_string();
+                                            let after = organize_quality_label(
+                                                &new_format,
+                                                saved.get("audioQuality"),
+                                            );
+                                            let saved_title = saved
+                                                .get("title")
+                                                .and_then(Value::as_str)
+                                                .map(str::trim)
+                                                .filter(|text| !text.is_empty())
+                                                .map(str::to_string);
+                                            let saved_artist = saved
+                                                .get("artist")
+                                                .and_then(Value::as_str)
+                                                .map(str::trim)
+                                                .filter(|text| !text.is_empty())
+                                                .map(str::to_string);
+                                            let saved_album = saved
+                                                .get("album")
+                                                .and_then(Value::as_str)
+                                                .map(str::trim)
+                                                .filter(|text| !text.is_empty())
+                                                .map(str::to_string);
+                                            let tags_changed = saved_title.as_deref()
+                                                != Some(current_title.as_str())
+                                                || saved_artist != current_artist
+                                                || saved_album != current_album;
+                                            let renamed = saved
+                                                .get("renamed")
+                                                .and_then(Value::as_bool)
+                                                .unwrap_or(false);
+                                            organize_update_track(&mut track, &saved);
+                                            if let Some(warning) = saved
+                                                .get("warning")
+                                                .and_then(Value::as_str)
+                                                .map(str::trim)
+                                                .filter(|text| !text.is_empty())
+                                            {
+                                                warnings.push(warning.to_string());
+                                            }
+                                            actions.push(format!("音质升级：{before} → {after}"));
+                                            if renamed {
+                                                if let Some(filename) = saved
+                                                    .get("filename")
+                                                    .and_then(Value::as_str)
+                                                    .filter(|text| !text.trim().is_empty())
+                                                {
+                                                    actions.push(format!("重命名为 {filename}"));
+                                                }
+                                            }
+                                            if tags_changed {
+                                                let mut parts = vec![saved_title
+                                                    .unwrap_or_else(|| current_title.clone())];
+                                                if let Some(artist) = saved_artist {
+                                                    parts.push(artist);
+                                                }
+                                                if let Some(album) = saved_album {
+                                                    parts.push(album);
+                                                }
+                                                actions.push(format!(
+                                                    "更新歌曲信息：{}",
+                                                    parts.join(" · ")
+                                                ));
+                                            }
+                                            upgraded = true;
+                                            break;
+                                        }
+                                        Err(err) => {
+                                            if is_auth_error(&err) {
+                                                return Err(err);
+                                            }
+                                            quality_note = format!("音质升级失败：{err}");
+                                        }
+                                    }
+                                }
+                                Err(err) => {
+                                    quality_note = format!("解析在线音质失败：{err}");
+                                }
+                            }
+                        }
+                        if !upgraded && !quality_note.is_empty() {
+                            warnings.push(quality_note);
+                        }
+                    }
+                    Err(err) => warnings.push(format!("在线音质搜索失败：{err}")),
+                }
+            }
+        }
+    }
+
+    let (final_title, filename, path) = organize_result_text(&track, &origin_title);
+    let status = if !actions.is_empty() {
+        "success"
+    } else if !errors.is_empty() {
+        "failed"
+    } else {
+        "skipped"
+    };
+    let error = if status == "failed" {
+        errors.join("；")
+    } else {
+        String::new()
+    };
+    if status != "failed" && !errors.is_empty() {
+        warnings.extend(errors);
+    }
+    let final_id = track
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or(&original_id)
+        .to_string();
+    Ok(OrganizeItemResult {
+        id: final_id,
+        title: final_title,
+        filename,
+        path,
+        status: status.to_string(),
+        actions,
+        warnings,
+        error,
+    })
+}
+
+async fn run_ai_organize_impl(
+    app: &AppHandle,
+    options: &OrganizeOptions,
+) -> Result<(), String> {
+    let cfg = baidu::ensure_config(app, false)?;
+    let listed = music_list(app.clone()).await?;
+    let all = listed.as_array().cloned().unwrap_or_default();
+    let target_id = options
+        .track_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let targets: Vec<Value> = if let Some(target_id) = target_id {
+        let found = all
+            .into_iter()
+            .find(|item| item.get("id").and_then(Value::as_str) == Some(target_id))
+            .ok_or_else(|| "音乐不存在".to_string())?;
+        vec![found]
+    } else {
+        if all.is_empty() {
+            return Err("未找到要处理的音乐".into());
+        }
+        all
+    };
+    let total = targets.len();
+    update_organize_state(app, |snapshot| {
+        snapshot.total = total;
+    });
+    let mut cancelled = false;
+    for (index, item) in targets.iter().enumerate() {
+        if organize_cancel_requested() {
+            cancelled = true;
+            break;
+        }
+        let display_title = auto_failure_title(item);
+        organize_stage(app, index, &display_title, "prepare", "正在准备处理");
+        let result = organize_one_track(app, &cfg, index, item, options).await;
+        match result {
+            Ok(outcome) => {
+                let status = outcome.status.clone();
+                update_organize_state(app, |snapshot| {
+                    if status == "success" {
+                        snapshot.success += 1;
+                    } else if status == "skipped" {
+                        snapshot.skipped += 1;
+                    } else {
+                        snapshot.failed += 1;
+                    }
+                    snapshot.done += 1;
+                    snapshot.items.push(outcome);
+                });
+            }
+            Err(err) => {
+                return Err(err);
+            }
+        }
+    }
+    update_organize_state(app, |snapshot| {
+        snapshot.running = false;
+        snapshot.cancelled = cancelled;
+        snapshot.cancel_requested = false;
+        snapshot.finished_at = now_millis();
+        snapshot.current = None;
+    });
+    Ok(())
+}
+
+async fn run_ai_organize_task(app: AppHandle, options: OrganizeOptions) {
+    let result = run_ai_organize_impl(&app, &options).await;
+    if let Err(err) = result {
+        update_organize_state(&app, |snapshot| {
+            snapshot.running = false;
+            snapshot.finished_at = now_millis();
+            snapshot.current = None;
+            snapshot.error = err;
+        });
+    }
+}
+
+#[tauri::command]
+pub async fn music_ai_organize_start(
+    app: AppHandle,
+    options: Option<OrganizeOptions>,
+) -> Result<Value, String> {
+    let options = options.unwrap_or_default();
+    let scope = if options
+        .track_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty())
+    {
+        "single"
+    } else {
+        "all"
+    };
+    let snapshot = {
+        let mut state = organize_state()
+            .lock()
+            .map_err(|_| "读取 AI 整理状态失败".to_string())?;
+        if state.running {
+            return Err("已有 AI 整理任务正在运行".into());
+        }
+        *state = OrganizeSnapshot {
+            running: true,
+            started_at: now_millis(),
+            scope: scope.to_string(),
+            ..OrganizeSnapshot::default()
+        };
+        state.clone()
+    };
+    let _ = app.emit("music-organize-progress", &snapshot);
+    tauri::async_runtime::spawn(run_ai_organize_task(app, options));
+    serde_json::to_value(snapshot).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn music_ai_organize_status() -> Result<Value, String> {
+    let snapshot = organize_state()
+        .lock()
+        .map_err(|_| "读取 AI 整理状态失败".to_string())?
+        .clone();
+    serde_json::to_value(snapshot).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn music_ai_organize_cancel(app: AppHandle) -> Result<Value, String> {
+    let snapshot = update_organize_state(&app, |snapshot| {
+        if snapshot.running {
+            snapshot.cancel_requested = true;
+        }
+    });
+    serde_json::to_value(snapshot).map_err(|err| err.to_string())
+}
+
 #[tauri::command]
 pub async fn music_get_tags(
     app: AppHandle,
@@ -3179,6 +4091,26 @@ fn fit_music_filename(filename: &str, max_stem_chars: usize) -> String {
         stem
     } else {
         format!("{stem}.{ext}")
+    }
+}
+
+fn numbered_music_filename(filename: &str, index: usize) -> String {
+    let raw = filename.trim();
+    if index <= 1 {
+        return raw.to_string();
+    }
+    let ext = extension_of(raw);
+    let stem = if ext.is_empty() {
+        raw.to_string()
+    } else {
+        raw.strip_suffix(&format!(".{ext}"))
+            .unwrap_or(raw)
+            .to_string()
+    };
+    if ext.is_empty() {
+        format!("{stem} ({index})")
+    } else {
+        format!("{stem} ({index}).{ext}")
     }
 }
 
@@ -3428,24 +4360,8 @@ async fn unique_music_rel(
     folder: &str,
     base_filename: &str,
 ) -> Result<String, String> {
-    let ext = extension_of(base_filename);
-    let stem = if ext.is_empty() {
-        base_filename.trim().to_string()
-    } else {
-        base_filename
-            .trim()
-            .strip_suffix(&format!(".{ext}"))
-            .unwrap_or(base_filename.trim())
-            .to_string()
-    };
     for index in 1..=50 {
-        let name = if index == 1 {
-            base_filename.trim().to_string()
-        } else if ext.is_empty() {
-            format!("{stem} ({index})")
-        } else {
-            format!("{stem} ({index}).{ext}")
-        };
+        let name = numbered_music_filename(base_filename, index);
         let name = baidu::validate_name(&fit_music_filename(&name, 140))?;
         let rel = if folder.is_empty() {
             format!("{MUSIC_DIR}/{name}")
@@ -3646,21 +4562,32 @@ pub async fn music_online_replace(
         album_clean.as_deref(),
     )
     .await?;
-    let old_stem = current_name
-        .rsplit_once('.')
-        .map(|(stem, _)| stem)
-        .unwrap_or(current_name.as_str());
-    let new_name = fit_music_filename(&format!("{old_stem}.{}", prepared.ext), 150);
-    let new_name = baidu::validate_name(&new_name)?;
     let parent = old_rel
         .rsplit_once('/')
         .map(|(parent, _)| parent.to_string())
         .unwrap_or_else(|| MUSIC_DIR.to_string());
-    let new_rel = format!("{parent}/{new_name}");
-    let changed = new_rel != old_rel;
-    if changed && baidu::stat_rel_entry(&app, &new_rel).await?.is_some() {
-        return Err(format!("目标目录已存在同名文件：{new_name}"));
+    let base_name = fit_music_filename(
+        &corrected_music_filename(
+            &format!("untitled.{}", prepared.ext),
+            &title_clean,
+            artist_clean.as_deref(),
+        ),
+        150,
+    );
+    let mut new_rel = String::new();
+    for index in 1..=50 {
+        let candidate = numbered_music_filename(&base_name, index);
+        let candidate = baidu::validate_name(&fit_music_filename(&candidate, 150))?;
+        let rel = format!("{parent}/{candidate}");
+        if rel == old_rel || baidu::stat_rel_entry(&app, &rel).await?.is_none() {
+            new_rel = rel;
+            break;
+        }
     }
+    if new_rel.is_empty() {
+        return Err("目标目录中同名文件过多，无法生成新文件名".into());
+    }
+    let changed = new_rel != old_rel;
     let mut warnings: Vec<String> = Vec::new();
     let mut saved = save_online_audio(
         &app,
@@ -3673,15 +4600,52 @@ pub async fn music_online_replace(
     )
     .await?;
     if changed {
+        let old_lrc = sidecar_rel(&old_rel, ".lrc");
+        let new_lrc = sidecar_rel(&new_rel, ".lrc");
+        if old_lrc != new_lrc {
+            match baidu::stat_rel_entry(&app, &old_lrc).await {
+                Ok(Some(_)) => {
+                    let lrc_name = new_lrc
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(new_lrc.as_str())
+                        .to_string();
+                    if let Err(err) =
+                        baidu::baidu_rename(app.clone(), old_lrc.clone(), lrc_name).await
+                    {
+                        if is_auth_error(&err) {
+                            return Err(err);
+                        }
+                        warnings.push(format!("歌词重命名失败：{err}"));
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => warnings.push(format!("歌词重命名失败：{err}")),
+            }
+        }
         match baidu::baidu_delete(app.clone(), vec![old_rel.clone()]).await {
             Ok(_) => remove_music_meta(&app, &old_rel),
             Err(err) => warnings.push(format!("新音频已上传，但旧文件删除失败：{err}")),
         }
     }
+    let new_lrc_rel = sidecar_rel(&new_rel, ".lrc");
+    let has_lrc = baidu::stat_rel_entry(&app, &new_lrc_rel)
+        .await
+        .map(|entry| entry.is_some())
+        .unwrap_or(false);
     remove_cached_track_files(&app, &old_id);
     if let Some(obj) = saved.as_object_mut() {
         obj.insert("oldId".into(), json!(old_id));
         obj.insert("renamed".into(), json!(changed));
+        obj.insert(
+            "lrcPath".into(),
+            if has_lrc {
+                json!(new_lrc_rel)
+            } else {
+                Value::Null
+            },
+        );
+        obj.insert("hasLrc".into(), json!(has_lrc));
         obj.insert("source".into(), json!(source));
         obj.insert("onlineId".into(), json!(online_id));
         obj.insert(
@@ -3778,6 +4742,9 @@ mod tests {
             corrected_music_filename("旧名字.mp3", "纯歌名", None),
             "纯歌名.mp3"
         );
+        assert_eq!(numbered_music_filename("晴天 - 周杰伦.flac", 1), "晴天 - 周杰伦.flac");
+        assert_eq!(numbered_music_filename("晴天 - 周杰伦.flac", 2), "晴天 - 周杰伦 (2).flac");
+        assert_eq!(numbered_music_filename("晴天", 3), "晴天 (3)");
     }
 
     #[test]

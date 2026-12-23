@@ -4,7 +4,6 @@ import {formatBytes} from '../notes.js';
 import {
     MUSIC_DIR,
     MUSIC_LIST_CACHE,
-    correctedMusicFilename,
     folderViewData,
     extensionOf,
     formatDurationSeconds,
@@ -120,116 +119,112 @@ function TagEditorModal({editor, onClose, onChange, onSave}) {
     );
 }
 
-const ONLINE_SOURCE_LABELS = {
-    qq: 'QQ 音乐',
-    kugou: '酷狗音乐',
-    netease: '网易云音乐',
-    lrclib: 'LRCLIB',
+const ORGANIZE_STAGE_LABELS = {
+    prepare: '准备处理',
+    metadata: '识别歌曲信息与标签',
+    apply: '更新音频标签与文件名',
+    lyrics: '匹配歌词',
+    quality: '寻找更高音质',
 };
 
-function FixNameModal({fix, onClose, onChange, onConfirm}) {
-    const saving = !!fix?.saving;
-    const preview = fix?.preview;
-    const track = fix?.track;
-    const currentFilename = preview?.currentFilename || track?.filename || '';
-    const nextFilename = correctedMusicFilename(currentFilename, fix?.title || '', fix?.artist || '');
-    const sourceLabel = preview?.onlineSource
-        ? (ONLINE_SOURCE_LABELS[preview.onlineSource] || preview.onlineSource)
+function OrganizePanel({snapshot, onCancel, onClose}) {
+    if (!snapshot || (!snapshot.running && !snapshot.finishedAt && !snapshot.error)) return null;
+    const total = Number(snapshot.total) || 0;
+    const done = Number(snapshot.done) || 0;
+    const success = Number(snapshot.success) || 0;
+    const skipped = Number(snapshot.skipped) || 0;
+    const failed = Number(snapshot.failed) || 0;
+    const running = !!snapshot.running;
+    const cancelling = running && !!snapshot.cancelRequested;
+    const percent = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+    const current = snapshot.current;
+    const items = Array.isArray(snapshot.items) ? snapshot.items : [];
+    let title = 'AI 整理';
+    if (running) title = cancelling ? 'AI 整理 · 正在取消' : 'AI 整理中';
+    else if (snapshot.cancelled) title = 'AI 整理已取消';
+    else if (snapshot.error) title = 'AI 整理失败';
+    else title = 'AI 整理完成';
+    const currentStage = current
+        ? (current.stageText || ORGANIZE_STAGE_LABELS[current.stage] || '处理中')
         : '';
-    const canConfirm = !!fix && !saving && !!String(fix.title || '').trim();
-    const currentTagParts = [
-        preview?.currentTitle ? `歌名 ${preview.currentTitle}` : '',
-        preview?.currentArtist ? `歌手 ${preview.currentArtist}` : '',
-        preview?.currentAlbum ? `专辑 ${preview.currentAlbum}` : '',
-    ].filter(Boolean);
-    let statusText = 'AI 与音乐网站均未返回结果，已使用本地解析结果，请仔细核对。';
-    if (preview?.onlineSource) {
-        statusText = preview?.aiUsed
-            ? `AI 已完善歌曲信息，并通过${sourceLabel}校验。`
-            : `已通过${sourceLabel}校验歌曲信息。`;
-    } else if (preview?.aiUsed) {
-        statusText = 'AI 已完善歌曲信息，但未在音乐网站匹配到更准确的曲目，请仔细核对。';
-    }
+    const itemStatusLabel = (value) => {
+        if (value === 'success') return '已整理';
+        if (value === 'failed') return '失败';
+        return '无需处理';
+    };
     return (
-        <Modal
-            open={!!fix}
-            title="AI 纠正歌曲信息"
-            width={520}
-            onClose={saving ? undefined : onClose}
-            footer={(
-                <>
-                    <button className="btn" onClick={onClose} disabled={saving}>取消</button>
-                    <button className="btn primary" onClick={onConfirm} disabled={!canConfirm}>
-                        {saving ? '写入中…' : '确认并写入'}
-                    </button>
-                </>
-            )}
-        >
-            {fix ? (
-                <div className="music-tag-form">
-                    <p className="field-hint">
-                        AI 会结合文件名、音频现有标签并参考音乐网站（QQ 音乐、酷狗音乐、网易云音乐、LRCLIB）完善歌曲信息；请人工核对后确认。
-                    </p>
-                    {preview?.aiError ? (
-                        <div className="banner warn" role="status">
-                            {preview?.onlineSource
-                                ? `AI 未参与本次完善，已使用${sourceLabel}校验结果：${preview.aiError}`
-                                : `AI 完善未成功：${preview.aiError}`}
-                        </div>
-                    ) : null}
-                    <div className="field-hint">{statusText}</div>
-                    <div className="form-grid music-tag-grid">
-                        <label className="music-tag-span">
-                            <span>歌名</span>
-                            <input
-                                className="input"
-                                value={fix.title}
-                                onChange={(event) => onChange('title', event.target.value)}
-                                placeholder="请输入歌名"
-                                maxLength={256}
-                                disabled={saving}
-                                autoFocus
-                            />
-                        </label>
-                        <label>
-                            <span>歌手</span>
-                            <input
-                                className="input"
-                                value={fix.artist}
-                                onChange={(event) => onChange('artist', event.target.value)}
-                                placeholder="可留空"
-                                maxLength={256}
-                                disabled={saving}
-                            />
-                        </label>
-                        <label>
-                            <span>专辑</span>
-                            <input
-                                className="input"
-                                value={fix.album}
-                                onChange={(event) => onChange('album', event.target.value)}
-                                placeholder="可留空"
-                                maxLength={256}
-                                disabled={saving}
-                            />
-                        </label>
+        <section className="card music-organize-panel" aria-live="polite">
+            <div className="music-organize-head">
+                <div>
+                    <div className="music-organize-title">
+                        {running ? <span className="spinner small"/> : null}
+                        <strong>{title}</strong>
+                        {total > 0 ? <span className="muted small">（{done}/{total} 首）</span> : null}
                     </div>
-                    <div className="music-fix-confirm">
-                        <p>确认后会将歌曲信息写入音频文件标签，并将百度网盘文件重命名为：</p>
-                        <div><code>{nextFilename}</code></div>
-                        <div className="muted small">
-                            原文件名：{currentFilename}{currentFilename !== nextFilename ? '（同名歌词文件会同步重命名）' : '（文件名保持不变）'}
-                        </div>
-                        {currentTagParts.length ? (
-                            <div className="muted small">原标签：{currentTagParts.join(' · ')}</div>
-                        ) : (
-                            <div className="muted small">原标签：无</div>
-                        )}
+                    <div className="music-organize-stats muted small">
+                        已整理 {success} 首 · 无需处理 {skipped} 首 · 失败 {failed} 首
                     </div>
-                    {fix.error ? <div className="banner error" role="alert">{fix.error}</div> : null}
+                </div>
+                <div className="music-organize-actions">
+                    {running ? (
+                        <button
+                            className="btn"
+                            onClick={onCancel}
+                            disabled={cancelling}
+                        >
+                            {cancelling ? '正在取消…' : '取消整理'}
+                        </button>
+                    ) : (
+                        <button className="btn" onClick={onClose}>收起结果</button>
+                    )}
+                </div>
+            </div>
+            <div className="music-organize-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
+                <div className="music-organize-progress-bar" style={{width: `${percent}%`}}/>
+            </div>
+            {running && current ? (
+                <div className="music-organize-current">
+                    <span>{currentStage}：</span>
+                    <strong>{current.title || '未命名音乐'}</strong>
                 </div>
             ) : null}
-        </Modal>
+            {!running && snapshot.error ? (
+                <div className="banner error" role="alert">{snapshot.error}</div>
+            ) : null}
+            {items.length ? (
+                <div className="music-organize-results">
+                    {items.map((item, index) => {
+                        const status = item.status || 'skipped';
+                        const actions = Array.isArray(item.actions) ? item.actions : [];
+                        const warnings = Array.isArray(item.warnings) ? item.warnings : [];
+                        return (
+                            <div key={`${item.id || 'item'}:${index}`} className={`music-organize-item is-${status}`}>
+                                <div className="music-organize-item-head">
+                                    <span className={`music-organize-badge is-${status}`}>{itemStatusLabel(status)}</span>
+                                    <strong className="music-organize-item-title">{item.title || '未命名音乐'}</strong>
+                                    {item.filename ? <span className="muted small">{item.filename}</span> : null}
+                                </div>
+                                {actions.length ? (
+                                    <ul className="music-organize-item-lines">
+                                        {actions.map((line, lineIndex) => (
+                                            <li key={`action:${lineIndex}`}>{line}</li>
+                                        ))}
+                                    </ul>
+                                ) : null}
+                                {warnings.length ? (
+                                    <div className="music-organize-item-warn">提示：{warnings.join('；')}</div>
+                                ) : null}
+                                {item.error ? (
+                                    <div className="music-organize-item-error">失败原因：{item.error}</div>
+                                ) : null}
+                            </div>
+                        );
+                    })}
+                </div>
+            ) : running ? (
+                <div className="muted small music-organize-empty">整理结果会在每首歌曲处理完成后显示。</div>
+            ) : null}
+        </section>
     );
 }
 
@@ -246,12 +241,13 @@ export default function MusicPage({status}) {
     const [folderPath, setFolderPath] = useState('');
     const [menuTrackId, setMenuTrackId] = useState('');
     const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
-    const [autoRunning, setAutoRunning] = useState(false);
-    const [autoText, setAutoText] = useState('');
+    const [organizeStatus, setOrganizeStatus] = useState(null);
+    const [organizeHidden, setOrganizeHidden] = useState(false);
+    const organizeWasRunningRef = useRef(false);
+    const autoRunning = !!organizeStatus?.running;
     const [cacheStats, setCacheStats] = useState({audioBytes: 0, audioCount: 0, lyricCount: 0});
     const [confirm, setConfirm] = useState(null);
     const [tagEditor, setTagEditor] = useState(null);
-    const [fixPreview, setFixPreview] = useState(null);
     const [onlineModal, setOnlineModal] = useState(null);
     const [lowQualityOnly, setLowQualityOnly] = useState(false);
     const [renameTrack, setRenameTrack] = useState(null);
@@ -290,22 +286,14 @@ export default function MusicPage({status}) {
         if (!status?.authorized) return undefined;
         let disposed = false;
         let unlisten = null;
+        api.musicAiOrganizeStatus().then((snapshot) => {
+            if (!disposed && snapshot) setOrganizeStatus(snapshot);
+        }).catch(() => {});
         import('@tauri-apps/api/event')
-            .then(({listen}) => listen('music-auto-progress', (event) => {
+            .then(({listen}) => listen('music-organize-progress', (event) => {
                 if (disposed) return;
                 const payload = event?.payload;
-                if (!payload) return;
-                const label = payload.kind === 'metadata'
-                    ? '自动编辑音频标签'
-                    : payload.kind === 'fix'
-                        ? 'AI 纠正歌曲信息'
-                        : payload.kind === 'names'
-                            ? '纠正歌曲名'
-                            : '自动搜索歌词';
-                const done = Number(payload.done) || 0;
-                const total = Number(payload.total) || 0;
-                const title = payload.title ? `：${payload.title}` : '';
-                setAutoText(`正在${label}（${done}/${total}）${title}`);
+                if (payload) setOrganizeStatus(payload);
             }))
             .then((handle) => {
                 if (disposed) handle?.();
@@ -380,6 +368,33 @@ export default function MusicPage({status}) {
     }, [status?.authorized, currentTrack?.id]);
 
     useEffect(() => {
+        if (!status?.authorized || !organizeStatus) return;
+        if (organizeStatus.running) {
+            organizeWasRunningRef.current = true;
+            return;
+        }
+        if (!organizeWasRunningRef.current) return;
+        organizeWasRunningRef.current = false;
+        const total = Number(organizeStatus.total) || 0;
+        const success = Number(organizeStatus.success) || 0;
+        const skipped = Number(organizeStatus.skipped) || 0;
+        const failed = Number(organizeStatus.failed) || 0;
+        if (organizeStatus.error) {
+            showMessage(`AI 整理失败：${organizeStatus.error}`, 'error');
+        } else if (organizeStatus.cancelled) {
+            showMessage(`AI 整理已取消（已完成 ${organizeStatus.done || 0}/${total} 首）`, 'warn');
+        } else {
+            let summary = `AI 整理完成（共 ${total} 首）：已整理 ${success} 首`;
+            if (skipped) summary += `，无需处理 ${skipped} 首`;
+            if (failed) summary += `，失败 ${failed} 首`;
+            showMessage(summary, failed > 0 ? (success > 0 ? 'warn' : 'error') : 'info');
+        }
+        void load();
+        void refreshCacheStats();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [organizeStatus?.running, organizeStatus?.finishedAt, status?.authorized]);
+
+    useEffect(() => {
         if (status?.authorized) {
             load();
         } else {
@@ -389,6 +404,8 @@ export default function MusicPage({status}) {
             setFolderPath('');
             setMenuTrackId('');
             setHeaderMenuOpen(false);
+            setOrganizeStatus(null);
+            setOrganizeHidden(false);
             setOnlineModal(null);
             setLowQualityOnly(false);
         }
@@ -509,85 +526,49 @@ export default function MusicPage({status}) {
         setFolderPath(slash > 0 ? current.slice(0, slash) : '');
     };
 
-    const runAuto = async (kind, target) => {
+    const startOrganize = async (track = null) => {
         if (autoRunning) return;
         setMenuTrackId('');
         setHeaderMenuOpen(false);
-        setAutoRunning(true);
+        setOrganizeHidden(false);
         setMessage('');
-        const label = kind === 'metadata' ? '自动编辑音频标签' : '自动搜索歌词';
-        const subject = target ? `《${target.title || '未命名音乐'}》` : '全部曲库';
-        setAutoText(`正在${label}：${subject}，请稍候…`);
         try {
-            const result = kind === 'metadata'
-                ? await api.musicAutoMetadata(target?.id || null, !!target, true)
-                : await api.musicAutoLyrics(target?.id || null, !!target);
-            const total = Number(result?.total) || 0;
-            const success = Number(result?.success) || 0;
-            const skipped = Number(result?.skipped) || 0;
-            const failed = Number(result?.failed) || 0;
-            let summary = `${label}完成（共 ${total} 首）：成功 ${success} 首`;
-            if (skipped) summary += `，跳过 ${skipped} 首`;
-            if (failed) summary += `，失败 ${failed} 首`;
-            const failures = Array.isArray(result?.failures) ? result.failures : [];
-            if (failures.length) {
-                const detail = failures.slice(0, 2).map((item) => `${item.title || '未知曲目'}：${item.message || '失败'}`).join('；');
-                summary += `（${detail}${failures.length > 2 ? '…' : ''}）`;
-            }
-            showMessage(summary, failed > 0 && success === 0 ? 'error' : (failed > 0 ? 'warn' : 'info'));
-            if (success > 0) {
-                await load();
-            }
+            const snapshot = await api.musicAiOrganizeStart({
+                trackId: track?.id || null,
+                overwriteLyrics: false,
+                upgradeQuality: true,
+            });
+            setOrganizeStatus(snapshot);
         } catch (err) {
-            showMessage(`${label}失败：${errorText(err)}`, 'error');
-        } finally {
-            setAutoRunning(false);
-            setAutoText('');
+            showMessage(`启动 AI 整理失败：${errorText(err)}`, 'error');
         }
     };
 
-    const runAiFixAll = async () => {
+    const askOrganize = (track = null) => {
         if (autoRunning) return;
-        setAutoRunning(true);
-        setMessage('');
-        setAutoText('正在调用 AI 与音乐网站校验全部曲库歌曲信息，请稍候…');
-        try {
-            const result = await api.musicAiFixAll();
-            const total = Number(result?.total) || 0;
-            const success = Number(result?.success) || 0;
-            const skipped = Number(result?.skipped) || 0;
-            const failed = Number(result?.failed) || 0;
-            let summary = `AI 纠正歌曲信息完成（共 ${total} 首）：成功 ${success} 首`;
-            if (skipped) summary += `，跳过 ${skipped} 首`;
-            if (failed) summary += `，失败 ${failed} 首`;
-            const failures = Array.isArray(result?.failures) ? result.failures : [];
-            if (failures.length) {
-                const detail = failures.slice(0, 2).map((item) => `${item.title || '未知曲目'}：${item.message || '失败'}`).join('；');
-                summary += `（${detail}${failures.length > 2 ? '…' : ''}）`;
-            }
-            showMessage(summary, failed > 0 && success === 0 ? 'error' : (failed > 0 ? 'warn' : 'info'));
-            if (success > 0) {
-                await load();
-            }
-        } catch (err) {
-            showMessage(`AI 纠正歌曲信息失败：${errorText(err)}`, 'error');
-        } finally {
-            setAutoRunning(false);
-            setAutoText('');
-        }
-    };
-
-    const askAiFixAll = () => {
+        setMenuTrackId('');
         setHeaderMenuOpen(false);
+        const subject = track
+            ? `歌曲《${track.title || '未命名音乐'}》`
+            : `全部 ${mergedTracks.length} 首歌曲`;
         setConfirm({
-            title: 'AI 纠正全部歌曲信息',
-            message: `将依次处理全部 ${mergedTracks.length} 首歌曲：优先用本地歌曲信息在音乐网站校验，未命中时再调用 AI 完善；只有来源可靠且确有变化时才会写入音频标签，并重命名百度网盘音频与同名歌词。免费 AI 额度受限时会自动回退到音乐网站结果，处理过程可能需要一些时间，确定继续吗？`,
-            confirmText: '开始纠正',
+            title: track ? 'AI 整理歌曲' : 'AI 整理全部曲库',
+            message: `将在后台依次整理${subject}：识别并完善歌曲信息与标签、纠正文件名、补全缺失歌词，并在匹配可靠时升级更高音质（同步规范化文件名与标签）。处理过程可切换页面，进度与结果会实时显示；只有高置信度匹配时才会写入网盘文件，确定开始吗？`,
+            confirmText: '开始整理',
             action: async () => {
                 setConfirm(null);
-                void runAiFixAll();
+                await startOrganize(track);
             },
         });
+    };
+
+    const cancelOrganize = async () => {
+        try {
+            const snapshot = await api.musicAiOrganizeCancel();
+            setOrganizeStatus(snapshot);
+        } catch (err) {
+            showMessage(`取消 AI 整理失败：${errorText(err)}`, 'error');
+        }
     };
 
     const openTagEditor = async (track) => {
@@ -761,107 +742,6 @@ export default function MusicPage({status}) {
             await load();
         } finally {
             setRenaming(false);
-        }
-    };
-
-    const openCorrectTrackName = async (track) => {
-        setMenuTrackId('');
-        if (autoRunning) return;
-        const audioPath = track.path || track.remotePath;
-        if (!audioPath) {
-            showMessage('音频路径无效', 'error');
-            return;
-        }
-        setAutoRunning(true);
-        setMessage('');
-        setAutoText(`正在调用 AI 与音乐网站完善《${track.title || '未命名音乐'}》的歌曲信息…`);
-        let preview = null;
-        try {
-            preview = await api.musicPreviewFixName(
-                track.id,
-                audioPath,
-                track.version,
-                track.format,
-            );
-        } catch (err) {
-            showMessage(`读取歌曲信息失败：${errorText(err)}`, 'error');
-        } finally {
-            setAutoRunning(false);
-            setAutoText('');
-        }
-        if (!preview) return;
-        if (!preview.changed) {
-            showMessage(`《${track.title || '未命名音乐'}》歌曲信息与文件名已符合规范`);
-            return;
-        }
-        setFixPreview({
-            track,
-            preview,
-            title: preview.title || track.title || '',
-            artist: preview.artist || '',
-            album: preview.album || '',
-            saving: false,
-            error: '',
-        });
-    };
-
-    const changeFixPreview = (field, value) => {
-        setFixPreview((previous) => (
-            previous ? {...previous, [field]: value, error: ''} : previous
-        ));
-    };
-
-    const submitFixPreview = async () => {
-        if (!fixPreview || fixPreview.saving) return;
-        const title = String(fixPreview.title || '').trim();
-        if (!title) {
-            setFixPreview((previous) => (previous ? {...previous, error: '请填写歌名'} : previous));
-            return;
-        }
-        const track = fixPreview.track;
-        const artist = String(fixPreview.artist || '').trim();
-        const album = String(fixPreview.album || '').trim();
-        const audioPath = track.path || track.remotePath;
-        setFixPreview((previous) => (previous ? {...previous, saving: true, error: ''} : previous));
-        try {
-            const result = await api.musicApplyFix(
-                track.id,
-                audioPath,
-                track.version,
-                track.format,
-                title,
-                artist,
-                album,
-            );
-            const renamed = !!result?.renamed || (!!result?.filename && result.filename !== track.filename);
-            const warning = result?.warning ? `（${result.warning}）` : '';
-            if (result?.id && result.id !== track.id) {
-                if (currentTrack?.id === track.id) {
-                    try {
-                        await removeTrackCache(track);
-                    } catch {
-                        /* 旧缓存清理失败不影响云端修改 */
-                    }
-                }
-            } else {
-                updateTrackInfo({
-                    ...track,
-                    ...result,
-                    id: track.id,
-                });
-            }
-            setFixPreview(null);
-            showMessage(
-                renamed
-                    ? `已更新歌曲信息并重命名为 ${result?.filename || track.filename}${warning}`
-                    : `已更新《${result?.title || title}》的歌曲信息与音频标签${warning}`,
-                warning ? 'warn' : 'info',
-            );
-            await load();
-        } catch (err) {
-            setFixPreview((previous) => (
-                previous ? {...previous, saving: false, error: errorText(err)} : previous
-            ));
         }
     };
 
@@ -1049,14 +929,8 @@ export default function MusicPage({status}) {
                         </button>
                         {headerMenuOpen ? (
                             <div className="music-header-menu">
-                                <button onClick={() => runAuto('lyrics', null)} disabled={autoRunning || !mergedTracks.length}>
-                                    自动匹配全部歌词
-                                </button>
-                                <button onClick={() => runAuto('metadata', null)} disabled={autoRunning || !mergedTracks.length}>
-                                    自动编辑全部音频标签
-                                </button>
-                                <button onClick={askAiFixAll} disabled={autoRunning || !mergedTracks.length}>
-                                    AI 纠正全部歌曲信息
+                                <button onClick={() => askOrganize(null)} disabled={autoRunning || !mergedTracks.length}>
+                                    AI 整理全部曲库
                                 </button>
                                 <button
                                     className={lowQualityOnly ? 'is-active' : ''}
@@ -1163,13 +1037,14 @@ export default function MusicPage({status}) {
 
             {offline ? <div className="banner warn">离线缓存模式：曲库列表与已缓存歌曲来自本机，联网后可刷新同步网盘。</div> : null}
             {error ? <div className="banner error">{error}</div> : null}
-            {autoRunning ? (
-                <div className="banner info music-auto-banner">
-                    <span className="spinner small"/>
-                    <span>{autoText || '正在自动处理曲库，请稍候…'}</span>
-                </div>
-            ) : null}
             {message ? <div className={`banner ${messageKind}`}>{message}</div> : null}
+            {organizeStatus && !organizeHidden && (organizeStatus.running || organizeStatus.finishedAt || organizeStatus.error) ? (
+                <OrganizePanel
+                    snapshot={organizeStatus}
+                    onCancel={cancelOrganize}
+                    onClose={() => setOrganizeHidden(true)}
+                />
+            ) : null}
 
             {loading && mergedTracks.length === 0 ? (
                 <div className="books-empty card">
@@ -1332,17 +1207,11 @@ export default function MusicPage({status}) {
                                             <button onClick={() => openTagEditor(track)} disabled={autoRunning || tagEditor?.saving}>
                                                 编辑音频标签
                                             </button>
-                                            <button onClick={() => openCorrectTrackName(track)} disabled={autoRunning || renaming}>
-                                                AI 纠正歌曲信息
+                                            <button onClick={() => askOrganize(track)} disabled={autoRunning || renaming}>
+                                                AI 整理歌曲
                                             </button>
                                             <button onClick={() => openOnlineSearch(track)} disabled={autoRunning || renaming}>
                                                 在线更换更好版本
-                                            </button>
-                                            <button onClick={() => runAuto('lyrics', track)} disabled={autoRunning}>
-                                                自动搜索歌词
-                                            </button>
-                                            <button onClick={() => runAuto('metadata', track)} disabled={autoRunning}>
-                                                自动编辑音频标签
                                             </button>
                                             {cached ? (
                                                 <button className="danger" onClick={() => askRemoveCache(track)}>
@@ -1368,15 +1237,6 @@ export default function MusicPage({status}) {
                 onClose={() => setTagEditor(null)}
                 onChange={changeTagEditor}
                 onSave={saveTagEditor}
-            />
-
-            <FixNameModal
-                fix={fixPreview}
-                onClose={() => {
-                    if (!fixPreview?.saving) setFixPreview(null);
-                }}
-                onChange={changeFixPreview}
-                onConfirm={submitFixPreview}
             />
 
             <OnlineMusicModal

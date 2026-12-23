@@ -68,6 +68,15 @@ export const api = {
     musicPreviewFixName: (id, path, version, format) =>
         invoke('music_preview_fix_name', {id, path, version, format}),
     musicAiFixAll: () => invoke('music_ai_fix_all'),
+    musicAiOrganizeStart: (options = {}) => invoke('music_ai_organize_start', {
+        options: {
+            trackId: options.trackId || null,
+            overwriteLyrics: !!options.overwriteLyrics,
+            upgradeQuality: options.upgradeQuality !== false,
+        },
+    }),
+    musicAiOrganizeStatus: () => invoke('music_ai_organize_status'),
+    musicAiOrganizeCancel: () => invoke('music_ai_organize_cancel'),
     musicApplyFix: (id, path, version, format, title, artist, album) =>
         invoke('music_apply_fix', {id, path, version, format, title, artist, album}),
     aiConfigGet: () => invoke('ai_config_get'),

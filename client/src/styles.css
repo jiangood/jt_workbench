@@ -3190,6 +3190,139 @@ p {
     gap: 8px;
 }
 
+.music-organize-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px 16px;
+    margin-bottom: 12px;
+}
+
+.music-organize-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.music-organize-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.music-organize-stats {
+    margin-top: 4px;
+}
+
+.music-organize-actions {
+    display: flex;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+.music-organize-progress {
+    height: 6px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: var(--panel-soft);
+}
+
+.music-organize-progress-bar {
+    height: 100%;
+    border-radius: inherit;
+    background: var(--accent);
+    transition: width 0.2s ease;
+}
+
+.music-organize-current {
+    font-size: 13px;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+}
+
+.music-organize-current strong {
+    color: var(--text);
+}
+
+.music-organize-results {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 280px;
+    overflow-y: auto;
+}
+
+.music-organize-item {
+    padding: 9px 11px;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: var(--panel-soft);
+    font-size: 13px;
+}
+
+.music-organize-item.is-failed {
+    border-color: color-mix(in srgb, var(--danger) 35%, var(--border));
+}
+
+.music-organize-item-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.music-organize-item-title {
+    overflow-wrap: anywhere;
+}
+
+.music-organize-badge {
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    background: var(--panel);
+    color: var(--muted);
+    flex-shrink: 0;
+}
+
+.music-organize-badge.is-success {
+    color: var(--accent-strong);
+    background: var(--accent-soft);
+}
+
+.music-organize-badge.is-failed {
+    color: var(--danger);
+}
+
+.music-organize-item-lines {
+    margin: 6px 0 0;
+    padding-left: 18px;
+    color: var(--text);
+    line-height: 1.5;
+}
+
+.music-organize-item-warn,
+.music-organize-item-error {
+    margin-top: 5px;
+    font-size: 12px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.music-organize-item-warn {
+    color: var(--muted);
+}
+
+.music-organize-item-error {
+    color: var(--danger);
+}
+
+.music-organize-empty {
+    line-height: 1.5;
+}
+
 .music-list.card.flush {
     overflow: visible;
     background: var(--panel);
