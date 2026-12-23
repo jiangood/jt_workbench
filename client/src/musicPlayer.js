@@ -312,6 +312,11 @@ function updateCacheInfo(id, info) {
         lyricCached: !!info.lyricCached,
         lyricCachedVersion: info.lyricCachedVersion ?? null,
     };
+    if (info.title != null) clean.title = info.title;
+    if (info.artist != null) clean.artist = info.artist;
+    if (info.album != null) clean.album = info.album;
+    if (info.duration != null) clean.duration = info.duration;
+    if (info.hasTags != null) clean.hasTags = !!info.hasTags;
     setState({cacheInfo: {...state.cacheInfo, [id]: clean}});
 }
 

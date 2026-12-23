@@ -81,7 +81,7 @@ export default function MusicPage({status}) {
                 if (disposed) return;
                 const payload = event?.payload;
                 if (!payload) return;
-                const label = payload.kind === 'metadata' ? '自动编辑元数据' : '自动搜索歌词';
+                const label = payload.kind === 'metadata' ? '自动编辑音频标签' : '自动搜索歌词';
                 const done = Number(payload.done) || 0;
                 const total = Number(payload.total) || 0;
                 const title = payload.title ? `：${payload.title}` : '';
@@ -267,7 +267,7 @@ export default function MusicPage({status}) {
         setHeaderMenuOpen(false);
         setAutoRunning(true);
         setMessage('');
-        const label = kind === 'metadata' ? '自动编辑元数据' : '自动搜索歌词';
+        const label = kind === 'metadata' ? '自动编辑音频标签' : '自动搜索歌词';
         const subject = target ? `《${target.title || '未命名音乐'}》` : '全部曲库';
         setAutoText(`正在${label}：${subject}，请稍候…`);
         try {
@@ -316,11 +316,11 @@ export default function MusicPage({status}) {
 
     const askDeleteTrack = (track) => {
         setMenuTrackId('');
-        const paths = [track.path || track.remotePath, track.lrcPath, track.metaPath]
+        const paths = [track.path || track.remotePath, track.lrcPath]
             .filter(Boolean);
         setConfirm({
             title: '删除音乐',
-            message: `确定删除《${track.title || '未命名音乐'}》吗？将同时删除百度网盘中的音频文件${track.hasLrc ? '、歌词' : ''}${track.metaPath ? '与元数据' : ''}以及本机缓存，删除后不可恢复。`,
+            message: `确定删除《${track.title || '未命名音乐'}》吗？将同时删除百度网盘中的音频文件${track.hasLrc ? '、歌词' : ''}以及本机缓存，删除后不可恢复。`,
             confirmText: '删除',
             danger: true,
             action: async () => {
@@ -448,7 +448,7 @@ export default function MusicPage({status}) {
                                     自动匹配全部歌词
                                 </button>
                                 <button onClick={() => runAuto('metadata', null)} disabled={autoRunning || !mergedTracks.length}>
-                                    自动编辑全部元数据
+                                    自动编辑全部音频标签
                                 </button>
                                 <button
                                     className="danger"
@@ -650,7 +650,7 @@ export default function MusicPage({status}) {
                                                 自动搜索歌词
                                             </button>
                                             <button onClick={() => runAuto('metadata', track)} disabled={autoRunning}>
-                                                自动编辑元数据
+                                                自动编辑音频标签
                                             </button>
                                             {cached ? (
                                                 <button className="danger" onClick={() => askRemoveCache(track)}>

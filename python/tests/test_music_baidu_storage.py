@@ -1034,7 +1034,9 @@ def test_music_auto_lyrics_and_metadata(fake_baidu, monkeypatch, tmp_path):
         audio = _mp3_with_empty_id3(tmp_path)
         music = _upload_by_session(client, "周杰伦 - 晴天.mp3", audio)
         assert music["hasLrc"] is False
-        assert music["metaVersion"] is None
+        assert "metaVersion" not in music
+        assert "metaKey" not in music
+        assert music["hasTags"] is False
 
         auto_lrc = client.post("/api/music/lrc/auto", json={"id": music["id"]}).json()
         assert auto_lrc["success"] is True, auto_lrc
@@ -1056,11 +1058,13 @@ def test_music_auto_lyrics_and_metadata(fake_baidu, monkeypatch, tmp_path):
         assert meta["data"]["success"] == 1, meta
         assert meta["data"]["results"][0]["album"] == "叶惠美"
         assert meta["data"]["results"][0]["lyricsSaved"] is True
+        assert meta["data"]["results"][0]["duration"] == 270
         assert meta["data"]["item"]["album"] == "叶惠美"
-        assert meta["data"]["item"]["duration"] == 270
-        assert meta["data"]["item"]["metaVersion"].startswith("meta-")
+        assert meta["data"]["item"]["duration"] is None
+        assert meta["data"]["item"]["hasTags"] is True
+        assert "metaVersion" not in meta["data"]["item"]
         meta_key = "/apps/music-test-app/音乐/周杰伦 - 晴天.meta.json"
-        assert meta_key in fake_baidu.files
+        assert meta_key not in fake_baidu.files
 
         audio_key = "/apps/music-test-app/音乐/周杰伦 - 晴天.mp3"
         check_path = tmp_path / "check-tag.mp3"
@@ -1076,12 +1080,13 @@ def test_music_auto_lyrics_and_metadata(fake_baidu, monkeypatch, tmp_path):
         assert item["title"] == "晴天"
         assert item["artist"] == "周杰伦"
         assert item["album"] == "叶惠美"
-        assert item["duration"] == 270
+        assert item["duration"] is None
+        assert item["hasTags"] is True
         assert "metaKey" not in item
+        assert "metaVersion" not in item
 
         assert client.post("/api/music/delete", json={"id": music["id"]}).json()["success"] is True
         assert audio_key not in fake_baidu.files
-        assert meta_key not in fake_baidu.files
         assert lrc_key not in fake_baidu.files
     finally:
         client.__exit__(None, None, None)

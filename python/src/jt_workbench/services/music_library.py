@@ -1,19 +1,17 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import threading
 from datetime import datetime
 
 from open_admin import BusinessException
 from jt_workbench.services import music as music_service
-from jt_workbench.services import object_storage
+from jt_workbench.services import music_metadata, object_storage
 
 MUSIC_FOLDER = object_storage.NAMESPACE_FOLDERS["music"]
 MUSIC_KEY_PREFIX = f"{object_storage.KEY_PREFIX}{MUSIC_FOLDER}/"
-META_SUFFIX = ".meta.json"
-_META_CACHE_LOCK = threading.RLock()
-_META_CACHE: dict[tuple, dict | None] = {}
+_TAG_CACHE_LOCK = threading.RLock()
+_TAG_CACHE: dict[tuple, dict | None] = {}
 
 
 def require_supported(settings) -> None:
@@ -48,7 +46,7 @@ def public_item(item: dict) -> dict:
     return {
         key: value
         for key, value in item.items()
-        if not key.startswith("_") and key not in ("lrcKey", "metaKey")
+        if not key.startswith("_") and key not in ("lrcKey",)
     }
 
 
@@ -67,35 +65,33 @@ def lrc_key_for_audio_key(audio_key: str) -> str:
     return _sidecar_key(audio_key, ".lrc")
 
 
-def meta_key_for_audio_key(audio_key: str) -> str:
-    return _sidecar_key(audio_key, META_SUFFIX)
-
-
 def sidecar_keys_for_audio_key(audio_key: str) -> list[str]:
-    return [lrc_key_for_audio_key(audio_key), meta_key_for_audio_key(audio_key)]
+    return [lrc_key_for_audio_key(audio_key)]
 
 
-def _load_meta(settings, key: str, list_item: dict) -> dict | None:
+def _load_tags(settings, key: str, list_item: dict) -> dict | None:
     cache_key = (
         str(getattr(settings, "data_dir", "") or ""),
         key,
         int(list_item.get("size") or 0),
         int(list_item.get("server_mtime") or list_item.get("server_ctime") or 0),
     )
-    with _META_CACHE_LOCK:
-        if cache_key in _META_CACHE:
-            return _META_CACHE[cache_key]
+    with _TAG_CACHE_LOCK:
+        if cache_key in _TAG_CACHE:
+            return _TAG_CACHE[cache_key]
+    path = object_storage.cached_object_path(settings, key)
+    if path is None:
+        return None
+    data: dict | None = None
     try:
-        raw = object_storage.read_object(settings, key)
-        data = json.loads(raw.decode("utf-8-sig"))
+        raw = music_metadata.read_audio_tags(path)
+        data = raw if isinstance(raw, dict) else None
     except Exception:
         data = None
-    if not isinstance(data, dict):
-        data = None
-    with _META_CACHE_LOCK:
-        if len(_META_CACHE) > 5000:
-            _META_CACHE.clear()
-        _META_CACHE[cache_key] = data
+    with _TAG_CACHE_LOCK:
+        if len(_TAG_CACHE) > 5000:
+            _TAG_CACHE.clear()
+        _TAG_CACHE[cache_key] = data
     return data
 
 
@@ -114,9 +110,9 @@ def _clean_meta_duration(value) -> int | None:
     return number if number > 0 else None
 
 
-def clear_meta_cache() -> None:
-    with _META_CACHE_LOCK:
-        _META_CACHE.clear()
+def clear_tag_cache() -> None:
+    with _TAG_CACHE_LOCK:
+        _TAG_CACHE.clear()
 
 
 def list_items(settings) -> list[dict]:
@@ -138,13 +134,9 @@ def list_items(settings) -> list[dict]:
         files[name] = item
 
     lrc_by_stem: dict[str, tuple[str, dict]] = {}
-    meta_by_stem: dict[str, tuple[str, dict]] = {}
     for name, item in files.items():
-        lower = name.lower()
-        if lower.endswith(".lrc"):
+        if name.lower().endswith(".lrc"):
             lrc_by_stem[name[:-4].casefold()] = (name, item)
-        elif lower.endswith(META_SUFFIX):
-            meta_by_stem[name[: -len(META_SUFFIX)].casefold()] = (name, item)
 
     items: list[dict] = []
     for name, item in files.items():
@@ -158,19 +150,20 @@ def list_items(settings) -> list[dict]:
         lrc_name = lrc_info[0] if lrc_info else None
         lrc_item = lrc_info[1] if lrc_info else None
         lrc_key = f"{MUSIC_KEY_PREFIX}{lrc_name}" if lrc_name else None
-        meta_info = meta_by_stem.get(stem.casefold())
-        meta_name = meta_info[0] if meta_info else None
-        meta_item = meta_info[1] if meta_info else None
-        meta_key = f"{MUSIC_KEY_PREFIX}{meta_name}" if meta_name else None
         album = None
         duration = None
-        if meta_key and meta_item is not None:
-            meta = _load_meta(settings, meta_key, meta_item)
-            if meta:
-                title = _clean_meta_text(meta.get("title")) or title
-                artist = _clean_meta_text(meta.get("artist")) or artist
-                album = _clean_meta_text(meta.get("album"))
-                duration = _clean_meta_duration(meta.get("duration"))
+        has_tags = False
+        tags = _load_tags(settings, key, item)
+        if tags:
+            title = _clean_meta_text(tags.get("title")) or title
+            artist = _clean_meta_text(tags.get("artist")) or artist
+            album = _clean_meta_text(tags.get("album"))
+            duration = _clean_meta_duration(tags.get("duration"))
+            has_tags = bool(
+                _clean_meta_text(tags.get("title"))
+                or _clean_meta_text(tags.get("artist"))
+                or _clean_meta_text(tags.get("album"))
+            )
         mtime = int(item.get("server_mtime") or item.get("server_ctime") or 0)
         items.append(
             {
@@ -191,9 +184,7 @@ def list_items(settings) -> list[dict]:
                 "lrcSize": int(lrc_item.get("size") or 0) if lrc_item else None,
                 "lrcVersion": _version("lrc", lrc_key, lrc_item) if lrc_key and lrc_item else None,
                 "lrcKey": lrc_key,
-                "metaFilename": meta_name,
-                "metaVersion": _version("meta", meta_key, meta_item) if meta_key and meta_item else None,
-                "metaKey": meta_key,
+                "hasTags": has_tags,
             }
         )
     items.sort(key=lambda entry: (entry["_mtime"], entry["filename"]), reverse=True)

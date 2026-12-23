@@ -1136,6 +1136,7 @@ class JtApi(
         lrcFilename = if (o.isNull("lrcFilename")) null else o.optString("lrcFilename").ifBlank { null },
         lrcSize = if (o.isNull("lrcSize")) null else o.optLong("lrcSize"),
         lrcVersion = if (o.isNull("lrcVersion")) null else o.optString("lrcVersion").ifBlank { null },
+        hasTags = o.optBoolean("hasTags", false),
     )
 
     suspend fun downloadMusicLrc(musicId: String): String? = withContext(Dispatchers.IO) {

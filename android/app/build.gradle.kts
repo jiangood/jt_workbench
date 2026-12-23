@@ -109,6 +109,7 @@ dependencies {
     // 开源播放器：Media3 ExoPlayer，仅播放本地已同步下载的音频文件
     implementation("androidx.media3:media3-exoplayer:1.11.1")
 
+    implementation("net.jthink:jaudiotagger:3.0.1")
     implementation("org.jsoup:jsoup:1.22.2")
     implementation("io.noties.markwon:core:4.6.2")
     implementation("io.noties.markwon:ext-tables:4.6.2")

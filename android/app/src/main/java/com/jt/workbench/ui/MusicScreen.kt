@@ -208,7 +208,7 @@ fun MusicScreen(
 
     fun runAutoTask(metadata: Boolean, target: MusicItem?) {
         if (autoRunning) return
-        val label = if (metadata) "自动编辑元数据" else "自动搜索歌词"
+        val label = if (metadata) "自动编辑音频标签" else "自动搜索歌词"
         val subject = target?.let { "《${it.title}》" } ?: "正在处理音乐曲库…"
         requestTransferNotification()
         autoRunning = true
@@ -459,7 +459,7 @@ fun MusicScreen(
                                                 },
                                             )
                                             DropdownMenuItem(
-                                                text = { Text("自动编辑元数据") },
+                                                text = { Text("自动编辑音频标签") },
                                                 leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
                                                 enabled = !busy,
                                                 onClick = {

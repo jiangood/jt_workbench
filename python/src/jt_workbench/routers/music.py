@@ -556,9 +556,9 @@ async def auto_metadata(request: Request, _perm=Depends(require_perm("music:edit
     success = skipped = failed = 0
     for item in targets:
         base = {"id": item["id"], "title": item.get("title"), "artist": item.get("artist")}
-        if item.get("metaVersion") and not overwrite:
+        if item.get("hasTags") and not overwrite:
             skipped += 1
-            results.append({**base, "ok": True, "skipped": True, "message": "已有元数据"})
+            results.append({**base, "ok": True, "skipped": True, "message": "已有音频标签"})
             continue
         try:
             detail = music_metadata.auto_edit_metadata(
@@ -569,7 +569,7 @@ async def auto_metadata(request: Request, _perm=Depends(require_perm("music:edit
             )
             if detail.get("skipped"):
                 skipped += 1
-                results.append({**base, "ok": True, "skipped": True, "message": detail.get("message") or "已有元数据"})
+                results.append({**base, "ok": True, "skipped": True, "message": detail.get("message") or "已有音频标签"})
             else:
                 success += 1
                 results.append({**base, "ok": True, "skipped": False, **detail})

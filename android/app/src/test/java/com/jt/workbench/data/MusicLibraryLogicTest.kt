@@ -33,7 +33,6 @@ class MusicLibraryLogicTest {
         assertEquals("maefbf28b9443b3325be5", musicIdForFilename(name))
         assertEquals("m-9e99f43931ff8aff", musicVersionFor("m", name, 123456, 1700000000))
         assertEquals("lrc-ed93e5f09e2ebb91", musicVersionFor("lrc", "周杰伦 - 晴天.lrc", 100, 1700000100))
-        assertEquals("meta-562d030db2b0baa7", musicVersionFor("meta", "周杰伦 - 晴天.meta.json", 88, 1700000200))
         assertEquals("m502a4b79ce49e2754d6c", musicIdForFilename("song.flac"))
     }
 
@@ -42,7 +41,6 @@ class MusicLibraryLogicTest {
         val folder = "/apps/workbench/音乐"
         val audio = "$folder/周杰伦 - 晴天.v2.mp3"
         assertEquals("$folder/周杰伦 - 晴天.v2.lrc", sidecarPath(audio, ".lrc"))
-        assertEquals("$folder/周杰伦 - 晴天.v2.meta.json", sidecarPath(audio, ".meta.json"))
         assertEquals("plain.lrc", sidecarPath("plain", ".lrc"))
     }
 
@@ -61,12 +59,6 @@ class MusicLibraryLogicTest {
                 name = "周杰伦 - 晴天.lrc",
                 size = 100,
                 mtime = 1700000100,
-            ),
-            BaiduMusicFile(
-                path = "$folder/周杰伦 - 晴天.meta.json",
-                name = "周杰伦 - 晴天.meta.json",
-                size = 88,
-                mtime = 1700000200,
             ),
             BaiduMusicFile(
                 path = "$folder/song.flac",
@@ -125,9 +117,8 @@ class MusicLibraryLogicTest {
         assertEquals(100L, firstItem.lrcSize)
         assertEquals("lrc-ed93e5f09e2ebb91", firstItem.lrcVersion)
         assertEquals("$folder/周杰伦 - 晴天.lrc", firstItem.lrcPath)
-        assertEquals("$folder/周杰伦 - 晴天.meta.json", firstItem.metaPath)
-        assertEquals("meta-562d030db2b0baa7", firstItem.metaVersion)
         assertTrue(firstItem.updateTime != null)
+        assertFalse(firstItem.hasTags)
 
         val second = drafts[1]
         assertEquals("song", second.item.title)
@@ -135,9 +126,7 @@ class MusicLibraryLogicTest {
         assertEquals("flac", second.item.format)
         assertFalse(second.item.hasLrc)
         assertNull(second.item.lrcPath)
-        assertNull(second.item.metaPath)
         assertNull(second.item.lrcVersion)
-        assertNull(second.item.metaVersion)
     }
 
     @Test
@@ -203,6 +192,43 @@ class MusicLibraryLogicTest {
         assertEquals(42, cleanMetaDuration("42.4"))
         assertNull(cleanMetaDuration("not-a-number"))
         assertNull(cleanMetaDuration(-1))
+    }
+
+    @Test
+    fun writesAndReadsAudioTags() {
+        val samples = 8000
+        val dataLen = samples * 2
+        val header = java.nio.ByteBuffer.allocate(44).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        header.put("RIFF".toByteArray(Charsets.US_ASCII))
+        header.putInt(36 + dataLen)
+        header.put("WAVE".toByteArray(Charsets.US_ASCII))
+        header.put("fmt ".toByteArray(Charsets.US_ASCII))
+        header.putInt(16)
+        header.putShort(1)
+        header.putShort(1)
+        header.putInt(8000)
+        header.putInt(16000)
+        header.putShort(2)
+        header.putShort(16)
+        header.put("data".toByteArray(Charsets.US_ASCII))
+        header.putInt(dataLen)
+        val file = java.io.File.createTempFile("jt-tag-", ".wav")
+        try {
+            file.outputStream().use { out ->
+                out.write(header.array())
+                out.write(ByteArray(dataLen))
+            }
+            assertFalse(readAudioTags(file).hasTags)
+            writeAudioTags(file, "晴天", "周杰伦", "叶惠美", "歌词")
+            val tags = readAudioTags(file)
+            assertEquals("晴天", tags.title)
+            assertEquals("周杰伦", tags.artist)
+            assertEquals("叶惠美", tags.album)
+            assertEquals(1, tags.duration)
+            assertTrue(tags.hasTags)
+        } finally {
+            file.delete()
+        }
     }
 
     private fun assertApiError(block: () -> Unit) {

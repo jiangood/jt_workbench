@@ -171,6 +171,17 @@ def open_object_stream(
     return BytesObjectStream(data, start_offset=0)
 
 
+def cached_object_path(settings, object_key: str) -> Path | None:
+    """返回对象已存在的本地缓存路径（不触发下载）。"""
+    if is_baidu_key(object_key):
+        try:
+            path = _baidu(settings).cache_path(object_key)
+        except Exception:
+            return None
+        return path if path.is_file() else None
+    return None
+
+
 def ensure_object_cached(settings, object_key: str) -> Path:
     """返回对象在本地的可读文件路径（百度对象走本地缓存，旧存储复制到临时文件）。"""
     if is_baidu_key(object_key):

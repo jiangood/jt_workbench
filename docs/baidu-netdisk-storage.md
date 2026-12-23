@@ -73,8 +73,8 @@
 - 歌名/歌手从文件名解析：`歌手 - 歌名.mp3`（无 ` - ` 时整个文件名作为歌名）；专辑/时长不在数据库保存。
 - 同名 `.lrc`（与音频去掉扩展名一致，不区分大小写）自动配对为歌词；直接在网盘 App 放/改/删 `.lrc` 等价于页面操作，Android/Windows 播放页自动显示。
 - 自动搜索歌词：`POST /api/music/lrc/auto`（`{id?}` 单曲 / `{ids?}` 批量 / 不传处理全部，`overwrite` 默认 `false` 跳过已有歌词），按歌名/歌手（可选时长）在线匹配 LRCLIB，失败时回退网易云音乐；命中的时间轴歌词写回同名 `.lrc`。
-- 自动编辑音乐文件元数据：`POST /api/music/metadata/auto`（`{id?}`, `overwrite`, `writeLyrics` 默认 `true`），在线匹配歌名/歌手/专辑/时长/歌词后，使用 `mutagen` 将 `title/artist/album/lyrics` 写入音频文件自身标签（MP3 ID3、FLAC/OGG/Opus Vorbis Comment、M4A MP4、WAV/AIFF ID3、WMA ASF、APE），再上传回网盘原路径；同时写入同名 `.meta.json` 轻量旁车供曲库列表直接展示专辑/时长（无需下载音频），并可按需写入同名 `.lrc`。
-- 同名 `.meta.json` 由自动编辑元数据生成，曲库扫描时优先读取其中的 `title/artist/album/duration` 作为展示信息；删除或更换音频时与 `.lrc` 一并清理。
+- 自动编辑音乐文件元数据：`POST /api/music/metadata/auto`（`{id?}`, `overwrite`, `writeLyrics` 默认 `true`），在线匹配歌名/歌手/专辑/时长/歌词后，使用 `mutagen` 将 `title/artist/album/lyrics` 写入音频文件自身标签（MP3 ID3、FLAC/OGG/Opus Vorbis Comment、M4A MP4、WAV/AIFF ID3、WMA ASF、APE），再上传回网盘原路径，并可按需写入同名 `.lrc`；不再生成或读取 `.meta.json` 旁车。
+- 曲库扫描时从已缓存到本地的音频文件读取自身标签（`title/artist/album/duration`），未缓存音频回退文件名解析；删除或更换音频时与 `.lrc` 一并清理。
 - 元数据在线搜索与歌词共用匹配逻辑：规范化歌名/歌手并按时长接近度排序，避免翻唱/错配；纯文本歌词会按行估算时间轴转换为 LRC。
 - 音乐虚拟 id 由对象 key 哈希生成；列表接口 `POST /api/music/page`、`/api/music/stats`、`/api/music/info/{id}` 均实时扫描网盘。
 - 音频读取/下载：`GET /api/music/file/{id}`、`GET /api/music/download/{id}` 统一走通用对象存储（含百度缓存）；歌词 `GET /api/music/lrc/{id}` 读取同名 `.lrc`。
@@ -108,9 +108,9 @@
 | `POST /api/music/baidu/token` | 登录态取票接口（需要 `music:read`，支持 `?force=true` 强制刷新令牌），返回最新 `accessToken`、`expiresAt`、`appName`、`rootPath`；客户端仅在内存中使用。这是 Android 音乐唯一调用的工作台接口 |
 | `POST /api/music/download/ticket` | 百度曲目返回 `dlink`（带 `access_token`）、`headers`（`User-Agent: pan.baidu.com`）、`version`、`size`；未启用或对象不存在返回 `{supported: false}` 或错误，客户端继续走 `/api/music/file/{id}` |
 
-- **Android**（`BaiduMusicRepository.kt`）：音乐数据面直连百度网盘，运行时不再调用 `/api/music/page|stream|download/ticket|lrc/*|upload/*` 等业务接口，只通过 `POST /api/music/baidu/token` 获取短期 `access_token` 与 `/apps/<产品名称>` 目录。列表直接分页扫描 `音乐` 目录并并发读取同名 `.meta.json`，保持与后端一致的虚拟 ID、版本号（音频/歌词/元数据）与排序规则；在线播放使用 ExoPlayer + 自定义 Media3 `DataSource`，按 `Range` 拉取 `dlink` 流并在 401/403 或令牌失效时强制刷新令牌重试；缓存下载保留 `.part` 支持 `Range` 断点续传并校验 `Content-Range` 与大小；歌词读取同名 `.lrc`（UTF-8/BOM、GB18030 等解码）。自动搜索歌词与自动编辑元数据均在客户端实现，按 LRCLIB 优先、网易云兜底匹配（规范化歌名/歌手并按时长/同步歌词打分，纯文本转 LRC）；自动编辑元数据只上传同名 `.meta.json`（`title/artist/album/duration/source/updatedAt`）并按需写入同名 `.lrc`，**不重写音频文件标签**，上传走百度分片接口并覆盖同名旁车文件；音乐页不提供上传/下载/同步入口。
+- **Android**（`BaiduMusicRepository.kt`）：音乐数据面直连百度网盘，运行时不再调用 `/api/music/page|stream|download/ticket|lrc/*|upload/*` 等业务接口，只通过 `POST /api/music/baidu/token` 获取短期 `access_token` 与 `/apps/<产品名称>` 目录。列表直接分页扫描 `音乐` 目录，并从已缓存音频文件读取自身标签（不再读取 `.meta.json`），保持与后端一致的虚拟 ID、版本号（音频/歌词）与排序规则；在线播放使用 ExoPlayer + 自定义 Media3 `DataSource`，按 `Range` 拉取 `dlink` 流并在 401/403 或令牌失效时强制刷新令牌重试；缓存下载保留 `.part` 支持 `Range` 断点续传并校验 `Content-Range` 与大小；歌词读取同名 `.lrc`（UTF-8/BOM、GB18030 等解码）。自动搜索歌词与自动编辑元数据均在客户端实现，按 LRCLIB 优先、网易云兜底匹配（规范化歌名/歌手并按时长/同步歌词打分，纯文本转 LRC）；自动编辑元数据会下载音频文件，用 jaudiotagger 改写音频文件自身标签（`title/artist/album/lyrics`）后覆盖上传回网盘原路径，并按需写入同名 `.lrc`，不再生成 `.meta.json`；音乐页不提供上传/下载/同步入口。
 - **Windows**（`JtApiClient.cs`）：已移除音乐播放与音乐直连上传/下载逻辑，`音乐` 目录通过网盘管理按普通文件夹操作；网盘「更多 → 文件夹同步…」提供通用文件夹单向镜像（云端为准），递归对比网盘与本地目录后下载新增/变更文件并删除本地多余内容。
-- **跨端客户端**（`client/`，Tauri 2）：音乐模块递归读取 `/apps/<产品名称>/音乐` 及其子文件夹，同目录配对 `.lrc` / `.meta.json` 旁车，本机 `music/index.json` 保存曲库轻量索引并按元数据文件版本复用；未缓存歌曲优先在线流式播放（`jtaudio` 协议按 HTTP Range 从百度 `dlink` 分片透传，1MB/段，401/403 自动刷新令牌），同时后台流式缓存到应用数据目录 `music/` 并支持离线回退（总容量上限 2GB，按最久未用清理，支持缓存统计与一键清理并保留当前播放曲目）；`jtaudio` 自定义协议同时提供本地音频 Range 播放（失败回退 Blob），支持全局迷你播放条（含关闭停止按钮）、全屏播放器、队列、随机/循环、倍速、睡眠定时、歌词滚动跳转、不支持格式提示，以及在线自动歌词/元数据写回网盘（不改写音频标签）；Android 端接入原生前台播放服务、通知栏/锁屏媒体控制与 WakeLock。
+- **跨端客户端**（`client/`，Tauri 2）：音乐模块递归读取 `/apps/<产品名称>/音乐` 及其子文件夹，同目录配对 `.lrc` 歌词，元数据从已缓存音频文件自身标签读取并缓存在本机 `music/index.json`；未缓存歌曲优先在线流式播放（`jtaudio` 协议按 HTTP Range 从百度 `dlink` 分片透传，1MB/段，401/403 自动刷新令牌），同时后台流式缓存到应用数据目录 `music/` 并支持离线回退（总容量上限 2GB，按最久未用清理，支持缓存统计与一键清理并保留当前播放曲目）；`jtaudio` 自定义协议同时提供本地音频 Range 播放（失败回退 Blob），支持全局迷你播放条（含关闭停止按钮）、全屏播放器、队列、随机/循环、倍速、睡眠定时、歌词滚动跳转、不支持格式提示，以及在线自动歌词写回网盘 `.lrc`、自动编辑元数据改写音频文件自身标签（lofty）并覆盖上传回网盘原路径（不再使用 `.meta.json`）；Android 端接入原生前台播放服务、通知栏/锁屏媒体控制与 WakeLock。
 - 客户端不会持久化 `access_token`，也不会接触 `SecretKey` / `refresh_token`。
 - Android 书籍上传支持一次多选多个 EPUB/PDF，也支持选择文件夹后递归扫描子目录批量上传（自动跳过非 EPUB/PDF 与隐藏文件）；音乐界面已移除上传/下载/同步入口，文件传输由网盘管理统一提供。
 - Android 所有上传/下载（书籍、音乐、歌词、笔记图片与附件；应用更新已有独立服务）统一使用前台服务 `TransferService`（`dataSync` 类型 + Ongoing 进度通知 + 短时 WakeLock），首次传输时请求通知权限（Android 13+），切后台/锁屏时尽量保活并在通知栏展示进度与完成/失败结果。

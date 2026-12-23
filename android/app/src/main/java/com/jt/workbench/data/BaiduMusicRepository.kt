@@ -8,13 +8,8 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.HttpUrl
@@ -32,8 +27,6 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.math.min
@@ -65,12 +58,13 @@ private class BaiduDownloadHandle(
 
 /**
  * Android 音乐数据面直连百度网盘：
- * 仅通过工作台轻量接口获取短期 access_token / 应用目录，之后列目录、读取歌词与 `.meta.json`、
- * 断点缓存、在线播放、自动歌词与元数据均直接访问百度网盘。
+ * 仅通过工作台轻量接口获取短期 access_token / 应用目录，之后列目录、读取歌词、
+ * 断点缓存、在线播放、自动歌词与音频标签编辑均直接访问百度网盘。
  */
 class BaiduMusicRepository(
     private val api: JtApi,
     private val online: MusicOnline = MusicOnline(),
+    private val musicCache: MusicCache? = null,
 ) {
     private val apiClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -385,20 +379,6 @@ class BaiduMusicRepository(
         }
     }
 
-    private fun readMetaJsonBlocking(remotePath: String): JSONObject? {
-        return try {
-            val bytes = downloadBytesBlocking(remotePath)
-            val raw = String(bytes, Charsets.UTF_8).trimStart('\uFEFF')
-            JSONObject(raw)
-        } catch (e: UnauthorizedException) {
-            throw e
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            null
-        }
-    }
-
     private fun parseListing(folder: String, rawItems: List<JSONObject>): List<ParsedMusicDraft> {
         val files = rawItems.map { item ->
             BaiduMusicFile(
@@ -412,29 +392,27 @@ class BaiduMusicRepository(
         return parseMusicDrafts(folder, files)
     }
 
-    private fun applyMeta(item: MusicItem, meta: JSONObject?): MusicItem {
-        if (meta == null) return item
-        val title = cleanMetaText(optString(meta, "title")) ?: item.title
-        val artist = cleanMetaText(optString(meta, "artist")) ?: item.artist
-        val album = cleanMetaText(optString(meta, "album"))
-        val duration = cleanMetaDuration(if (meta.has("duration") && !meta.isNull("duration")) meta.opt("duration") else null)
-        return item.copy(title = title, artist = artist, album = album, duration = duration)
+    private fun applyCachedTags(item: MusicItem): MusicItem {
+        val cache = musicCache ?: return item
+        val cached = cache.info(item.id) ?: return item
+        if (cached.version.isNullOrBlank() || cached.version != item.version) return item
+        val file = cache.audioFile(item.id) ?: return item
+        val tags = readAudioTags(file)
+        if (!tags.hasTags && tags.duration == null) return item
+        return item.copy(
+            title = tags.title ?: item.title,
+            artist = tags.artist ?: item.artist,
+            album = tags.album,
+            duration = tags.duration,
+            hasTags = tags.hasTags,
+        )
     }
 
     suspend fun list(): List<MusicItem> = withContext(Dispatchers.IO) {
         val folder = musicFolder()
         val raw = listDirBlocking(folder) ?: return@withContext emptyList()
         val drafts = parseListing(folder, raw)
-        val metas = coroutineScope {
-            val semaphore = Semaphore(6)
-            drafts.map { draft ->
-                async {
-                    val path = draft.item.metaPath ?: return@async null
-                    semaphore.withPermit { readMetaJsonBlocking(path) }
-                }
-            }.awaitAll()
-        }
-        drafts.mapIndexed { index, draft -> draft to applyMeta(draft.item, metas[index]) }
+        drafts.map { draft -> draft to applyCachedTags(draft.item) }
             .sortedWith(
                 compareByDescending<Pair<ParsedMusicDraft, MusicItem>> { it.first.mtime }
                     .thenByDescending { it.second.filename.orEmpty() }
@@ -917,7 +895,7 @@ class BaiduMusicRepository(
         val failures = ArrayList<MusicAutoFailure>()
         for (item in targets) {
             currentCoroutineContext().ensureActive()
-            if (!item.metaVersion.isNullOrBlank() && !overwrite) {
+            if (item.hasTags && !overwrite) {
                 skipped++
                 continue
             }
@@ -942,23 +920,37 @@ class BaiduMusicRepository(
                     ?: throw ApiException("在线元数据缺少歌名")
                 val artist = cleanMetaText(track.artist) ?: cleanMetaText(item.artist)
                 val album = cleanMetaText(track.album)
-                val duration = track.duration?.takeIf { it > 0 }
                 val lyrics = track.lyrics?.trim()?.takeIf { it.isNotEmpty() }
                 val remotePath = item.remotePath?.takeIf { it.isNotBlank() }
                     ?: throw ApiException("音乐文件缺少网盘路径")
-                val meta = JSONObject()
-                meta.put("title", title)
-                if (!artist.isNullOrBlank()) meta.put("artist", artist)
-                if (!album.isNullOrBlank()) meta.put("album", album)
-                if (duration != null) meta.put("duration", duration)
-                if (!track.source.isNullOrBlank()) meta.put("source", track.source)
-                meta.put(
-                    "updatedAt",
-                    SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()),
-                )
-                val metaPath = item.metaPath?.takeIf { it.isNotBlank() }
-                    ?: sidecarPath(remotePath, ".meta.json")
-                uploadBytes(metaPath, meta.toString().toByteArray(Charsets.UTF_8))
+                val filename = item.filename?.takeIf { it.isNotBlank() }
+                    ?: remotePath.substringAfterLast('/')
+                val ext = MusicCache.extensionOf(item.format, filename)
+                    ?: filename.substringAfterLast('.', "audio")
+                val audioBytes = downloadBytesBlocking(remotePath)
+                val tempFile = musicCache?.newTempFile(item.id)
+                    ?: File.createTempFile("music-tag-", ".$ext")
+                try {
+                    tempFile.writeBytes(audioBytes)
+                    writeAudioTags(tempFile, title, artist, album, lyrics)
+                    val editedBytes = tempFile.readBytes()
+                    if (editedBytes.isEmpty()) throw ApiException("修改后的音频文件为空")
+                    uploadBytes(remotePath, editedBytes)
+                    val remote = runCatching { fileMetaBlocking(remotePath, dlink = false) }.getOrNull()
+                    val remoteSize = remote?.let { jsonLong(it, "size") } ?: editedBytes.size.toLong()
+                    val remoteMtime = remote?.let { mtimeOf(it) } ?: 0L
+                    val newVersion = if (remoteMtime > 0L) {
+                        musicVersionFor("m", filename, remoteSize, remoteMtime)
+                    } else {
+                        item.version
+                    }
+                    val cache = musicCache
+                    if (cache != null) {
+                        runCatching { cache.commit(item.id, tempFile, newVersion, ext) }
+                    }
+                } finally {
+                    if (tempFile.exists()) tempFile.delete()
+                }
                 if (writeLyrics && !lyrics.isNullOrBlank() && (overwrite || !item.hasLrc)) {
                     try {
                         val lrcPath = item.lrcPath?.takeIf { it.isNotBlank() }
@@ -969,7 +961,7 @@ class BaiduMusicRepository(
                     } catch (e: UnauthorizedException) {
                         throw e
                     } catch (_: Throwable) {
-                        // 歌词保存失败不影响元数据写入
+                        // 歌词保存失败不影响音频标签写入
                     }
                 }
                 success++

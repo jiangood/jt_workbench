@@ -86,16 +86,10 @@ internal fun parseMusicDrafts(folder: String, rawItems: List<BaiduMusicFile>): L
         files[name] = item
     }
     val lrcByStem = HashMap<String, Pair<String, BaiduMusicFile>>()
-    val metaByStem = HashMap<String, Pair<String, BaiduMusicFile>>()
-    val metaSuffix = ".meta.json"
     for ((name, item) in files) {
-        val lower = name.lowercase(Locale.ROOT)
-        if (lower.endsWith(".lrc")) {
+        if (name.lowercase(Locale.ROOT).endsWith(".lrc")) {
             val stem = name.substring(0, name.length - 4).lowercase(Locale.ROOT)
             lrcByStem[stem] = name to item
-        } else if (lower.endsWith(metaSuffix)) {
-            val stem = name.substring(0, name.length - metaSuffix.length).lowercase(Locale.ROOT)
-            metaByStem[stem] = name to item
         }
     }
     val drafts = ArrayList<ParsedMusicDraft>()
@@ -109,20 +103,14 @@ internal fun parseMusicDrafts(folder: String, rawItems: List<BaiduMusicFile>): L
         }
         val stemKey = stem.lowercase(Locale.ROOT)
         val lrc = lrcByStem[stemKey]
-        val meta = metaByStem[stemKey]
         val lrcName = lrc?.first
         val lrcItem = lrc?.second
-        val metaName = meta?.first
-        val metaItem = meta?.second
         val size = item.size
         val mtime = item.mtime
         val lrcSize = lrcItem?.size ?: 0L
         val lrcMtime = lrcItem?.mtime ?: 0L
-        val metaSize = metaItem?.size ?: 0L
-        val metaMtime = metaItem?.mtime ?: 0L
         val remotePath = "$folder/$name"
         val lrcPath = lrcName?.let { "$folder/$it" }
-        val metaPath = metaName?.let { "$folder/$it" }
         val music = MusicItem(
             id = musicIdForFilename(name),
             title = parsedTitle,
@@ -142,10 +130,6 @@ internal fun parseMusicDrafts(folder: String, rawItems: List<BaiduMusicFile>): L
             } else null,
             remotePath = remotePath,
             lrcPath = lrcPath,
-            metaPath = metaPath,
-            metaVersion = if (metaName != null && metaItem != null) {
-                musicVersionFor("meta", metaName, metaSize, metaMtime)
-            } else null,
         )
         drafts.add(ParsedMusicDraft(music, mtime))
     }

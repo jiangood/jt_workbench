@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-import json
 import re
 import shutil
 import uuid
-from datetime import datetime
 from pathlib import Path
 
 from open_admin import BusinessException
@@ -158,23 +156,44 @@ def _write_apev2(audio, title: str | None, artist: str | None, album: str | None
         audio["Lyrics"] = lyrics
 
 
+def _id3_result(tags) -> dict:
+    result = {
+        "title": _first_text(tags.getall("TIT2")),
+        "artist": _first_text(tags.getall("TPE1")),
+        "album": _first_text(tags.getall("TALB")),
+    }
+    uslt = tags.getall("USLT")
+    result["lyrics"] = uslt[0].text if uslt else None
+    return result
+
+
 def read_audio_tags(path: Path) -> dict:
-    """读取音频文件标签（用于测试或诊断）。"""
+    """读取音频文件自身标签（标题/歌手/专辑/歌词/时长）。"""
     _require_mutagen()
     try:
         audio = mutagen.File(str(path))
     except Exception as exc:
+        if path.suffix.lower() in {".mp3", ".wav", ".aif", ".aiff"}:
+            try:
+                return _id3_result(ID3(str(path)))
+            except Exception:
+                pass
         raise BusinessException(f"读取音频元数据失败：{exc}") from exc
-    if audio is None or audio.tags is None:
+    if audio is None:
         return {}
-    tags = audio.tags
     result: dict = {}
+    try:
+        length = float(getattr(getattr(audio, "info", None), "length", 0) or 0)
+        duration = int(round(length))
+        if duration > 0:
+            result["duration"] = duration
+    except (TypeError, ValueError):
+        pass
+    tags = getattr(audio, "tags", None)
+    if tags is None:
+        return result
     if isinstance(tags, ID3):
-        result["title"] = _first_text(tags.getall("TIT2"))
-        result["artist"] = _first_text(tags.getall("TPE1"))
-        result["album"] = _first_text(tags.getall("TALB"))
-        uslt = tags.getall("USLT")
-        result["lyrics"] = uslt[0].text if uslt else None
+        result.update(_id3_result(tags))
         return result
 
     def pick(keys: tuple[str, ...]):
@@ -249,8 +268,8 @@ def auto_edit_metadata(settings, item: dict, *, overwrite: bool = True, write_ly
     audio_key = item.get("r2Key") or ""
     if not audio_key:
         raise BusinessException("这首音乐还没有音频文件")
-    if item.get("metaVersion") and not overwrite:
-        return {"skipped": True, "message": "已有元数据"}
+    if item.get("hasTags") and not overwrite:
+        return {"skipped": True, "message": "已有音频标签"}
     track = search_track_for_item(item, require_lyrics=False)
     if track is None and write_lyrics:
         track = search_track_for_item(item, require_lyrics=True)
@@ -282,25 +301,7 @@ def auto_edit_metadata(settings, item: dict, *, overwrite: bool = True, write_ly
         except OSError:
             pass
 
-    meta_payload = {
-        "title": title,
-        "artist": artist,
-        "album": album,
-        "duration": duration,
-        "source": track.get("source"),
-        "updatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-    }
-    meta_payload = {key: value for key, value in meta_payload.items() if value not in (None, "")}
-    meta_key = music_library.meta_key_for_audio_key(audio_key)
-    try:
-        object_storage.save_object(
-            settings,
-            meta_key,
-            json.dumps(meta_payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
-        )
-    except Exception as exc:
-        raise BusinessException(f"元数据保存失败：{exc}") from exc
-    music_library.clear_meta_cache()
+    music_library.clear_tag_cache()
 
     lyrics_saved = False
     if write_lyrics and lyrics and (overwrite or not item.get("hasLrc")):

@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import com.jt.workbench.data.ApiException
 import com.jt.workbench.data.BaiduMusicRepository
 import com.jt.workbench.data.JtApi
+import com.jt.workbench.data.MusicCache
 import com.jt.workbench.data.NoteLocalStore
 import com.jt.workbench.data.TokenStore
 import com.jt.workbench.data.UnauthorizedException
@@ -75,7 +76,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val tokenStore = TokenStore(applicationContext)
         val api = JtApi(tokenStore, noteStore = NoteLocalStore(applicationContext))
-        val musicRepository = BaiduMusicRepository(api)
+        val musicCache = MusicCache(java.io.File(applicationContext.filesDir, "music"))
+        val musicRepository = BaiduMusicRepository(api, musicCache = musicCache)
         MusicPlayback.initialize(applicationContext, musicRepository)
         setContent {
             JtTheme {

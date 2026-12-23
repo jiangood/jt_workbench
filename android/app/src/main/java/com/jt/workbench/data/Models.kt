@@ -137,8 +137,7 @@ data class MusicItem(
     val lrcVersion: String? = null,
     val remotePath: String? = null,
     val lrcPath: String? = null,
-    val metaPath: String? = null,
-    val metaVersion: String? = null,
+    val hasTags: Boolean = false,
 )
 
 data class MusicDownloadResult(
