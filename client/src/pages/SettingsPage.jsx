@@ -47,6 +47,41 @@ function normalizeDesktopUpdate(update, platform, currentVersion) {
     };
 }
 
+function renderReleaseNotes(notes) {
+    const lines = String(notes || '').split(/\r?\n/);
+    return lines.map((raw, lineIndex) => {
+        const line = raw.replace(/\*\*/g, '');
+        if (!line.trim()) {
+            return <div key={lineIndex} className="release-notes-empty" aria-hidden="true" />;
+        }
+        const parts = [];
+        const pattern = /https?:\/\/[^\s<>"']+/g;
+        let cursor = 0;
+        let match;
+        let partIndex = 0;
+        while ((match = pattern.exec(line))) {
+            if (match.index > cursor) parts.push(line.slice(cursor, match.index));
+            const matched = match[0];
+            const url = matched.replace(/[),.;，。；）]+$/, '');
+            const trailing = matched.slice(url.length);
+            parts.push(
+                <button
+                    type="button"
+                    className="link-btn release-notes-link"
+                    key={`${lineIndex}-${partIndex++}`}
+                    onClick={() => api.openExternal(url)}
+                >
+                    {url}
+                </button>,
+            );
+            if (trailing) parts.push(trailing);
+            cursor = match.index + matched.length;
+        }
+        if (cursor < line.length) parts.push(line.slice(cursor));
+        return <div key={lineIndex}>{parts}</div>;
+    });
+}
+
 export default function SettingsPage({status, onStatus, onNavigate}) {
     const [form, setForm] = useState({
         appKey: '',
@@ -675,7 +710,9 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                                 <span className="muted small"> · 发布于 {String(updateInfo.publishedAt).slice(0, 10)}</span>
                             ) : null}
                         </div>
-                        {updateInfo.notes ? <pre className="release-notes">{updateInfo.notes}</pre> : null}
+                        {updateInfo.notes ? (
+                            <div className="release-notes">{renderReleaseNotes(updateInfo.notes)}</div>
+                        ) : null}
                         {updateBusy === 'downloading' || updateBusy === 'installing' ? (
                             <div className="update-progress">
                                 <div className="progress-track">
@@ -684,39 +721,37 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                                         style={{width: `${Math.max(0, Math.min(100, Number(updateProgress?.percent || 0)))}%`}}
                                     />
                                 </div>
-                                <div className="field-hint">
-                                    {updateBusy === 'installing'
-                                        ? '下载完成，正在启动安装程序…'
-                                        : updateProgress
-                                            ? `正在下载 ${formatBytes(updateProgress.downloaded)} / ${formatBytes(updateProgress.total)}（${Number(updateProgress.percent || 0).toFixed(0)}%），可最小化或锁屏，下载将在后台继续`
-                                            : '正在连接下载服务器…'}
-                                </div>
-                                {updateBusy === 'downloading' && updateInfo.platform === 'android' ? (
-                                    <div className="actions">
-                                        <button className="btn" onClick={cancelAndroidDownload}>取消下载</button>
+                                <div className="update-progress-row">
+                                    <div className="field-hint">
+                                        {updateBusy === 'installing'
+                                            ? '下载完成，正在启动安装程序…'
+                                            : updateProgress
+                                                ? `正在下载 ${formatBytes(updateProgress.downloaded)} / ${formatBytes(updateProgress.total)}（${Number(updateProgress.percent || 0).toFixed(0)}%），可最小化或锁屏，下载将在后台继续`
+                                                : '正在连接下载服务器…'}
                                     </div>
-                                ) : null}
+                                    {updateBusy === 'downloading' && updateInfo.platform === 'android' ? (
+                                        <button className="btn danger-ghost" onClick={cancelAndroidDownload}>
+                                            取消下载
+                                        </button>
+                                    ) : null}
+                                </div>
                             </div>
                         ) : null}
-                        <div className="actions">
-                            {updateInfo.asset ? (
-                                <button className="btn primary" onClick={installUpdate} disabled={!!updateBusy}>
-                                    {updateBusy === 'downloading'
-                                        ? '下载中…'
-                                        : updateBusy === 'installing'
-                                            ? '启动安装中…'
-                                            : updateBusy === 'clearing'
+                        {updateBusy !== 'downloading' && updateBusy !== 'installing' ? (
+                            <div className="update-actions">
+                                <div className="update-actions-main">
+                                    {updateInfo.asset ? (
+                                        <button className="btn primary" onClick={installUpdate} disabled={!!updateBusy}>
+                                            {updateBusy === 'clearing'
                                                 ? '处理中…'
                                                 : hasReadyApk
                                                     ? '立即安装'
                                                     : '下载并安装'}
-                                </button>
-                            ) : (
-                                <span className="field-hint">当前平台暂无自动安装包</span>
-                            )}
-                            {updateInfo.platform === 'android' && updateInfo.asset ? (
-                                <>
-                                    {hasReadyApk ? (
+                                        </button>
+                                    ) : (
+                                        <span className="field-hint">当前平台暂无自动安装包</span>
+                                    )}
+                                    {updateInfo.platform === 'android' && updateInfo.asset && hasReadyApk ? (
                                         <button
                                             className="btn"
                                             onClick={reDownloadAndroidUpdate}
@@ -725,21 +760,26 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                                             重新下载
                                         </button>
                                     ) : null}
+                                    {updateInfo.platform === 'android' && updateInfo.asset ? (
+                                        <button
+                                            className="btn"
+                                            onClick={clearAndroidUpdateCache}
+                                            disabled={!!updateBusy}
+                                        >
+                                            清除更新包
+                                        </button>
+                                    ) : null}
+                                </div>
+                                {updateInfo.htmlUrl ? (
                                     <button
-                                        className="btn"
-                                        onClick={clearAndroidUpdateCache}
-                                        disabled={!!updateBusy}
+                                        className="link-btn update-release-link"
+                                        onClick={() => api.openExternal(updateInfo.htmlUrl)}
                                     >
-                                        清除更新包
+                                        打开发布页
                                     </button>
-                                </>
-                            ) : null}
-                            {updateInfo.htmlUrl ? (
-                                <button className="btn" onClick={() => api.openExternal(updateInfo.htmlUrl)}>
-                                    打开发布页
-                                </button>
-                            ) : null}
-                        </div>
+                                ) : null}
+                            </div>
+                        ) : null}
                         {updateInfo.platform === 'android' ? (
                             <p className="field-hint" style={{marginTop: 8}}>
                                 将在应用内下载 APK，下载过程在后台运行（可最小化/锁屏），通知栏显示进度并支持取消；首次安装需允许「安装未知应用」，完成后可直接点击通知栏安装。

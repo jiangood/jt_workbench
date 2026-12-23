@@ -483,19 +483,45 @@ p {
     margin: 0 0 12px;
     max-height: 220px;
     overflow: auto;
-    white-space: pre-wrap;
-    word-break: break-word;
     background: #fff;
     border: 1px solid var(--border);
     border-radius: 8px;
     padding: 10px 12px;
     font-family: inherit;
     font-size: 12px;
+    line-height: 1.55;
     color: #3b4d43;
+}
+
+.release-notes-empty {
+    height: 6px;
+}
+
+.release-notes-link {
+    font-size: inherit;
+    line-height: inherit;
+    text-align: left;
+    word-break: break-all;
 }
 
 .update-progress {
     margin: 4px 0 10px;
+}
+
+.update-progress-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+}
+
+.update-progress-row .field-hint {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.update-progress-row .btn {
+    flex-shrink: 0;
+    padding: 5px 11px;
 }
 
 .progress-track {
@@ -513,8 +539,27 @@ p {
     transition: width 0.2s ease;
 }
 
-.update-box .actions {
+.update-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
     margin-top: 4px;
+}
+
+.update-actions-main {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.update-release-link {
+    margin-left: auto;
+    padding: 6px 2px;
+    white-space: nowrap;
 }
 
 .scope-info {
