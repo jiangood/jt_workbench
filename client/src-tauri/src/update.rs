@@ -505,31 +505,52 @@ pub(crate) fn prune_stale_cache_for_current(cache_dir: &Path, current: &str) -> 
     true
 }
 
+/// 本机缓存目录中更新包文件的大小与数量。
+pub fn update_cache_stats(app: &AppHandle) -> (u64, u64) {
+    let Ok(cache_dir) = app.path().app_cache_dir() else {
+        return (0, 0);
+    };
+    let names = [
+        ANDROID_UPDATE_FILE.to_string(),
+        format!("{ANDROID_UPDATE_FILE}.part"),
+        ANDROID_UPDATE_META_FILE.to_string(),
+        DESKTOP_UPDATE_TEMP_FILE.to_string(),
+    ];
+    let mut bytes = 0u64;
+    let mut files = 0u64;
+    for name in names {
+        let path = cache_dir.join(name);
+        if let Ok(meta) = fs::metadata(&path) {
+            if meta.is_file() {
+                bytes += meta.len();
+                files += 1;
+            }
+        }
+    }
+    (bytes, files)
+}
+
 /// 清除本机已缓存的更新包（Android 的 APK 与元数据），便于重新下载。
 #[tauri::command]
 pub async fn clear_update_cache(app: AppHandle) -> Result<Value, String> {
     UPDATE_DOWNLOAD_CANCEL.store(false, AtomicOrdering::SeqCst);
+    let cache_dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| format!("获取应用缓存目录失败：{e}"))?;
+    let mut freed = remove_update_cache_files(&cache_dir);
+    if let Ok(info) = fs::metadata(cache_dir.join(DESKTOP_UPDATE_TEMP_FILE)) {
+        if info.is_file() {
+            let _ = fs::remove_file(cache_dir.join(DESKTOP_UPDATE_TEMP_FILE));
+            freed += info.len();
+        }
+    }
     #[cfg(target_os = "android")]
-    {
-        let cache_dir = app
-            .path()
-            .app_cache_dir()
-            .map_err(|e| format!("获取应用缓存目录失败：{e}"))?;
-        let freed = remove_update_cache_files(&cache_dir);
-        crate::update_service::dismiss().await;
-        Ok(json!({
-            "cleared": freed > 0,
-            "freedBytes": freed,
-        }))
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        let _ = &app;
-        Ok(json!({
-            "cleared": false,
-            "freedBytes": 0,
-        }))
-    }
+    crate::update_service::dismiss().await;
+    Ok(json!({
+        "cleared": freed > 0,
+        "freedBytes": freed,
+    }))
 }
 
 /// 供 Android 检查 GitHub Release APK（桌面端使用 tauri-plugin-updater）。

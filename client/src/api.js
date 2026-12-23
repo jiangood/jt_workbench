@@ -95,6 +95,7 @@ export const api = {
         invoke('music_apply_fix', {id, path, version, format, title, artist, album}),
     aiConfigGet: () => invoke('ai_config_get'),
     aiConfigSave: (payload) => invoke('ai_config_save', {payload}),
+    bookAiAsk: (payload) => invoke('book_ai_ask', {payload}),
     musicOnlineSearch: (keyword, source = '', title = '', artist = '') =>
         invoke('music_online_search', {
             keyword,
@@ -156,6 +157,9 @@ export const api = {
         invoke('zsxq_download_file', {topicId, fileId, targetPath}),
     cacheGet: (key) => invoke('cache_get', {key}),
     cacheSet: (key, value) => invoke('cache_set', {key, value}),
+    appCacheStats: () => invoke('app_cache_stats'),
+    appCacheClear: (keepMusicId = null) =>
+        invoke('app_cache_clear', {keepMusicId: keepMusicId || null}),
     stockQuotes: (codes) => invoke('stock_quotes', {codes}),
     encrypt: (plain, password) => invoke('crypto_encrypt', {plain, password}),
     decrypt: (stored, password) => invoke('crypto_decrypt', {stored, password}),

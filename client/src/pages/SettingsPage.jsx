@@ -97,8 +97,17 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
     const [baiduOpen, setBaiduOpen] = useState(false);
     const [logoutOpen, setLogoutOpen] = useState(false);
     const [cacheStats, setCacheStats] = useState({audioBytes: 0, audioCount: 0, lyricCount: 0});
+    const [appCache, setAppCache] = useState({
+        totalBytes: 0,
+        musicBytes: 0,
+        booksBytes: 0,
+        cacheBytes: 0,
+        updateBytes: 0,
+    });
     const [cacheClearOpen, setCacheClearOpen] = useState(false);
     const [cacheClearing, setCacheClearing] = useState(false);
+    const [allCacheClearOpen, setAllCacheClearOpen] = useState(false);
+    const [allCacheClearing, setAllCacheClearing] = useState(false);
     const [aiConfig, setAiConfig] = useState(null);
     const [aiConfigOpen, setAiConfigOpen] = useState(false);
     const [aiForm, setAiForm] = useState({baseUrl: AI_DEFAULT_BASE_URL, model: AI_DEFAULT_MODEL, apiKey: ''});
@@ -130,15 +139,27 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
     };
 
     const refreshCacheStats = useCallback(async () => {
-        try {
-            const stats = await api.musicCacheStats();
+        const [musicResult, appResult] = await Promise.allSettled([
+            api.musicCacheStats(),
+            api.appCacheStats(),
+        ]);
+        if (musicResult.status === 'fulfilled') {
+            const stats = musicResult.value;
             setCacheStats({
                 audioBytes: Number(stats?.audioBytes) || 0,
                 audioCount: Number(stats?.audioCount) || 0,
                 lyricCount: Number(stats?.lyricCount) || 0,
             });
-        } catch {
-            /* 缓存统计失败不影响设置页其它功能 */
+        }
+        if (appResult.status === 'fulfilled') {
+            const stats = appResult.value;
+            setAppCache({
+                totalBytes: Number(stats?.totalBytes) || 0,
+                musicBytes: Number(stats?.musicBytes) || 0,
+                booksBytes: Number(stats?.booksBytes) || 0,
+                cacheBytes: Number(stats?.cacheBytes) || 0,
+                updateBytes: Number(stats?.updateBytes) || 0,
+            });
         }
     }, []);
 
@@ -646,6 +667,24 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
         }
     };
 
+    const clearAllCache = async () => {
+        setAllCacheClearing(true);
+        setError('');
+        setMessage('');
+        try {
+            const result = await api.appCacheClear(activeTrackId || null);
+            clearAutoCacheQueue();
+            setAllCacheClearOpen(false);
+            setMessage(`已清理本机缓存，释放 ${formatBytes(Number(result?.freedBytes) || 0)}`);
+            await refreshCacheStats();
+        } catch (err) {
+            setAllCacheClearOpen(false);
+            setError(`清理缓存失败：${errorText(err)}`);
+        } finally {
+            setAllCacheClearing(false);
+        }
+    };
+
     const expiresText = () => {
         if (!isAuthorized || !status?.expiresAt) return '';
         try {
@@ -659,6 +698,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
     const appKeyChanged = !!status?.appKey && form.appKey.trim() !== status.appKey;
     const statusText = isAuthorized ? '已连接' : (isConfigured ? '待授权' : '未配置');
     const hasCache = cacheStats.audioCount > 0 || cacheStats.lyricCount > 0 || cacheStats.audioBytes > 0;
+    const hasAllCache = appCache.totalBytes > 0;
 
     return (
         <div className="page-pad settings-page">
@@ -997,12 +1037,26 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                         <strong className="settings-stat-value">{cacheStats.lyricCount} 份</strong>
                         <span className="settings-stat-sub">离线时可随缓存歌曲显示</span>
                     </div>
+                    <div className="settings-stat">
+                        <span className="settings-stat-label">全部可清理缓存</span>
+                        <strong className="settings-stat-value">{formatBytes(appCache.totalBytes)}</strong>
+                        <span className="settings-stat-sub">
+                            音乐 {formatBytes(appCache.musicBytes)} · 书籍 {formatBytes(appCache.booksBytes)} · 界面/更新包 {formatBytes(appCache.cacheBytes + appCache.updateBytes)}
+                        </span>
+                    </div>
                 </div>
                 <div className="settings-actions">
                     <button
                         className="btn danger-ghost"
+                        onClick={() => setAllCacheClearOpen(true)}
+                        disabled={allCacheClearing || cacheClearing || !hasAllCache}
+                    >
+                        {allCacheClearing ? '清理中…' : '清理全部缓存'}
+                    </button>
+                    <button
+                        className="btn danger-ghost"
                         onClick={() => setCacheClearOpen(true)}
-                        disabled={cacheClearing || !hasCache}
+                        disabled={cacheClearing || allCacheClearing || !hasCache}
                     >
                         {cacheClearing ? '清理中…' : '清理音乐缓存'}
                     </button>
@@ -1010,11 +1064,11 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                         <button className="btn" onClick={() => onNavigate('books')}>管理书籍缓存</button>
                     ) : null}
                     {activeTrackId ? (
-                        <span className="field-hint">清理音乐缓存时会保留正在播放的曲目</span>
+                        <span className="field-hint">清理缓存时会保留正在播放的曲目</span>
                     ) : null}
                 </div>
                 <p className="field-hint" style={{marginTop: 10}}>
-                    书籍离线缓存与阅读进度在「书籍」页管理；清除本机授权不会删除已下载的缓存。
+                    「清理全部缓存」会删除音乐、书籍离线缓存、界面/列表缓存与更新包，保留百度授权、应用配置、AI 配置及播放/阅读偏好；清除本机授权不会删除已下载的缓存。
                 </p>
             </section>
 
@@ -1176,11 +1230,24 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                 message={`将删除本机已缓存的音乐与歌词${hasCache ? `（音频 ${cacheStats.audioCount} 首，约 ${formatBytes(cacheStats.audioBytes)}）` : ''}${activeTrackId ? '，并保留正在播放的曲目缓存' : ''}。删除后仍可在线播放，需要时客户端会自动重新缓存。`}
                 confirmText="清理缓存"
                 danger
-                busy={cacheClearing}
+                busy={cacheClearing || allCacheClearing}
                 onCancel={() => {
-                    if (!cacheClearing) setCacheClearOpen(false);
+                    if (!cacheClearing && !allCacheClearing) setCacheClearOpen(false);
                 }}
                 onConfirm={clearMusicCache}
+            />
+
+            <ConfirmModal
+                open={allCacheClearOpen}
+                title="清理全部缓存"
+                message={`将删除本机可重新获取的缓存（约 ${formatBytes(appCache.totalBytes)}：音乐 ${formatBytes(appCache.musicBytes)}、书籍离线缓存 ${formatBytes(appCache.booksBytes)}、界面/列表缓存 ${formatBytes(appCache.cacheBytes)}、更新包 ${formatBytes(appCache.updateBytes)}）${activeTrackId ? '，并保留正在播放的曲目缓存' : ''}。百度授权、应用配置、AI 配置与播放/阅读偏好会保留，网盘数据不受影响；清理后离线内容需要重新下载。`}
+                confirmText="清理全部缓存"
+                danger
+                busy={allCacheClearing || cacheClearing}
+                onCancel={() => {
+                    if (!allCacheClearing && !cacheClearing) setAllCacheClearOpen(false);
+                }}
+                onConfirm={clearAllCache}
             />
         </div>
     );

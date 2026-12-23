@@ -1,6 +1,7 @@
 mod ai;
 mod baidu;
 mod book;
+mod cache;
 mod crypto;
 mod http;
 mod music;
@@ -115,8 +116,11 @@ pub fn run() {
             crypto_decrypt,
             ai::ai_config_get,
             ai::ai_config_save,
+            ai::book_ai_ask,
             store::cache_get,
             store::cache_set,
+            cache::app_cache_stats,
+            cache::app_cache_clear,
             stock::stock_quotes,
             baidu::baidu_status,
             baidu::save_config,
