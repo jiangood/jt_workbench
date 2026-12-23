@@ -92,7 +92,7 @@ npm run tauri build -- --debug --no-bundle
 # Windows 当前平台
 npm run tauri build
 
-# Android（需要 Android SDK / NDK，后续阶段补齐）
+# Android（需要 Android SDK / NDK，CI 由 .github/workflows/clients.yml 构建）
 npm run tauri android init
 npm run tauri android dev
 ```
@@ -123,6 +123,6 @@ client/
 
 ## 说明
 
-- 原 `windows/`、`android/` 原生客户端与 `python/` 服务端仍保留在仓库中，待跨端客户端功能补齐后再下线；知识星球由服务端定时采集并迁移到网盘共享数据（`知识星球/.jt/`），客户端直连采集结果也会回写网盘，客户端仍可离线读取本机缓存；服务端 `docs/zsxq-sync.md` 描述的同步与风控继续保留；
+- 旧版 `windows/` 原生客户端与 `python/` 服务端仍保留在仓库中，待跨端客户端功能补齐后再下线；旧 Android 原生客户端（`android/`）已下线移除，Android 统一使用 `client/`。知识星球由服务端定时采集并迁移到网盘共享数据（`知识星球/.jt/`），客户端直连采集结果也会回写网盘，客户端仍可离线读取本机缓存；服务端 `docs/zsxq-sync.md` 描述的同步与风控继续保留；
 - 音乐播放基于 WebView HTMLAudio 解码（APE/WMA 等无法解码的格式会在曲库标出 ⚠ 并在播放前提示），Android 已接入原生前台服务（通知栏/锁屏媒体控制、WakeLock、后台保活），音频焦点仍由系统 WebView 自身处理；音质识别基于 lofty 读取音频属性，均衡器为 Web Audio 可选后处理，不改变源文件；
 - 旧版 `client/` 的 WebView 嵌入服务端方案已被本目录替代。

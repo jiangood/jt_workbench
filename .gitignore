@@ -25,16 +25,6 @@ target/
 logs/
 /data/
 
-# android
-android/.gradle/
-android/build/
-android/app/build/
-android/local.properties
-android/keystore.properties
-android/.keystore/
-*.jks
-*.keystore
-
 # unified Tauri client
 client/artifacts/
 client/src-tauri/gen/android/local.properties
@@ -53,5 +43,5 @@ python/build/
 # native clients
 windows/**/bin/
 windows/**/obj/
-android/.kotlin/
-android/keystore/
+*.jks
+*.keystore

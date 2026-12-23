@@ -26,10 +26,10 @@
 - 当前无加密笔记时可放心迁移；若以后存在逐笔记加密（`encryptedData`），导出时会原样保留密文，外层 `note.encrypt-password` 可再包一层加密。
 - 读前同步：`/api/note/page`、`/info`、`/unlock`、`/folders` 读取前会检查网盘索引 `mtime/size`（`refresh_if_changed`），检测到其他端修改时先强制从网盘重新拉取索引与文件（绕过本地缓存）再更新本地缓存表，随后正常查询。
 
-## 客户端 SQLite（Android/Windows 已实现本地缓存）
+## 客户端本地缓存（Windows 原生客户端与跨端客户端）
 
-- Android：`data/NoteLocalStore.kt`（SQLiteOpenHelper，库 `jt_notes_cache.db`）；`JtApi` 读取笔记时先通过百度票据拉取 `笔记/.jt/index.json` 与 `.md` 写入本地库，按标题/正文做本地 LIKE 搜索与离线打开；网盘/后端均不可用时回退 SQLite 缓存。
-- Windows：`JtWorkbench.Core/NoteLocalStore.cs`（Microsoft.Data.Sqlite，默认 `%LOCALAPPDATA%\\JtWorkbench\\notes-cache.db`）；`JtApiClient` 同样先同步网盘索引/文件，失败回退后端 API，再失败回退 SQLite 缓存。
+- Windows 原生客户端：`JtWorkbench.Core/NoteLocalStore.cs`（Microsoft.Data.Sqlite，默认 `%LOCALAPPDATA%\\JtWorkbench\\notes-cache.db`）；`JtApiClient` 同样先同步网盘索引/文件，失败回退后端 API，再失败回退 SQLite 缓存。
+- 跨端客户端（`client/`）：直接读取百度网盘 `笔记/.jt/index.json` 与 Markdown 文件，并保留本机应用数据目录缓存，支持搜索与离线查看。
 - 写操作（新建/编辑/删除/加星/文件夹）优先直写网盘索引/Markdown（个人使用场景不做并发冲突合并；以最后写入为准），成功后更新本地 SQLite；网盘不可用/旧后端/加密笔记时回退现有后端 API；离线写暂不支持。
 - 加密笔记（逐笔记密文或 `note.encrypt-password` 外层 `v1:` 密文）本地不解密，标记为加密并在打开时回退后端解锁 API。
 
@@ -46,7 +46,7 @@
 
 - 多端冲突合并仍需基于 `updatedAt`/设备 ID 的规则；SQLite 只是帮助检测冲突。
 - 加密密码按当前设定在后端配置项中；若客户端直读加密文件，需要由后端授权接口下发（或客户端另存本地口令）。
-- Web 不能直接使用 SQLite（可用 IndexedDB 或继续走后端/网盘票据代理）；Android 可用原生 SQLite/Room，Windows 可用 Microsoft.Data.Sqlite。
+- Web 不能直接使用 SQLite（可用 IndexedDB 或继续走后端/网盘票据代理）；Android 可用原生 SQLite/Room，Windows 可用 Microsoft.Data.Sqlite（跨端客户端 `client/` 当前使用应用数据目录本地缓存）。
 
 推荐同步流程：
 

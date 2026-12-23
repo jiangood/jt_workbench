@@ -10,4 +10,4 @@
   - 应用首次听书时从 hf-mirror / HuggingFace 按需下载到应用私有目录 `tts/vits-melo-tts-zh_en/`：
     `model.onnx`、`lexicon.txt`、`tokens.txt`、`date.fst`、`number.fst`、`phone.fst`、`new_heteronym.fst`（约 170MB）
   - 模型固定 revision：`a0d5c6a264c0ef92d70d8661d8cc502d79627cd6`
-- 原生端 `android/` 与 Tauri 客户端 `client/` 共用本目录的 `jniLibs`（通过各自 `app/build.gradle.kts` 的 `sourceSets` 引入）。
+- Tauri 客户端 `client/` 使用本目录的 `jniLibs`（通过 `client/src-tauri/gen/android/app/build.gradle.kts` 的 `sourceSets` 引入）。

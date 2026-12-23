@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 原生客户端检查：Windows C# Core 单元测试 + WinForms 编译；Android 单元测试（可选）。
+# 原生客户端检查：Windows C# Core 单元测试 + WinForms 编译。
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
@@ -20,12 +20,4 @@ echo "==> dotnet build (WinForms, net48)"
 "$DOTNET" build "$ROOT/windows/src/JtWorkbench.App/JtWorkbench.App.csproj" \
   -c Release --nologo -p:Version="$VERSION"
 
-if [[ "${SKIP_ANDROID:-0}" != "1" && -x "$ROOT/android/gradlew" ]]; then
-  if command -v java >/dev/null 2>&1; then
-    echo "==> Android unit tests"
-    (cd "$ROOT/android" && ./gradlew :app:testDebugUnitTest --console=plain)
-  else
-    echo "==> 跳过 Android 测试（未找到 Java）"
-  fi
-fi
 echo "全部检查通过。"
