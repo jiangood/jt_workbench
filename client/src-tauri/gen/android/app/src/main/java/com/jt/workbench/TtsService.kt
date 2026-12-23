@@ -859,10 +859,23 @@ class TtsService : Service() {
         startSynth(cursor, isPrefetch = false)
     }
 
+    /**
+     * 朗读前的轻量文本清理：去掉零宽字符、脚注编号与 URL（避免把网址逐字符念出来），
+     * 保持正文与高亮映射不变，只影响送给合成引擎的文本。
+     */
+    private fun sanitizeSpeechText(text: String?): String {
+        if (text.isNullOrBlank()) return ""
+        var value = text.replace(Regex("[\\u200B-\\u200F\\uFEFF\\u00AD]"), "")
+        value = value.replace(Regex("(?i)https?://\\S+"), "链接")
+        value = value.replace(Regex("[\\[［【]\\s*(?:\\d{1,3}|注|图|表|插图|链接)\\s*[\\]］】]"), "")
+        value = value.replace(Regex("\\s+"), " ").trim()
+        return value.ifBlank { text.trim() }
+    }
+
     private fun startSynth(index: Int, isPrefetch: Boolean) {
-        val text = chunks.getOrNull(index)
+        val text = sanitizeSpeechText(chunks.getOrNull(index))
         if (neuralMode) {
-            if (text.isNullOrBlank()) {
+            if (text.isBlank()) {
                 if (!isPrefetch) onDrained()
                 return
             }
@@ -870,7 +883,7 @@ class TtsService : Service() {
             return
         }
         val engine = tts
-        if (engine == null || text.isNullOrBlank()) {
+        if (engine == null || text.isBlank()) {
             if (!isPrefetch) fail()
             return
         }
@@ -1174,8 +1187,8 @@ class TtsService : Service() {
             fail()
             return
         }
-        val text = chunks.getOrNull(index)
-        if (text.isNullOrBlank()) {
+        val text = sanitizeSpeechText(chunks.getOrNull(index))
+        if (text.isBlank()) {
             onDrained()
             return
         }
