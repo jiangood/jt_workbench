@@ -1,0 +1,450 @@
+use crate::{http, store};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::time::Duration;
+use tauri::AppHandle;
+use url::Url;
+
+const DEFAULT_BASE_URL: &str = "https://opencode.ai/inference/openai/v1";
+const DEFAULT_MODEL: &str = "deepseek-v4.1-flash-free";
+const USER_AGENT: &str = "jt-workbench-client (https://github.com/jiangood/jt_workbench)";
+const REQUEST_TIMEOUT_SECS: u64 = 45;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiConfigFile {
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub api_key: String,
+}
+
+impl Default for AiConfigFile {
+    fn default() -> Self {
+        Self {
+            base_url: DEFAULT_BASE_URL.to_string(),
+            model: DEFAULT_MODEL.to_string(),
+            api_key: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiConfigInput {
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub api_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiMusicInfo {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub artist: Option<String>,
+    #[serde(default)]
+    pub album: Option<String>,
+}
+
+fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(store::app_data_dir(app)?.join("ai-config.json"))
+}
+
+fn read_stored_config(app: &AppHandle) -> Option<AiConfigFile> {
+    let path = config_path(app).ok()?;
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str::<AiConfigFile>(&raw).ok()
+}
+
+fn effective_config(app: &AppHandle) -> AiConfigFile {
+    let mut cfg = read_stored_config(app).unwrap_or_default();
+    if cfg.base_url.trim().is_empty() {
+        cfg.base_url = DEFAULT_BASE_URL.to_string();
+    }
+    if cfg.model.trim().is_empty() {
+        cfg.model = DEFAULT_MODEL.to_string();
+    }
+    cfg.base_url = cfg.base_url.trim().trim_end_matches('/').to_string();
+    cfg.model = cfg.model.trim().to_string();
+    cfg.api_key = cfg.api_key.trim().to_string();
+    cfg
+}
+
+fn save_config(app: &AppHandle, cfg: &AiConfigFile) -> Result<(), String> {
+    let raw = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    store::write_private(&config_path(app)?, &raw)
+}
+
+#[tauri::command]
+pub fn ai_config_get(app: AppHandle) -> Result<Value, String> {
+    let cfg = effective_config(&app);
+    let configured = config_path(&app).map(|p| p.is_file()).unwrap_or(false);
+    Ok(json!({
+        "baseUrl": cfg.base_url,
+        "model": cfg.model,
+        "hasApiKey": !cfg.api_key.trim().is_empty(),
+        "configured": configured,
+        "defaultBaseUrl": DEFAULT_BASE_URL,
+        "defaultModel": DEFAULT_MODEL,
+    }))
+}
+
+#[tauri::command]
+pub fn ai_config_save(app: AppHandle, payload: AiConfigInput) -> Result<Value, String> {
+    let base_url = payload.base_url.trim().trim_end_matches('/').to_string();
+    if base_url.is_empty() {
+        return Err("请填写 AI 接口 Base URL".into());
+    }
+    let endpoint = chat_endpoint(&base_url)?;
+    Url::parse(&endpoint).map_err(|_| "AI 接口 Base URL 格式无效".to_string())?;
+    let model = payload.model.trim().to_string();
+    if model.is_empty() {
+        return Err("请填写 AI 模型名称".into());
+    }
+    let existing = effective_config(&app);
+    let api_key = match payload.api_key {
+        Some(value) if !value.trim().is_empty() => value.trim().to_string(),
+        _ => existing.api_key,
+    };
+    let cfg = AiConfigFile {
+        base_url,
+        model,
+        api_key,
+    };
+    save_config(&app, &cfg)?;
+    ai_config_get(app)
+}
+
+fn normalize_chat_base(value: &str) -> String {
+    value.trim().trim_end_matches('/').to_string()
+}
+
+fn chat_endpoint(base_url: &str) -> Result<String, String> {
+    let base = normalize_chat_base(base_url);
+    if base.is_empty() {
+        return Err("AI 接口 Base URL 为空".into());
+    }
+    let url = Url::parse(&base).map_err(|_| "AI 接口 Base URL 格式无效".to_string())?;
+    if url.scheme() != "http" && url.scheme() != "https" {
+        return Err("AI 接口仅支持 http/https 地址".into());
+    }
+    if base.ends_with("/chat/completions") {
+        Ok(base)
+    } else {
+        Ok(format!("{base}/chat/completions"))
+    }
+}
+
+fn http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        http::client_builder(USER_AGENT)
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+            .build()
+            .expect("build ai client")
+    })
+}
+
+fn clean_ai_text(value: &str) -> Option<String> {
+    let text = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        None
+    } else {
+        Some(text.chars().take(256).collect())
+    }
+}
+
+fn value_text(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::Null => None,
+        Value::String(text) => clean_ai_text(text),
+        Value::Number(number) => clean_ai_text(&number.to_string()),
+        _ => None,
+    }
+}
+
+fn extract_content(payload: &Value) -> Option<String> {
+    let choice = payload
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|items| items.first())?;
+    if let Some(content) = choice
+        .get("message")
+        .and_then(|message| message.get("content"))
+    {
+        match content {
+            Value::String(text) => {
+                if !text.trim().is_empty() {
+                    return Some(text.clone());
+                }
+            }
+            Value::Array(parts) => {
+                let joined = parts
+                    .iter()
+                    .filter_map(|part| {
+                        part.get("text")
+                            .or_else(|| part.get("content"))
+                            .and_then(Value::as_str)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("");
+                if !joined.trim().is_empty() {
+                    return Some(joined);
+                }
+            }
+            _ => {}
+        }
+    }
+    choice
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .filter(|text| !text.trim().is_empty())
+}
+
+fn parse_metadata_json(raw: &str) -> Result<AiMusicInfo, String> {
+    let trimmed = raw.trim();
+    let body = if let Some(start) = trimmed.find('{') {
+        let end = trimmed
+            .rfind('}')
+            .ok_or_else(|| "AI 返回内容缺少 JSON 对象".to_string())?;
+        if end < start {
+            return Err("AI 返回内容 JSON 格式错误".into());
+        }
+        &trimmed[start..=end]
+    } else {
+        return Err("AI 返回内容不是 JSON".into());
+    };
+    let value: Value =
+        serde_json::from_str(body).map_err(|_| "AI 返回内容无法解析为 JSON".to_string())?;
+    let title = value_text(
+        value
+            .get("title")
+            .or_else(|| value.get("songTitle"))
+            .or_else(|| value.get("歌名")),
+    );
+    let artist = value_text(
+        value
+            .get("artist")
+            .or_else(|| value.get("singer"))
+            .or_else(|| value.get("歌手")),
+    );
+    let album = value_text(
+        value
+            .get("album")
+            .or_else(|| value.get("albumName"))
+            .or_else(|| value.get("专辑")),
+    );
+    if title.is_none() && artist.is_none() && album.is_none() {
+        return Err("AI 返回内容缺少歌曲信息".into());
+    }
+    Ok(AiMusicInfo {
+        title,
+        artist,
+        album,
+    })
+}
+
+fn error_detail(payload: &Value) -> Option<String> {
+    if let Some(error) = payload.get("error") {
+        if let Some(message) = error.get("message").and_then(Value::as_str) {
+            let trimmed = message.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+        if let Some(text) = error.as_str() {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    payload
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+}
+
+fn friendly_error(status: u16, payload: &Value, raw: &str) -> String {
+    let detail = error_detail(payload).or_else(|| {
+        payload
+            .get("type")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    });
+    let text = detail.clone().unwrap_or_default();
+    if text.contains("FreeUsageLimit") || text.contains("Free usage limit") {
+        return "AI 免费额度已用尽，请稍后重试，或在设置中填写 OpenCode API Key / 更换其他 OpenAI 兼容模型".into();
+    }
+    if status == 401 || status == 403 {
+        return "AI 接口认证失败，请检查 API Key".into();
+    }
+    if status == 404 {
+        return "AI 接口不存在，请检查 Base URL 与模型名称".into();
+    }
+    if status == 429 {
+        return "AI 请求过于频繁，请稍后重试".into();
+    }
+    if let Some(detail) = detail.filter(|text| !text.is_empty()) {
+        let short: String = detail.chars().take(160).collect();
+        let prefix = if status >= 400 {
+            format!("AI 请求失败（HTTP {status}）：")
+        } else {
+            "AI 请求失败：".to_string()
+        };
+        return format!("{prefix}{short}");
+    }
+    let short: String = raw.trim().chars().take(160).collect();
+    if status >= 400 {
+        format!(
+            "AI 请求失败（HTTP {status}）{}",
+            if short.is_empty() {
+                String::new()
+            } else {
+                format!("：{short}")
+            }
+        )
+    } else if short.is_empty() {
+        "AI 请求失败".into()
+    } else {
+        format!("AI 请求失败：{short}")
+    }
+}
+
+async fn request_metadata(cfg: &AiConfigFile, user_payload: &Value) -> Result<AiMusicInfo, String> {
+    let endpoint = chat_endpoint(&cfg.base_url)?;
+    let system_prompt = "你是严谨的音乐元数据整理助手。请根据音频文件名、现有音频标签和时长，识别并纠正歌曲信息。要求：\n1. title 为规范歌名，不包含歌手、扩展名或无意义噪声；\n2. artist 为主要歌手，多位歌手用 \" / \" 分隔；\n3. album 为所属专辑，无法确认时留空字符串；\n4. 只输出一个 JSON 对象，不要输出 Markdown 或解释，格式为 {\"title\":\"歌名\",\"artist\":\"歌手\",\"album\":\"专辑\"}。";
+    let body = json!({
+        "model": cfg.model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_payload.to_string()},
+        ],
+        "temperature": 0.2,
+        "max_tokens": 512,
+        "stream": false,
+    });
+    let mut request = http_client().post(endpoint).json(&body);
+    let key = cfg.api_key.trim();
+    if !key.is_empty() {
+        request = request.bearer_auth(key);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|err| format!("AI 请求失败：网络错误（{err}）"))?;
+    let status = response.status().as_u16();
+    let raw = response
+        .text()
+        .await
+        .map_err(|err| format!("AI 返回读取失败：{err}"))?;
+    let payload: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    if status >= 400 || payload.get("error").is_some() {
+        return Err(friendly_error(status, &payload, &raw));
+    }
+    let content = extract_content(&payload).ok_or_else(|| "AI 返回内容为空".to_string())?;
+    parse_metadata_json(&content)
+}
+
+pub async fn suggest_music_metadata_with_config(
+    cfg: &AiConfigFile,
+    filename: &str,
+    current_title: &str,
+    current_artist: Option<&str>,
+    current_album: Option<&str>,
+    duration: Option<i64>,
+) -> Result<AiMusicInfo, String> {
+    let payload = json!({
+        "filename": filename,
+        "currentTitle": current_title,
+        "currentArtist": current_artist.unwrap_or(""),
+        "currentAlbum": current_album.unwrap_or(""),
+        "durationSeconds": duration,
+    });
+    request_metadata(cfg, &payload).await
+}
+
+pub async fn suggest_music_metadata_for_app(
+    app: &AppHandle,
+    filename: &str,
+    current_title: &str,
+    current_artist: Option<&str>,
+    current_album: Option<&str>,
+    duration: Option<i64>,
+) -> Result<AiMusicInfo, String> {
+    let cfg = effective_config(app);
+    suggest_music_metadata_with_config(
+        &cfg,
+        filename,
+        current_title,
+        current_artist,
+        current_album,
+        duration,
+    )
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chat_endpoint_appends_completions_once() {
+        assert_eq!(
+            chat_endpoint("https://opencode.ai/inference/openai/v1/").unwrap(),
+            "https://opencode.ai/inference/openai/v1/chat/completions"
+        );
+        assert_eq!(
+            chat_endpoint("https://example.com/v1/chat/completions").unwrap(),
+            "https://example.com/v1/chat/completions"
+        );
+        assert!(chat_endpoint("ftp://example.com/v1").is_err());
+    }
+
+    #[test]
+    fn parse_metadata_json_accepts_fenced_json_and_aliases() {
+        let parsed = parse_metadata_json(
+            "```json\n{\"title\":\"稻香\",\"singer\":\"周杰伦\",\"albumName\":\"魔杰座\"}\n```",
+        )
+        .unwrap();
+        assert_eq!(parsed.title.as_deref(), Some("稻香"));
+        assert_eq!(parsed.artist.as_deref(), Some("周杰伦"));
+        assert_eq!(parsed.album.as_deref(), Some("魔杰座"));
+        let partial =
+            parse_metadata_json("说明文字 {\"title\":\" 晴天 \",\"artist\":\" 周杰伦 \"}").unwrap();
+        assert_eq!(partial.title.as_deref(), Some("晴天"));
+        assert!(parse_metadata_json("not json").is_err());
+    }
+
+    #[test]
+    fn extract_content_supports_text_parts() {
+        let payload = json!({
+            "choices": [{
+                "message": {
+                    "content": [
+                        {"type": "text", "text": "{\"title\":\"晴天\","},
+                        {"type": "text", "text": "\"artist\":\"周杰伦\"}"}
+                    ]
+                }
+            }]
+        });
+        assert_eq!(
+            extract_content(&payload).as_deref(),
+            Some("{\"title\":\"晴天\",\"artist\":\"周杰伦\"}")
+        );
+    }
+}

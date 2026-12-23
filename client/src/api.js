@@ -65,6 +65,10 @@ export const api = {
         invoke('music_auto_metadata', {id: id || null, overwrite: !!overwrite, writeLyrics: !!writeLyrics}),
     musicPreviewFixName: (id, path, version, format) =>
         invoke('music_preview_fix_name', {id, path, version, format}),
+    musicApplyFix: (id, path, version, format, title, artist, album) =>
+        invoke('music_apply_fix', {id, path, version, format, title, artist, album}),
+    aiConfigGet: () => invoke('ai_config_get'),
+    aiConfigSave: (payload) => invoke('ai_config_save', {payload}),
     musicGetTags: (id, path, version, format) =>
         invoke('music_get_tags', {id, path, version, format}),
     musicUpdateTags: (id, path, version, format, title, artist, album) =>

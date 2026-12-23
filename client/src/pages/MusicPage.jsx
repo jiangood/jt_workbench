@@ -4,6 +4,7 @@ import {formatBytes} from '../notes.js';
 import {
     MUSIC_DIR,
     MUSIC_LIST_CACHE,
+    correctedMusicFilename,
     folderViewData,
     extensionOf,
     formatDurationSeconds,
@@ -113,6 +114,115 @@ function TagEditorModal({editor, onClose, onChange, onSave}) {
     );
 }
 
+const ONLINE_SOURCE_LABELS = {
+    qq: 'QQ 音乐',
+    kugou: '酷狗音乐',
+    netease: '网易云音乐',
+    lrclib: 'LRCLIB',
+};
+
+function FixNameModal({fix, onClose, onChange, onConfirm}) {
+    const saving = !!fix?.saving;
+    const preview = fix?.preview;
+    const track = fix?.track;
+    const currentFilename = preview?.currentFilename || track?.filename || '';
+    const nextFilename = correctedMusicFilename(currentFilename, fix?.title || '', fix?.artist || '');
+    const sourceLabel = preview?.onlineSource
+        ? (ONLINE_SOURCE_LABELS[preview.onlineSource] || preview.onlineSource)
+        : '';
+    const canConfirm = !!fix && !saving && !!String(fix.title || '').trim();
+    const currentTagParts = [
+        preview?.currentTitle ? `歌名 ${preview.currentTitle}` : '',
+        preview?.currentArtist ? `歌手 ${preview.currentArtist}` : '',
+        preview?.currentAlbum ? `专辑 ${preview.currentAlbum}` : '',
+    ].filter(Boolean);
+    let statusText = 'AI 与音乐网站均未返回结果，已使用本地解析结果，请仔细核对。';
+    if (preview?.onlineSource) {
+        statusText = preview?.aiUsed
+            ? `AI 已完善歌曲信息，并通过${sourceLabel}校验。`
+            : `已通过${sourceLabel}校验歌曲信息。`;
+    } else if (preview?.aiUsed) {
+        statusText = 'AI 已完善歌曲信息，但未在音乐网站匹配到更准确的曲目，请仔细核对。';
+    }
+    return (
+        <Modal
+            open={!!fix}
+            title="AI 纠正歌曲信息"
+            width={520}
+            onClose={saving ? undefined : onClose}
+            footer={(
+                <>
+                    <button className="btn" onClick={onClose} disabled={saving}>取消</button>
+                    <button className="btn primary" onClick={onConfirm} disabled={!canConfirm}>
+                        {saving ? '写入中…' : '确认并写入'}
+                    </button>
+                </>
+            )}
+        >
+            {fix ? (
+                <div className="music-tag-form">
+                    <p className="field-hint">
+                        AI 会结合文件名、音频现有标签并参考音乐网站（QQ 音乐、酷狗音乐、网易云音乐、LRCLIB）完善歌曲信息；请人工核对后确认。
+                    </p>
+                    {preview?.aiError ? (
+                        <div className="banner warn" role="status">AI 完善未成功：{preview.aiError}</div>
+                    ) : null}
+                    <div className="field-hint">{statusText}</div>
+                    <div className="form-grid music-tag-grid">
+                        <label className="music-tag-span">
+                            <span>歌名</span>
+                            <input
+                                className="input"
+                                value={fix.title}
+                                onChange={(event) => onChange('title', event.target.value)}
+                                placeholder="请输入歌名"
+                                maxLength={256}
+                                disabled={saving}
+                                autoFocus
+                            />
+                        </label>
+                        <label>
+                            <span>歌手</span>
+                            <input
+                                className="input"
+                                value={fix.artist}
+                                onChange={(event) => onChange('artist', event.target.value)}
+                                placeholder="可留空"
+                                maxLength={256}
+                                disabled={saving}
+                            />
+                        </label>
+                        <label>
+                            <span>专辑</span>
+                            <input
+                                className="input"
+                                value={fix.album}
+                                onChange={(event) => onChange('album', event.target.value)}
+                                placeholder="可留空"
+                                maxLength={256}
+                                disabled={saving}
+                            />
+                        </label>
+                    </div>
+                    <div className="music-fix-confirm">
+                        <p>确认后会将歌曲信息写入音频文件标签，并将百度网盘文件重命名为：</p>
+                        <div><code>{nextFilename}</code></div>
+                        <div className="muted small">
+                            原文件名：{currentFilename}{currentFilename !== nextFilename ? '（同名歌词文件会同步重命名）' : '（文件名保持不变）'}
+                        </div>
+                        {currentTagParts.length ? (
+                            <div className="muted small">原标签：{currentTagParts.join(' · ')}</div>
+                        ) : (
+                            <div className="muted small">原标签：无</div>
+                        )}
+                    </div>
+                    {fix.error ? <div className="banner error" role="alert">{fix.error}</div> : null}
+                </div>
+            ) : null}
+        </Modal>
+    );
+}
+
 export default function MusicPage({status}) {
     const [tracks, setTracks] = useState([]);
     const [loading, setLoading] = useState(false);
@@ -131,6 +241,7 @@ export default function MusicPage({status}) {
     const [cacheStats, setCacheStats] = useState({audioBytes: 0, audioCount: 0, lyricCount: 0});
     const [confirm, setConfirm] = useState(null);
     const [tagEditor, setTagEditor] = useState(null);
+    const [fixPreview, setFixPreview] = useState(null);
     const [renameTrack, setRenameTrack] = useState(null);
     const [renaming, setRenaming] = useState(false);
     const messageTimerRef = useRef(null);
@@ -586,7 +697,7 @@ export default function MusicPage({status}) {
         }
         setAutoRunning(true);
         setMessage('');
-        setAutoText(`正在读取《${track.title || '未命名音乐'}》的音频标签…`);
+        setAutoText(`正在调用 AI 与音乐网站完善《${track.title || '未命名音乐'}》的歌曲信息…`);
         let preview = null;
         try {
             preview = await api.musicPreviewFixName(
@@ -596,44 +707,85 @@ export default function MusicPage({status}) {
                 track.format,
             );
         } catch (err) {
-            showMessage(`读取音频标签失败：${errorText(err)}`, 'error');
+            showMessage(`读取歌曲信息失败：${errorText(err)}`, 'error');
         } finally {
             setAutoRunning(false);
             setAutoText('');
         }
         if (!preview) return;
         if (!preview.changed) {
-            showMessage(`《${track.title || '未命名音乐'}》文件名已符合「歌名 - 歌手」规范`);
+            showMessage(`《${track.title || '未命名音乐'}》歌曲信息与文件名已符合规范`);
             return;
         }
-        const nextTitle = preview.title || '未命名音乐';
-        const nextArtist = preview.artist || '未知歌手';
-        setConfirm({
-            title: '纠正歌曲名',
-            message: (
-                <div className="music-fix-confirm">
-                    <p>优先采用音频标签，缺失字段回退文件名解析，纠正为：</p>
-                    <div>歌名：<strong>{nextTitle}</strong></div>
-                    <div>歌手：<strong>{nextArtist}</strong></div>
-                    {preview.album ? <div>专辑：<strong>{preview.album}</strong></div> : null}
-                    <p>确认后将百度网盘文件重命名为：</p>
-                    <div><code>{preview.filename}</code></div>
-                    <div className="muted small">原文件名：{preview.currentFilename}（歌词文件会同步重命名）</div>
-                </div>
-            ),
-            confirmText: '确认并重命名',
-            action: async () => {
-                setRenaming(true);
-                try {
-                    const lrcWarning = await renameRemoteTrackFiles(track, preview.filename);
-                    setConfirm(null);
-                    showMessage(`已纠正并重命名为 ${preview.filename}${lrcWarning}`, lrcWarning ? 'warn' : 'info');
-                    await load();
-                } finally {
-                    setRenaming(false);
-                }
-            },
+        setFixPreview({
+            track,
+            preview,
+            title: preview.title || track.title || '',
+            artist: preview.artist || '',
+            album: preview.album || '',
+            saving: false,
+            error: '',
         });
+    };
+
+    const changeFixPreview = (field, value) => {
+        setFixPreview((previous) => (
+            previous ? {...previous, [field]: value, error: ''} : previous
+        ));
+    };
+
+    const submitFixPreview = async () => {
+        if (!fixPreview || fixPreview.saving) return;
+        const title = String(fixPreview.title || '').trim();
+        if (!title) {
+            setFixPreview((previous) => (previous ? {...previous, error: '请填写歌名'} : previous));
+            return;
+        }
+        const track = fixPreview.track;
+        const artist = String(fixPreview.artist || '').trim();
+        const album = String(fixPreview.album || '').trim();
+        const audioPath = track.path || track.remotePath;
+        setFixPreview((previous) => (previous ? {...previous, saving: true, error: ''} : previous));
+        try {
+            const result = await api.musicApplyFix(
+                track.id,
+                audioPath,
+                track.version,
+                track.format,
+                title,
+                artist,
+                album,
+            );
+            const renamed = !!result?.renamed || (!!result?.filename && result.filename !== track.filename);
+            const warning = result?.warning ? `（${result.warning}）` : '';
+            if (result?.id && result.id !== track.id) {
+                if (currentTrack?.id === track.id) {
+                    try {
+                        await removeTrackCache(track);
+                    } catch {
+                        /* 旧缓存清理失败不影响云端修改 */
+                    }
+                }
+            } else {
+                updateTrackInfo({
+                    ...track,
+                    ...result,
+                    id: track.id,
+                });
+            }
+            setFixPreview(null);
+            showMessage(
+                renamed
+                    ? `已更新歌曲信息并重命名为 ${result?.filename || track.filename}${warning}`
+                    : `已更新《${result?.title || title}》的歌曲信息与音频标签${warning}`,
+                warning ? 'warn' : 'info',
+            );
+            await load();
+        } catch (err) {
+            setFixPreview((previous) => (
+                previous ? {...previous, saving: false, error: errorText(err)} : previous
+            ));
+        }
     };
 
     const askRemoveCache = (track) => {
@@ -1022,7 +1174,7 @@ export default function MusicPage({status}) {
                                                 编辑音频标签
                                             </button>
                                             <button onClick={() => openCorrectTrackName(track)} disabled={autoRunning || renaming}>
-                                                纠正歌曲名
+                                                AI 纠正歌曲信息
                                             </button>
                                             <button onClick={() => runAuto('lyrics', track)} disabled={autoRunning}>
                                                 自动搜索歌词
@@ -1054,6 +1206,15 @@ export default function MusicPage({status}) {
                 onClose={() => setTagEditor(null)}
                 onChange={changeTagEditor}
                 onSave={saveTagEditor}
+            />
+
+            <FixNameModal
+                fix={fixPreview}
+                onClose={() => {
+                    if (!fixPreview?.saving) setFixPreview(null);
+                }}
+                onChange={changeFixPreview}
+                onConfirm={submitFixPreview}
             />
 
             <PromptModal

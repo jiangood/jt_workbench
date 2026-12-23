@@ -1,3 +1,4 @@
+mod ai;
 mod baidu;
 mod book;
 mod crypto;
@@ -109,6 +110,8 @@ pub fn run() {
             restart_app,
             crypto_encrypt,
             crypto_decrypt,
+            ai::ai_config_get,
+            ai::ai_config_save,
             store::cache_get,
             store::cache_set,
             baidu::baidu_status,
@@ -143,6 +146,7 @@ pub fn run() {
             music::music_auto_lyrics,
             music::music_auto_metadata,
             music::music_preview_fix_name,
+            music::music_apply_fix,
             music::music_get_tags,
             music::music_update_tags,
             music_service::music_service_sync,

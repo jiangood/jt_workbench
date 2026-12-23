@@ -9,6 +9,8 @@ import {useAndroidBack} from '../useAndroidBack.js';
 
 const DEFAULT_APP_NAME = '个人工作台';
 const RELEASES_URL = 'https://github.com/jiangood/jt_workbench/releases/latest';
+const AI_DEFAULT_BASE_URL = 'https://opencode.ai/inference/openai/v1';
+const AI_DEFAULT_MODEL = 'deepseek-v4.1-flash-free';
 const PLATFORM_LABELS = {
     android: 'Android',
     windows: 'Windows',
@@ -63,6 +65,12 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
     const [cacheStats, setCacheStats] = useState({audioBytes: 0, audioCount: 0, lyricCount: 0});
     const [cacheClearOpen, setCacheClearOpen] = useState(false);
     const [cacheClearing, setCacheClearing] = useState(false);
+    const [aiConfig, setAiConfig] = useState(null);
+    const [aiConfigOpen, setAiConfigOpen] = useState(false);
+    const [aiForm, setAiForm] = useState({baseUrl: AI_DEFAULT_BASE_URL, model: AI_DEFAULT_MODEL, apiKey: ''});
+    const [aiConfigError, setAiConfigError] = useState('');
+    const [aiSaving, setAiSaving] = useState(false);
+    const [aiKeyVisible, setAiKeyVisible] = useState(false);
     const pollTimerRef = useRef(null);
     const pollActiveRef = useRef(false);
     const [appMeta, setAppMeta] = useState({version: '', platform: ''});
@@ -112,6 +120,18 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
     useEffect(() => {
         refreshCacheStats();
     }, [refreshCacheStats, status?.authorized]);
+
+    useEffect(() => {
+        let disposed = false;
+        api.aiConfigGet()
+            .then((cfg) => {
+                if (!disposed) setAiConfig(cfg);
+            })
+            .catch(() => {});
+        return () => {
+            disposed = true;
+        };
+    }, [status?.authorized]);
 
     useEffect(() => {
         let disposed = false;
@@ -516,6 +536,77 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
         }
     };
 
+    const openAiConfigEditor = () => {
+        const cfg = aiConfig || {};
+        setAiForm({
+            baseUrl: cfg.baseUrl || cfg.defaultBaseUrl || AI_DEFAULT_BASE_URL,
+            model: cfg.model || cfg.defaultModel || AI_DEFAULT_MODEL,
+            apiKey: '',
+        });
+        setAiConfigError('');
+        setAiKeyVisible(false);
+        setAiConfigOpen(true);
+    };
+
+    const closeAiConfigEditor = () => {
+        if (aiSaving) return;
+        setAiConfigOpen(false);
+        setAiConfigError('');
+        setAiKeyVisible(false);
+    };
+
+    const updateAiForm = (key) => (event) => {
+        if (aiConfigError) setAiConfigError('');
+        setAiForm((previous) => ({...previous, [key]: event.target.value}));
+    };
+
+    const restoreAiDefaults = () => {
+        setAiConfigError('');
+        setAiForm((previous) => ({
+            ...previous,
+            baseUrl: aiConfig?.defaultBaseUrl || AI_DEFAULT_BASE_URL,
+            model: aiConfig?.defaultModel || AI_DEFAULT_MODEL,
+            apiKey: '',
+        }));
+        setAiKeyVisible(false);
+    };
+
+    const saveAiConfig = async () => {
+        const baseUrl = aiForm.baseUrl.trim();
+        const model = aiForm.model.trim();
+        if (!baseUrl) {
+            setAiConfigError('请填写 Base URL');
+            return;
+        }
+        if (!/^https?:\/\//i.test(baseUrl)) {
+            setAiConfigError('Base URL 需以 http:// 或 https:// 开头');
+            return;
+        }
+        if (!model) {
+            setAiConfigError('请填写模型名称');
+            return;
+        }
+        setAiSaving(true);
+        setAiConfigError('');
+        setMessage('');
+        try {
+            const next = await api.aiConfigSave({
+                baseUrl,
+                model,
+                apiKey: aiForm.apiKey,
+            });
+            setAiConfig(next);
+            setAiForm((previous) => ({...previous, baseUrl: next?.baseUrl || baseUrl, model: next?.model || model, apiKey: ''}));
+            setAiKeyVisible(false);
+            setAiConfigOpen(false);
+            setMessage('AI 模型配置已保存到本机');
+        } catch (err) {
+            setAiConfigError(errorText(err));
+        } finally {
+            setAiSaving(false);
+        }
+    };
+
     const clearMusicCache = async () => {
         setCacheClearing(true);
         setError('');
@@ -824,6 +915,45 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
             <section className="card settings-card">
                 <div className="section-head">
                     <div>
+                        <h3>AI 歌曲信息</h3>
+                        <p className="muted small">
+                            音乐页「AI 纠正歌曲信息」会结合 OpenAI 兼容模型与音乐网站完善歌曲信息，人工确认后写入音频标签并重命名网盘文件。
+                        </p>
+                    </div>
+                    <button className="btn" onClick={openAiConfigEditor} disabled={!!busy || aiSaving}>
+                        配置
+                    </button>
+                </div>
+                <div className="settings-kv-grid">
+                    <div className="settings-kv">
+                        <div className="settings-kv-label">Base URL</div>
+                        <div className="settings-kv-value">
+                            <code>{aiConfig?.baseUrl || AI_DEFAULT_BASE_URL}</code>
+                        </div>
+                    </div>
+                    <div className="settings-kv">
+                        <div className="settings-kv-label">模型</div>
+                        <div className="settings-kv-value">{aiConfig?.model || AI_DEFAULT_MODEL}</div>
+                    </div>
+                    <div className="settings-kv">
+                        <div className="settings-kv-label">API Key</div>
+                        <div className="settings-kv-value">
+                            {aiConfig?.hasApiKey ? '已保存（仅本机）' : '未填写（OpenCode 免费模型可留空）'}
+                        </div>
+                    </div>
+                    <div className="settings-kv">
+                        <div className="settings-kv-label">配置状态</div>
+                        <div className="settings-kv-value">{aiConfig?.configured ? '已自定义配置' : '使用默认 OpenCode 免费模型'}</div>
+                    </div>
+                </div>
+                <p className="field-hint" style={{marginTop: 10}}>
+                    默认使用 OpenCode 免费模型（deepseek-v4.1-flash-free）；免费额度受限或需更稳定效果时，可在「配置」中填写 OpenCode API Key 或其他 OpenAI 兼容服务的地址、模型与密钥。
+                </p>
+            </section>
+
+            <section className="card settings-card">
+                <div className="section-head">
+                    <div>
                         <h3>本机存储</h3>
                         <p className="muted small">
                             百度网盘 <code>/apps/{readonlyAppName}/</code> 是数据真源；本机仅保存百度令牌、离线缓存和界面缓存。
@@ -926,6 +1056,80 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                 ) : null}
                 <p className="field-hint" style={{marginTop: 10}}>
                     产品名称固定为「{readonlyAppName}」，对应网盘目录 <code>/apps/{readonlyAppName}</code>；授权采用设备码方式，无需回调地址。
+                </p>
+            </Modal>
+
+            <Modal
+                open={aiConfigOpen}
+                title="AI 模型配置"
+                onClose={closeAiConfigEditor}
+                width={500}
+                footer={(
+                    <>
+                        <button className="btn" onClick={closeAiConfigEditor} disabled={aiSaving}>取消</button>
+                        <button className="btn primary" onClick={saveAiConfig} disabled={aiSaving}>
+                            {aiSaving ? '保存中…' : '保存配置'}
+                        </button>
+                    </>
+                )}
+            >
+                {aiConfigError ? <div className="banner error" role="alert">{aiConfigError}</div> : null}
+                <div className="form-grid settings-config-form">
+                    <label>
+                        <span>Base URL</span>
+                        <input
+                            className="input"
+                            value={aiForm.baseUrl}
+                            onChange={updateAiForm('baseUrl')}
+                            placeholder={AI_DEFAULT_BASE_URL}
+                            autoComplete="off"
+                            spellCheck={false}
+                            disabled={aiSaving}
+                        />
+                    </label>
+                    <label>
+                        <span>模型</span>
+                        <input
+                            className="input"
+                            value={aiForm.model}
+                            onChange={updateAiForm('model')}
+                            placeholder={AI_DEFAULT_MODEL}
+                            autoComplete="off"
+                            spellCheck={false}
+                            disabled={aiSaving}
+                        />
+                    </label>
+                    <label>
+                        <span>API Key（可选）</span>
+                        <div className="input-row">
+                            <input
+                                className="input"
+                                type={aiKeyVisible ? 'text' : 'password'}
+                                value={aiForm.apiKey}
+                                onChange={updateAiForm('apiKey')}
+                                placeholder={aiConfig?.hasApiKey ? '已保存，留空则保持不变' : '免费模型可留空'}
+                                autoComplete="new-password"
+                                spellCheck={false}
+                                disabled={aiSaving}
+                            />
+                            <button
+                                type="button"
+                                className="btn"
+                                onClick={() => setAiKeyVisible((value) => !value)}
+                                disabled={aiSaving}
+                            >
+                                {aiKeyVisible ? '隐藏' : '显示'}
+                            </button>
+                        </div>
+                    </label>
+                </div>
+                <div className="actions" style={{marginTop: 10}}>
+                    <button type="button" className="btn" onClick={restoreAiDefaults} disabled={aiSaving}>
+                        恢复 OpenCode 免费模型默认配置
+                    </button>
+                </div>
+                <p className="field-hint" style={{marginTop: 10}}>
+                    请求由本机直接发送至 Base URL 的 <code>/chat/completions</code> 接口（OpenAI 兼容格式）；API Key 仅保存在本机应用数据目录。音乐网站（QQ 音乐、酷狗音乐、网易云音乐、LRCLIB）检索无需额外配置。
                 </p>
             </Modal>
 

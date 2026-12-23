@@ -44,16 +44,13 @@ fn feat_suffix_re() -> &'static Regex {
 fn artist_sep_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)\s*(?:/|,|，|、|&|;|；|\bfeat\.?\b|\bft\.?\b)\s*")
-            .expect("artist regex")
+        Regex::new(r"(?i)\s*(?:/|,|，|、|&|;|；|\bfeat\.?\b|\bft\.?\b)\s*").expect("artist regex")
     })
 }
 
 fn timed_lrc_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]").expect("lrc regex")
-    })
+    RE.get_or_init(|| Regex::new(r"\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]").expect("lrc regex"))
 }
 
 async fn get_json(
@@ -99,11 +96,7 @@ fn normalize_text(value: &str) -> String {
 fn base_title(value: &str) -> String {
     let stripped = brackets_re().replace_all(value.trim(), " ");
     let text = stripped.trim();
-    text.split(" - ")
-        .next()
-        .unwrap_or(text)
-        .trim()
-        .to_string()
+    text.split(" - ").next().unwrap_or(text).trim().to_string()
 }
 
 fn title_forms(value: &str) -> HashSet<String> {
@@ -193,9 +186,7 @@ pub(crate) fn score_candidate(
             score += 50.0;
         } else if query_artists.iter().any(|a| {
             cand_artists.iter().any(|b| {
-                a.chars().count() >= 2
-                    && b.chars().count() >= 2
-                    && (a.contains(b) || b.contains(a))
+                a.chars().count() >= 2 && b.chars().count() >= 2 && (a.contains(b) || b.contains(a))
             })
         }) {
             score += 25.0;
@@ -266,10 +257,7 @@ pub(crate) fn clean_online_lyrics(
         .replace('\r', "\n")
         .replace('\u{feff}', "");
     let normalized = normalized.trim();
-    if normalized.is_empty()
-        || normalized.contains('\0')
-        || normalized.chars().count() > 500_000
-    {
+    if normalized.is_empty() || normalized.contains('\0') || normalized.chars().count() > 500_000 {
         return (None, false);
     }
     if timed_lrc_re().is_match(normalized) {
@@ -318,12 +306,7 @@ async fn search_lrclib(
     if candidates.is_empty() {
         if let Some(artist) = artist.filter(|a| !a.is_empty()) {
             let query = format!("{artist} {title}").trim().to_string();
-            let payload = get_json(
-                &format!("{LRCLIB_API}/search"),
-                &[("q", query)],
-                None,
-            )
-            .await?;
+            let payload = get_json(&format!("{LRCLIB_API}/search"), &[("q", query)], None).await?;
             candidates = payload
                 .as_array()
                 .map(|arr| arr.to_vec())
@@ -508,8 +491,8 @@ async fn search_netease(
             .map(str::trim)
             .filter(|name| !name.is_empty())
             .map(str::to_string);
-        let cand_duration = duration_seconds(obj.get("duration"))
-            .or_else(|| duration_seconds(obj.get("dt")));
+        let cand_duration =
+            duration_seconds(obj.get("duration")).or_else(|| duration_seconds(obj.get("dt")));
         let cand_title = obj
             .get("name")
             .and_then(Value::as_str)
@@ -539,7 +522,11 @@ async fn search_netease(
             duration: cand_duration,
         });
     }
-    ranked.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+    ranked.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     for entry in ranked.into_iter().take(3) {
         let Some(id) = entry.id else {
             continue;
@@ -560,6 +547,344 @@ async fn search_netease(
             synced,
             source: Some("netease".into()),
         }));
+    }
+    Ok(None)
+}
+
+async fn search_netease_metadata(
+    title: &str,
+    artist: Option<&str>,
+    duration: Option<i64>,
+) -> Result<Option<OnlineTrack>, String> {
+    let query = match artist.filter(|a| !a.is_empty()) {
+        Some(artist) => format!("{title} {artist}").trim().to_string(),
+        None => title.to_string(),
+    };
+    let payload = get_json(
+        &format!("{NETEASE_API}/search/get/web"),
+        &[
+            ("s", query),
+            ("type", "1".into()),
+            ("limit", "10".into()),
+            ("offset", "0".into()),
+        ],
+        Some("https://music.163.com/"),
+    )
+    .await?;
+    let Some(songs) = payload
+        .get("result")
+        .and_then(|r| r.get("songs"))
+        .and_then(Value::as_array)
+    else {
+        return Ok(None);
+    };
+    let mut best: Option<(f64, OnlineTrack)> = None;
+    for song in songs {
+        let Some(obj) = song.as_object() else {
+            continue;
+        };
+        let cand_artist = obj
+            .get("artists")
+            .or_else(|| obj.get("ar"))
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                let names: Vec<String> = arr
+                    .iter()
+                    .filter_map(|item| item.get("name").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                if names.is_empty() {
+                    None
+                } else {
+                    Some(names.join(" / "))
+                }
+            });
+        let album = obj
+            .get("album")
+            .or_else(|| obj.get("al"))
+            .and_then(|a| a.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string);
+        let cand_duration =
+            duration_seconds(obj.get("duration")).or_else(|| duration_seconds(obj.get("dt")));
+        let cand_title = obj
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| title.to_string());
+        let score = score_candidate(
+            title,
+            artist,
+            duration,
+            &cand_title,
+            cand_artist.as_deref(),
+            cand_duration,
+            false,
+            false,
+        );
+        if score < 55.0 {
+            continue;
+        }
+        if best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
+            best = Some((
+                score,
+                OnlineTrack {
+                    title: cand_title,
+                    artist: cand_artist,
+                    album,
+                    duration: cand_duration,
+                    lyrics: None,
+                    synced: false,
+                    source: Some("netease".into()),
+                },
+            ));
+        }
+    }
+    Ok(best.map(|(_, track)| track))
+}
+
+async fn search_qq_metadata(
+    title: &str,
+    artist: Option<&str>,
+    duration: Option<i64>,
+) -> Result<Option<OnlineTrack>, String> {
+    let query = match artist.filter(|a| !a.is_empty()) {
+        Some(artist) => format!("{title} {artist}").trim().to_string(),
+        None => title.to_string(),
+    };
+    let payload = get_json(
+        "https://c.y.qq.com/soso/fcgi-bin/client_search_cp",
+        &[
+            ("w", query),
+            ("format", "json".into()),
+            ("p", "1".into()),
+            ("n", "10".into()),
+            ("cr", "1".into()),
+            ("new_json", "1".into()),
+        ],
+        Some("https://y.qq.com/"),
+    )
+    .await?;
+    let Some(songs) = payload
+        .get("data")
+        .and_then(|d| d.get("song"))
+        .and_then(|s| s.get("list"))
+        .and_then(Value::as_array)
+    else {
+        return Ok(None);
+    };
+    let mut best: Option<(f64, OnlineTrack)> = None;
+    for song in songs {
+        let Some(obj) = song.as_object() else {
+            continue;
+        };
+        let cand_title = obj
+            .get("name")
+            .or_else(|| obj.get("title"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| title.to_string());
+        let cand_artist = obj
+            .get("singer")
+            .or_else(|| obj.get("ar"))
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                let names: Vec<String> = arr
+                    .iter()
+                    .filter_map(|item| item.get("name").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                if names.is_empty() {
+                    None
+                } else {
+                    Some(names.join(" / "))
+                }
+            });
+        let album = obj
+            .get("album")
+            .or_else(|| obj.get("al"))
+            .and_then(|a| a.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string);
+        let cand_duration =
+            duration_seconds(obj.get("interval")).or_else(|| duration_seconds(obj.get("duration")));
+        let score = score_candidate(
+            title,
+            artist,
+            duration,
+            &cand_title,
+            cand_artist.as_deref(),
+            cand_duration,
+            false,
+            false,
+        );
+        if score < 55.0 {
+            continue;
+        }
+        if best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
+            best = Some((
+                score,
+                OnlineTrack {
+                    title: cand_title,
+                    artist: cand_artist,
+                    album,
+                    duration: cand_duration,
+                    lyrics: None,
+                    synced: false,
+                    source: Some("qq".into()),
+                },
+            ));
+        }
+    }
+    Ok(best.map(|(_, track)| track))
+}
+
+async fn search_kugou_metadata(
+    title: &str,
+    artist: Option<&str>,
+    duration: Option<i64>,
+) -> Result<Option<OnlineTrack>, String> {
+    let query = match artist.filter(|a| !a.is_empty()) {
+        Some(artist) => format!("{title} {artist}").trim().to_string(),
+        None => title.to_string(),
+    };
+    let payload = get_json(
+        "https://msearch.kugou.com/api/v3/search/song",
+        &[
+            ("format", "json".into()),
+            ("keyword", query),
+            ("page", "1".into()),
+            ("pagesize", "10".into()),
+        ],
+        None,
+    )
+    .await?;
+    let Some(songs) = payload
+        .get("data")
+        .and_then(|d| d.get("info"))
+        .and_then(Value::as_array)
+    else {
+        return Ok(None);
+    };
+    let mut best: Option<(f64, OnlineTrack)> = None;
+    for song in songs {
+        let Some(obj) = song.as_object() else {
+            continue;
+        };
+        let cand_title = obj
+            .get("songname")
+            .or_else(|| obj.get("filename"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| title.to_string());
+        let cand_artist = obj
+            .get("singername")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let album = obj
+            .get("album_name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let cand_duration = duration_seconds(obj.get("duration"));
+        let score = score_candidate(
+            title,
+            artist,
+            duration,
+            &cand_title,
+            cand_artist.as_deref(),
+            cand_duration,
+            false,
+            false,
+        );
+        if score < 55.0 {
+            continue;
+        }
+        if best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
+            best = Some((
+                score,
+                OnlineTrack {
+                    title: cand_title,
+                    artist: cand_artist,
+                    album,
+                    duration: cand_duration,
+                    lyrics: None,
+                    synced: false,
+                    source: Some("kugou".into()),
+                },
+            ));
+        }
+    }
+    Ok(best.map(|(_, track)| track))
+}
+
+/// 聚合多个音乐网站的曲目信息，优先返回匹配度高且带专辑信息的来源。
+pub async fn find_best_metadata(
+    title: &str,
+    artist: Option<&str>,
+    duration: Option<i64>,
+) -> Result<Option<OnlineTrack>, String> {
+    let clean_title = title.trim();
+    if clean_title.is_empty() {
+        return Ok(None);
+    }
+    let clean_artist = artist.map(str::trim).filter(|s| !s.is_empty());
+    let mut best: Option<(f64, OnlineTrack)> = None;
+    let mut errors: Vec<String> = Vec::new();
+    for provider in 0..4 {
+        let result = match provider {
+            0 => search_qq_metadata(clean_title, clean_artist, duration).await,
+            1 => search_kugou_metadata(clean_title, clean_artist, duration).await,
+            2 => search_netease_metadata(clean_title, clean_artist, duration).await,
+            _ => search_lrclib(clean_title, clean_artist, duration, false).await,
+        };
+        match result {
+            Ok(Some(track)) => {
+                let score = score_candidate(
+                    clean_title,
+                    clean_artist,
+                    duration,
+                    &track.title,
+                    track.artist.as_deref(),
+                    track.duration,
+                    false,
+                    false,
+                );
+                if score >= 150.0 && track.album.is_some() {
+                    return Ok(Some(track));
+                }
+                if best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
+                    best = Some((score, track));
+                }
+            }
+            Ok(None) => {}
+            Err(err) => errors.push(err),
+        }
+    }
+    if let Some((_, track)) = best {
+        return Ok(Some(track));
+    }
+    if errors.len() == 4 {
+        if let Some(last) = errors.last() {
+            return Err(last.clone());
+        }
     }
     Ok(None)
 }
@@ -607,7 +932,10 @@ pub async fn find_track(
         return Ok(found);
     }
     if errors.len() == 2 {
-        return Err(errors.last().cloned().unwrap_or_else(|| "在线搜索失败".into()));
+        return Err(errors
+            .last()
+            .cloned()
+            .unwrap_or_else(|| "在线搜索失败".into()));
     }
     Ok(None)
 }

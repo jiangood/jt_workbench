@@ -141,6 +141,30 @@ export function extensionOf(value) {
     return text.slice(dot + 1).toLowerCase();
 }
 
+export function sanitizeFilenamePart(value) {
+    return String(value || '')
+        .replace(/[\\/:*?"<>|]/g, '_')
+        .replace(/[\u0000-\u001f\u007f-\u009f]/g, '_')
+        .split(/\s+/)
+        .filter(Boolean)
+        .join(' ')
+        .replace(/^[. ]+|[. ]+$/g, '');
+}
+
+export function correctedMusicFilename(filename, title, artist) {
+    const safeTitle = sanitizeFilenamePart(title);
+    const safeArtist = sanitizeFilenamePart(artist);
+    let stem = '';
+    if (safeTitle && safeArtist) stem = `${safeTitle} - ${safeArtist}`;
+    else if (safeTitle) stem = safeTitle;
+    else if (safeArtist) stem = safeArtist;
+    else stem = '未命名音乐';
+    const name = String(filename || '').trim();
+    const dot = name.lastIndexOf('.');
+    const ext = dot > 0 && dot < name.length - 1 ? name.slice(dot + 1) : '';
+    return ext ? `${stem}.${ext}` : stem;
+}
+
 export function mimeForTrack(track, filename) {
     const ext = extensionOf(filename || track?.format || track?.filename);
     return MIME_TYPES[ext] || 'application/octet-stream';

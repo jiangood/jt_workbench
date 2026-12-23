@@ -63,7 +63,7 @@ fn cache_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn write_private(path: &PathBuf, text: &str) -> Result<(), String> {
+pub(crate) fn write_private(path: &PathBuf, text: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
     }
