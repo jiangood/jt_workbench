@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from jt_workbench.models import ZSXQ_TABLES
+from jt_workbench.netdisk_paths import LEGACY_REMINDERS_SIDECAR, LEGACY_STOCKS_SIDECAR
 from jt_workbench.services import object_storage, zsxq_netdisk
 from jt_workbench.services.reminder import client_item_from_row
 from jt_workbench.util import read_json_file, write_json_atomic
@@ -67,22 +68,29 @@ def _copy_table(legacy_db: Path, target_db: Path, table: str) -> int:
         dest.close()
 
 
-def _read_sidecar_items(settings, sidecar: str) -> list[dict[str, Any]]:
-    key = f"{object_storage.KEY_PREFIX}{sidecar}"
-    if not object_storage.object_exists(settings, key):
-        return []
-    try:
-        raw = object_storage.read_object(settings, key)
-        data = json.loads(raw.decode("utf-8"))
-    except Exception:
-        return []
-    if isinstance(data, list):
-        items = data
-    elif isinstance(data, dict):
-        items = data.get("items") or data.get("reminders") or data.get("content") or []
-    else:
-        items = []
-    return [item for item in items if isinstance(item, dict)]
+def _read_sidecar_items(
+    settings, sidecar: str, legacy_sidecar: str | None = None
+) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for candidate in (legacy_sidecar, sidecar):
+        if not candidate:
+            continue
+        key = f"{object_storage.KEY_PREFIX}{candidate}"
+        if not object_storage.object_exists(settings, key):
+            continue
+        try:
+            raw = object_storage.read_object(settings, key)
+            data = json.loads(raw.decode("utf-8"))
+        except Exception:
+            continue
+        if isinstance(data, list):
+            candidate_items = data
+        elif isinstance(data, dict):
+            candidate_items = data.get("items") or data.get("reminders") or data.get("content") or []
+        else:
+            candidate_items = []
+        items.extend(item for item in candidate_items if isinstance(item, dict))
+    return items
 
 
 def _write_sidecar(settings, sidecar: str, items: list[dict[str, Any]]) -> None:
@@ -99,14 +107,19 @@ def _merge_reminders(settings) -> int:
     legacy_items = [
         client_item_from_row(row) for row in _legacy_rows(settings.legacy_db_path, "reminder")
     ]
-    existing = _read_sidecar_items(settings, settings.reminder_sidecar)
+    existing = _read_sidecar_items(
+        settings, settings.reminder_sidecar, LEGACY_REMINDERS_SIDECAR
+    )
     merged: dict[str, dict[str, Any]] = {}
     for item in existing:
         item_id = str(item.get("id") or "").strip()
         if item_id:
             merged[item_id] = item
     added = 0
-    changed = not existing
+    target_exists = object_storage.object_exists(
+        settings, f"{object_storage.KEY_PREFIX}{settings.reminder_sidecar}"
+    )
+    changed = not existing or not target_exists
     for item in legacy_items:
         item_id = item.get("id") or ""
         if not item_id:
@@ -180,14 +193,19 @@ def _stock_item(row: dict[str, Any]) -> dict[str, Any]:
 def _merge_stocks(settings) -> int:
     legacy_items = [_stock_item(row) for row in _legacy_rows(settings.legacy_db_path, "stock_watch")]
     legacy_items = [item for item in legacy_items if item.get("id")]
-    existing = _read_sidecar_items(settings, settings.stocks_sidecar)
+    existing = _read_sidecar_items(
+        settings, settings.stocks_sidecar, LEGACY_STOCKS_SIDECAR
+    )
     merged: dict[str, dict[str, Any]] = {}
     for item in existing:
         item_id = str(item.get("id") or "").strip()
         if item_id:
             merged[item_id] = item
     added = 0
-    changed = not existing
+    target_exists = object_storage.object_exists(
+        settings, f"{object_storage.KEY_PREFIX}{settings.stocks_sidecar}"
+    )
+    changed = not existing or not target_exists
     for item in legacy_items:
         item_id = item["id"]
         old = merged.get(item_id)

@@ -780,7 +780,7 @@ export default function ZsxqPage() {
                     <ol className="zsxq-setup-steps">
                         <li>用浏览器登录知识星球网页版（wx.zsxq.com）。</li>
                         <li>打开开发者工具 Network，刷新页面，复制任意 api.zsxq.com 请求头里的完整 Cookie（需包含 <code>zsxq_access_token</code>）。</li>
-                        <li>粘贴到下方并保存。Cookie 会保存到百度网盘应用目录 <code>知识星球/.jt/config.json</code>（本机保留一份加密缓存），供客户端同步使用。</li>
+                        <li>粘贴到下方并保存。Cookie 会保存到百度网盘应用目录 <code>工作台数据/知识星球/config.json</code>（本机保留一份加密缓存），供客户端同步使用。</li>
                     </ol>
                     <textarea
                         className="input zsxq-cookie-input"
@@ -1310,7 +1310,7 @@ export default function ZsxqPage() {
                 )}
             >
                 <div className="field-hint zsxq-cookie-hint">
-                    粘贴浏览器 api.zsxq.com 请求头里的完整 Cookie（必须包含 <code>zsxq_access_token</code>）。保存后会写入百度网盘 <code>知识星球/.jt/config.json</code>，本机保留缓存副本。
+                    粘贴浏览器 api.zsxq.com 请求头里的完整 Cookie（必须包含 <code>zsxq_access_token</code>）。保存后会写入百度网盘 <code>工作台数据/知识星球/config.json</code>，本机保留缓存副本。
                     {overview?.configured ? ' 当前已配置 Cookie，留空保存不会覆盖，请粘贴新的 Cookie 以更换。' : ''}
                 </div>
                 <textarea

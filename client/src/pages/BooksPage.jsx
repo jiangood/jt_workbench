@@ -1,5 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {api, errorText} from '../api.js';
+import {readCloudText} from '../cloudData.js';
 import {formatBytes} from '../notes.js';
 import {
     BOOK_SORTS,
@@ -7,6 +8,7 @@ import {
     BOOKS_LIST_CACHE,
     BOOKS_PROGRESS_CACHE,
     BOOKS_SIDECAR,
+    BOOKS_SIDECAR_LEGACY,
     bookWithProgress,
     emptyProgressFile,
     formatRelativeTime,
@@ -534,7 +536,7 @@ export default function BooksPage({status}) {
                 setOffline(false);
                 setError('');
                 try {
-                    const text = await api.readText(BOOKS_SIDECAR);
+                    const text = await readCloudText(BOOKS_SIDECAR, BOOKS_SIDECAR_LEGACY);
                     const remoteProgress = normalizeProgressFile(text);
                     const mergedProgress = mergeProgressFiles(progressRef.current, remoteProgress);
                     progressRef.current = mergedProgress;

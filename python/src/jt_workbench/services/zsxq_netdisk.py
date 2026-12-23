@@ -18,14 +18,23 @@ from jt_workbench.models import (
     ZsxqSyncState,
     ZsxqTopic,
 )
+from jt_workbench.netdisk_paths import (
+    LEGACY_ZSXQ_CONFIG,
+    LEGACY_ZSXQ_META,
+    LEGACY_ZSXQ_TOPICS_PREFIX,
+    ZSXQ_CONFIG,
+    ZSXQ_META,
+    ZSXQ_TOPICS_PREFIX,
+)
 from jt_workbench.services import object_storage
 
 NETDISK_FOLDER = "知识星球"
-DATA_FOLDER = f"{NETDISK_FOLDER}/.jt"
-DATA_PREFIX = f"{object_storage.KEY_PREFIX}{DATA_FOLDER}/"
-CONFIG_KEY = f"{DATA_PREFIX}config.json"
-META_KEY = f"{DATA_PREFIX}meta.json"
-TOPICS_PREFIX = f"{DATA_PREFIX}topics/"
+CONFIG_KEY = f"{object_storage.KEY_PREFIX}{ZSXQ_CONFIG}"
+LEGACY_CONFIG_KEY = f"{object_storage.KEY_PREFIX}{LEGACY_ZSXQ_CONFIG}"
+META_KEY = f"{object_storage.KEY_PREFIX}{ZSXQ_META}"
+LEGACY_META_KEY = f"{object_storage.KEY_PREFIX}{LEGACY_ZSXQ_META}"
+TOPICS_PREFIX = f"{object_storage.KEY_PREFIX}{ZSXQ_TOPICS_PREFIX}"
+LEGACY_TOPICS_PREFIX = f"{object_storage.KEY_PREFIX}{LEGACY_ZSXQ_TOPICS_PREFIX}"
 
 _IMG_SRC_RE = re.compile(r'(?i)(<img\b[^>]*?\bsrc\s*=\s*["\'])((?:https?:)?//images\.zsxq\.com/[^"\']+)(["\'][^>]*>)')
 
@@ -75,6 +84,10 @@ def group_key(group_id: str) -> str:
 
 def topic_key(group_id: str) -> str:
     return f"{TOPICS_PREFIX}{group_key(group_id)}.json"
+
+
+def legacy_topic_key(group_id: str) -> str:
+    return f"{LEGACY_TOPICS_PREFIX}{group_key(group_id)}.json"
 
 
 def _basename(key: Any) -> str:
@@ -138,13 +151,25 @@ def _ensure_netdisk_image(settings, key: str, verified: set[str] | None = None) 
     return name
 
 
-def _read_json(settings, key: str) -> dict[str, Any] | None:
-    try:
-        raw = object_storage.read_object(settings, key)
-        data = json.loads(raw.decode("utf-8"))
-        return data if isinstance(data, dict) else None
-    except Exception:
-        return None
+def _read_json_source(
+    settings, key: str, legacy_key: str | None = None
+) -> tuple[dict[str, Any] | None, str | None]:
+    for candidate in (key, legacy_key):
+        if not candidate:
+            continue
+        try:
+            raw = object_storage.read_object(settings, candidate)
+            data = json.loads(raw.decode("utf-8"))
+            if isinstance(data, dict):
+                return data, candidate
+        except Exception:
+            continue
+    return None, None
+
+
+def _read_json(settings, key: str, legacy_key: str | None = None) -> dict[str, Any] | None:
+    data, _ = _read_json_source(settings, key, legacy_key)
+    return data
 
 
 def _save_json(settings, key: str, data: dict[str, Any]) -> None:
@@ -153,12 +178,17 @@ def _save_json(settings, key: str, data: dict[str, Any]) -> None:
 
 
 def load_cookie(settings) -> str:
-    """读取网盘共享 Cookie（知识星球/.jt/config.json）。"""
+    """读取网盘共享 Cookie（工作台数据/知识星球/config.json，兼容旧路径）。"""
     if not _remote_available(settings):
         return ""
-    data = _read_json(settings, CONFIG_KEY)
+    data, source = _read_json_source(settings, CONFIG_KEY, LEGACY_CONFIG_KEY)
     if not data:
         return ""
+    if source != CONFIG_KEY:
+        try:
+            _save_json(settings, CONFIG_KEY, data)
+        except Exception:
+            pass
     return str(data.get("cookie") or "").strip()
 
 
@@ -167,7 +197,7 @@ def save_cookie(settings, cookie: str) -> bool:
     if not value or not _remote_available(settings):
         return False
     try:
-        existing = _read_json(settings, CONFIG_KEY) or {}
+        existing = _read_json(settings, CONFIG_KEY, LEGACY_CONFIG_KEY) or {}
         payload = dict(existing)
         payload["cookie"] = value
         payload["updatedAt"] = _now_ms()
@@ -181,9 +211,9 @@ def clear_cookie(settings) -> bool:
     if not _remote_available(settings):
         return False
     try:
-        if not object_storage.object_exists(settings, CONFIG_KEY):
-            return True
-        object_storage.delete_object(settings, CONFIG_KEY)
+        for key in (CONFIG_KEY, LEGACY_CONFIG_KEY):
+            if object_storage.object_exists(settings, key):
+                object_storage.delete_object(settings, key)
         return True
     except Exception:
         return False
@@ -509,7 +539,7 @@ def export_topics(
     replace_groups: bool = False,
     logger=None,
 ) -> dict[str, Any]:
-    """把服务端 SQLite 中的知识星球数据导出为网盘共享 JSON（知识星球/.jt/）。"""
+    """把服务端 SQLite 中的知识星球数据导出为网盘共享 JSON（工作台数据/知识星球/）。"""
     if not _remote_available(settings):
         return {"skipped": True, "groups": 0, "topics": 0, "message": "百度网盘未授权或存储后端不是百度网盘"}
     try:
@@ -522,7 +552,7 @@ def export_topics(
                 value = str(gid or "").strip()
                 if value and value not in targets:
                     targets.append(value)
-        remote_meta = _read_json(settings, META_KEY)
+        remote_meta, meta_source = _read_json_source(settings, META_KEY, LEGACY_META_KEY)
         if remote_meta is None and group_ids is not None:
             group_ids = None
             group_rows = db.execute(select(ZsxqGroup)).scalars().all()
@@ -533,14 +563,23 @@ def export_topics(
         written_topics = 0
         for gid in targets:
             local_topics = grouped.get(gid, {})
-            remote_file = _read_json(settings, topic_key(gid)) or {}
+            new_topic_key = topic_key(gid)
+            remote_file, topic_source = _read_json_source(
+                settings, new_topic_key, legacy_topic_key(gid)
+            )
+            remote_file = remote_file or {}
             remote_topics = remote_file.get("topics") if isinstance(remote_file.get("topics"), dict) else {}
             if replace_groups:
                 merged = local_topics
             else:
                 merged = _merge_topic_maps(remote_topics, local_topics)
-            if replace_groups or merged != (remote_topics if isinstance(remote_topics, dict) else {}):
-                _save_json(settings, topic_key(gid), {"topics": merged})
+            needs_write = (
+                replace_groups
+                or merged != (remote_topics if isinstance(remote_topics, dict) else {})
+                or (topic_source is not None and topic_source != new_topic_key)
+            )
+            if needs_write:
+                _save_json(settings, new_topic_key, {"topics": merged})
             topic_counts[gid] = len(merged)
             written_topics += len(local_topics)
         meta = _build_meta(
@@ -551,7 +590,7 @@ def export_topics(
             sync_at,
             message,
         )
-        if meta != remote_meta:
+        if meta != remote_meta or (meta_source is not None and meta_source != META_KEY):
             _save_json(settings, META_KEY, meta)
         return {
             "skipped": False,
@@ -569,7 +608,7 @@ def remove_groups(settings, group_ids: list[str] | None = None, *, logger=None) 
     if not _remote_available(settings):
         return
     try:
-        meta = _read_json(settings, META_KEY) or {}
+        meta = _read_json(settings, META_KEY, LEGACY_META_KEY) or {}
         targets = list(group_ids or [])
         if group_ids is None:
             for gid in list((meta.get("topicCounts") or {}).keys()):
@@ -581,12 +620,12 @@ def remove_groups(settings, group_ids: list[str] | None = None, *, logger=None) 
                     targets.append(gid)
         target_set = set(targets)
         for gid in targets:
-            try:
-                key = topic_key(gid)
-                if object_storage.object_exists(settings, key):
-                    object_storage.delete_object(settings, key)
-            except Exception:
-                pass
+            for key in (topic_key(gid), legacy_topic_key(gid)):
+                try:
+                    if object_storage.object_exists(settings, key):
+                        object_storage.delete_object(settings, key)
+                except Exception:
+                    pass
         if group_ids is None:
             meta["groups"] = []
             meta["columns"] = []

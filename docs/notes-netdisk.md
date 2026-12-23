@@ -1,8 +1,8 @@
 # 笔记（百度网盘）
 
-笔记已完全由客户端管理，数据保存在百度网盘 `/apps/<应用名>/笔记/`：
+笔记已完全由客户端管理，笔记文件保存在百度网盘 `/apps/<应用名>/笔记/`，索引统一放在 `/apps/<应用名>/工作台数据/笔记/index.json`：
 
-- `笔记/.jt/index.json`：索引（`v` / `updatedAt` / `folders` / `notes`）。
+- `工作台数据/笔记/index.json`：索引（`v` / `updatedAt` / `folders` / `notes`）；首次读取兼容旧路径 `笔记/.jt/index.json` 并自动复制到新路径。
 - `笔记/<目录路径>/<标题>-<noteId前8位>.md`：
   - 明文模式：首行 `<!-- jt-note-meta: <base64(json)> -->`，其后为 Markdown 正文；
   - 加密模式：整文件 `v1:...` AES-GCM 密文，或保留逐笔记 `encryptedData` 密文。

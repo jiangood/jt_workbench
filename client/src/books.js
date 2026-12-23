@@ -1,5 +1,8 @@
+import {CLOUD_PATHS, LEGACY_CLOUD_PATHS} from './cloudData.js';
+
 export const BOOKS_DIR = '书籍';
-export const BOOKS_SIDECAR = '书籍/.jt/book-progress.json';
+export const BOOKS_SIDECAR = CLOUD_PATHS.bookProgress;
+export const BOOKS_SIDECAR_LEGACY = LEGACY_CLOUD_PATHS.bookProgress;
 export const BOOKS_LIST_CACHE = 'books_list';
 export const BOOKS_PROGRESS_CACHE = 'books_progress';
 export const READER_PREFS_CACHE = 'reader_prefs';

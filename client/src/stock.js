@@ -1,4 +1,7 @@
-export const STOCKS_SIDECAR = '鱼池/.jt/stocks.json';
+import {CLOUD_PATHS, LEGACY_CLOUD_PATHS} from './cloudData.js';
+
+export const STOCKS_SIDECAR = CLOUD_PATHS.stocks;
+export const STOCKS_SIDECAR_LEGACY = LEGACY_CLOUD_PATHS.stocks;
 export const STOCKS_CACHE = 'stocks_data';
 export const STOCKS_VERSION = 1;
 

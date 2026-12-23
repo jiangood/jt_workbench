@@ -1,7 +1,9 @@
 import {Solar} from 'lunar-javascript';
 import {newId} from './notes.js';
+import {CLOUD_PATHS, LEGACY_CLOUD_PATHS} from './cloudData.js';
 
-export const REMINDERS_SIDECAR = '提醒/.jt/reminders.json';
+export const REMINDERS_SIDECAR = CLOUD_PATHS.reminders;
+export const REMINDERS_SIDECAR_LEGACY = LEGACY_CLOUD_PATHS.reminders;
 export const REMINDERS_CACHE = 'reminders_data';
 export const REMINDERS_VERSION = 1;
 

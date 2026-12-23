@@ -7269,11 +7269,10 @@ p {
     gap: 4px;
 }
 
-.stock-table .btn.small,
-.stock-card .btn.small {
-    padding: 3px 8px;
-    font-size: 11px;
-    min-height: 26px;
+.stock-action-menu {
+    position: fixed;
+    top: 0;
+    right: 0;
 }
 
 .sig {

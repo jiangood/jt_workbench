@@ -1,5 +1,6 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {api, errorText} from '../api.js';
+import {CLOUD_PATHS, LEGACY_CLOUD_PATHS, readCloudText} from '../cloudData.js';
 import {
     buildPlainNoteFile,
     emptyIndex,
@@ -121,7 +122,7 @@ export default function NotesPage({status}) {
             }
         }
         try {
-            const raw = await api.readText('笔记/.jt/index.json');
+            const raw = await readCloudText(CLOUD_PATHS.notesIndex, LEGACY_CLOUD_PATHS.notesIndex);
             let next;
             if (raw == null || !raw.trim()) {
                 next = emptyIndex();
@@ -160,7 +161,7 @@ export default function NotesPage({status}) {
     const saveIndex = async (next) => {
         const normalized = normalizeIndex(next);
         normalized.updatedAt = Date.now();
-        await api.writeText('笔记/.jt/index.json', JSON.stringify(normalized));
+        await api.writeText(CLOUD_PATHS.notesIndex, JSON.stringify(normalized));
         setIndex(normalized);
         setOffline(false);
         await cacheWrite('notes_index', JSON.stringify(normalized));

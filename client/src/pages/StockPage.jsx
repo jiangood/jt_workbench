@@ -1,5 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {api, errorText} from '../api.js';
+import {readCloudText} from '../cloudData.js';
 import {newId} from '../notes.js';
 import {ConfirmModal, Modal} from '../components/Modal.jsx';
 import {
@@ -7,6 +8,7 @@ import {
     SIGNAL_CFG,
     STOCKS_CACHE,
     STOCKS_SIDECAR,
+    STOCKS_SIDECAR_LEGACY,
     buildStockCsv,
     diffPct,
     emptyStockFile,
@@ -264,6 +266,7 @@ export default function StockPage({status}) {
     const [quoteNonce, setQuoteNonce] = useState(0);
     const [editor, setEditor] = useState(null);
     const [confirm, setConfirm] = useState(null);
+    const [actionMenu, setActionMenu] = useState(null);
     const fileRef = useRef(emptyStockFile());
 
     useEffect(() => {
@@ -323,7 +326,7 @@ export default function StockPage({status}) {
             setFile(cached);
         }
         try {
-            const raw = await api.readText(STOCKS_SIDECAR);
+            const raw = await readCloudText(STOCKS_SIDECAR, STOCKS_SIDECAR_LEGACY);
             let remote = emptyStockFile();
             if (raw != null && String(raw).trim()) {
                 let parsed;
@@ -717,8 +720,21 @@ export default function StockPage({status}) {
                                         <td className="small-cell">{item.updDate || '—'}</td>
                                         <td>
                                             <div className="stock-row-actions">
-                                                <button className="btn small" onClick={() => setEditor({item})}>编辑</button>
-                                                <button className="btn small danger" onClick={() => setConfirm({item})}>删除</button>
+                                                <button
+                                                    className="link-btn row-more-btn"
+                                                    aria-label={`${item.name || item.code || '自选股'} 的更多操作`}
+                                                    onClick={(event) => {
+                                                        const rect = event.currentTarget.getBoundingClientRect();
+                                                        const id = item.id;
+                                                        setActionMenu((prev) => prev?.id === id ? null : {
+                                                            id,
+                                                            top: rect.bottom + 4,
+                                                            right: Math.max(8, window.innerWidth - rect.right),
+                                                        });
+                                                    }}
+                                                >
+                                                    ⋯
+                                                </button>
                                             </div>
                                         </td>
                                     </tr>
@@ -774,8 +790,21 @@ export default function StockPage({status}) {
                                         <div className="stock-card-text"><span>实控人</span>{item.actualController}</div>
                                     ) : null}
                                     <div className="stock-card-actions">
-                                        <button className="btn small" onClick={() => setEditor({item})}>编辑</button>
-                                        <button className="btn small danger" onClick={() => setConfirm({item})}>删除</button>
+                                        <button
+                                            className="link-btn row-more-btn"
+                                            aria-label={`${item.name || item.code || '自选股'} 的更多操作`}
+                                            onClick={(event) => {
+                                                const rect = event.currentTarget.getBoundingClientRect();
+                                                const id = item.id;
+                                                setActionMenu((prev) => prev?.id === id ? null : {
+                                                    id,
+                                                    top: rect.bottom + 4,
+                                                    right: Math.max(8, window.innerWidth - rect.right),
+                                                });
+                                            }}
+                                        >
+                                            ⋯
+                                        </button>
                                     </div>
                                 </div>
                             );
@@ -783,6 +812,24 @@ export default function StockPage({status}) {
                     </div>
                 </>
             )}
+
+            {actionMenu ? (
+                <>
+                    <div className="row-menu-mask" onClick={() => setActionMenu(null)}/>
+                    <div className="row-menu stock-action-menu" style={{top: actionMenu.top, right: actionMenu.right}}>
+                        <button onClick={() => {
+                            const item = file.items.find((row) => row.id === actionMenu.id);
+                            setActionMenu(null);
+                            if (item) setEditor({item});
+                        }}>编辑</button>
+                        <button className="danger" onClick={() => {
+                            const item = file.items.find((row) => row.id === actionMenu.id);
+                            setActionMenu(null);
+                            if (item) setConfirm({item});
+                        }}>删除</button>
+                    </div>
+                </>
+            ) : null}
 
             <div className="stock-footer muted small">
                 交易时段（09:15–11:30 / 13:00–15:00）自动刷新行情，非交易时段显示收盘价。本页面仅供个人持仓记录参考，不构成任何投资建议。

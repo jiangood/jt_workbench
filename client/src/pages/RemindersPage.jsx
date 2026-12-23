@@ -1,5 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {api, errorText} from '../api.js';
+import {readCloudText} from '../cloudData.js';
 import {newId} from '../notes.js';
 import {ConfirmModal, Modal} from '../components/Modal.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
@@ -9,6 +10,7 @@ import {
     OFFSET_OPTIONS,
     REMINDERS_CACHE,
     REMINDERS_SIDECAR,
+    REMINDERS_SIDECAR_LEGACY,
     TYPE_OPTIONS,
     countdownLabel,
     emptyReminderFile,
@@ -490,7 +492,7 @@ export default function RemindersPage({status, onBack}) {
             setFile(cached);
         }
         try {
-            const raw = await api.readText(REMINDERS_SIDECAR);
+            const raw = await readCloudText(REMINDERS_SIDECAR, REMINDERS_SIDECAR_LEGACY);
             let remote = emptyReminderFile();
             if (raw != null && String(raw).trim()) {
                 let parsed;

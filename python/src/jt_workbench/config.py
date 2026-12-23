@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from jt_workbench.netdisk_paths import REMINDERS_SIDECAR, STOCKS_SIDECAR
 from jt_workbench.util import parse_config_value, read_json_file, write_json_atomic
 
 logger = logging.getLogger("jt_workbench.config")
@@ -85,8 +86,8 @@ class Settings:
     cache_dir: Path
     config: dict[str, Any] = field(default_factory=dict)
     token: dict[str, Any] | None = None
-    reminder_sidecar: str = "提醒/.jt/reminders.json"
-    stocks_sidecar: str = "鱼池/.jt/stocks.json"
+    reminder_sidecar: str = REMINDERS_SIDECAR
+    stocks_sidecar: str = STOCKS_SIDECAR
     session_factory: Any = None
 
     def get(self, key: str, default: Any = None) -> Any:
@@ -310,8 +311,8 @@ def load_settings(data_dir: str | Path | None = None) -> Settings:
         config_path=base / "worker-config.json",
         token_path=base / "baidu-token.json",
         cache_dir=base / "baidu-cache",
-        reminder_sidecar=os.environ.get("REMINDER_SIDECAR") or "提醒/.jt/reminders.json",
-        stocks_sidecar=os.environ.get("STOCK_SIDECAR") or "鱼池/.jt/stocks.json",
+        reminder_sidecar=os.environ.get("REMINDER_SIDECAR") or REMINDERS_SIDECAR,
+        stocks_sidecar=os.environ.get("STOCK_SIDECAR") or STOCKS_SIDECAR,
     )
     _import_legacy_files(settings)
     values = _read_config_file(settings.config_path)

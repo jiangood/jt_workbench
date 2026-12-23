@@ -30,12 +30,8 @@ npm run tauri build -- --debug --no-bundle        # 本地调试构建
 - 百度网盘配置、令牌保存在本机应用数据目录；设置页填写 AppKey / SecretKey 后使用设备码授权。
 - 应用内更新下载统一走 Rust 侧加速：自动并发探测 GitHub 直连与镜像源（gh-proxy / ghfast / ghproxy.net / moeyy 等），按可用源分片并发下载（Android 6 连接、桌面 8 连接，失败自动切换源并续传）；下载后 Android 按 Release `.sha256` 校验，桌面端按 Tauri Updater 签名校验后再安装。
 - 用户数据位置：
-  - 笔记：`笔记/` + `.jt/index.json`
-  - 书籍：`书籍/`、`书籍/已读完/` + `.jt/book-progress.json`
-  - 音乐：`音乐/`
-  - 知识星球：`知识星球/.jt/` + `知识星球图片/`
-  - 提醒：`提醒/.jt/reminders.json`
-  - 鱼池：`鱼池/.jt/stocks.json`
+  - 统一 JSON 数据目录：`工作台数据/`（`笔记/index.json`、`书籍/book-progress.json`、`提醒/reminders.json`、`鱼池/stocks.json`、`知识星球/config.json`、`知识星球/meta.json`、`知识星球/topics/<group>.json`）
+  - 内容目录：笔记 `笔记/`、书籍 `书籍/` 与 `书籍/已读完/`、音乐 `音乐/`、知识星球图片 `知识星球图片/`
 - 鱼池行情由客户端 Rust 侧请求新浪/腾讯接口解析（避免 WebView CORS/Referer 限制），交易时段自动刷新；支持标签筛选、信号、编辑/停用/删除与 CSV 导出。
 
 ## 后台 worker（python/）
@@ -61,11 +57,11 @@ SYS_DATA_DIR=./data jt-worker migrate       # 从旧 open-admin.db 迁移数据�
 | `zsxqSync` | 每 30 分钟（:00 / :30） | 增量同步最新话题，按 24h 间隔同步专栏 |
 | `zsxqCommentBackfill` | 每 30 分钟（:10 / :40） | 历史评论、楼中楼与评论图片回填 |
 | `zsxqBackfill` | 每小时 :20 | 历史话题/专栏/图片/附件完整回填（可设 `ZSXQ_BACKFILL_ENABLED=false` 关闭） |
-| `reminderScan` | 每 10 分钟 | 读取网盘 `提醒/.jt/reminders.json`，按提醒时刻通过 SMTP 发送邮件 |
+| `reminderScan` | 每 10 分钟 | 读取网盘 `工作台数据/提醒/reminders.json`，按提醒时刻通过 SMTP 发送邮件 |
 
-- 知识星球 Cookie 优先读取网盘 `知识星球/.jt/config.json`（客户端可修改），同步/回填结果合并导出到 `知识星球/.jt/` 与 `知识星球图片/`；共享进程内锁与风控冷却。
+- 知识星球 Cookie 优先读取网盘 `工作台数据/知识星球/config.json`（客户端可修改），同步/回填结果合并导出到 `工作台数据/知识星球/` 与 `知识星球图片/`；共享进程内锁与风控冷却。
 - 提醒任务只读网盘 sidecar、不回写；已发送状态保存在 `/data/reminder-state.json`，避免重复发送。
-- 首次启动若 `/data/open-admin.db` 存在，会自动从旧库导入配置/百度令牌、复制知识星球表，并把旧 `reminder` / `stock_watch` 数据合并迁移到网盘 `提醒/.jt/reminders.json` 与 `鱼池/.jt/stocks.json`；旧库保持只读，可回滚。笔记/知识星球/书籍进度/音乐由旧后端或客户端直接维护在网盘。
+- 首次启动若 `/data/open-admin.db` 存在，会自动从旧库导入配置/百度令牌、复制知识星球表，并把旧 `reminder` / `stock_watch` 数据合并迁移到网盘 `工作台数据/提醒/reminders.json` 与 `工作台数据/鱼池/stocks.json`；旧库保持只读，可回滚。笔记/知识星球/书籍进度/音乐由旧后端或客户端直接维护在网盘。
 
 ### 配置（环境变量优先，其次 `/data/worker-config.json`）
 
