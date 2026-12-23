@@ -440,7 +440,7 @@
 }
 
 .note-title-item {
-    margin-bottom: 8px;
+    margin-bottom: 6px;
 
     .ant-form-item-explain-error {
         margin-top: 4px;
@@ -472,9 +472,7 @@
     flex-wrap: wrap;
     gap: 8px 12px;
     min-height: 30px;
-    margin-bottom: 14px;
-    padding-bottom: 12px;
-    border-bottom: 1px solid var(--oa-color-border, #e8e8e8);
+    margin-top: 12px;
     color: var(--oa-color-text-secondary, rgba(0, 0, 0, 0.65));
     font-size: 13px;
 }
@@ -673,8 +671,7 @@
     }
 
     .note-editor-meta {
-        margin-bottom: 12px;
-        padding-bottom: 10px;
+        margin-top: 10px;
         font-size: 12px;
     }
 

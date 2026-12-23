@@ -744,6 +744,15 @@ export default function NotesPage({status}) {
                             <div className="banner warn small">这篇笔记位于回收站，仅可查看；恢复后才能编辑。</div>
                         ) : null}
 
+                        <textarea
+                            className="content-editor"
+                            value={draft.content}
+                            onChange={(e) => patchDraft({content: e.target.value})}
+                            placeholder="在这里输入 Markdown 正文…"
+                            disabled={readOnly}
+                            spellCheck={false}
+                        />
+
                         <div className="editor-meta">
                             <label className="inline-label">
                                 <span>目录</span>
@@ -800,15 +809,6 @@ export default function NotesPage({status}) {
                                 />
                             ) : null}
                         </div>
-
-                        <textarea
-                            className="content-editor"
-                            value={draft.content}
-                            onChange={(e) => patchDraft({content: e.target.value})}
-                            placeholder="在这里输入 Markdown 正文…"
-                            disabled={readOnly}
-                            spellCheck={false}
-                        />
                         <div className="editor-foot">
                             <span className="muted small">
                                 {draft.dirty ? '有未保存修改' : '已同步'}

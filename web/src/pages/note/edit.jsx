@@ -878,26 +878,6 @@ export class NoteEditorPane extends React.Component {
                                         />
                                     </Form.Item>
 
-                                    <div className='note-editor-meta'>
-                                        <span className='note-meta-item'>
-                                            <FolderOutlined/>
-                                            <Form.Item name='folderId' noStyle>
-                                                <Select
-                                                    className='note-folder-select'
-                                                    variant='borderless'
-                                                    allowClear
-                                                    placeholder='未分类'
-                                                    options={folderOptions}
-                                                    popupMatchSelectWidth={false}
-                                                    aria-label='笔记目录'
-                                                />
-                                            </Form.Item>
-                                        </span>
-                                        {encrypted ? <Tag icon={<LockOutlined/>} color='gold' bordered={false}>
-                                            正文加密
-                                        </Tag> : null}
-                                    </div>
-
                                     <div className={`note-editor-main${previewOpen ? ' has-preview' : ''}`}>
                                         <div className='note-editor-pane'>
                                             {this.renderToolbar()}
@@ -918,6 +898,26 @@ export class NoteEditorPane extends React.Component {
                                                        dangerouslySetInnerHTML={{__html: previewHtml}}/>
                                                 : <div className='note-md-preview-empty'>（暂无正文）</div>}
                                         </div> : null}
+                                    </div>
+
+                                    <div className='note-editor-meta'>
+                                        <span className='note-meta-item'>
+                                            <FolderOutlined/>
+                                            <Form.Item name='folderId' noStyle>
+                                                <Select
+                                                    className='note-folder-select'
+                                                    variant='borderless'
+                                                    allowClear
+                                                    placeholder='未分类'
+                                                    options={folderOptions}
+                                                    popupMatchSelectWidth={false}
+                                                    aria-label='笔记目录'
+                                                />
+                                            </Form.Item>
+                                        </span>
+                                        {encrypted ? <Tag icon={<LockOutlined/>} color='gold' bordered={false}>
+                                            正文加密
+                                        </Tag> : null}
                                     </div>
 
                                     <footer className='note-editor-statusbar'>
