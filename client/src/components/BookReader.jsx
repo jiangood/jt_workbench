@@ -4,7 +4,13 @@ import * as pdfjsLib from 'pdfjs-dist';
 import PdfWorker from '../pdfWorker.js?worker';
 import {api, errorText} from '../api.js';
 import {Modal} from './Modal.jsx';
+import BookAiPanel, {ReaderSelectionBar} from './BookAiPanel.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
+import {
+    captureEpubContext,
+    capturePdfPageText,
+    normalizeSelectionText,
+} from '../readerAi.js';
 import {
     SPEECH_RATES,
     SPEECH_VOLUMES,
@@ -382,6 +388,16 @@ function PauseIcon() {
     );
 }
 
+function SparkleIcon() {
+    return (
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true">
+            <path d="M11 3.2l1.75 5.05L17.8 10l-5.05 1.75L11 16.8l-1.75-5.05L4.2 10l5.05-1.75L11 3.2z"/>
+            <path d="M18.2 14.2l.75 2.05 2.05.75-2.05.75-.75 2.05-.75-2.05-2.05-.75 2.05-.75.75-2.05z"/>
+            <path d="M5.2 16.5l.55 1.45 1.45.55-1.45.55-.55 1.45-.55-1.45-1.45-.55 1.45-.55.55-1.45z"/>
+        </svg>
+    );
+}
+
 function SkipIcon({direction = 1}) {
     return (
         <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"
@@ -599,6 +615,7 @@ function ReaderTopBar({
     onBack,
     onOpenToc,
     onOpenSettings,
+    onOpenAi,
     onCycleTheme,
     theme,
     speechAvailable = false,
@@ -614,6 +631,14 @@ function ReaderTopBar({
                 <div className="reader-title">{book.title}</div>
                 {chapterTitle ? <div className="reader-subtitle">{chapterTitle}</div> : null}
             </div>
+            <button
+                className="reader-icon-btn reader-ai-top-btn"
+                onClick={onOpenAi}
+                aria-label="AI 伴读"
+                title="AI 伴读"
+            >
+                <SparkleIcon/>
+            </button>
             {speechAvailable ? (
                 <button
                     className="reader-icon-btn"
@@ -632,6 +657,7 @@ function ReaderTopBar({
                         <div className="reader-menu-mask" onClick={onToggleMenu}/>
                         <div className="reader-menu">
                             <button onClick={() => { onToggleMenu(); onOpenSettings(); }}>阅读设置</button>
+                            <button onClick={() => { onToggleMenu(); onOpenAi(); }}>AI 伴读</button>
                             <button onClick={() => { onToggleMenu(); onCycleTheme(); }}>切换背景</button>
                         </div>
                     </>
@@ -729,8 +755,11 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     const [tocOpen, setTocOpen] = useState(false);
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
+    const [aiSelection, setAiSelection] = useState(null);
     const [seekValue, setSeekValue] = useState(null);
     const seekRef = useRef(null);
+    const aiRef = useRef(null);
+    const overlayRef = useRef(null);
     const [notice, setNotice] = useState('');
     const [speechAvailable] = useState(() => speechSupported());
     const [speechStatus, setSpeechStatus] = useState('idle');
@@ -802,6 +831,20 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
         if (match) return match.label;
         return spineIndex >= 0 ? `第 ${spineIndex + 1} 章` : book.title;
     }, [book.title]);
+
+    const captureAiContext = useCallback(async (selectedText) => {
+        const rendition = renditionRef.current;
+        if (!rendition) return {chapterTitle, context: ''};
+        const container = rendition.manager?.container || viewerRef.current;
+        const start = rendition.location?.start;
+        const spineIndex = Number.isFinite(Number(start?.index))
+            ? Number(start.index)
+            : chapterIndexRef.current;
+        return {
+            chapterTitle: currentTocTitle(start?.href || '', spineIndex),
+            context: captureEpubContext({rendition, container, selectedText}),
+        };
+    }, [chapterTitle, currentTocTitle]);
 
     /** 读取指定章节正文并切块；优先读取缓存章节，失败时回退当前已渲染内容 */
     const chapterSpeechChunks = useCallback(async (spineIndex, hrefHint = '') => {
@@ -1148,6 +1191,11 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
         let cancelled = false;
         let rendition = null;
         let ebook = null;
+        let selectionTimer = 0;
+        let extraScrollContainer = null;
+        const viewport = viewerRef.current;
+        const hideAiSelection = () => setAiSelection(null);
+        viewport?.addEventListener('scroll', hideAiSelection, {passive: true});
         exitingRef.current = false;
         try { speechRef.current?.stop(); } catch { /* ignore */ }
         chapterIndexRef.current = 0;
@@ -1195,6 +1243,57 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                 });
                 renditionRef.current = rendition;
                 ebookRef.current = ebook;
+                if (rendition.manager?.container && rendition.manager.container !== viewport) {
+                    extraScrollContainer = rendition.manager.container;
+                    extraScrollContainer.addEventListener('scroll', hideAiSelection, {passive: true});
+                }
+
+                const reportSelection = (contents) => {
+                    if (cancelled) return;
+                    const doc = contents?.document;
+                    if (!doc) return;
+                    let selection = null;
+                    let text = '';
+                    try {
+                        selection = doc.defaultView?.getSelection?.() || null;
+                        text = normalizeSelectionText(selection?.toString?.() || '');
+                    } catch {
+                        text = '';
+                    }
+                    if (!text || !selection?.rangeCount) {
+                        setAiSelection(null);
+                        return;
+                    }
+                    let rect = null;
+                    try {
+                        const range = selection.getRangeAt(0);
+                        const rects = Array.from(range.getClientRects())
+                            .filter((item) => item.width > 0 && item.height > 0);
+                        rect = rects[rects.length - 1] || range.getBoundingClientRect();
+                    } catch {
+                        rect = null;
+                    }
+                    const overlay = overlayRef.current;
+                    if (!rect || !overlay) return;
+                    const frameRect = doc.defaultView?.frameElement?.getBoundingClientRect?.()
+                        || {left: 0, top: 0};
+                    const overlayRect = overlay.getBoundingClientRect();
+                    const width = overlayRect.width || window.innerWidth || 360;
+                    const height = overlayRect.height || window.innerHeight || 640;
+                    const centerX = frameRect.left + rect.left + rect.width / 2 - overlayRect.left;
+                    const topY = frameRect.top + rect.top - overlayRect.top;
+                    const bottomY = frameRect.top + rect.bottom - overlayRect.top;
+                    const x = clamp(centerX, 110, Math.max(110, width - 110));
+                    const y = topY > 120 ? topY - 48 : clamp(bottomY + 10, 70, height - 120);
+                    setAiSelection({text, x, y});
+                };
+                const scheduleSelectionReport = (contents) => {
+                    if (selectionTimer) window.clearTimeout(selectionTimer);
+                    selectionTimer = window.setTimeout(() => {
+                        selectionTimer = 0;
+                        if (!cancelled) reportSelection(contents);
+                    }, 140);
+                };
 
                 rendition.hooks.content.register((contents) => {
                     if (cancelled) return;
@@ -1213,6 +1312,10 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                             else if (x > width * 0.72) zoneHandlerRef.current?.('right');
                             else zoneHandlerRef.current?.('center');
                         });
+                        const onSelectionChange = () => scheduleSelectionReport(contents);
+                        for (const eventName of ['mouseup', 'touchend', 'keyup', 'selectionchange']) {
+                            doc.addEventListener(eventName, onSelectionChange, {passive: true});
+                        }
                     } catch {
                         /* 忽略点击区域绑定失败 */
                     }
@@ -1361,6 +1464,10 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
 
         return () => {
             cancelled = true;
+            if (selectionTimer) window.clearTimeout(selectionTimer);
+            viewport?.removeEventListener('scroll', hideAiSelection);
+            extraScrollContainer?.removeEventListener('scroll', hideAiSelection);
+            setAiSelection(null);
             autoScrollRef.current = 0;
             try { speechRef.current?.stop(); } catch { /* ignore */ }
             try {
@@ -1415,6 +1522,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     }, [prefs.autoScrollSpeed, controlsVisible, loading, error, updatePrefs]);
 
     zoneHandlerRef.current = (zone) => {
+        setAiSelection(null);
         if (zone === 'center') {
             setControlsVisible((visible) => !visible);
             return;
@@ -1464,16 +1572,17 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     const currentIndex = clamp(chapterIndex, 0, Math.max(0, openCount - 1));
 
     return (
-        <div className="reader-overlay" style={themeStyle(theme)}>
+        <div className="reader-overlay" style={themeStyle(theme)} ref={overlayRef}>
             <ReaderTopBar
                 book={book}
                 chapterTitle={chapterTitle}
                 controlsVisible={controlsVisible}
                 menuOpen={menuOpen}
-                onToggleMenu={() => setMenuOpen((v) => !v)}
+                onToggleMenu={() => { setAiSelection(null); setMenuOpen((v) => !v); }}
                 onBack={closeReader}
-                onOpenToc={() => setTocOpen(true)}
-                onOpenSettings={() => setSettingsOpen(true)}
+                onOpenToc={() => { setAiSelection(null); setTocOpen(true); }}
+                onOpenSettings={() => { setAiSelection(null); setSettingsOpen(true); }}
+                onOpenAi={() => { setAiSelection(null); setMenuOpen(false); aiRef.current?.open(); }}
                 onCycleTheme={cycleTheme}
                 theme={theme}
                 speechAvailable={speechAvailable}
@@ -1502,6 +1611,30 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                 {!loading && error ? <ReaderError error={error} onRetry={retry} onClose={closeReader}/> : null}
                 {notice ? <div className="reader-toast">{notice}</div> : null}
             </div>
+            <ReaderSelectionBar
+                selection={aiSelection}
+                onExplain={() => {
+                    const text = aiSelection?.text;
+                    setAiSelection(null);
+                    if (text) aiRef.current?.run('explain', text);
+                }}
+                onTranslate={() => {
+                    const text = aiSelection?.text;
+                    setAiSelection(null);
+                    if (text) aiRef.current?.run('translate', text);
+                }}
+                onAttach={() => {
+                    const text = aiSelection?.text;
+                    setAiSelection(null);
+                    if (text) aiRef.current?.attach(text);
+                }}
+            />
+            <BookAiPanel
+                ref={aiRef}
+                book={book}
+                chapterTitle={chapterTitle}
+                getContext={captureAiContext}
+            />
             <ReaderBottomBar
                 controlsVisible={controlsVisible}
                 chapterTitle={chapterTitle}
@@ -1619,6 +1752,8 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
     const onCacheUpdatedRef = useRef(onCacheUpdated);
     const lastReportRef = useRef({progress: -1, ts: 0});
     const initialRef = useRef({progress: safeProgress(book.progress)});
+    const aiRef = useRef(null);
+    const pdfPageTextCacheRef = useRef(new Map());
 
     useEffect(() => { onProgressRef.current = onProgress; }, [onProgress]);
     useEffect(() => { onCacheUpdatedRef.current = onCacheUpdated; }, [onCacheUpdated]);
@@ -1648,6 +1783,26 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
         setError(errorText(err));
     }, []);
 
+    const capturePdfAiContext = useCallback(async () => {
+        const pdf = pdfRef.current;
+        const page = currentPageRef.current;
+        let text = '';
+        if (pdf) {
+            const cache = pdfPageTextCacheRef.current;
+            if (cache.has(page)) {
+                text = cache.get(page);
+            } else {
+                text = await capturePdfPageText(pdf, page);
+                if (cache.size > 24) cache.clear();
+                cache.set(page, text);
+            }
+        }
+        return {
+            chapterTitle: pageCount > 0 ? `第 ${page + 1} / ${pageCount} 页` : 'PDF',
+            context: text,
+        };
+    }, [pageCount]);
+
     useEffect(() => {
         const stage = stageRef.current;
         if (!stage) return undefined;
@@ -1676,6 +1831,7 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
         currentPageRef.current = 0;
         pendingScrollRef.current = null;
         lastReportRef.current = {progress: -1, ts: 0};
+        pdfPageTextCacheRef.current.clear();
 
         (async () => {
             try {
@@ -1877,6 +2033,14 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
                         {pageCount > 0 ? `PDF · 第 ${pageIndex + 1} / ${pageCount} 页 · ${percent}%` : 'PDF'}
                     </div>
                 </div>
+                <button
+                    className="reader-icon-btn reader-ai-top-btn"
+                    onClick={() => aiRef.current?.open()}
+                    aria-label="AI 伴读"
+                    title="AI 伴读"
+                >
+                    <SparkleIcon/>
+                </button>
                 <span className="pdf-top-spacer"/>
             </div>
             <div className="pdf-stage" ref={stageRef}>
@@ -1944,6 +2108,12 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
                     </button>
                 </div>
             </div>
+            <BookAiPanel
+                ref={aiRef}
+                book={book}
+                chapterTitle={pageCount > 0 ? `第 ${pageIndex + 1} / ${pageCount} 页` : 'PDF'}
+                getContext={capturePdfAiContext}
+            />
         </div>
     );
 }

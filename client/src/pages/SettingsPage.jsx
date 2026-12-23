@@ -981,9 +981,9 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
             <section className="card settings-card">
                 <div className="section-head">
                     <div>
-                        <h3>AI 歌曲信息</h3>
+                        <h3>AI 模型（歌曲信息 / 阅读伴读）</h3>
                         <p className="muted small">
-                            音乐页「AI 纠正歌曲信息」会结合 OpenAI 兼容模型与音乐网站完善歌曲信息，人工确认后写入音频标签并重命名网盘文件。
+                            音乐页「AI 纠正歌曲信息」与阅读页「AI 伴读」共用本机 OpenAI 兼容模型配置；伴读支持划词解释/翻译、总结当前内容与连续提问。
                         </p>
                     </div>
                     <button className="btn" onClick={openAiConfigEditor} disabled={!!busy || aiSaving}>
@@ -1004,7 +1004,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                     <div className="settings-kv">
                         <div className="settings-kv-label">API Key</div>
                         <div className="settings-kv-value">
-                            {aiConfig?.hasApiKey ? '已保存（仅本机）' : '未填写（默认尝试免费模型，额度受限时回退音乐网站）'}
+                            {aiConfig?.hasApiKey ? '已保存（仅本机）' : '未填写（默认尝试免费模型，额度受限时自动回退备用免费模型）'}
                         </div>
                     </div>
                     <div className="settings-kv">
@@ -1013,7 +1013,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                     </div>
                 </div>
                 <p className="field-hint" style={{marginTop: 10}}>
-                    默认使用 OpenCode 免费模型（deepseek-v4.1-flash-free）；免费额度受限时会自动尝试备用免费模型，仍不可用时使用音乐网站校验结果。需要更稳定效果时，可在「配置」中填写 OpenCode API Key 或其他 OpenAI 兼容服务的地址、模型与密钥。
+                    默认使用 OpenCode 免费模型（deepseek-v4.1-flash-free）；免费额度受限时会自动尝试备用免费模型，伴读请求在备用模型也不可用时进入冷却重试，音乐信息仍会回退音乐网站校验。需要更稳定效果时，可在「配置」中填写 OpenCode API Key 或其他 OpenAI 兼容服务的地址、模型与密钥。
                 </p>
             </section>
 
@@ -1209,7 +1209,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                     </button>
                 </div>
                 <p className="field-hint" style={{marginTop: 10}}>
-                    请求由本机直接发送至 Base URL 的 <code>/chat/completions</code> 接口（OpenAI 兼容格式）；API Key 仅保存在本机应用数据目录。默认免费配置额度受限时会尝试备用免费模型；音乐网站（QQ 音乐、酷狗音乐、网易云音乐、LRCLIB）检索无需额外配置。
+                    请求由本机直接发送至 Base URL 的 <code>/chat/completions</code> 接口（OpenAI 兼容格式），歌曲信息与阅读伴读共用；API Key 仅保存在本机应用数据目录。默认免费配置额度受限时会尝试备用免费模型；音乐网站（QQ 音乐、酷狗音乐、网易云音乐、LRCLIB）检索无需额外配置。
                 </p>
             </Modal>
 
