@@ -42,6 +42,15 @@ export const api = {
     musicList: () => invoke('music_list'),
     musicCacheFile: (id, path, version, format, keepIds = []) =>
         invoke('music_cache_file', {id, path, version, format, keepIds}),
+    musicAutoCacheStart: (tracks, currentId = null) =>
+        invoke('music_auto_cache_start', {tracks, currentId: currentId || null}),
+    musicAutoCacheCancel: () => invoke('music_auto_cache_cancel'),
+    backgroundTaskStart: (kind, title, message = '', percent = null, cancellable = true) =>
+        invoke('background_task_start', {kind, title, message, percent, cancellable}),
+    backgroundTaskProgress: (id, percent = null, message = '') =>
+        invoke('background_task_progress', {id, percent, message}),
+    backgroundTaskFinish: (id, success = true, message = '') =>
+        invoke('background_task_finish', {id, success, message}),
     musicCacheStats: () => invoke('music_cache_stats'),
     musicCacheClear: (keepId = null) =>
         invoke('music_cache_clear', {keepId: keepId || null}),

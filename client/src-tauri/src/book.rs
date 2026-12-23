@@ -1,10 +1,13 @@
+use crate::task_service::BackgroundTask;
 use crate::{baidu, store};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
 use std::fs;
-use std::path::PathBuf;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
 const BOOKS_DIR: &str = "书籍";
@@ -117,6 +120,7 @@ fn book_rel_for(name: &str, finished: bool) -> String {
     }
 }
 
+#[cfg(test)]
 fn validate_bytes(bytes: &[u8], format: &str) -> Result<(), String> {
     if bytes.is_empty() {
         return Err("下载的文件为空".into());
@@ -202,15 +206,6 @@ fn cover_available(app: &AppHandle, id: &str, version: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn read_cache_file(path: &PathBuf, format: &str) -> Option<Vec<u8>> {
-    let bytes = fs::read(path).ok()?;
-    if validate_bytes(&bytes, format).is_ok() {
-        Some(bytes)
-    } else {
-        None
-    }
-}
-
 fn write_atomic(path: &PathBuf, bytes: &[u8]) -> Result<(), String> {
     let parent = path
         .parent()
@@ -237,19 +232,17 @@ fn write_atomic(path: &PathBuf, bytes: &[u8]) -> Result<(), String> {
     })
 }
 
-fn write_cache(
+fn write_cache_meta(
     app: &AppHandle,
     id: &str,
     format: &str,
     rel: &str,
     version: &str,
-    bytes: &[u8],
+    size: u64,
 ) -> Result<(), String> {
-    let file = cache_file(app, id, format)?;
-    write_atomic(&file, bytes)?;
     let meta = CacheMeta {
         version: version.to_string(),
-        size: bytes.len() as u64,
+        size,
         format: format.to_string(),
         path: rel.to_string(),
         cached_at: std::time::SystemTime::now()
@@ -270,6 +263,56 @@ fn write_cache(
         let _ = fs::remove_file(other);
     }
     Ok(())
+}
+
+fn validate_file_format(path: &Path, format: &str) -> Result<(), String> {
+    let meta = fs::metadata(path).map_err(|e| format!("读取书籍文件失败：{e}"))?;
+    if !meta.is_file() || meta.len() == 0 {
+        return Err("下载的文件为空".into());
+    }
+    let mut file = fs::File::open(path).map_err(|e| format!("打开书籍文件失败：{e}"))?;
+    let mut head = [0u8; 8];
+    let n = file
+        .read(&mut head)
+        .map_err(|e| format!("读取书籍文件失败：{e}"))?;
+    if format.eq_ignore_ascii_case("pdf") {
+        if head[..n.min(5)] == *b"%PDF-" {
+            return Ok(());
+        }
+        return Err("下载的文件不是有效的 PDF".into());
+    }
+    if !head[..n.min(2)] .eq(b"PK") {
+        return Err("下载的文件不是有效的 EPUB".into());
+    }
+    let needle = b"META-INF/container.xml";
+    file.seek(SeekFrom::Start(0))
+        .map_err(|e| format!("读取书籍文件失败：{e}"))?;
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut carry: Vec<u8> = Vec::new();
+    loop {
+        let count = file
+            .read(&mut buffer)
+            .map_err(|e| format!("读取书籍文件失败：{e}"))?;
+        if count == 0 {
+            break;
+        }
+        let mut window = Vec::with_capacity(carry.len() + count);
+        window.extend_from_slice(&carry);
+        window.extend_from_slice(&buffer[..count]);
+        if window
+            .windows(needle.len())
+            .any(|window| window == needle)
+        {
+            return Ok(());
+        }
+        let keep = needle.len().saturating_sub(1);
+        carry = if window.len() > keep {
+            window[window.len() - keep..].to_vec()
+        } else {
+            window
+        };
+    }
+    Err("下载的文件不是有效的 EPUB".into())
 }
 
 fn cache_info(app: &AppHandle, id: &str, format: &str, version: &str) -> Value {
@@ -530,14 +573,15 @@ pub async fn book_set_finished(
     ))
 }
 
-async fn load_book_bytes(
+async fn ensure_book_cache_file(
     app: &AppHandle,
     id: &str,
     path: &str,
     version: &str,
     format: Option<String>,
     store_cache: bool,
-) -> Result<(Vec<u8>, String), String> {
+    task: Option<&BackgroundTask>,
+) -> Result<(PathBuf, String, bool), String> {
     let id = safe_id(id)?;
     let (rel, detected_format) = validate_book_path(path)?;
     let format = format
@@ -561,40 +605,107 @@ async fn load_book_bytes(
         .as_ref()
         .map(|m| m.version == normalized_version && m.format == format)
         .unwrap_or(false);
-    if cache_current {
-        if let Some(bytes) = read_cache_file(&file, &format) {
-            return Ok((bytes, format));
-        }
+    if cache_current && validate_file_format(&file, &format).is_ok() {
+        return Ok((file, format, false));
     }
-    let cached_any = || read_cache_file(&file, &format);
+    let cached_any = validate_file_format(&file, &format).is_ok();
     let cfg = match baidu::ensure_config(app, false) {
         Ok(cfg) => cfg,
         Err(err) => {
-            if let Some(bytes) = cached_any() {
-                return Ok((bytes, format));
+            if cached_any {
+                return Ok((file, format, false));
             }
             return Err(err);
         }
     };
-    match baidu::read_bytes_remote(app, &cfg, &rel).await {
-        Ok(Some(bytes)) => {
-            validate_bytes(&bytes, &format)?;
-            if store_cache {
-                write_cache(app, &id, &format, &rel, &normalized_version, &bytes)?;
+    let dir = cache_dir(app)?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let temp = dir.join(format!(".{}.{}.tmp-{}", id, format, nanos));
+    if let Some(task) = task {
+        if task.progress(Some(0), "正在下载书籍…").await {
+            return Err("已取消下载".into());
+        }
+    }
+    let mut last_emit = Instant::now() - Duration::from_secs(1);
+    let mut last_total: Option<u64> = None;
+    let result = baidu::download_remote_to_file_advanced(
+        app,
+        &cfg,
+        &rel,
+        &temp,
+        false,
+        |received, total| {
+            if total.is_some() {
+                last_total = total;
             }
-            Ok((bytes, format))
+            let now = Instant::now();
+            if now.duration_since(last_emit).as_millis() >= 150 {
+                last_emit = now;
+                let known_total = total.or(last_total);
+                if let Some(task) = task {
+                    let percent = known_total
+                        .filter(|value| *value > 0)
+                        .map(|value| {
+                            ((received as f64 / value as f64) * 100.0)
+                                .round()
+                                .min(100.0) as u32
+                        });
+                    let message = match known_total {
+                        Some(value) if value > 0 => {
+                            format!("已下载 {} / {}", received, value)
+                        }
+                        _ => format!("已下载 {}", received),
+                    };
+                    if task.report(percent, message) {
+                        return false;
+                    }
+                }
+            }
+            true
+        },
+    )
+    .await;
+    match result {
+        Ok(Some(size)) => {
+            if let Err(err) = validate_file_format(&temp, &format) {
+                let _ = fs::remove_file(&temp);
+                if cached_any {
+                    return Ok((file, format, false));
+                }
+                return Err(err);
+            }
+            if store_cache {
+                if file.exists() {
+                    let _ = fs::remove_file(&file);
+                }
+                fs::rename(&temp, &file).map_err(|e| {
+                    let _ = fs::remove_file(&temp);
+                    format!("保存书籍缓存失败：{e}")
+                })?;
+                write_cache_meta(app, &id, &format, &rel, &normalized_version, size)?;
+                Ok((file, format, false))
+            } else {
+                Ok((temp, format, true))
+            }
         }
         Ok(None) => {
-            if let Some(bytes) = cached_any() {
-                return Ok((bytes, format));
+            let _ = fs::remove_file(&temp);
+            if cached_any {
+                Ok((file, format, false))
+            } else {
+                Err(format!("百度网盘书籍不存在：{rel}"))
             }
-            Err(format!("百度网盘书籍不存在：{rel}"))
         }
         Err(err) => {
-            if let Some(bytes) = cached_any() {
-                return Ok((bytes, format));
+            let _ = fs::remove_file(&temp);
+            if cached_any {
+                Ok((file, format, false))
+            } else {
+                Err(err)
             }
-            Err(err)
         }
     }
 }
@@ -608,16 +719,65 @@ pub async fn book_get_file(
     format: Option<String>,
     cache: Option<bool>,
 ) -> Result<tauri::ipc::Response, String> {
-    let (bytes, _) = load_book_bytes(
-        &app,
-        &id,
-        &path,
-        &version,
-        format,
-        cache.unwrap_or(true),
-    )
-    .await?;
-    Ok(tauri::ipc::Response::new(bytes))
+    let label = path
+        .rsplit('/')
+        .next()
+        .unwrap_or(path.as_str())
+        .to_string();
+    let store_cache = cache.unwrap_or(true);
+    let task = if cache == Some(false) {
+        None
+    } else {
+        Some(
+            BackgroundTask::start(
+                "book-load",
+                &format!("读取书籍 {}", label),
+                "正在准备书籍…",
+                Some(0),
+            )
+            .await,
+        )
+    };
+    let result: Result<Vec<u8>, String> = async {
+        let (file_path, _fmt, temp) = ensure_book_cache_file(
+            &app,
+            &id,
+            &path,
+            &version,
+            format,
+            store_cache,
+            task.as_ref(),
+        )
+        .await?;
+        if let Some(task) = &task {
+            if task.progress(None, "正在载入阅读内容…").await {
+                if temp {
+                    let _ = fs::remove_file(&file_path);
+                }
+                return Err("已取消下载".into());
+            }
+        }
+        let bytes = fs::read(&file_path).map_err(|e| format!("读取书籍文件失败：{e}"))?;
+        if temp {
+            let _ = fs::remove_file(&file_path);
+        }
+        Ok(bytes)
+    }
+    .await;
+    match result {
+        Ok(bytes) => {
+            if let Some(task) = task {
+                task.finish(true, "书籍已就绪").await;
+            }
+            Ok(tauri::ipc::Response::new(bytes))
+        }
+        Err(err) => {
+            if let Some(task) = task {
+                task.finish(false, &err).await;
+            }
+            Err(err)
+        }
+    }
 }
 
 #[tauri::command]
@@ -628,20 +788,56 @@ pub async fn book_cache_file(
     version: String,
     format: Option<String>,
 ) -> Result<Value, String> {
-    let (bytes, fmt) = load_book_bytes(&app, &id, &path, &version, format, true).await?;
-    let size = bytes.len() as u64;
-    let meta = read_meta(&app, &id);
-    let cached_version = meta
-        .as_ref()
-        .map(|m| m.version.clone())
-        .filter(|value| !value.trim().is_empty());
-    Ok(json!({
-        "cachedSize": size,
-        "cachedVersion": cached_version,
-        "cachedAt": meta.as_ref().map(|m| m.cached_at),
-        "cacheStale": cached_version.as_deref().map(|v| v != version.trim()).unwrap_or(false),
-        "format": fmt,
-    }))
+    let label = path
+        .rsplit('/')
+        .next()
+        .unwrap_or(path.as_str())
+        .to_string();
+    let task = BackgroundTask::start(
+        "book-cache",
+        &format!("离线缓存 {}", label),
+        "正在准备下载…",
+        Some(0),
+    )
+    .await;
+    let result: Result<(u64, String), String> = async {
+        let (file_path, fmt, _) = ensure_book_cache_file(
+            &app,
+            &id,
+            &path,
+            &version,
+            format,
+            true,
+            Some(&task),
+        )
+        .await?;
+        let size = fs::metadata(&file_path)
+            .map(|meta| meta.len())
+            .map_err(|e| format!("读取书籍缓存失败：{e}"))?;
+        Ok((size, fmt))
+    }
+    .await;
+    match result {
+        Ok((size, fmt)) => {
+            task.finish(true, "书籍已缓存到本机").await;
+            let meta = read_meta(&app, &id);
+            let cached_version = meta
+                .as_ref()
+                .map(|m| m.version.clone())
+                .filter(|value| !value.trim().is_empty());
+            Ok(json!({
+                "cachedSize": size,
+                "cachedVersion": cached_version,
+                "cachedAt": meta.as_ref().map(|m| m.cached_at),
+                "cacheStale": cached_version.as_deref().map(|v| v != version.trim()).unwrap_or(false),
+                "format": fmt,
+            }))
+        }
+        Err(err) => {
+            task.finish(false, &err).await;
+            Err(err)
+        }
+    }
 }
 
 #[tauri::command]

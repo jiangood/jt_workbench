@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::AppHandle;
@@ -1071,32 +1071,17 @@ async fn upload_block(
     Err("百度网盘上传分片失败：授权刷新后仍无法上传".into())
 }
 
-pub(crate) async fn save_bytes_remote(
+async fn precreate_upload(
     app: &AppHandle,
-    cfg: &AppConfig,
-    rel: &str,
-    bytes: &[u8],
-) -> Result<(), String> {
-    if bytes.is_empty() {
-        return Err("不能上传空文件".into());
-    }
-    if bytes.len() > UPLOAD_BLOCK_SIZE * MAX_UPLOAD_BLOCKS {
-        return Err("文件超过百度网盘单文件 4GB 限制".into());
-    }
-    let remote = remote_path(cfg, rel)?;
-    ensure_parent_dirs(app, cfg, &remote).await?;
-    let mut md5s = Vec::new();
-    let mut blocks: Vec<&[u8]> = Vec::new();
-    for chunk in bytes.chunks(UPLOAD_BLOCK_SIZE) {
-        md5s.push(md5_hex(chunk));
-        blocks.push(chunk);
-    }
-    let block_list = serde_json::to_string(&md5s).map_err(|e| e.to_string())?;
+    remote: &str,
+    size: u64,
+    block_list: &str,
+) -> Result<(String, String, Vec<usize>), String> {
     let pre_form: Vec<(String, String)> = vec![
-        ("path".to_string(), remote.clone()),
-        ("size".into(), bytes.len().to_string()),
+        ("path".to_string(), remote.to_string()),
+        ("size".into(), size.to_string()),
         ("isdir".into(), "0".into()),
-        ("block_list".into(), block_list.clone()),
+        ("block_list".into(), block_list.to_string()),
         ("autoinit".into(), "1".into()),
         ("rtype".into(), "3".into()),
     ];
@@ -1123,32 +1108,29 @@ pub(crate) async fn save_bytes_remote(
             .iter()
             .filter_map(|v| json_u64(v).map(|n| n as usize))
             .collect(),
-        _ => (0..blocks.len()).collect(),
+        _ => Vec::new(),
     };
-    if !needed.is_empty() {
-        let upload_base = locate_upload(app, &remote, &upload_id).await?;
-        for index in needed {
-            if index >= blocks.len() {
-                return Err("百度网盘预上传返回的分片序号异常".into());
-            }
-            upload_block(
-                app,
-                &upload_base,
-                &remote,
-                &upload_id,
-                index,
-                blocks[index],
-                &md5s[index],
-            )
-            .await?;
-        }
-    }
+    let upload_base = if needed.is_empty() {
+        String::new()
+    } else {
+        locate_upload(app, remote, &upload_id).await?
+    };
+    Ok((upload_id, upload_base, needed))
+}
+
+async fn create_uploaded_file(
+    app: &AppHandle,
+    remote: &str,
+    size: u64,
+    block_list: &str,
+    upload_id: &str,
+) -> Result<(), String> {
     let create_form: Vec<(String, String)> = vec![
-        ("path".to_string(), remote.clone()),
-        ("size".into(), bytes.len().to_string()),
+        ("path".to_string(), remote.to_string()),
+        ("size".into(), size.to_string()),
         ("isdir".into(), "0".into()),
-        ("block_list".into(), block_list),
-        ("uploadid".into(), upload_id),
+        ("block_list".into(), block_list.to_string()),
+        ("uploadid".into(), upload_id.to_string()),
         ("rtype".into(), "3".into()),
     ];
     let create_payload = api_call_form(
@@ -1162,6 +1144,165 @@ pub(crate) async fn save_bytes_remote(
     check_ok("创建文件", &create_payload, &[])?;
     Ok(())
 }
+
+/// 字节形式上传（保留原接口，不带进度/取消）。
+pub(crate) async fn save_bytes_remote(
+    app: &AppHandle,
+    cfg: &AppConfig,
+    rel: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
+    save_bytes_remote_with_progress(app, cfg, rel, bytes, |_, _| true).await
+}
+
+/// 字节形式上传，回调返回 `false` 时取消上传。
+pub(crate) async fn save_bytes_remote_with_progress<F>(
+    app: &AppHandle,
+    cfg: &AppConfig,
+    rel: &str,
+    bytes: &[u8],
+    mut on_progress: F,
+) -> Result<(), String>
+where
+    F: FnMut(u64, u64) -> bool,
+{
+    if bytes.is_empty() {
+        return Err("不能上传空文件".into());
+    }
+    if bytes.len() > UPLOAD_BLOCK_SIZE * MAX_UPLOAD_BLOCKS {
+        return Err("文件超过百度网盘单文件 4GB 限制".into());
+    }
+    let remote = remote_path(cfg, rel)?;
+    ensure_parent_dirs(app, cfg, &remote).await?;
+    let mut md5s = Vec::new();
+    let mut blocks: Vec<&[u8]> = Vec::new();
+    for chunk in bytes.chunks(UPLOAD_BLOCK_SIZE) {
+        md5s.push(md5_hex(chunk));
+        blocks.push(chunk);
+    }
+    let block_list = serde_json::to_string(&md5s).map_err(|e| e.to_string())?;
+    let size = bytes.len() as u64;
+    let (upload_id, upload_base, mut needed) =
+        precreate_upload(app, &remote, size, &block_list).await?;
+    if needed.is_empty() && !blocks.is_empty() {
+        needed = (0..blocks.len()).collect();
+    }
+    if !needed.is_empty() {
+        let already = blocks
+            .len()
+            .saturating_sub(needed.len());
+        let mut received = blocks
+            .iter()
+            .take(already)
+            .map(|block| block.len() as u64)
+            .sum::<u64>();
+        for index in needed {
+            if index >= blocks.len() {
+                return Err("百度网盘预上传返回的分片序号异常".into());
+            }
+            let length = blocks[index].len() as u64;
+            upload_block(
+                app,
+                &upload_base,
+                &remote,
+                &upload_id,
+                index,
+                blocks[index],
+                &md5s[index],
+            )
+            .await?;
+            received = (received + length).min(size);
+            if !on_progress(received, size) {
+                return Err("已取消上传".into());
+            }
+        }
+    }
+    create_uploaded_file(app, &remote, size, &block_list, &upload_id).await?;
+    Ok(())
+}
+
+/// 从本地文件流式上传，避免整文件读入内存；支持进度回调/取消。
+pub(crate) async fn save_file_remote_with_progress<F>(
+    app: &AppHandle,
+    cfg: &AppConfig,
+    rel: &str,
+    local_path: &Path,
+    mut on_progress: F,
+) -> Result<(), String>
+where
+    F: FnMut(u64, u64) -> bool,
+{
+    use std::fs::File;
+    use std::io::{Read, Seek, SeekFrom};
+    let meta = fs::metadata(local_path).map_err(|e| format!("读取待上传文件失败：{e}"))?;
+    if !meta.is_file() {
+        return Err("待上传文件不存在".into());
+    }
+    let size = meta.len();
+    if size == 0 {
+        return Err("不能上传空文件".into());
+    }
+    if size > (UPLOAD_BLOCK_SIZE as u64) * (MAX_UPLOAD_BLOCKS as u64) {
+        return Err("文件超过百度网盘单文件 4GB 限制".into());
+    }
+    let remote = remote_path(cfg, rel)?;
+    ensure_parent_dirs(app, cfg, &remote).await?;
+    let mut file = File::open(local_path).map_err(|e| format!("打开待上传文件失败：{e}"))?;
+    let block_count = ((size + UPLOAD_BLOCK_SIZE as u64 - 1) / UPLOAD_BLOCK_SIZE as u64) as usize;
+    let mut md5s = Vec::with_capacity(block_count);
+    let mut buffer = vec![0u8; UPLOAD_BLOCK_SIZE];
+    for index in 0..block_count {
+        let start = (index * UPLOAD_BLOCK_SIZE) as u64;
+        let want = ((size - start) as usize).min(UPLOAD_BLOCK_SIZE);
+        file.seek(SeekFrom::Start(start))
+            .map_err(|e| format!("定位待上传文件失败：{e}"))?;
+        file.read_exact(&mut buffer[..want])
+            .map_err(|e| format!("读取待上传文件失败：{e}"))?;
+        md5s.push(md5_hex(&buffer[..want]));
+    }
+    let block_list = serde_json::to_string(&md5s).map_err(|e| e.to_string())?;
+    let (upload_id, upload_base, mut needed) =
+        precreate_upload(app, &remote, size, &block_list).await?;
+    if needed.is_empty() {
+        needed = (0..block_count).collect();
+    }
+    let mut received: u64 = 0;
+    for index in 0..block_count {
+        if !needed.contains(&index) {
+            received = (received
+                + ((size - (index * UPLOAD_BLOCK_SIZE) as u64) as usize).min(UPLOAD_BLOCK_SIZE) as u64)
+                .min(size);
+        }
+    }
+    for index in needed {
+        if index >= block_count {
+            return Err("百度网盘预上传返回的分片序号异常".into());
+        }
+        let start = (index * UPLOAD_BLOCK_SIZE) as u64;
+        let want = ((size - start) as usize).min(UPLOAD_BLOCK_SIZE);
+        file.seek(SeekFrom::Start(start))
+            .map_err(|e| format!("定位待上传文件失败：{e}"))?;
+        file.read_exact(&mut buffer[..want])
+            .map_err(|e| format!("读取待上传文件失败：{e}"))?;
+        upload_block(
+            app,
+            &upload_base,
+            &remote,
+            &upload_id,
+            index,
+            &buffer[..want],
+            &md5s[index],
+        )
+        .await?;
+        received = (received + want as u64).min(size);
+        if !on_progress(received, size) {
+            return Err("已取消上传".into());
+        }
+    }
+    create_uploaded_file(app, &remote, size, &block_list, &upload_id).await?;
+    Ok(())
+}
+
 
 pub(crate) async fn read_bytes_remote(
     app: &AppHandle,
@@ -1230,6 +1371,26 @@ pub(crate) async fn download_remote_to_file<F>(
 where
     F: FnMut(u64, Option<u64>),
 {
+    download_remote_to_file_advanced(app, cfg, rel, target, false, |received, total| {
+        on_progress(received, total);
+        true
+    })
+    .await
+}
+
+/// 流式下载到本地文件：支持断点续传（已有 `.part` 文件时发送 Range）与取消回调。
+/// `on_progress` 返回 `false` 时立即停止并保留文件，返回错误 `"已取消下载"`。
+pub(crate) async fn download_remote_to_file_advanced<F>(
+    app: &AppHandle,
+    cfg: &AppConfig,
+    rel: &str,
+    target: &Path,
+    resume: bool,
+    mut on_progress: F,
+) -> Result<Option<u64>, String>
+where
+    F: FnMut(u64, Option<u64>) -> bool,
+{
     let remote = remote_path(cfg, rel)?;
     let Some(meta) = stat_remote(app, cfg, &remote, true).await? else {
         return Ok(None);
@@ -1244,6 +1405,23 @@ where
         return Err(format!("百度网盘未返回下载地址：{rel}"));
     }
     let expected = meta.get("size").and_then(json_u64);
+    let mut existing = if resume {
+        fs::metadata(target)
+            .ok()
+            .filter(|meta| meta.is_file())
+            .map(|meta| meta.len())
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    if let Some(size) = expected {
+        if existing > size {
+            let _ = fs::remove_file(target);
+            existing = 0;
+        } else if existing > 0 && existing == size {
+            return Ok(Some(existing));
+        }
+    }
     for attempt in 0..2 {
         let token = ensure_access_token(app, attempt > 0).await?;
         let mut url = Url::parse(&dlink).map_err(|e| format!("下载地址无效：{e}"))?;
@@ -1251,10 +1429,14 @@ where
         if !has_token {
             url.query_pairs_mut().append_pair("access_token", &token);
         }
-        let resp = http_client()
+        let mut request = http_client()
             .get(url)
             .header("User-Agent", USER_AGENT)
-            .header("Accept-Encoding", "identity")
+            .header("Accept-Encoding", "identity");
+        if existing > 0 {
+            request = request.header("Range", format!("bytes={existing}-"));
+        }
+        let resp = request
             .send()
             .await
             .map_err(|e| format!("百度网盘下载失败：网络错误（{e}）"))?;
@@ -1265,14 +1447,33 @@ where
             }
             return Err("百度网盘下载失败：授权已失效".into());
         }
+        if status == 416 && existing > 0 {
+            if expected == Some(existing) {
+                return Ok(Some(existing));
+            }
+            let _ = fs::remove_file(target);
+            return Err("断点续传位置无效，请重试".into());
+        }
         if status >= 400 {
             return Err(format!("百度网盘下载失败：HTTP {status}"));
         }
-        let total = expected.or_else(|| resp.content_length()).filter(|s| *s > 0);
+        let append = status == 206 && existing > 0;
+        if !append {
+            existing = 0;
+        }
+        let total = expected.or_else(|| {
+            resp.content_length()
+                .map(|length| length + existing)
+        }).filter(|s| *s > 0);
         let mut resp = resp;
-        let mut file = fs::File::create(target)
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .append(append)
+            .truncate(!append)
+            .open(target)
             .map_err(|e| format!("创建缓存临时文件失败：{e}"))?;
-        let mut received: u64 = 0;
+        let mut received: u64 = existing;
         while let Some(chunk) = resp
             .chunk()
             .await
@@ -1284,7 +1485,11 @@ where
             file.write_all(&chunk)
                 .map_err(|e| format!("写入缓存临时文件失败：{e}"))?;
             received += chunk.len() as u64;
-            on_progress(received, total);
+            if !on_progress(received, total) {
+                let _ = file.flush();
+                drop(file);
+                return Err("已取消下载".into());
+            }
         }
         file.flush()
             .map_err(|e| format!("写入缓存临时文件失败：{e}"))?;
@@ -1644,6 +1849,8 @@ pub async fn baidu_upload_local_file(
     local_path: String,
     overwrite: Option<bool>,
 ) -> Result<Value, String> {
+    use crate::task_service::BackgroundTask;
+
     let cfg = ensure_config(&app, false)?;
     let parent = normalize_rel(&dir, true)?;
     let path = Path::new(&local_path);
@@ -1665,15 +1872,32 @@ pub async fn baidu_upload_local_file(
     if !overwrite && stat_remote(&app, &cfg, &remote, false).await?.is_some() {
         return Err(format!("已存在同名文件「{name}」，不允许重复上传，请修改文件名"));
     }
-    let bytes = fs::read(path).map_err(|e| format!("读取待上传文件失败：{e}"))?;
-    save_bytes_remote(&app, &cfg, &target, &bytes).await?;
+    let size = fs::metadata(path)
+        .map_err(|e| format!("读取待上传文件失败：{e}"))?
+        .len();
+    let task = BackgroundTask::start("upload", &format!("上传 {name}"), "准备上传…", None).await;
+    let result = save_file_remote_with_progress(&app, &cfg, &target, path, |received, total| {
+        let percent = if total > 0 {
+            Some(((received as f64 / total as f64) * 100.0).round().min(100.0) as u32)
+        } else {
+            None
+        };
+        let message = format!("已上传 {} / {}", received, total);
+        !task.report(percent, message)
+    })
+    .await;
+    if let Err(err) = result {
+        task.finish(false, &err).await;
+        return Err(err);
+    }
+    task.finish(true, "上传完成").await;
     crate::music::music_forget_remote_paths(&app, &[target.clone()]);
     let now = Local::now();
     Ok(json!({
         "path": target,
         "name": name,
         "isDir": false,
-        "size": bytes.len(),
+        "size": size,
         "mtime": now.timestamp_millis(),
         "updateTime": now.format("%Y-%m-%d %H:%M:%S").to_string(),
     }))
@@ -1687,6 +1911,7 @@ pub async fn baidu_upload_bytes(
     data_base64: String,
     overwrite: Option<bool>,
 ) -> Result<Value, String> {
+    use crate::task_service::BackgroundTask;
     use base64::{engine::general_purpose::STANDARD, Engine as _};
 
     let cfg = ensure_config(&app, false)?;
@@ -1708,7 +1933,23 @@ pub async fn baidu_upload_bytes(
         .decode(data_base64.trim())
         .map_err(|_| "上传数据格式错误".to_string())?;
     let size = bytes.len();
-    save_bytes_remote(&app, &cfg, &target, &bytes).await?;
+    let task =
+        BackgroundTask::start("upload", &format!("上传 {file_name}"), "准备上传…", None).await;
+    let result = save_bytes_remote_with_progress(&app, &cfg, &target, &bytes, |received, total| {
+        let percent = if total > 0 {
+            Some(((received as f64 / total as f64) * 100.0).round().min(100.0) as u32)
+        } else {
+            None
+        };
+        let message = format!("已上传 {} / {}", received, total);
+        !task.report(percent, message)
+    })
+    .await;
+    if let Err(err) = result {
+        task.finish(false, &err).await;
+        return Err(err);
+    }
+    task.finish(true, "上传完成").await;
     crate::music::music_forget_remote_paths(&app, &[target.clone()]);
     let now = Local::now();
     Ok(json!({
@@ -1727,19 +1968,71 @@ pub async fn baidu_download_to_file(
     path: String,
     target_path: String,
 ) -> Result<Value, String> {
+    use crate::task_service::BackgroundTask;
+
     let cfg = ensure_config(&app, false)?;
-    let Some(bytes) = read_bytes_remote(&app, &cfg, &path).await? else {
-        return Err(format!("百度网盘文件不存在：{path}"));
-    };
     let target = Path::new(&target_path);
     if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("创建下载目录失败：{e}"))?;
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建下载目录失败：{e}"))?;
+        }
     }
-    fs::write(target, &bytes).map_err(|e| format!("保存下载文件失败：{e}"))?;
+    let mut part_os = target.as_os_str().to_os_string();
+    part_os.push(".part");
+    let part = PathBuf::from(part_os);
+    let file_label = path
+        .rsplit('/')
+        .next()
+        .unwrap_or(path.as_str())
+        .to_string();
+    let task = BackgroundTask::start(
+        "download",
+        &format!("下载 {file_label}"),
+        "准备下载…",
+        None,
+    )
+    .await;
+    let mut last_percent: Option<u32> = None;
+    let result = download_remote_to_file_advanced(
+        &app,
+        &cfg,
+        &path,
+        &part,
+        true,
+        |received, total| {
+            let percent = total
+                .filter(|value| *value > 0)
+                .map(|value| ((received as f64 / value as f64) * 100.0).round().min(100.0) as u32);
+            last_percent = percent.or(last_percent);
+            let message = match total {
+                Some(value) if value > 0 => format!("已下载 {} / {}", received, value),
+                _ => format!("已下载 {}", received),
+            };
+            !task.report(percent, message)
+        },
+    )
+    .await;
+    let size = match result {
+        Ok(Some(size)) => size,
+        Ok(None) => {
+            let err = format!("百度网盘文件不存在：{path}");
+            task.finish(false, &err).await;
+            return Err(err);
+        }
+        Err(err) => {
+            task.finish(false, &err).await;
+            return Err(err);
+        }
+    };
+    if target.exists() {
+        fs::remove_file(target).map_err(|e| format!("替换目标文件失败：{e}"))?;
+    }
+    fs::rename(&part, target).map_err(|e| format!("保存下载文件失败：{e}"))?;
+    task.finish(true, "下载完成").await;
     Ok(json!({
         "path": path,
         "target": target_path,
-        "size": bytes.len(),
+        "size": size,
     }))
 }
 

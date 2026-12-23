@@ -1,3 +1,4 @@
+use crate::task_service::BackgroundTask;
 use crate::{ai, baidu, music_online, store};
 use encoding_rs::{BIG5, GB18030};
 use lofty::config::WriteOptions;
@@ -13,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::http::{Request, Response};
@@ -32,6 +34,9 @@ const TAG_EDITABLE_EXTS: [&str; 10] = [
 const STREAM_CHUNK_SIZE: u64 = 1024 * 1024;
 const STREAM_SESSION_TTL_MS: i64 = 6 * 60 * 60 * 1000;
 const CACHE_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+static AUTO_CACHE_RUNNING: AtomicBool = AtomicBool::new(false);
+static AUTO_CACHE_STOP: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone)]
 struct StreamSession {
@@ -1272,8 +1277,7 @@ async fn scan_music_folders(
     Ok(folders)
 }
 
-#[tauri::command]
-pub async fn music_list(app: AppHandle) -> Result<Value, String> {
+async fn music_list_core(app: AppHandle) -> Result<Value, String> {
     baidu::ensure_config(&app, false)?;
     let scanned = scan_music_folders(&app).await?;
     let index = load_music_index(&app);
@@ -1433,6 +1437,30 @@ pub async fn music_list(app: AppHandle) -> Result<Value, String> {
     Ok(Value::Array(output))
 }
 
+#[tauri::command]
+pub async fn music_list(app: AppHandle) -> Result<Value, String> {
+    let task = BackgroundTask::start(
+        "music-scan",
+        "扫描音乐曲库",
+        "正在读取网盘音乐目录…",
+        None,
+    )
+    .await;
+    let result = music_list_core(app).await;
+    match result {
+        Ok(value) => {
+            let count = value.as_array().map(|items| items.len()).unwrap_or(0);
+            task.finish(true, &format!("曲库扫描完成：共 {} 首", count))
+                .await;
+            Ok(value)
+        }
+        Err(err) => {
+            task.finish(false, &err).await;
+            Err(err)
+        }
+    }
+}
+
 fn validate_track_request(
     id: &str,
     path: &str,
@@ -1472,14 +1500,14 @@ fn cached_current(app: &AppHandle, id: &str, ext: &str, version: &str) -> bool {
         .unwrap_or(false)
 }
 
-#[tauri::command]
-pub async fn music_cache_file(
+async fn music_cache_file_core(
     app: AppHandle,
     id: String,
     path: String,
     version: String,
     format: Option<String>,
     keep_ids: Option<Vec<String>>,
+    task: Option<&BackgroundTask>,
 ) -> Result<Value, String> {
     let (id, ext) = validate_track_request(&id, &path, &version, format.as_deref())?;
     let rel = validate_music_path(&path)?.0;
@@ -1508,28 +1536,45 @@ pub async fn music_cache_file(
     let id_for_progress = id.clone();
     let mut last_emit = Instant::now() - std::time::Duration::from_secs(1);
     let mut last_total: Option<u64> = None;
-    let result = baidu::download_remote_to_file(&app, &cfg, &rel, &temp, |received, total| {
-        if total.is_some() {
-            last_total = total;
-        }
-        let now = Instant::now();
-        if now.duration_since(last_emit).as_millis() >= 120 {
-            last_emit = now;
-            let known_total = total.or(last_total);
-            let percent = known_total
-                .filter(|t| *t > 0)
-                .map(|t| ((received as f64 / t as f64) * 100.0).round().min(100.0) as u32);
-            let _ = app_for_progress.emit(
-                "music-cache-progress",
-                json!({
-                    "id": id_for_progress.as_str(),
-                    "received": received,
-                    "total": known_total,
-                    "percent": percent,
-                }),
-            );
-        }
-    })
+    let result = baidu::download_remote_to_file_advanced(
+        &app,
+        &cfg,
+        &rel,
+        &temp,
+        false,
+        |received, total| {
+            if total.is_some() {
+                last_total = total;
+            }
+            let now = Instant::now();
+            if now.duration_since(last_emit).as_millis() >= 120 {
+                last_emit = now;
+                let known_total = total.or(last_total);
+                let percent = known_total
+                    .filter(|t| *t > 0)
+                    .map(|t| ((received as f64 / t as f64) * 100.0).round().min(100.0) as u32);
+                let _ = app_for_progress.emit(
+                    "music-cache-progress",
+                    json!({
+                        "id": id_for_progress.as_str(),
+                        "received": received,
+                        "total": known_total,
+                        "percent": percent,
+                    }),
+                );
+                if let Some(task) = task {
+                    let message = match known_total {
+                        Some(value) if value > 0 => format!("已缓存 {} / {}", received, value),
+                        _ => format!("已缓存 {}", received),
+                    };
+                    if task.report(percent, message) {
+                        return false;
+                    }
+                }
+            }
+            true
+        },
+    )
     .await;
     match result {
         Ok(Some(size)) => {
@@ -1612,6 +1657,228 @@ pub async fn music_cache_file(
             }
             Err(err)
         }
+    }
+}
+
+#[tauri::command]
+pub async fn music_cache_file(
+    app: AppHandle,
+    id: String,
+    path: String,
+    version: String,
+    format: Option<String>,
+    keep_ids: Option<Vec<String>>,
+) -> Result<Value, String> {
+    let label = path
+        .rsplit('/')
+        .next()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("音乐")
+        .to_string();
+    let task = BackgroundTask::start(
+        "music-cache",
+        &format!("缓存音乐 {}", label),
+        "准备下载…",
+        Some(0),
+    )
+    .await;
+    let result = music_cache_file_core(
+        app,
+        id,
+        path,
+        version,
+        format,
+        keep_ids,
+        Some(&task),
+    )
+    .await;
+    match result {
+        Ok(value) => {
+            let offline = value.get("offline").and_then(Value::as_bool).unwrap_or(false);
+            let cached = value
+                .get("cachedSize")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                > 0;
+            let message = if offline {
+                value
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("已使用本机离线缓存")
+                    .to_string()
+            } else {
+                "音乐已缓存".to_string()
+            };
+            task.finish(cached, &message).await;
+            Ok(value)
+        }
+        Err(err) => {
+            task.finish(false, &err).await;
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn music_auto_cache_start(
+    app: AppHandle,
+    tracks: Vec<Value>,
+    current_id: Option<String>,
+) -> Result<Value, String> {
+    if AUTO_CACHE_RUNNING.swap(true, Ordering::SeqCst) {
+        return Ok(json!({"started": false, "running": true}));
+    }
+    AUTO_CACHE_STOP.store(false, Ordering::SeqCst);
+    let current_id = current_id.unwrap_or_default();
+    tauri::async_runtime::spawn(async move {
+        run_auto_cache_task(app, tracks, current_id).await;
+    });
+    Ok(json!({"started": true, "running": true}))
+}
+
+#[tauri::command]
+pub fn music_auto_cache_cancel() -> Value {
+    AUTO_CACHE_STOP.store(true, Ordering::SeqCst);
+    json!({"cancelled": AUTO_CACHE_RUNNING.load(Ordering::SeqCst)})
+}
+
+async fn run_auto_cache_task(app: AppHandle, tracks: Vec<Value>, current_id: String) {
+    let mut valid: Vec<(String, String, String, Option<String>, String, Option<String>, Option<String>, String)> = Vec::new();
+    for item in tracks {
+        let id = item.get("id").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let path = item.get("path").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let version = item.get("version").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let format = item.get("format").and_then(Value::as_str).map(|v| v.to_string());
+        let title = item
+            .get("title")
+            .and_then(Value::as_str)
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        if id.is_empty() || path.is_empty() || version.is_empty() || id == current_id {
+            continue;
+        }
+        let has_lrc = item.get("hasLrc").and_then(Value::as_bool).unwrap_or(false);
+        let lrc_path = item
+            .get("lrcPath")
+            .and_then(Value::as_str)
+            .map(|v| v.to_string());
+        let lrc_version = item
+            .get("lrcVersion")
+            .and_then(Value::as_str)
+            .map(|v| v.to_string());
+        valid.push((id, path, version, format, title, has_lrc.then_some(lrc_path).flatten(), lrc_version, String::new()));
+    }
+    let total = valid.len();
+    let task = BackgroundTask::start(
+        "music-auto-cache",
+        &format!("后台缓存音乐（{} 首）", total),
+        "准备开始缓存…",
+        Some(0),
+    )
+    .await;
+    let mut failures = 0usize;
+    let mut done = 0usize;
+    let mut completed: Vec<String> = Vec::new();
+    for (id, path, version, format, title, lrc_path, lrc_version, _) in valid {
+        if AUTO_CACHE_STOP.load(Ordering::SeqCst) || task.is_cancelled() {
+            break;
+        }
+        let percent = if total > 0 {
+            Some(((done as f64 / total as f64) * 100.0).round().min(100.0) as u32)
+        } else {
+            None
+        };
+        let label = if title.trim().is_empty() { &id } else { &title };
+        if task.progress(percent, &format!("正在缓存 {}（{}/{}）", label, done + 1, total)).await {
+            break;
+        }
+        let keep_ids = if current_id.is_empty() {
+            Vec::new()
+        } else {
+            vec![current_id.clone()]
+        };
+        let result = music_cache_file_core(
+            app.clone(),
+            id.clone(),
+            path,
+            version,
+            format,
+            Some(keep_ids),
+            Some(&task),
+        )
+        .await;
+        match result {
+            Ok(value) => {
+                let cached = value
+                    .get("cachedSize")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    > 0;
+                if !cached {
+                    failures += 1;
+                    if failures >= 2 {
+                        break;
+                    }
+                } else {
+                    failures = 0;
+                    done += 1;
+                    completed.push(id.clone());
+                    let mut lyric_cached = false;
+                    let mut lyric_cached_version: Option<String> = None;
+                    if let (Some(lrc_path), Some(lrc_version)) = (lrc_path, lrc_version.clone()) {
+                        if music_get_lrc_inner(&app, id.clone(), lrc_path, lrc_version.clone())
+                            .await
+                            .is_ok()
+                        {
+                            lyric_cached = true;
+                            lyric_cached_version = Some(lrc_version);
+                        }
+                    }
+                    let mut payload = json!({
+                        "id": id,
+                        "result": value,
+                        "lyricCached": lyric_cached,
+                        "lyricCachedVersion": lyric_cached_version,
+                        "done": done,
+                        "total": total,
+                    });
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.insert("title".into(), json!(title));
+                    }
+                    let _ = app.emit("music-auto-cache-item", payload);
+                }
+            }
+            Err(err) => {
+                if task.is_cancelled() || AUTO_CACHE_STOP.load(Ordering::SeqCst) {
+                    break;
+                }
+                failures += 1;
+                if failures >= 2 {
+                    let _ = app.emit(
+                        "music-auto-cache-item",
+                        json!({"id": id, "error": err, "title": title, "done": done, "total": total}),
+                    );
+                    break;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    AUTO_CACHE_RUNNING.store(false, Ordering::SeqCst);
+    let cancelled = AUTO_CACHE_STOP.load(Ordering::SeqCst) || task.is_cancelled();
+    let _ = app.emit(
+        "music-auto-cache-finished",
+        json!({
+            "done": done,
+            "total": total,
+            "cancelled": cancelled,
+            "completed": completed,
+        }),
+    );
+    if cancelled {
+        task.finish(false, "已取消后台缓存").await;
+    } else {
+        task.finish(true, &format!("已缓存 {} 首音乐", done)).await;
     }
 }
 
@@ -1785,6 +2052,15 @@ pub fn music_stream_close(token: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn music_get_lrc(
     app: AppHandle,
+    id: String,
+    path: String,
+    version: String,
+) -> Result<Option<String>, String> {
+    music_get_lrc_inner(&app, id, path, version).await
+}
+
+async fn music_get_lrc_inner(
+    app: &AppHandle,
     id: String,
     path: String,
     version: String,
@@ -2189,7 +2465,7 @@ pub async fn music_auto_lyrics(
 ) -> Result<Value, String> {
     let cfg = baidu::ensure_config(&app, false)?;
     let overwrite = overwrite.unwrap_or(false);
-    let all = music_list(app.clone()).await?;
+    let all = music_list_core(app.clone()).await?;
     let targets: Vec<Value> =
         if let Some(target_id) = id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let found = all
@@ -2212,16 +2488,48 @@ pub async fn music_auto_lyrics(
             targets
         };
     let total = targets.len();
+    let task = BackgroundTask::start(
+        "music-lyrics",
+        "自动匹配音乐歌词",
+        "正在准备匹配歌词…",
+        Some(0),
+    )
+    .await;
+    let mut cancelled = false;
     let mut success = 0usize;
     let mut skipped = 0usize;
     let mut failed = 0usize;
     let mut failures: Vec<Value> = Vec::new();
     for (index, item) in targets.iter().enumerate() {
+        if task.is_cancelled() {
+            cancelled = true;
+            break;
+        }
         let title = item
             .get("title")
             .and_then(Value::as_str)
             .unwrap_or("未命名音乐")
             .to_string();
+        let percent = if total > 0 {
+            Some(((index as f64 / total as f64) * 100.0).round().min(100.0) as u32)
+        } else {
+            None
+        };
+        let stage_title = if let Some(artist_value) = item.get("artist").and_then(Value::as_str) {
+            format!("{} - {}", artist_value, title)
+        } else {
+            title.clone()
+        };
+        if task
+            .progress(
+                percent,
+                &format!("正在匹配歌词 {}（{}/{}）", stage_title, index + 1, total),
+            )
+            .await
+        {
+            cancelled = true;
+            break;
+        }
         let artist = item
             .get("artist")
             .and_then(Value::as_str)
@@ -2292,12 +2600,19 @@ pub async fn music_auto_lyrics(
         "music-auto-progress",
         json!({"kind": "lyrics", "done": total, "total": total, "title": ""}),
     );
+    let finish_message = if cancelled {
+        "已取消歌词匹配".to_string()
+    } else {
+        format!("歌词匹配完成：成功 {} 首", success)
+    };
+    task.finish(!cancelled, &finish_message).await;
     Ok(json!({
         "total": total,
         "success": success,
         "skipped": skipped,
         "failed": failed,
         "failures": failures,
+        "cancelled": cancelled,
     }))
 }
 
@@ -2311,7 +2626,7 @@ pub async fn music_auto_metadata(
     let cfg = baidu::ensure_config(&app, false)?;
     let overwrite = overwrite.unwrap_or(false);
     let write_lyrics = write_lyrics.unwrap_or(true);
-    let all = music_list(app.clone()).await?;
+    let all = music_list_core(app.clone()).await?;
     let targets: Vec<Value> =
         if let Some(target_id) = id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let found = all
@@ -2335,16 +2650,48 @@ pub async fn music_auto_metadata(
         };
     let cache = cache_dir(&app)?;
     let total = targets.len();
+    let task = BackgroundTask::start(
+        "music-metadata",
+        "自动匹配音乐信息",
+        "正在准备匹配曲目信息…",
+        Some(0),
+    )
+    .await;
+    let mut cancelled = false;
     let mut success = 0usize;
     let mut skipped = 0usize;
     let mut failed = 0usize;
     let mut failures: Vec<Value> = Vec::new();
     for (index, item) in targets.iter().enumerate() {
+        if task.is_cancelled() {
+            cancelled = true;
+            break;
+        }
         let title = item
             .get("title")
             .and_then(Value::as_str)
             .unwrap_or("未命名音乐")
             .to_string();
+        let percent = if total > 0 {
+            Some(((index as f64 / total as f64) * 100.0).round().min(100.0) as u32)
+        } else {
+            None
+        };
+        let stage_title = if let Some(artist_value) = item.get("artist").and_then(Value::as_str) {
+            format!("{} - {}", artist_value, title)
+        } else {
+            title.clone()
+        };
+        if task
+            .progress(
+                percent,
+                &format!("正在匹配曲目信息 {}（{}/{}）", stage_title, index + 1, total),
+            )
+            .await
+        {
+            cancelled = true;
+            break;
+        }
         let artist = item
             .get("artist")
             .and_then(Value::as_str)
@@ -2575,12 +2922,19 @@ pub async fn music_auto_metadata(
         "music-auto-progress",
         json!({"kind": "metadata", "done": total, "total": total, "title": ""}),
     );
+    let finish_message = if cancelled {
+        "已取消歌曲信息匹配".to_string()
+    } else {
+        format!("歌曲信息匹配完成：成功 {} 首", success)
+    };
+    task.finish(!cancelled, &finish_message).await;
     Ok(json!({
         "total": total,
         "success": success,
         "skipped": skipped,
         "failed": failed,
         "failures": failures,
+        "cancelled": cancelled,
     }))
 }
 
@@ -2797,18 +3151,45 @@ pub async fn music_preview_fix_name(
 #[tauri::command]
 pub async fn music_ai_fix_all(app: AppHandle) -> Result<Value, String> {
     let cfg = baidu::ensure_config(&app, false)?;
-    let all = music_list(app.clone()).await?;
+    let all = music_list_core(app.clone()).await?;
     let targets = all.as_array().cloned().unwrap_or_default();
     if targets.is_empty() {
         return Err("未找到要处理的音乐".into());
     }
     let total = targets.len();
+    let task = BackgroundTask::start(
+        "music-ai-fix",
+        "AI 纠正全部歌曲信息",
+        "正在准备批量纠正…",
+        Some(0),
+    )
+    .await;
+    let mut cancelled = false;
     let mut success = 0usize;
     let mut skipped = 0usize;
     let mut failed = 0usize;
     let mut failures: Vec<Value> = Vec::new();
     for (index, item) in targets.iter().enumerate() {
+        if task.is_cancelled() {
+            cancelled = true;
+            break;
+        }
         let display_title = auto_failure_title(item);
+        let percent = if total > 0 {
+            Some(((index as f64 / total as f64) * 100.0).round().min(100.0) as u32)
+        } else {
+            None
+        };
+        if task
+            .progress(
+                percent,
+                &format!("正在纠正 {}（{}/{}）", display_title, index + 1, total),
+            )
+            .await
+        {
+            cancelled = true;
+            break;
+        }
         let _ = app.emit(
             "music-auto-progress",
             json!({"kind": "fix", "done": index, "total": total, "title": display_title}),
@@ -2904,6 +3285,7 @@ pub async fn music_ai_fix_all(app: AppHandle) -> Result<Value, String> {
             &next_title,
             next_artist.as_deref(),
             next_album.as_deref(),
+            None,
         )
         .await
         {
@@ -2921,12 +3303,19 @@ pub async fn music_ai_fix_all(app: AppHandle) -> Result<Value, String> {
         "music-auto-progress",
         json!({"kind": "fix", "done": total, "total": total, "title": ""}),
     );
+    let finish_message = if cancelled {
+        "已取消批量纠正".to_string()
+    } else {
+        format!("批量纠正完成：成功 {} 首", success)
+    };
+    task.finish(!cancelled, &finish_message).await;
     Ok(json!({
         "total": total,
         "success": success,
         "skipped": skipped,
         "failed": failed,
         "failures": failures,
+        "cancelled": cancelled,
     }))
 }
 
@@ -2942,7 +3331,14 @@ pub async fn music_apply_fix(
     album: Option<String>,
 ) -> Result<Value, String> {
     let cfg = baidu::ensure_config(&app, false)?;
-    apply_fix_impl(
+    let task = BackgroundTask::start(
+        "music-fix",
+        &format!("应用歌曲信息 {}", title.trim()),
+        "正在准备音频…",
+        None,
+    )
+    .await;
+    let result = apply_fix_impl(
         app,
         &cfg,
         &id,
@@ -2952,8 +3348,19 @@ pub async fn music_apply_fix(
         &title,
         artist.as_deref(),
         album.as_deref(),
+        Some(&task),
     )
-    .await
+    .await;
+    match result {
+        Ok(value) => {
+            task.finish(true, "歌曲信息已更新").await;
+            Ok(value)
+        }
+        Err(err) => {
+            task.finish(false, &err).await;
+            Err(err)
+        }
+    }
 }
 
 async fn apply_fix_impl(
@@ -2966,6 +3373,7 @@ async fn apply_fix_impl(
     title: &str,
     artist: Option<&str>,
     album: Option<&str>,
+    task: Option<&BackgroundTask>,
 ) -> Result<Value, String> {
     let (old_id, ext) = validate_track_request(id, path, version, format)?;
     let (rel, _) = validate_music_path(path)?;
@@ -2987,6 +3395,11 @@ async fn apply_fix_impl(
     let renamed = new_rel != rel;
     if renamed && baidu::stat_rel_entry(&app, &new_rel).await?.is_some() {
         return Err(format!("已存在同名文件或文件夹：{next_filename}"));
+    }
+    if let Some(task) = task {
+        if task.progress(Some(0), "正在准备音频文件…").await {
+            return Err("已取消操作".into());
+        }
     }
     let cache_path = ensure_audio_cache_file(&app, cfg, &old_id, &rel, &version, &ext).await?;
     let old_tags = meta_fields_from_audio(&cache_path, &version);
@@ -3023,11 +3436,29 @@ async fn apply_fix_impl(
                 return Err(format!("读取修改后的音频失败：{err}"));
             }
         };
+        if let Some(task) = task {
+            let _ = task.progress(None, "正在上传更新后的音频…").await;
+        }
+        let upload_result = baidu::save_file_remote_with_progress(
+            &app,
+            cfg,
+            &rel,
+            &temp,
+            |received, total| {
+                if let Some(task) = task {
+                    let percent = if total > 0 {
+                        Some(((received as f64 / total as f64) * 100.0).round().min(100.0) as u32)
+                    } else {
+                        None
+                    };
+                    return !task.report(percent, format!("已上传 {} / {}", received, total));
+                }
+                true
+            },
+        )
+        .await;
         let _ = fs::remove_file(&temp);
-        if let Err(err) = baidu::save_bytes_remote(&app, cfg, &rel, &bytes).await {
-            if is_auth_error(&err) {
-                return Err(err);
-            }
+        if let Err(err) = upload_result {
             return Err(err);
         }
     } else {
@@ -3603,6 +4034,7 @@ async fn organize_one_track(
                 &title,
                 artist.as_deref(),
                 album.as_deref(),
+                None,
             )
             .await
             {
@@ -4040,9 +4472,11 @@ async fn organize_one_track(
 async fn run_ai_organize_impl(
     app: &AppHandle,
     options: &OrganizeOptions,
-) -> Result<(), String> {
+    task: &BackgroundTask,
+) -> Result<bool, String> {
     let cfg = baidu::ensure_config(app, false)?;
-    let listed = music_list(app.clone()).await?;
+    let _ = task.progress(Some(0), "正在扫描曲库…").await;
+    let listed = music_list_core(app.clone()).await?;
     let all = listed.as_array().cloned().unwrap_or_default();
     let target_id = options
         .track_id
@@ -4110,11 +4544,34 @@ async fn run_ai_organize_impl(
         if !target_key.is_empty() && completed_keys.contains(&target_key) {
             continue;
         }
+        if task.is_cancelled() && !organize_cancel_requested() {
+            update_organize_state(app, |snapshot| {
+                snapshot.cancel_requested = true;
+            });
+        }
         if organize_cancel_requested() {
             cancelled = true;
             break;
         }
         let display_title = auto_failure_title(item);
+        let percent = if total > 0 {
+            Some(((index as f64 / total as f64) * 100.0).round().min(100.0) as u32)
+        } else {
+            None
+        };
+        if task
+            .progress(
+                percent,
+                &format!("正在整理 {}（{}/{}）", display_title, index + 1, total),
+            )
+            .await
+        {
+            update_organize_state(app, |snapshot| {
+                snapshot.cancel_requested = true;
+            });
+            cancelled = true;
+            break;
+        }
         organize_stage(app, index, &display_title, "prepare", "正在准备处理");
         let result = organize_one_track(app, &cfg, index, item, options).await;
         match result {
@@ -4168,18 +4625,39 @@ async fn run_ai_organize_impl(
         snapshot.finished_at = now_millis();
         snapshot.current = None;
     });
-    Ok(())
+    Ok(!cancelled)
 }
 
 async fn run_ai_organize_task(app: AppHandle, options: OrganizeOptions) {
-    let result = run_ai_organize_impl(&app, &options).await;
-    if let Err(err) = result {
-        update_organize_state(&app, |snapshot| {
-            snapshot.running = false;
-            snapshot.finished_at = now_millis();
-            snapshot.current = None;
-            snapshot.error = err;
-        });
+    let single = options
+        .track_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty());
+    let task = BackgroundTask::start(
+        "music-organize",
+        if single { "AI 整理音乐" } else { "AI 整理全部音乐" },
+        "正在准备整理…",
+        Some(0),
+    )
+    .await;
+    match run_ai_organize_impl(&app, &options, &task).await {
+        Ok(complete) => {
+            if complete {
+                task.finish(true, "AI 整理完成").await;
+            } else {
+                task.finish(false, "已取消 AI 整理").await;
+            }
+        }
+        Err(err) => {
+            update_organize_state(&app, |snapshot| {
+                snapshot.running = false;
+                snapshot.finished_at = now_millis();
+                snapshot.current = None;
+                snapshot.error = err.clone();
+            });
+            task.finish(false, &err).await;
+        }
     }
 }
 
@@ -4303,81 +4781,122 @@ pub async fn music_update_tags(
     let (rel, _) = validate_music_path(&path)?;
     let version = version.trim().to_string();
     let cfg = baidu::ensure_config(&app, false)?;
-    let cache_path = ensure_audio_cache_file(&app, &cfg, &id, &rel, &version, &ext).await?;
-    let dir = cache_dir(&app)?;
-    let temp = dir.join(format!(".{id}.{ext}.edit-{}", now_nanos()));
-    fs::copy(&cache_path, &temp).map_err(|e| format!("准备音频文件失败：{e}"))?;
-    if let Err(err) = write_audio_tags(
-        &temp,
-        &title,
-        Some(artist_clean.as_deref().unwrap_or("")),
-        Some(album_clean.as_deref().unwrap_or("")),
+    let task = BackgroundTask::start(
+        "music-tags",
+        &format!("更新音乐标签 {}", title.trim()),
+        "正在准备音频…",
         None,
-    ) {
-        let _ = fs::remove_file(&temp);
-        return Err(err);
-    }
-    let bytes = match fs::read(&temp) {
-        Ok(bytes) if !bytes.is_empty() => bytes,
-        Ok(_) => {
+    )
+    .await;
+    let result: Result<Value, String> = async {
+        if task.progress(Some(0), "正在准备音频文件…").await {
+            return Err("已取消操作".into());
+        }
+        let cache_path = ensure_audio_cache_file(&app, &cfg, &id, &rel, &version, &ext).await?;
+        let dir = cache_dir(&app)?;
+        let temp = dir.join(format!(".{id}.{ext}.edit-{}", now_nanos()));
+        fs::copy(&cache_path, &temp).map_err(|e| format!("准备音频文件失败：{e}"))?;
+        if let Err(err) = write_audio_tags(
+            &temp,
+            &title,
+            Some(artist_clean.as_deref().unwrap_or("")),
+            Some(album_clean.as_deref().unwrap_or("")),
+            None,
+        ) {
             let _ = fs::remove_file(&temp);
-            return Err("修改后的音频文件为空".into());
+            return Err(err);
+        }
+        let bytes = match fs::read(&temp) {
+            Ok(bytes) if !bytes.is_empty() => bytes,
+            Ok(_) => {
+                let _ = fs::remove_file(&temp);
+                return Err("修改后的音频文件为空".into());
+            }
+            Err(err) => {
+                let _ = fs::remove_file(&temp);
+                return Err(format!("读取修改后的音频失败：{err}"));
+            }
+        };
+        if task.progress(None, "正在上传更新后的音频…").await {
+            let _ = fs::remove_file(&temp);
+            return Err("已取消操作".into());
+        }
+        let upload_result = baidu::save_file_remote_with_progress(
+            &app,
+            &cfg,
+            &rel,
+            &temp,
+            |received, total| {
+                let percent = if total > 0 {
+                    Some(((received as f64 / total as f64) * 100.0).round().min(100.0) as u32)
+                } else {
+                    None
+                };
+                !task.report(percent, format!("已上传 {} / {}", received, total))
+            },
+        )
+        .await;
+        if let Err(err) = upload_result {
+            let _ = fs::remove_file(&temp);
+            return Err(err);
+        }
+        let (size, mtime_secs) = match baidu::stat_rel_entry(&app, &rel).await {
+            Ok(Some(entry)) => {
+                let size = entry
+                    .get("size")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(bytes.len() as u64);
+                let mtime_ms = entry.get("mtime").and_then(Value::as_i64).unwrap_or(0);
+                let mtime_secs = if mtime_ms > 0 {
+                    mtime_ms / 1000
+                } else {
+                    now_millis() / 1000
+                };
+                (size, mtime_secs)
+            }
+            _ => (bytes.len() as u64, now_millis() / 1000),
+        };
+        let key = music_key_for_rel(&rel);
+        let next_version = version_for("m", &key, size, mtime_secs);
+        let fields = meta_fields_from_audio(&temp, &next_version).unwrap_or_else(|| MetaFields {
+            version: next_version.clone(),
+            title: clean_meta_text_str(&title),
+            artist: artist_clean.clone(),
+            album: album_clean.clone(),
+            duration: None,
+            has_tags: true,
+            audio_quality: None,
+        });
+        let _ = fs::remove_file(&temp);
+        let mut payload = write_audio_cache_after_edit(&app, &id, &rel, &ext, &bytes, &next_version)?;
+        record_music_meta(&app, &rel, fields.clone());
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("id".into(), json!(id));
+            obj.insert("path".into(), json!(rel));
+            obj.insert("version".into(), json!(next_version));
+            obj.insert("title".into(), json!(fields.title));
+            obj.insert("artist".into(), json!(fields.artist));
+            obj.insert("album".into(), json!(fields.album));
+            obj.insert("duration".into(), json!(fields.duration));
+            obj.insert("hasTags".into(), json!(fields.has_tags));
+            if let Some(quality) = fields.audio_quality.clone() {
+                obj.insert("audioQuality".into(), json!(quality));
+            }
+        }
+        Ok(payload)
+    }
+    .await;
+    match result {
+        Ok(value) => {
+            task.finish(true, "音乐标签已更新").await;
+            Ok(value)
         }
         Err(err) => {
-            let _ = fs::remove_file(&temp);
-            return Err(format!("读取修改后的音频失败：{err}"));
-        }
-    };
-    if let Err(err) = baidu::save_bytes_remote(&app, &cfg, &rel, &bytes).await {
-        let _ = fs::remove_file(&temp);
-        return Err(err);
-    }
-    let (size, mtime_secs) = match baidu::stat_rel_entry(&app, &rel).await {
-        Ok(Some(entry)) => {
-            let size = entry
-                .get("size")
-                .and_then(Value::as_u64)
-                .unwrap_or(bytes.len() as u64);
-            let mtime_ms = entry.get("mtime").and_then(Value::as_i64).unwrap_or(0);
-            let mtime_secs = if mtime_ms > 0 {
-                mtime_ms / 1000
-            } else {
-                now_millis() / 1000
-            };
-            (size, mtime_secs)
-        }
-        _ => (bytes.len() as u64, now_millis() / 1000),
-    };
-    let key = music_key_for_rel(&rel);
-    let next_version = version_for("m", &key, size, mtime_secs);
-    let fields = meta_fields_from_audio(&temp, &next_version).unwrap_or_else(|| MetaFields {
-        version: next_version.clone(),
-        title: clean_meta_text_str(&title),
-        artist: artist_clean.clone(),
-        album: album_clean.clone(),
-        duration: None,
-        has_tags: true,
-        audio_quality: None,
-    });
-    let _ = fs::remove_file(&temp);
-    let mut payload = write_audio_cache_after_edit(&app, &id, &rel, &ext, &bytes, &next_version)?;
-    record_music_meta(&app, &rel, fields.clone());
-    if let Some(obj) = payload.as_object_mut() {
-        obj.insert("id".into(), json!(id));
-        obj.insert("path".into(), json!(rel));
-        obj.insert("version".into(), json!(next_version));
-        obj.insert("title".into(), json!(fields.title));
-        obj.insert("artist".into(), json!(fields.artist));
-        obj.insert("album".into(), json!(fields.album));
-        obj.insert("duration".into(), json!(fields.duration));
-        obj.insert("hasTags".into(), json!(fields.has_tags));
-        if let Some(quality) = fields.audio_quality.clone() {
-            obj.insert("audioQuality".into(), json!(quality));
+            task.finish(false, &err).await;
+            Err(err)
         }
     }
-    Ok(payload)
 }
-
 
 fn normalize_online_quality(value: Option<&str>) -> &'static str {
     match value.unwrap_or("lossless").trim().to_ascii_lowercase().as_str() {
@@ -4572,7 +5091,8 @@ pub(crate) fn music_forget_remote_paths(app: &AppHandle, paths: &[String]) {
 }
 
 struct PreparedOnlineAudio {
-    bytes: Vec<u8>,
+    temp_path: PathBuf,
+    size: u64,
     ext: String,
     duration: Option<i64>,
     resolved: music_online::ResolvedAudio,
@@ -4580,8 +5100,15 @@ struct PreparedOnlineAudio {
     quality: Option<AudioQualityInfo>,
 }
 
+impl Drop for PreparedOnlineAudio {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.temp_path);
+    }
+}
+
 async fn prepare_online_audio(
     app: &AppHandle,
+    task: &BackgroundTask,
     source: &str,
     online_id: &str,
     quality: &str,
@@ -4593,6 +5120,9 @@ async fn prepare_online_audio(
         "music-online-progress",
         json!({"phase": "resolving"}),
     );
+    if task.progress(Some(0), "正在解析在线音源…").await {
+        return Err("已取消下载".into());
+    }
     let resolved = music_online::resolve_audio(source, online_id, quality).await?;
     let ext = resolved.format.trim().to_ascii_lowercase();
     if !is_audio_ext(&ext) {
@@ -4608,35 +5138,62 @@ async fn prepare_online_audio(
         now_nanos(),
         ext
     ));
+    if task.progress(Some(0), "正在下载音频…").await {
+        return Err("已取消下载".into());
+    }
     let mut last_emit = Instant::now() - Duration::from_secs(1);
     let mut last_total: Option<u64> = None;
-    let result = music_online::download_audio(source, &resolved.url, &temp, |received, total| {
-        if total.is_some() {
-            last_total = total;
-        }
-        let now = Instant::now();
-        if now.duration_since(last_emit).as_millis() >= 150 {
-            last_emit = now;
-            let known_total = total.or(last_total);
-            let percent = known_total
-                .filter(|value| *value > 0)
-                .map(|value| ((received as f64 / value as f64) * 100.0).round().min(100.0) as u32);
-            let _ = app.emit(
-                "music-online-progress",
-                json!({
-                    "phase": "download",
-                    "received": received,
-                    "total": known_total,
-                    "percent": percent,
-                    "source": source,
-                }),
-            );
-        }
-    })
+    let result = music_online::download_audio(
+        source,
+        &resolved.url,
+        &temp,
+        |received, total| {
+            if total.is_some() {
+                last_total = total;
+            }
+            let now = Instant::now();
+            if now.duration_since(last_emit).as_millis() >= 150 {
+                last_emit = now;
+                let known_total = total.or(last_total);
+                let percent = known_total
+                    .filter(|value| *value > 0)
+                    .map(|value| ((received as f64 / value as f64) * 100.0).round().min(100.0) as u32);
+                let _ = app.emit(
+                    "music-online-progress",
+                    json!({
+                        "phase": "download",
+                        "received": received,
+                        "total": known_total,
+                        "percent": percent,
+                        "source": source,
+                    }),
+                );
+                let message = match known_total {
+                    Some(value) if value > 0 => format!("已下载 {} / {}", received, value),
+                    _ => format!("已下载 {}", received),
+                };
+                if task.report(percent, message) {
+                    return false;
+                }
+            }
+            true
+        },
+    )
     .await;
     if let Err(err) = result {
         let _ = fs::remove_file(&temp);
         return Err(err);
+    }
+    let size = fs::metadata(&temp)
+        .map_err(|err| format!("读取下载的音频失败：{err}"))?
+        .len();
+    if size == 0 {
+        let _ = fs::remove_file(&temp);
+        return Err("下载的音频文件为空".into());
+    }
+    if task.progress(Some(100), "正在写入音频标签…").await {
+        let _ = fs::remove_file(&temp);
+        return Err("已取消下载".into());
     }
     let probe = match meta_fields_from_audio(&temp, "online-probe") {
         Some(meta) => meta,
@@ -4661,20 +5218,9 @@ async fn prepare_online_audio(
             return Err(format!("写入音频标签失败：{err}"));
         }
     }
-    let bytes = match fs::read(&temp) {
-        Ok(value) if !value.is_empty() => value,
-        Ok(_) => {
-            let _ = fs::remove_file(&temp);
-            return Err("下载的音频文件为空".into());
-        }
-        Err(err) => {
-            let _ = fs::remove_file(&temp);
-            return Err(format!("读取下载的音频失败：{err}"));
-        }
-    };
-    let _ = fs::remove_file(&temp);
     Ok(PreparedOnlineAudio {
-        bytes,
+        temp_path: temp,
+        size,
         ext,
         duration: probe.duration,
         resolved,
@@ -4705,6 +5251,7 @@ async fn unique_music_rel(
 
 async fn save_online_audio(
     app: &AppHandle,
+    task: &BackgroundTask,
     cfg: &store::AppConfig,
     rel: &str,
     prepared: &PreparedOnlineAudio,
@@ -4713,7 +5260,25 @@ async fn save_online_audio(
     album: Option<&str>,
 ) -> Result<Value, String> {
     let _ = app.emit("music-online-progress", json!({"phase": "upload"}));
-    baidu::save_bytes_remote(app, cfg, rel, &prepared.bytes).await?;
+    if task.progress(Some(0), "正在上传到网盘…").await {
+        return Err("已取消上传".into());
+    }
+    let result = baidu::save_file_remote_with_progress(
+        app,
+        cfg,
+        rel,
+        &prepared.temp_path,
+        |received, total| {
+            let percent = if total > 0 {
+                Some(((received as f64 / total as f64) * 100.0).round().min(100.0) as u32)
+            } else {
+                None
+            };
+            !task.report(percent, format!("已上传 {} / {}", received, total))
+        },
+    )
+    .await;
+    result?;
     let key = music_key_for_rel(rel);
     let new_id = music_id_for_key(&key);
     let (size, mtime_secs) = match baidu::stat_rel_entry(app, rel).await {
@@ -4721,7 +5286,7 @@ async fn save_online_audio(
             let size = entry
                 .get("size")
                 .and_then(Value::as_u64)
-                .unwrap_or(prepared.bytes.len() as u64);
+                .unwrap_or(prepared.size);
             let mtime_ms = entry.get("mtime").and_then(Value::as_i64).unwrap_or(0);
             let mtime_secs = if mtime_ms > 0 {
                 mtime_ms / 1000
@@ -4730,7 +5295,7 @@ async fn save_online_audio(
             };
             (size, mtime_secs)
         }
-        _ => (prepared.bytes.len() as u64, now_millis() / 1000),
+        _ => (prepared.size, now_millis() / 1000),
     };
     let next_version = version_for("m", &key, size, mtime_secs);
     let fields = MetaFields {
@@ -4804,39 +5369,64 @@ pub async fn music_online_download(
     let album_clean = album.as_deref().and_then(clean_meta_text_str);
     let quality = normalize_online_quality(quality.as_deref());
     let folder = normalize_online_folder(folder.as_deref())?;
-    let prepared = prepare_online_audio(
-        &app,
-        &source,
-        &online_id,
-        quality,
-        &title_clean,
-        artist_clean.as_deref(),
-        album_clean.as_deref(),
+    let task = BackgroundTask::start(
+        "music-online",
+        &format!("在线下载 {}", title_clean),
+        "正在解析在线音源…",
+        Some(0),
     )
-    .await?;
-    let base = corrected_music_filename(
-        &format!("untitled.{}", prepared.ext),
-        &title_clean,
-        artist_clean.as_deref(),
-    );
-    let base = fit_music_filename(&base, 120);
-    let rel = unique_music_rel(&app, &folder, &base).await?;
-    let mut saved = save_online_audio(
-        &app,
-        &cfg,
-        &rel,
-        &prepared,
-        &title_clean,
-        artist_clean.as_deref(),
-        album_clean.as_deref(),
-    )
-    .await?;
-    if let Some(obj) = saved.as_object_mut() {
-        obj.insert("source".into(), json!(source));
-        obj.insert("onlineId".into(), json!(online_id));
-        obj.insert("folder".into(), json!(folder));
+    .await;
+    let result: Result<Value, String> = async {
+        let prepared = prepare_online_audio(
+            &app,
+            &task,
+            &source,
+            &online_id,
+            quality,
+            &title_clean,
+            artist_clean.as_deref(),
+            album_clean.as_deref(),
+        )
+        .await?;
+        let base = corrected_music_filename(
+            &format!("untitled.{}", prepared.ext),
+            &title_clean,
+            artist_clean.as_deref(),
+        );
+        let base = fit_music_filename(&base, 120);
+        if task.progress(Some(0), "正在准备上传…").await {
+            return Err("已取消下载".into());
+        }
+        let rel = unique_music_rel(&app, &folder, &base).await?;
+        let mut saved = save_online_audio(
+            &app,
+            &task,
+            &cfg,
+            &rel,
+            &prepared,
+            &title_clean,
+            artist_clean.as_deref(),
+            album_clean.as_deref(),
+        )
+        .await?;
+        if let Some(obj) = saved.as_object_mut() {
+            obj.insert("source".into(), json!(source));
+            obj.insert("onlineId".into(), json!(online_id));
+            obj.insert("folder".into(), json!(folder));
+        }
+        Ok(saved)
     }
-    Ok(saved)
+    .await;
+    match result {
+        Ok(value) => {
+            task.finish(true, "在线音乐已下载").await;
+            Ok(value)
+        }
+        Err(err) => {
+            task.finish(false, &err).await;
+            Err(err)
+        }
+    }
 }
 
 #[tauri::command]
@@ -4880,112 +5470,137 @@ pub async fn music_online_replace(
         .and_then(|value| clean_meta_text_str(&value));
     let album_clean = album.as_deref().and_then(clean_meta_text_str);
     let quality = normalize_online_quality(quality.as_deref());
-    let prepared = prepare_online_audio(
-        &app,
-        &source,
-        &online_id,
-        quality,
-        &title_clean,
-        artist_clean.as_deref(),
-        album_clean.as_deref(),
+    let task = BackgroundTask::start(
+        "music-online",
+        &format!("在线替换 {}", title_clean),
+        "正在解析在线音源…",
+        Some(0),
     )
-    .await?;
-    let parent = old_rel
-        .rsplit_once('/')
-        .map(|(parent, _)| parent.to_string())
-        .unwrap_or_else(|| MUSIC_DIR.to_string());
-    let base_name = fit_music_filename(
-        &corrected_music_filename(
-            &format!("untitled.{}", prepared.ext),
+    .await;
+    let result: Result<Value, String> = async {
+        let prepared = prepare_online_audio(
+            &app,
+            &task,
+            &source,
+            &online_id,
+            quality,
             &title_clean,
             artist_clean.as_deref(),
-        ),
-        150,
-    );
-    let mut new_rel = String::new();
-    for index in 1..=50 {
-        let candidate = numbered_music_filename(&base_name, index);
-        let candidate = baidu::validate_name(&fit_music_filename(&candidate, 150))?;
-        let rel = format!("{parent}/{candidate}");
-        if rel == old_rel || baidu::stat_rel_entry(&app, &rel).await?.is_none() {
-            new_rel = rel;
-            break;
-        }
-    }
-    if new_rel.is_empty() {
-        return Err("目标目录中同名文件过多，无法生成新文件名".into());
-    }
-    let changed = new_rel != old_rel;
-    let mut warnings: Vec<String> = Vec::new();
-    let mut saved = save_online_audio(
-        &app,
-        &cfg,
-        &new_rel,
-        &prepared,
-        &title_clean,
-        artist_clean.as_deref(),
-        album_clean.as_deref(),
-    )
-    .await?;
-    if changed {
-        let old_lrc = sidecar_rel(&old_rel, ".lrc");
-        let new_lrc = sidecar_rel(&new_rel, ".lrc");
-        if old_lrc != new_lrc {
-            match baidu::stat_rel_entry(&app, &old_lrc).await {
-                Ok(Some(_)) => {
-                    let lrc_name = new_lrc
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or(new_lrc.as_str())
-                        .to_string();
-                    if let Err(err) =
-                        baidu::baidu_rename(app.clone(), old_lrc.clone(), lrc_name).await
-                    {
-                        if is_auth_error(&err) {
-                            return Err(err);
-                        }
-                        warnings.push(format!("歌词重命名失败：{err}"));
-                    }
-                }
-                Ok(None) => {}
-                Err(err) => warnings.push(format!("歌词重命名失败：{err}")),
+            album_clean.as_deref(),
+        )
+        .await?;
+        let parent = old_rel
+            .rsplit_once('/')
+            .map(|(parent, _)| parent.to_string())
+            .unwrap_or_else(|| MUSIC_DIR.to_string());
+        let base_name = fit_music_filename(
+            &corrected_music_filename(
+                &format!("untitled.{}", prepared.ext),
+                &title_clean,
+                artist_clean.as_deref(),
+            ),
+            150,
+        );
+        let mut new_rel = String::new();
+        for index in 1..=50 {
+            let candidate = numbered_music_filename(&base_name, index);
+            let candidate = baidu::validate_name(&fit_music_filename(&candidate, 150))?;
+            let rel = format!("{parent}/{candidate}");
+            if rel == old_rel || baidu::stat_rel_entry(&app, &rel).await?.is_none() {
+                new_rel = rel;
+                break;
             }
         }
-        match baidu::baidu_delete(app.clone(), vec![old_rel.clone()]).await {
-            Ok(_) => remove_music_meta(&app, &old_rel),
-            Err(err) => warnings.push(format!("新音频已上传，但旧文件删除失败：{err}")),
+        if new_rel.is_empty() {
+            return Err("目标目录中同名文件过多，无法生成新文件名".into());
+        }
+        let changed = new_rel != old_rel;
+        let mut warnings: Vec<String> = Vec::new();
+        if task.progress(Some(0), "正在准备上传…").await {
+            return Err("已取消下载".into());
+        }
+        let mut saved = save_online_audio(
+            &app,
+            &task,
+            &cfg,
+            &new_rel,
+            &prepared,
+            &title_clean,
+            artist_clean.as_deref(),
+            album_clean.as_deref(),
+        )
+        .await?;
+        if changed {
+            let old_lrc = sidecar_rel(&old_rel, ".lrc");
+            let new_lrc = sidecar_rel(&new_rel, ".lrc");
+            if old_lrc != new_lrc {
+                match baidu::stat_rel_entry(&app, &old_lrc).await {
+                    Ok(Some(_)) => {
+                        let lrc_name = new_lrc
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or(new_lrc.as_str())
+                            .to_string();
+                        if let Err(err) =
+                            baidu::baidu_rename(app.clone(), old_lrc.clone(), lrc_name).await
+                        {
+                            if is_auth_error(&err) {
+                                return Err(err);
+                            }
+                            warnings.push(format!("歌词重命名失败：{err}"));
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(err) => warnings.push(format!("歌词重命名失败：{err}")),
+                }
+            }
+            match baidu::baidu_delete(app.clone(), vec![old_rel.clone()]).await {
+                Ok(_) => remove_music_meta(&app, &old_rel),
+                Err(err) => warnings.push(format!("新音频已上传，但旧文件删除失败：{err}")),
+            }
+        }
+        let new_lrc_rel = sidecar_rel(&new_rel, ".lrc");
+        let has_lrc = baidu::stat_rel_entry(&app, &new_lrc_rel)
+            .await
+            .map(|entry| entry.is_some())
+            .unwrap_or(false);
+        remove_cached_track_files(&app, &old_id);
+        if let Some(obj) = saved.as_object_mut() {
+            obj.insert("oldId".into(), json!(old_id));
+            obj.insert("renamed".into(), json!(changed));
+            obj.insert(
+                "lrcPath".into(),
+                if has_lrc {
+                    json!(new_lrc_rel)
+                } else {
+                    Value::Null
+                },
+            );
+            obj.insert("hasLrc".into(), json!(has_lrc));
+            obj.insert("source".into(), json!(source));
+            obj.insert("onlineId".into(), json!(online_id));
+            obj.insert(
+                "warning".into(),
+                if warnings.is_empty() {
+                    Value::Null
+                } else {
+                    json!(warnings.join("；"))
+                },
+            );
+        }
+        Ok(saved)
+    }
+    .await;
+    match result {
+        Ok(value) => {
+            task.finish(true, "在线音乐已替换").await;
+            Ok(value)
+        }
+        Err(err) => {
+            task.finish(false, &err).await;
+            Err(err)
         }
     }
-    let new_lrc_rel = sidecar_rel(&new_rel, ".lrc");
-    let has_lrc = baidu::stat_rel_entry(&app, &new_lrc_rel)
-        .await
-        .map(|entry| entry.is_some())
-        .unwrap_or(false);
-    remove_cached_track_files(&app, &old_id);
-    if let Some(obj) = saved.as_object_mut() {
-        obj.insert("oldId".into(), json!(old_id));
-        obj.insert("renamed".into(), json!(changed));
-        obj.insert(
-            "lrcPath".into(),
-            if has_lrc {
-                json!(new_lrc_rel)
-            } else {
-                Value::Null
-            },
-        );
-        obj.insert("hasLrc".into(), json!(has_lrc));
-        obj.insert("source".into(), json!(source));
-        obj.insert("onlineId".into(), json!(online_id));
-        obj.insert(
-            "warning".into(),
-            if warnings.is_empty() {
-                Value::Null
-            } else {
-                json!(warnings.join("；"))
-            },
-        );
-    }
-    Ok(saved)
 }
 
 #[cfg(test)]

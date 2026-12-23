@@ -1,3 +1,4 @@
+use crate::task_service::BackgroundTask;
 use crate::{http, store};
 use md5::{Digest as Md5Digest, Md5};
 use regex::Regex;
@@ -7,9 +8,10 @@ use serde_json::{json, Value};
 use sha1::{Digest as Sha1Digest, Sha1};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::http::{Request, Response};
 use tauri::{AppHandle, Emitter};
@@ -42,6 +44,24 @@ static SYNC_RUNNING: AtomicBool = AtomicBool::new(false);
 static SYNC_CANCEL: AtomicBool = AtomicBool::new(false);
 static STORE_LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
 static IMAGE_CLIENT: OnceLock<Client> = OnceLock::new();
+static ACTIVE_TASK: OnceLock<Mutex<Option<Arc<BackgroundTask>>>> = OnceLock::new();
+
+fn active_task_slot() -> &'static Mutex<Option<Arc<BackgroundTask>>> {
+    ACTIVE_TASK.get_or_init(|| Mutex::new(None))
+}
+
+fn set_active_task(task: Option<Arc<BackgroundTask>>) {
+    if let Ok(mut slot) = active_task_slot().lock() {
+        *slot = task;
+    }
+}
+
+fn active_task() -> Option<Arc<BackgroundTask>> {
+    active_task_slot()
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone())
+}
 
 fn store_lock() -> &'static std::sync::Mutex<()> {
     STORE_LOCK.get_or_init(|| std::sync::Mutex::new(()))
@@ -2245,7 +2265,35 @@ impl ApiClient {
 // ---------------- sync logic ----------------
 
 fn emit_progress(app: &AppHandle, payload: Value) {
-    let _ = app.emit("zsxq-sync-progress", payload);
+    let _ = app.emit("zsxq-sync-progress", payload.clone());
+    if let Some(task) = active_task() {
+        let message = payload
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "正在同步知识星球…".to_string());
+        tauri::async_runtime::spawn(async move {
+            if task.progress(None, &message).await {
+                SYNC_CANCEL.store(true, Ordering::SeqCst);
+            }
+        });
+    }
+}
+
+fn spawn_cancel_watcher(task: Arc<BackgroundTask>) -> Arc<AtomicBool> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_for_task = stop.clone();
+    tauri::async_runtime::spawn(async move {
+        while !stop_for_task.load(Ordering::SeqCst) {
+            if task.is_cancelled() {
+                SYNC_CANCEL.store(true, Ordering::SeqCst);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    });
+    stop
 }
 
 fn cooldown_message(meta: &ZsxqMeta) -> Option<String> {
@@ -3181,7 +3229,34 @@ pub fn zsxq_status(app: AppHandle) -> Result<Value, String> {
 
 #[tauri::command]
 pub async fn zsxq_cloud_pull(app: AppHandle) -> Result<Value, String> {
-    cloud_pull_inner(&app).await
+    if active_task().is_some() {
+        return cloud_pull_inner(&app).await;
+    }
+    let task = Arc::new(
+        BackgroundTask::start(
+            "zsxq-cloud",
+            "拉取知识星球网盘数据",
+            "正在读取网盘数据…",
+            None,
+        )
+        .await,
+    );
+    set_active_task(Some(task.clone()));
+    let result = cloud_pull_inner(&app).await;
+    set_active_task(None);
+    let (success, message) = match &result {
+        Ok(value) => (
+            value.get("available").and_then(Value::as_bool) != Some(false),
+            value
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("网盘数据同步完成")
+                .to_string(),
+        ),
+        Err(err) => (false, err.clone()),
+    };
+    task.finish(success, &message).await;
+    result
 }
 
 #[tauri::command]
@@ -3568,6 +3643,25 @@ pub async fn zsxq_sync(app: AppHandle, mode: Option<String>) -> Result<Value, St
             }));
         }
     };
+    let task = Arc::new(
+        BackgroundTask::start(
+            "zsxq-sync",
+            if backfill {
+                "知识星球历史回填"
+            } else {
+                "知识星球同步"
+            },
+            if backfill {
+                "正在准备历史回填…"
+            } else {
+                "正在准备同步…"
+            },
+            None,
+        )
+        .await,
+    );
+    set_active_task(Some(task.clone()));
+    let cancel_watcher_stop = spawn_cancel_watcher(task.clone());
     let images = images_dir(&app)?;
     emit_progress(
         &app,
@@ -3648,6 +3742,15 @@ pub async fn zsxq_sync(app: AppHandle, mode: Option<String>) -> Result<Value, St
     let include_images = value.get("status").and_then(|v| v.as_str()) == Some("SUCCESS");
     let push = cloud_push_all(&app, include_images).await;
     attach_cloud_warning(&mut value, push);
+    set_active_task(None);
+    cancel_watcher_stop.store(true, Ordering::SeqCst);
+    let success = value.get("status").and_then(Value::as_str) == Some("SUCCESS");
+    let finish_message = value
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("知识星球同步结束")
+        .to_string();
+    task.finish(success, &finish_message).await;
     Ok(value)
 }
 
@@ -3681,6 +3784,18 @@ pub async fn zsxq_sync_topic(app: AppHandle, topic_id: String) -> Result<Value, 
             }));
         }
     };
+    let task = Arc::new(
+        BackgroundTask::start(
+            "zsxq-topic",
+            "同步知识星球帖子",
+            "正在拉取帖子…",
+            None,
+        )
+        .await,
+    );
+    set_active_task(Some(task.clone()));
+    let cancel_watcher_stop = spawn_cancel_watcher(task.clone());
+    let result: Result<Value, String> = async {
     let images = images_dir(&app)?;
     let local = find_topic(&app, &meta, &tid)?;
     let mut gid = local
@@ -3792,6 +3907,23 @@ pub async fn zsxq_sync_topic(app: AppHandle, topic_id: String) -> Result<Value, 
     let push = cloud_push_all(&app, true).await;
     attach_cloud_warning(&mut value, push);
     Ok(value)
+    }
+    .await;
+    set_active_task(None);
+    cancel_watcher_stop.store(true, Ordering::SeqCst);
+    let (success, message) = match &result {
+        Ok(value) => (
+            value.get("status").and_then(Value::as_str) == Some("SUCCESS"),
+            value
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("帖子同步结束")
+                .to_string(),
+        ),
+        Err(err) => (false, err.clone()),
+    };
+    task.finish(success, &message).await;
+    result
 }
 
 fn sanitize_file_name(name: &str) -> String {
@@ -3856,55 +3988,134 @@ pub async fn zsxq_download_file(
         sha1_hex(&file_id),
         sanitize_file_name(&file.name)
     ));
-    let bytes = if cache_path.is_file() {
-        fs::read(&cache_path).map_err(|e| format!("读取附件缓存失败：{e}"))?
-    } else {
-        let cookie = load_cookie(&app)?;
-        if cookie.is_empty() {
-            return Err("未配置知识星球 Cookie，无法下载附件".into());
+    let task = Arc::new(
+        BackgroundTask::start(
+            "zsxq-file",
+            &format!("下载附件 {}", file.name),
+            "准备下载…",
+            None,
+        )
+        .await,
+    );
+    let result: Result<Value, String> = async {
+        let size = if cache_path.is_file() {
+            fs::metadata(&cache_path)
+                .map_err(|e| format!("读取附件缓存失败：{e}"))?
+                .len()
+        } else {
+            let cookie = load_cookie(&app)?;
+            if cookie.is_empty() {
+                return Err("未配置知识星球 Cookie，无法下载附件".into());
+            }
+            let mut client = ApiClient::new(&cookie).map_err(|e| e.message)?;
+            let url = client
+                .file_download_url(&file_id)
+                .await
+                .map_err(|e| format!("获取附件下载地址失败：{}", e.message))?;
+            if !trusted_zsxq_file_url(&url) {
+                return Err("知识星球附件地址不在受信域名内".into());
+            }
+            if let Some(parent) = cache_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let response = http::client_builder(BROWSER_UA)
+                .timeout(Duration::from_secs(120))
+                .build()
+                .map_err(|e| format!("创建下载客户端失败：{e}"))?
+                .get(&url)
+                .header("Referer", format!("{WEB_ORIGIN}/"))
+                .header("User-Agent", BROWSER_UA)
+                .send()
+                .await
+                .map_err(|e| format!("知识星球附件下载失败：{e}"))?;
+            if !response.status().is_success() {
+                return Err(format!(
+                    "知识星球附件下载失败（HTTP {}）",
+                    response.status().as_u16()
+                ));
+            }
+            let total = response.content_length().filter(|value| *value > 0);
+            let mut part_os = cache_path.as_os_str().to_os_string();
+            part_os.push(".part");
+            let part = PathBuf::from(part_os);
+            let mut file_writer =
+                fs::File::create(&part).map_err(|e| format!("创建附件临时文件失败：{e}"))?;
+            let mut response = response;
+            let mut received: u64 = 0;
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(|e| format!("下载附件内容失败：{e}"))?
+            {
+                if chunk.is_empty() {
+                    continue;
+                }
+                file_writer
+                    .write_all(&chunk)
+                    .map_err(|e| format!("写入附件缓存失败：{e}"))?;
+                received += chunk.len() as u64;
+                let percent = total.map(|value| {
+                    ((received as f64 / value as f64) * 100.0)
+                        .round()
+                        .min(100.0) as u32
+                });
+                let message = match total {
+                    Some(value) => format!("已下载 {} / {}", received, value),
+                    None => format!("已下载 {}", received),
+                };
+                if task.report(percent, message) {
+                    let _ = file_writer.flush();
+                    drop(file_writer);
+                    let _ = fs::remove_file(&part);
+                    return Err("已取消下载".into());
+                }
+            }
+            file_writer
+                .flush()
+                .map_err(|e| format!("写入附件缓存失败：{e}"))?;
+            drop(file_writer);
+            if received == 0 {
+                let _ = fs::remove_file(&part);
+                return Err("知识星球附件内容为空".into());
+            }
+            if let Some(value) = total {
+                if received != value {
+                    let _ = fs::remove_file(&part);
+                    return Err("附件下载不完整".into());
+                }
+            }
+            if cache_path.exists() {
+                let _ = fs::remove_file(&cache_path);
+            }
+            fs::rename(&part, &cache_path).map_err(|e| format!("保存附件缓存失败：{e}"))?;
+            received
+        };
+        let target = PathBuf::from(&target_path);
+        if let Some(parent) = target.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|e| format!("创建保存目录失败：{e}"))?;
+            }
         }
-        let mut client = ApiClient::new(&cookie).map_err(|e| e.message)?;
-        let url = client
-            .file_download_url(&file_id)
-            .await
-            .map_err(|e| format!("获取附件下载地址失败：{}", e.message))?;
-        if !trusted_zsxq_file_url(&url) {
-            return Err("知识星球附件地址不在受信域名内".into());
+        let _ = task.progress(Some(100), "正在保存附件…").await;
+        if target != cache_path {
+            if target.exists() {
+                let _ = fs::remove_file(&target);
+            }
+            fs::copy(&cache_path, &target).map_err(|e| format!("保存附件失败：{e}"))?;
         }
-        let response = http::client_builder(BROWSER_UA)
-            .timeout(Duration::from_secs(120))
-            .build()
-            .map_err(|e| format!("创建下载客户端失败：{e}"))?
-            .get(&url)
-            .header("Referer", format!("{WEB_ORIGIN}/"))
-            .header("User-Agent", BROWSER_UA)
-            .send()
-            .await
-            .map_err(|e| format!("知识星球附件下载失败：{e}"))?;
-        if !response.status().is_success() {
-            return Err(format!(
-                "知识星球附件下载失败（HTTP {}）",
-                response.status().as_u16()
-            ));
+        Ok(json!({"size": size, "name": file.name}))
+    }
+    .await;
+    match result {
+        Ok(value) => {
+            task.finish(true, "附件已保存").await;
+            Ok(value)
         }
-        let data = response
-            .bytes()
-            .await
-            .map_err(|e| format!("下载附件内容失败：{e}"))?;
-        if data.is_empty() {
-            return Err("知识星球附件内容为空".into());
-        }
-        write_private(&cache_path, &data)?;
-        data.to_vec()
-    };
-    let target = PathBuf::from(target_path);
-    if let Some(parent) = target.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|e| format!("创建保存目录失败：{e}"))?;
+        Err(err) => {
+            task.finish(false, &err).await;
+            Err(err)
         }
     }
-    fs::write(&target, &bytes).map_err(|e| format!("保存附件失败：{e}"))?;
-    Ok(json!({"size": bytes.len(), "name": file.name}))
 }
 
 pub async fn handle_media_protocol(

@@ -2077,7 +2077,7 @@ pub async fn download_audio<F>(
     mut on_progress: F,
 ) -> Result<u64, String>
 where
-    F: FnMut(u64, Option<u64>),
+    F: FnMut(u64, Option<u64>) -> bool,
 {
     let referer = match source.trim().to_ascii_lowercase().as_str() {
         "netease" => Some("https://music.163.com/"),
@@ -2122,7 +2122,11 @@ where
         file.write_all(&chunk)
             .map_err(|err| format!("写入音频临时文件失败：{err}"))?;
         received += chunk.len() as u64;
-        on_progress(received, total);
+        if !on_progress(received, total) {
+            let _ = file.flush();
+            drop(file);
+            return Err("已取消下载".into());
+        }
     }
     file.flush()
         .map_err(|err| format!("写入音频临时文件失败：{err}"))?;

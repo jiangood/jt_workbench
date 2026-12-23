@@ -8,6 +8,7 @@ mod music_online;
 mod music_service;
 mod store;
 mod stock;
+mod task_service;
 mod tts_service;
 mod update;
 mod update_service;
@@ -61,7 +62,8 @@ pub fn run() {
         .plugin(tauri_plugin_android_installer::init())
         .plugin(music_service::init())
         .plugin(tts_service::init())
-        .plugin(update_service::init());
+        .plugin(update_service::init())
+        .plugin(task_service::init());
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     builder
@@ -140,6 +142,8 @@ pub fn run() {
             book::book_set_finished,
             music::music_list,
             music::music_cache_file,
+            music::music_auto_cache_start,
+            music::music_auto_cache_cancel,
             music::music_cache_stats,
             music::music_cache_clear,
             music::music_remove_cache,
@@ -154,6 +158,9 @@ pub fn run() {
             music::music_ai_organize_start,
             music::music_ai_organize_status,
             music::music_ai_organize_cancel,
+            task_service::background_task_start,
+            task_service::background_task_progress,
+            task_service::background_task_finish,
             music::music_apply_fix,
             music::music_get_tags,
             music::music_update_tags,

@@ -25,7 +25,8 @@
 - 知识星球：客户端手动增量同步 / 历史回填；Cookie 与同步数据（元数据、话题/评论/专栏 JSON、图片）统一保存在百度网盘 `知识星球/.jt/` 与 `知识星球图片/`，客户端打开/刷新时从网盘拉取（并合并服务端采集结果），本机应用数据目录 `zsxq/` 作为离线缓存与采集暂存；支持「动态 / 专栏」两个视图、搜索、只看星主、发布时间排序、帖子详情（富文本、问答帖、图片、附件下载、评论与只看星主评论）、专栏目录阅读与上一篇/下一篇切换；命中 1059 风控自动指数退避冷却并共享风控状态；图片经 `jtmedia` 自定义协议离线读取，缓存缺失时按需从网盘读取；
 - 音乐播放：全局播放器在切换页面时继续播放，底部迷你播放条（含关闭按钮，停止播放并关闭播放条）+ 全屏播放页，支持播放队列、上一首/下一首、随机、顺序/列表循环/单曲循环、倍速、睡眠定时、10 段均衡器与预设音效（默认直通，开启后才接入 Web Audio 处理）、歌词滚动/点击跳转与进度滑块；未缓存歌曲优先在线流式播放，通过 `jtaudio://` 协议（Windows/Android 为 `http://jtaudio.localhost`）按 HTTP Range 从百度网盘分片透传（1MB/段），同时后台继续缓存到本地；本机缓存同样走 `jtaudio` Range 播放，协议失败回退字节 Blob；Android 端由原生前台服务提供通知栏/锁屏媒体控制、WakeLock 与后台保活；
 - 移动端（Android）界面：底部导航（笔记 / 书籍 / 音乐 / 星球 / 鱼池 / 网盘 / 设置入口在顶栏与侧栏）、安全区适配、文件选择使用 WebView 文件输入并分片/字节上传，网盘、书架与音乐曲库均支持离线缓存展示；硬件返回键按层级返回（弹窗 → 阅读器/播放器 → 子目录/编辑页/筛选 → 上一标签页），无内层可返回时恢复系统默认最小化；
-- 版本更新：设置页自动检查 / 手动检查新版本；桌面端使用 Tauri 官方 `tauri-plugin-updater`（签名校验 `latest.json`，Windows 启动 NSIS 安装程序），Android 在应用内下载 APK 并通过 `tauri-plugin-android-installer` 调起系统安装程序覆盖升级。
+- 版本更新：设置页自动检查 / 手动检查新版本；桌面端使用 Tauri 官方 `tauri-plugin-updater`（签名校验 `latest.json`，Windows 启动 NSIS 安装程序），Android 在应用内下载 APK 并通过 `tauri-plugin-android-installer` 调起系统安装程序覆盖升级；
+- 后台任务服务模式（Android）：通用 `task-service` 前台服务（dataSync + WakeLock + 通知栏进度/取消）统一承载耗时操作，切后台/锁屏不中断：网盘上传下载（本地文件流式上传、下载 `.part` 断点续传、进度与取消）、整本书离线缓存与未缓存打开（流式校验后落盘）、书籍封面批量抽取、音乐自动缓存队列（移至 Rust 后台队列）、在线音乐下载/替换（下载与上传均流式）、AI 整理/AI 纠正全部/自动歌词/自动元数据、标签编辑与信息应用、知识星球同步/历史回填/单帖同步/网盘数据拉取/附件流式下载、曲库扫描；`music_upload_bytes` 等仍保留整包入口但已纳入前台服务保活与进度通知；桌面端无前台服务，使用同一套 Rust 后台任务与流式传输逻辑。
 
 知识星球模块：
 
@@ -61,7 +62,9 @@ npm run tauri build -- --debug --no-bundle
 音乐模块接口与缓存：
 
 - `music_list`：递归扫描网盘 `音乐/` 及子文件夹，按目录与同名 `.lrc` 配对，合并本机缓存状态；结果写入本机 `music/index.json` 轻量索引，元数据来自已缓存音频文件自身标签（不读取 `.meta.json`）；
-- `music_cache_file` / `music_remove_cache`：流式下载音频到应用数据目录 `music/`（逐块发送 `music-cache-progress` 进度事件，2GB 上限按最久未用清理并返回 `evictedIds`，保留当前播放曲目），离线时回退已有缓存；
+- `music_cache_file` / `music_remove_cache`：流式下载音频到应用数据目录 `music/`（逐块发送 `music-cache-progress` 进度事件，2GB 上限按最久未用清理并返回 `evictedIds`，保留当前播放曲目），离线时回退已有缓存；下载过程启动 `task-service` 前台任务通知并支持通知栏取消；
+- `music_auto_cache_start` / `music_auto_cache_cancel`：曲库自动缓存队列在 Rust 后台执行（`music-auto-cache-item` / `music-auto-cache-finished` 事件），逐首流式缓存音频并补齐歌词，支持通知栏进度/取消与最多两首失败熔断；
+- 通用后台任务命令 `background_task_start` / `background_task_progress` / `background_task_finish`：供前端批量耗时任务（如书籍封面批量抽取）申请前台服务保活、进度与取消；
 - `music_cache_stats` / `music_cache_clear`：统计本地音频/歌词缓存占用与数量，一键清理（可保留当前播放曲目）；
 - `music_stream_open` / `music_stream_close`：解析百度网盘下载直链并建立短期在线流式会话，`jtaudio` 协议按浏览器 Range 请求从百度分片拉取并透传（遇到 401/403 自动刷新令牌重试）；
 - `music_service_sync` / `music_service_stop`：Android 原生前台播放服务（通知栏/锁屏媒体控制、WakeLock、后台保活），通知栏操作通过 `music_service` 插件的 `music-control` 事件回传播放器；
@@ -78,7 +81,7 @@ npm run tauri build -- --debug --no-bundle
 - `book_list`：扫描网盘 `书籍/` 与 `书籍/已读完/` 下的 EPUB / PDF，合并本机缓存状态；
 - `book_get_file` / `book_cache_file` / `book_remove_cache`：下载并校验 EPUB / PDF 到应用数据目录 `books/`，离线时回退已有缓存；
 - `book_set_finished`：将书籍在 `书籍/` 与 `书籍/已读完/` 之间移动（自动创建 `已读完` 目录），同步迁移进度 key 与本机缓存，并返回更新后的书籍条目；
-- `baidu_upload_bytes`：接收前端读取的文件字节上传到网盘（Android WebView 文件选择、Windows 通用）；
+- `baidu_upload_bytes` / `baidu_upload_local_file` / `baidu_download_to_file`：上传下载走通用后台任务服务，上传按分片上报进度/取消并优先流式读取本地文件，下载流式写入 `.part` 支持 Range 断点续传，完成后原子替换；`baidu_upload_bytes` 仍接收前端读取的文件字节上传到网盘（Android WebView 文件选择、Windows 通用）；
 - 进度侧车 `书籍/.jt/book-progress.json` 与旧服务端 `book_progress_store` 兼容，合并时保留 `lastReadAt` 更新的一方。
 
 版本更新与签名：
@@ -118,6 +121,7 @@ client/
     src/music_online.rs # LRCLIB / 网易云歌词与曲目信息匹配、在线全网搜索与音频解析下载
     src/crypto.rs      # 笔记 AES-GCM + PBKDF2 加解密（兼容服务端 v1 格式）
     src/store.rs       # 本机配置/令牌/缓存存储
+    src/task_service.rs # 通用后台任务句柄（任务通知、进度、取消与前台服务保活）
     src/update.rs      # Android GitHub Release 版本检查与 APK 下载（桌面端走 tauri-plugin-updater，安装走 tauri-plugin-android-installer）
     src/lib.rs         # Tauri 命令与插件注册
     tauri.conf.json    # 含 updater 公钥与 latest.json endpoints
