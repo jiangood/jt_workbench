@@ -7269,10 +7269,9 @@ p {
     gap: 4px;
 }
 
-.stock-action-menu {
+.stock-action-menu,
+.notes-action-menu {
     position: fixed;
-    top: 0;
-    right: 0;
 }
 
 .sig {

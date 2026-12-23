@@ -69,6 +69,8 @@ export default function NotesPage({status}) {
     const [unlock, setUnlock] = useState(null);
     const [prompt, setPrompt] = useState(null);
     const [confirm, setConfirm] = useState(null);
+    const [folderMenu, setFolderMenu] = useState(null);
+    const [noteMenu, setNoteMenu] = useState(null);
 
     const flash = (text) => setMessage(text);
 
@@ -608,14 +610,20 @@ export default function NotesPage({status}) {
                                 <span className="side-actions">
                                     <span className="count">{countForFolder(folder.id)}</span>
                                     <button
-                                        className="mini-btn danger"
-                                        title="删除目录"
+                                        className="mini-btn"
+                                        title="目录操作"
+                                        aria-label={`目录「${path}」的更多操作`}
                                         onClick={(e) => {
                                             e.stopPropagation();
-                                            deleteFolder(folder);
+                                            const rect = e.currentTarget.getBoundingClientRect();
+                                            setFolderMenu((prev) => prev?.folder?.id === folder.id ? null : {
+                                                folder,
+                                                top: rect.bottom + 4,
+                                                right: Math.max(8, window.innerWidth - rect.right),
+                                            });
                                         }}
                                     >
-                                        ×
+                                        ⋯
                                     </button>
                                 </span>
                             </div>
@@ -702,41 +710,34 @@ export default function NotesPage({status}) {
                                         {draft.starred ? '取消加星' : '加星'}
                                     </button>
                                 ) : null}
+                                <button
+                                    className="btn"
+                                    aria-label="更多笔记操作"
+                                    title="更多操作"
+                                    onClick={(e) => {
+                                        if (noteMenu) {
+                                            setNoteMenu(null);
+                                            return;
+                                        }
+                                        const rect = e.currentTarget.getBoundingClientRect();
+                                        setNoteMenu({
+                                            top: rect.bottom + 4,
+                                            right: Math.max(8, window.innerWidth - rect.right),
+                                        });
+                                    }}
+                                >
+                                    ⋯
+                                </button>
                                 {draft.deletedAt ? (
-                                    <>
-                                        <button className="btn" onClick={() => restoreNote(draft.id)}>恢复</button>
-                                        <button
-                                            className="btn danger"
-                                            onClick={() => setConfirm({
-                                                title: '彻底删除',
-                                                message: '彻底删除后不可恢复，确定删除这篇笔记及其网盘文件吗？',
-                                                confirmText: '彻底删除',
-                                                action: async () => {
-                                                    await purgeNote(draft.id);
-                                                    setConfirm(null);
-                                                },
-                                            })}
-                                        >
-                                            彻底删除
-                                        </button>
-                                    </>
+                                    <button className="btn" onClick={() => restoreNote(draft.id)}>恢复</button>
                                 ) : (
-                                    <>
-                                        <button
-                                            className="btn danger-ghost"
-                                            onClick={moveToTrash}
-                                            disabled={!draft.id || saving}
-                                        >
-                                            移入回收站
-                                        </button>
-                                        <button
-                                            className="btn primary"
-                                            onClick={saveDraft}
-                                            disabled={saving || !draft.dirty && !!draft.id}
-                                        >
-                                            {saving ? '保存中…' : '保存'}
-                                        </button>
-                                    </>
+                                    <button
+                                        className="btn primary"
+                                        onClick={saveDraft}
+                                        disabled={saving || !draft.dirty && !!draft.id}
+                                    >
+                                        {saving ? '保存中…' : '保存'}
+                                    </button>
                                 )}
                             </div>
                         </div>
@@ -820,6 +821,68 @@ export default function NotesPage({status}) {
                     </>
                 )}
             </main>
+
+            {folderMenu ? (
+                <>
+                    <div className="row-menu-mask" onClick={() => setFolderMenu(null)}/>
+                    <div
+                        className="row-menu notes-action-menu"
+                        style={{top: folderMenu.top, right: folderMenu.right}}
+                    >
+                        <button
+                            className="danger"
+                            onClick={() => {
+                                const folder = folderMenu.folder;
+                                setFolderMenu(null);
+                                deleteFolder(folder);
+                            }}
+                        >
+                            删除目录
+                        </button>
+                    </div>
+                </>
+            ) : null}
+
+            {noteMenu ? (
+                <>
+                    <div className="row-menu-mask" onClick={() => setNoteMenu(null)}/>
+                    <div
+                        className="row-menu notes-action-menu"
+                        style={{top: noteMenu.top, right: noteMenu.right}}
+                    >
+                        {draft?.deletedAt ? (
+                            <button
+                                className="danger"
+                                onClick={() => {
+                                    setNoteMenu(null);
+                                    setConfirm({
+                                        title: '彻底删除',
+                                        message: '彻底删除后不可恢复，确定删除这篇笔记及其网盘文件吗？',
+                                        confirmText: '彻底删除',
+                                        action: async () => {
+                                            await purgeNote(draft.id);
+                                            setConfirm(null);
+                                        },
+                                    });
+                                }}
+                            >
+                                彻底删除
+                            </button>
+                        ) : (
+                            <button
+                                className="danger"
+                                disabled={!draft?.id || saving}
+                                onClick={() => {
+                                    setNoteMenu(null);
+                                    moveToTrash();
+                                }}
+                            >
+                                移入回收站
+                            </button>
+                        )}
+                    </div>
+                </>
+            ) : null}
 
             <PasswordModal
                 open={!!unlock}
