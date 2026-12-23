@@ -33,9 +33,12 @@ const IMAGE_PREFIX: &str = "https://images.zsxq.com/";
 const PLACEHOLDER_IMAGE_SHA1: &str = "46a1f8916c2500691001b7441710d9771e40c024";
 const PLACEHOLDER_IMAGE_SIZE: usize = 1734;
 const MEDIA_LINK_PREFIX: &str = "/__jtmedia__/";
-const CLOUD_CONFIG_PATH: &str = "工作台数据/知识星球/config.json";
-const CLOUD_META_PATH: &str = "工作台数据/知识星球/meta.json";
-const CLOUD_TOPICS_PREFIX: &str = "工作台数据/知识星球/topics/";
+const CLOUD_CONFIG_PATH: &str = ".db/知识星球/config.json";
+const CLOUD_META_PATH: &str = ".db/知识星球/meta.json";
+const CLOUD_TOPICS_PREFIX: &str = ".db/知识星球/topics/";
+const PREVIOUS_CLOUD_CONFIG_PATH: &str = "工作台数据/知识星球/config.json";
+const PREVIOUS_CLOUD_META_PATH: &str = "工作台数据/知识星球/meta.json";
+const PREVIOUS_CLOUD_TOPICS_PREFIX: &str = "工作台数据/知识星球/topics/";
 const LEGACY_CLOUD_CONFIG_PATH: &str = "知识星球/.jt/config.json";
 const LEGACY_CLOUD_META_PATH: &str = "知识星球/.jt/meta.json";
 const LEGACY_CLOUD_TOPICS_PREFIX: &str = "知识星球/.jt/topics/";
@@ -596,19 +599,19 @@ async fn cloud_write(app: &AppHandle, rel: &str, bytes: &[u8]) -> Result<(), Str
 async fn cloud_read_migrated(
     app: &AppHandle,
     rel: &str,
-    legacy: Option<&str>,
+    legacy_paths: &[&str],
 ) -> Result<Option<Vec<u8>>, String> {
     if let Some(bytes) = cloud_read(app, rel).await? {
         return Ok(Some(bytes));
     }
-    let Some(legacy) = legacy else {
-        return Ok(None);
-    };
-    let Some(bytes) = cloud_read(app, legacy).await? else {
-        return Ok(None);
-    };
-    let _ = cloud_write(app, rel, &bytes).await;
-    Ok(Some(bytes))
+    for legacy in legacy_paths {
+        let Some(bytes) = cloud_read(app, legacy).await? else {
+            continue;
+        };
+        let _ = cloud_write(app, rel, &bytes).await;
+        return Ok(Some(bytes));
+    }
+    Ok(None)
 }
 
 async fn cloud_delete(app: &AppHandle, rel: &str) -> Result<(), String> {
@@ -640,6 +643,10 @@ fn save_local_config(app: &AppHandle, cookie: &str, updated_at: i64) -> Result<(
 
 fn cloud_topic_path(group_id: &str) -> String {
     format!("{CLOUD_TOPICS_PREFIX}{}.json", group_key(group_id))
+}
+
+fn previous_cloud_topic_path(group_id: &str) -> String {
+    format!("{PREVIOUS_CLOUD_TOPICS_PREFIX}{}.json", group_key(group_id))
 }
 
 fn legacy_cloud_topic_path(group_id: &str) -> String {
@@ -793,7 +800,13 @@ async fn cloud_pull_inner(app: &AppHandle) -> Result<Value, String> {
     }
     let mut config_changed = false;
     let mut errors: Vec<String> = Vec::new();
-    match cloud_read_migrated(app, CLOUD_CONFIG_PATH, Some(LEGACY_CLOUD_CONFIG_PATH)).await {
+    match cloud_read_migrated(
+        app,
+        CLOUD_CONFIG_PATH,
+        &[PREVIOUS_CLOUD_CONFIG_PATH, LEGACY_CLOUD_CONFIG_PATH],
+    )
+    .await
+    {
         Ok(Some(bytes)) => {
             match serde_json::from_slice::<ZsxqConfig>(&bytes) {
                 Ok(remote) => {
@@ -849,7 +862,13 @@ async fn cloud_pull_inner(app: &AppHandle) -> Result<Value, String> {
     let mut updated_topics = 0usize;
     let mut pulled_groups = 0usize;
     let mut meta = load_meta(app)?;
-    match cloud_read_migrated(app, CLOUD_META_PATH, Some(LEGACY_CLOUD_META_PATH)).await {
+    match cloud_read_migrated(
+        app,
+        CLOUD_META_PATH,
+        &[PREVIOUS_CLOUD_META_PATH, LEGACY_CLOUD_META_PATH],
+    )
+    .await
+    {
         Ok(Some(bytes)) => match serde_json::from_slice::<ZsxqMeta>(&bytes) {
             Ok(remote_meta) => {
                 let mut group_ids: Vec<String> = Vec::new();
@@ -869,10 +888,12 @@ async fn cloud_pull_inner(app: &AppHandle) -> Result<Value, String> {
                     }
                 }
                 for gid in &group_ids {
+                    let previous_topic = previous_cloud_topic_path(gid);
+                    let legacy_topic = legacy_cloud_topic_path(gid);
                     match cloud_read_migrated(
                         app,
                         &cloud_topic_path(gid),
-                        Some(&legacy_cloud_topic_path(gid)),
+                        &[&previous_topic, &legacy_topic],
                     )
                     .await
                     {
@@ -3333,6 +3354,7 @@ pub async fn zsxq_clear_config(app: AppHandle) -> Result<Value, String> {
         if let Err(err) = cloud_delete(&app, CLOUD_CONFIG_PATH).await {
             return Err(format!("清除网盘 Cookie 失败：{err}"));
         }
+        cloud_delete_legacy(&app, PREVIOUS_CLOUD_CONFIG_PATH).await;
         cloud_delete_legacy(&app, LEGACY_CLOUD_CONFIG_PATH).await;
     }
     let path = config_path(&app)?;
@@ -3364,6 +3386,7 @@ pub async fn zsxq_clear_data(app: AppHandle, group_id: Option<String>) -> Result
             if let Err(err) = cloud_delete(&app, &cloud_topic_path(&gid)).await {
                 errors.push(err);
             }
+            cloud_delete_legacy(&app, &previous_cloud_topic_path(&gid)).await;
             cloud_delete_legacy(&app, &legacy_cloud_topic_path(&gid)).await;
             let meta_push = cloud_push_meta(&app).await;
             if let Some(err) = meta_push.get("error").and_then(|v| v.as_str()) {
@@ -3414,6 +3437,7 @@ pub async fn zsxq_clear_data(app: AppHandle, group_id: Option<String>) -> Result
             if let Err(err) = cloud_delete(&app, &cloud_topic_path(&gid)).await {
                 errors.push(err);
             }
+            cloud_delete_legacy(&app, &previous_cloud_topic_path(&gid)).await;
             cloud_delete_legacy(&app, &legacy_cloud_topic_path(&gid)).await;
         }
         let meta_push = cloud_push_meta(&app).await;

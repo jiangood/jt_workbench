@@ -27,7 +27,7 @@ def test_zsxq_netdisk_cookie_and_export(settings, fake_baidu):
     assert zsxq_netdisk.resolve_cookie(settings, settings) == ""
     settings.config["zsxq.cookie"] = "zsxq_access_token=abc"
     assert zsxq_netdisk.resolve_cookie(settings, settings) == "zsxq_access_token=abc"
-    config_path = "/apps/music-test-app/工作台数据/知识星球/config.json"
+    config_path = "/apps/music-test-app/.db/知识星球/config.json"
     assert json.loads(fake_baidu.files[config_path].decode("utf-8"))["cookie"] == "zsxq_access_token=abc"
     settings.config["zsxq.cookie"] = "zsxq_access_token=old"
     assert zsxq_netdisk.resolve_cookie(settings, settings) == "zsxq_access_token=abc"
@@ -76,13 +76,13 @@ def test_zsxq_netdisk_cookie_and_export(settings, fake_baidu):
         result = zsxq_netdisk.export_topics(settings, db, group_ids=None, message="迁移完成", sync_at=123456)
         assert result["groups"] == 1 and result["topics"] == 1
 
-    meta = json.loads(fake_baidu.files["/apps/music-test-app/工作台数据/知识星球/meta.json"].decode("utf-8"))
+    meta = json.loads(fake_baidu.files["/apps/music-test-app/.db/知识星球/meta.json"].decode("utf-8"))
     assert meta["topicCounts"]["g1"] == 1
     assert meta["groups"][0]["name"] == "测试星球"
     assert meta["columns"][0]["columnId"] == "c1"
     assert meta["lastSyncAt"] == 123456
     assert meta["lastSyncMessage"] == "迁移完成"
-    topics = json.loads(fake_baidu.files["/apps/music-test-app/工作台数据/知识星球/topics/g1.json"].decode("utf-8"))
+    topics = json.loads(fake_baidu.files["/apps/music-test-app/.db/知识星球/topics/g1.json"].decode("utf-8"))
     topic = topics["topics"]["10001"]
     assert topic["images"] == ["demo.png"]
     assert topic["cover"] == "demo.png"
@@ -139,7 +139,7 @@ def test_sync_all_collects_and_exports_to_netdisk(settings, fake_baidu, monkeypa
     logger = Logger()
     message = service.sync_all(settings, settings.session_factory, logger)
     assert "网盘数据" in message, message
-    meta = json.loads(fake_baidu.files["/apps/music-test-app/工作台数据/知识星球/meta.json"].decode("utf-8"))
+    meta = json.loads(fake_baidu.files["/apps/music-test-app/.db/知识星球/meta.json"].decode("utf-8"))
     assert meta["topicCounts"]["g1"] == 1
-    topics = json.loads(fake_baidu.files["/apps/music-test-app/工作台数据/知识星球/topics/g1.json"].decode("utf-8"))
+    topics = json.loads(fake_baidu.files["/apps/music-test-app/.db/知识星球/topics/g1.json"].decode("utf-8"))
     assert "10001" in topics["topics"]

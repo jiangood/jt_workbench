@@ -20,7 +20,11 @@ from zoneinfo import ZoneInfo
 from lunar_python import Solar
 
 from jt_workbench.errors import BusinessException
-from jt_workbench.netdisk_paths import LEGACY_REMINDERS_SIDECAR, REMINDERS_SIDECAR
+from jt_workbench.netdisk_paths import (
+    LEGACY_REMINDERS_SIDECAR,
+    PREVIOUS_REMINDERS_SIDECAR,
+    REMINDERS_SIDECAR,
+)
 from jt_workbench.services import object_storage
 from jt_workbench.util import read_json_file, write_json_atomic
 
@@ -517,9 +521,18 @@ def save_state(settings, state: dict[str, Any]) -> None:
 
 def _read_remote_items(settings) -> tuple[list[dict], dict[str, Any]]:
     key = f"{object_storage.KEY_PREFIX}{settings.reminder_sidecar}"
-    legacy_key = f"{object_storage.KEY_PREFIX}{LEGACY_REMINDERS_SIDECAR}"
-    if settings.reminder_sidecar == REMINDERS_SIDECAR and not object_storage.object_exists(settings, key):
-        key = legacy_key
+    candidates = [key]
+    if settings.reminder_sidecar == REMINDERS_SIDECAR:
+        candidates.extend(
+            [
+                f"{object_storage.KEY_PREFIX}{PREVIOUS_REMINDERS_SIDECAR}",
+                f"{object_storage.KEY_PREFIX}{LEGACY_REMINDERS_SIDECAR}",
+            ]
+        )
+    for candidate in candidates:
+        if object_storage.object_exists(settings, candidate):
+            key = candidate
+            break
     raw = object_storage.read_object(settings, key)
     data = json.loads(raw.decode("utf-8"))
     if isinstance(data, list):

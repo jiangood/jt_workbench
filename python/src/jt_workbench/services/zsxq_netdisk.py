@@ -22,6 +22,9 @@ from jt_workbench.netdisk_paths import (
     LEGACY_ZSXQ_CONFIG,
     LEGACY_ZSXQ_META,
     LEGACY_ZSXQ_TOPICS_PREFIX,
+    PREVIOUS_ZSXQ_CONFIG,
+    PREVIOUS_ZSXQ_META,
+    PREVIOUS_ZSXQ_TOPICS_PREFIX,
     ZSXQ_CONFIG,
     ZSXQ_META,
     ZSXQ_TOPICS_PREFIX,
@@ -30,11 +33,16 @@ from jt_workbench.services import object_storage
 
 NETDISK_FOLDER = "知识星球"
 CONFIG_KEY = f"{object_storage.KEY_PREFIX}{ZSXQ_CONFIG}"
+PREVIOUS_CONFIG_KEY = f"{object_storage.KEY_PREFIX}{PREVIOUS_ZSXQ_CONFIG}"
 LEGACY_CONFIG_KEY = f"{object_storage.KEY_PREFIX}{LEGACY_ZSXQ_CONFIG}"
 META_KEY = f"{object_storage.KEY_PREFIX}{ZSXQ_META}"
+PREVIOUS_META_KEY = f"{object_storage.KEY_PREFIX}{PREVIOUS_ZSXQ_META}"
 LEGACY_META_KEY = f"{object_storage.KEY_PREFIX}{LEGACY_ZSXQ_META}"
 TOPICS_PREFIX = f"{object_storage.KEY_PREFIX}{ZSXQ_TOPICS_PREFIX}"
+PREVIOUS_TOPICS_PREFIX = f"{object_storage.KEY_PREFIX}{PREVIOUS_ZSXQ_TOPICS_PREFIX}"
 LEGACY_TOPICS_PREFIX = f"{object_storage.KEY_PREFIX}{LEGACY_ZSXQ_TOPICS_PREFIX}"
+CONFIG_LEGACY_KEYS = (PREVIOUS_CONFIG_KEY, LEGACY_CONFIG_KEY)
+META_LEGACY_KEYS = (PREVIOUS_META_KEY, LEGACY_META_KEY)
 
 _IMG_SRC_RE = re.compile(r'(?i)(<img\b[^>]*?\bsrc\s*=\s*["\'])((?:https?:)?//images\.zsxq\.com/[^"\']+)(["\'][^>]*>)')
 
@@ -86,8 +94,16 @@ def topic_key(group_id: str) -> str:
     return f"{TOPICS_PREFIX}{group_key(group_id)}.json"
 
 
+def previous_topic_key(group_id: str) -> str:
+    return f"{PREVIOUS_TOPICS_PREFIX}{group_key(group_id)}.json"
+
+
 def legacy_topic_key(group_id: str) -> str:
     return f"{LEGACY_TOPICS_PREFIX}{group_key(group_id)}.json"
+
+
+def topic_legacy_keys(group_id: str) -> tuple[str, str]:
+    return (previous_topic_key(group_id), legacy_topic_key(group_id))
 
 
 def _basename(key: Any) -> str:
@@ -152,9 +168,9 @@ def _ensure_netdisk_image(settings, key: str, verified: set[str] | None = None) 
 
 
 def _read_json_source(
-    settings, key: str, legacy_key: str | None = None
+    settings, key: str, legacy_keys: tuple[str, ...] = ()
 ) -> tuple[dict[str, Any] | None, str | None]:
-    for candidate in (key, legacy_key):
+    for candidate in (key, *legacy_keys):
         if not candidate:
             continue
         try:
@@ -167,8 +183,8 @@ def _read_json_source(
     return None, None
 
 
-def _read_json(settings, key: str, legacy_key: str | None = None) -> dict[str, Any] | None:
-    data, _ = _read_json_source(settings, key, legacy_key)
+def _read_json(settings, key: str, legacy_keys: tuple[str, ...] = ()) -> dict[str, Any] | None:
+    data, _ = _read_json_source(settings, key, legacy_keys)
     return data
 
 
@@ -178,10 +194,10 @@ def _save_json(settings, key: str, data: dict[str, Any]) -> None:
 
 
 def load_cookie(settings) -> str:
-    """读取网盘共享 Cookie（工作台数据/知识星球/config.json，兼容旧路径）。"""
+    """读取网盘共享 Cookie（.db/知识星球/config.json，兼容旧路径）。"""
     if not _remote_available(settings):
         return ""
-    data, source = _read_json_source(settings, CONFIG_KEY, LEGACY_CONFIG_KEY)
+    data, source = _read_json_source(settings, CONFIG_KEY, CONFIG_LEGACY_KEYS)
     if not data:
         return ""
     if source != CONFIG_KEY:
@@ -197,7 +213,7 @@ def save_cookie(settings, cookie: str) -> bool:
     if not value or not _remote_available(settings):
         return False
     try:
-        existing = _read_json(settings, CONFIG_KEY, LEGACY_CONFIG_KEY) or {}
+        existing = _read_json(settings, CONFIG_KEY, CONFIG_LEGACY_KEYS) or {}
         payload = dict(existing)
         payload["cookie"] = value
         payload["updatedAt"] = _now_ms()
@@ -211,7 +227,7 @@ def clear_cookie(settings) -> bool:
     if not _remote_available(settings):
         return False
     try:
-        for key in (CONFIG_KEY, LEGACY_CONFIG_KEY):
+        for key in (CONFIG_KEY, *CONFIG_LEGACY_KEYS):
             if object_storage.object_exists(settings, key):
                 object_storage.delete_object(settings, key)
         return True
@@ -539,7 +555,7 @@ def export_topics(
     replace_groups: bool = False,
     logger=None,
 ) -> dict[str, Any]:
-    """把服务端 SQLite 中的知识星球数据导出为网盘共享 JSON（工作台数据/知识星球/）。"""
+    """把服务端 SQLite 中的知识星球数据导出为网盘共享 JSON（.db/知识星球/）。"""
     if not _remote_available(settings):
         return {"skipped": True, "groups": 0, "topics": 0, "message": "百度网盘未授权或存储后端不是百度网盘"}
     try:
@@ -552,7 +568,7 @@ def export_topics(
                 value = str(gid or "").strip()
                 if value and value not in targets:
                     targets.append(value)
-        remote_meta, meta_source = _read_json_source(settings, META_KEY, LEGACY_META_KEY)
+        remote_meta, meta_source = _read_json_source(settings, META_KEY, META_LEGACY_KEYS)
         if remote_meta is None and group_ids is not None:
             group_ids = None
             group_rows = db.execute(select(ZsxqGroup)).scalars().all()
@@ -565,7 +581,7 @@ def export_topics(
             local_topics = grouped.get(gid, {})
             new_topic_key = topic_key(gid)
             remote_file, topic_source = _read_json_source(
-                settings, new_topic_key, legacy_topic_key(gid)
+                settings, new_topic_key, topic_legacy_keys(gid)
             )
             remote_file = remote_file or {}
             remote_topics = remote_file.get("topics") if isinstance(remote_file.get("topics"), dict) else {}
@@ -608,7 +624,7 @@ def remove_groups(settings, group_ids: list[str] | None = None, *, logger=None) 
     if not _remote_available(settings):
         return
     try:
-        meta = _read_json(settings, META_KEY, LEGACY_META_KEY) or {}
+        meta = _read_json(settings, META_KEY, META_LEGACY_KEYS) or {}
         targets = list(group_ids or [])
         if group_ids is None:
             for gid in list((meta.get("topicCounts") or {}).keys()):
@@ -620,7 +636,7 @@ def remove_groups(settings, group_ids: list[str] | None = None, *, logger=None) 
                     targets.append(gid)
         target_set = set(targets)
         for gid in targets:
-            for key in (topic_key(gid), legacy_topic_key(gid)):
+            for key in (topic_key(gid), *topic_legacy_keys(gid)):
                 try:
                     if object_storage.object_exists(settings, key):
                         object_storage.delete_object(settings, key)

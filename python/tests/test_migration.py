@@ -150,16 +150,16 @@ def test_migrate_legacy_to_netdisk(monkeypatch, tmp_path, fake_baidu):
     assert "新增 1 条鱼池记录" in result["steps"]["stocks"]
 
     reminders = json.loads(
-        fake_baidu.files["/apps/music-test-app/工作台数据/提醒/reminders.json"].decode("utf-8")
+        fake_baidu.files["/apps/music-test-app/.db/提醒/reminders.json"].decode("utf-8")
     )
     assert reminders["items"][0]["id"] == "r-legacy"
     assert reminders["items"][0]["title"] == "旧提醒"
-    stocks = json.loads(fake_baidu.files["/apps/music-test-app/工作台数据/鱼池/stocks.json"].decode("utf-8"))
+    stocks = json.loads(fake_baidu.files["/apps/music-test-app/.db/鱼池/stocks.json"].decode("utf-8"))
     assert stocks["items"][0]["code"] == "sh600000"
     assert stocks["items"][0]["entryPrice"] == 10.5
     assert stocks["items"][0]["controllingShareholder"] is None
-    assert fake_baidu.files["/apps/music-test-app/工作台数据/知识星球/config.json"]
-    meta = json.loads(fake_baidu.files["/apps/music-test-app/工作台数据/知识星球/meta.json"].decode("utf-8"))
+    assert fake_baidu.files["/apps/music-test-app/.db/知识星球/config.json"]
+    meta = json.loads(fake_baidu.files["/apps/music-test-app/.db/知识星球/meta.json"].decode("utf-8"))
     assert meta["groups"][0]["name"] == "旧星球"
     with settings.session_factory() as db:
         from sqlalchemy import select

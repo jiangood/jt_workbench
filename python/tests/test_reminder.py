@@ -71,7 +71,7 @@ def test_scan_reads_netdisk_and_sends_once(settings, monkeypatch):
     }
     object_storage.save_object(
         settings,
-        "baidu:工作台数据/提醒/reminders.json",
+        "baidu:.db/提醒/reminders.json",
         json.dumps(sidecar, ensure_ascii=False).encode("utf-8"),
     )
     settings.config.update(
@@ -149,7 +149,7 @@ def test_single_reminder_does_not_trigger_before_due_time(settings, monkeypatch)
     }
     object_storage.save_object(
         settings,
-        "baidu:工作台数据/提醒/reminders.json",
+        "baidu:.db/提醒/reminders.json",
         json.dumps(sidecar, ensure_ascii=False).encode("utf-8"),
     )
     settings.config.update(

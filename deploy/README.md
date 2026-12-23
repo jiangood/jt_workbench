@@ -14,8 +14,8 @@
 旧容器使用同一个镜像名 `ghcr.io/jiangood/jt_workbench:latest` 与同一个数据卷 `./data:/data`（旧 SQLite 为 `/data/open-admin.db`）。新镜像启动后会自动迁移：
 
 1. 只读旧库 `sys_config`，导入百度配置/令牌、邮件配置、知识星球参数到 `/data/worker-config.json`、`/data/baidu-token.json`；
-2. 复制 `zsxq_*` 表到 `/data/worker.db`，并把旧 `reminder`、`stock_watch` 合并迁移到网盘 `工作台数据/提醒/reminders.json`、`工作台数据/鱼池/stocks.json`；
-3. 将知识星球数据导出到网盘 `工作台数据/知识星球/`，并写入共享 Cookie（若旧配置有 `zsxq.cookie`）。
+2. 复制 `zsxq_*` 表到 `/data/worker.db`，并把旧 `reminder`、`stock_watch` 合并迁移到网盘 `.db/提醒/reminders.json`、`.db/鱼池/stocks.json`；
+3. 将知识星球数据导出到网盘 `.db/知识星球/`，并写入共享 Cookie（若旧配置有 `zsxq.cookie`）。
 
 迁移是幂等的，失败项下次启动/手动执行 `migrate` 会重试；旧库不删除，便于回滚。
 
@@ -35,7 +35,7 @@ docker exec workbench jt-worker run-once reminderScan
 
 - 百度网盘：`SYS_FILE_BAIDU_APP_KEY`、`SYS_FILE_BAIDU_SECRET_KEY`、`SYS_FILE_BAIDU_APP_NAME`（默认 `个人工作台`），兼容 `BAIDU_*`；新部署无旧库时可先 `docker exec -it workbench jt-worker auth` 设备码授权。
 - 邮件：`SMTP_HOST`、`SMTP_PORT`、`SMTP_USERNAME`、`SMTP_PASSWORD`、`SMTP_FROM_NAME`、`SMTP_TO`、`SMTP_SSL`、`SMTP_STARTTLS`；或使用旧库导入的 `email.provider` 等配置。
-- 知识星球：优先读取网盘 `工作台数据/知识星球/config.json` 的 Cookie（客户端可更新）；`ZSXQ_BACKFILL_ENABLED=false` 可关闭每小时历史回填，其余参数可用 `ZSXQ_*` 环境变量覆盖。
+- 知识星球：优先读取网盘 `.db/知识星球/config.json` 的 Cookie（客户端可更新）；`ZSXQ_BACKFILL_ENABLED=false` 可关闭每小时历史回填，其余参数可用 `ZSXQ_*` 环境变量覆盖。
 
 ## 线上自动更新（Watchtower）
 
@@ -65,4 +65,4 @@ docker compose pull && docker compose up -d
 
 ## 回滚
 
-旧镜像/旧数据库均未删除时：保留 `deploy/data/open-admin.db` 与旧镜像（例如 `docker tag $(docker inspect --format '{{.Image}}' workbench) jt-workbench:rollback`），必要时恢复旧 compose/旧镜像后重新启动，并恢复旧数据目录备份。迁移过程不会删除旧库和旧配置；网盘写入的 `工作台数据/提醒/reminders.json`、`工作台数据/鱼池/stocks.json` 与 `工作台数据/知识星球/` 为新增/合并数据。
+旧镜像/旧数据库均未删除时：保留 `deploy/data/open-admin.db` 与旧镜像（例如 `docker tag $(docker inspect --format '{{.Image}}' workbench) jt-workbench:rollback`），必要时恢复旧 compose/旧镜像后重新启动，并恢复旧数据目录备份。迁移过程不会删除旧库和旧配置；网盘写入的 `.db/提醒/reminders.json`、`.db/鱼池/stocks.json` 与 `.db/知识星球/` 为新增/合并数据。
