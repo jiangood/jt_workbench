@@ -1095,6 +1095,43 @@ export function markCachesRemoved(ids) {
     setState({cacheInfo: next});
 }
 
+export function updateTrackInfo(track) {
+    if (!track?.id) return;
+    const metaKeys = [
+        'title', 'artist', 'album', 'duration', 'version', 'hasTags',
+        'cachedSize', 'cachedVersion', 'cachedAt', 'cacheStale',
+        'cachedFilename', 'cachedFormat', 'lyricCached', 'lyricCachedVersion',
+    ];
+    const patch = {};
+    for (const key of metaKeys) {
+        if (track[key] !== undefined) patch[key] = track[key];
+    }
+    if (autoPending.has(track.id)) {
+        autoPending.set(track.id, {...autoPending.get(track.id), ...patch});
+    }
+    const cacheKeys = ['cachedSize', 'cachedVersion', 'cachedAt', 'cacheStale', 'cachedFilename', 'cachedFormat'];
+    let nextCacheInfo = state.cacheInfo;
+    const cachePatch = {};
+    for (const key of cacheKeys) {
+        if (patch[key] !== undefined) cachePatch[key] = patch[key];
+    }
+    if (Object.keys(cachePatch).length) {
+        nextCacheInfo = {
+            ...state.cacheInfo,
+            [track.id]: {...(state.cacheInfo?.[track.id] || {}), ...cachePatch},
+        };
+    }
+    setState({
+        queue: (state.queue || []).map((item) => (
+            item.id === track.id ? {...item, ...patch} : item
+        )),
+        currentTrack: state.currentTrack?.id === track.id
+            ? {...state.currentTrack, ...patch}
+            : state.currentTrack,
+        cacheInfo: nextCacheInfo,
+    });
+}
+
 export async function removeTrackCache(track) {
     if (!track?.id) return null;
     await api.musicRemoveCache(track.id);

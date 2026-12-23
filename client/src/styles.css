@@ -3266,6 +3266,38 @@ p {
     color: var(--danger);
 }
 
+.music-tag-form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.music-tag-form .field-hint {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.music-tag-grid {
+    margin-top: 0;
+}
+
+.music-tag-span {
+    grid-column: 1 / -1;
+}
+
+.music-tag-loading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 0;
+    color: var(--muted);
+    font-size: 13px;
+}
+
+.music-tag-hint {
+    line-height: 1.5;
+}
+
 .music-art {
     flex-shrink: 0;
     display: flex;

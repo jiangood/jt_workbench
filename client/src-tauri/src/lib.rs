@@ -137,6 +137,8 @@ pub fn run() {
             music::music_cached_bytes,
             music::music_auto_lyrics,
             music::music_auto_metadata,
+            music::music_get_tags,
+            music::music_update_tags,
             music_service::music_service_sync,
             music_service::music_service_stop,
             tts_service::tts_start,

@@ -20,12 +20,97 @@ import {
     playTrack,
     removeTrackCache,
     togglePlayPause,
+    updateTrackInfo,
     useMusicSelector,
 } from '../musicPlayer.js';
-import {ConfirmModal} from '../components/Modal.jsx';
+import {ConfirmModal, Modal} from '../components/Modal.jsx';
 import MusicArtwork from '../components/MusicArtwork.jsx';
 import MusicIcon from '../components/MusicIcons.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
+
+function TagEditorModal({editor, onClose, onChange, onSave}) {
+    const loading = !!editor?.loading;
+    const saving = !!editor?.saving;
+    const readError = editor?.readError || '';
+    const canSave = !!editor && !loading && !saving && !readError;
+    const track = editor?.track;
+    const fileLabel = track ? `${MUSIC_DIR}/${track.folder ? `${track.folder}/` : ''}${track.filename || ''}` : '';
+    return (
+        <Modal
+            open={!!editor}
+            title="编辑音频标签"
+            width={500}
+            onClose={saving ? undefined : onClose}
+            footer={(
+                <>
+                    <button className="btn" onClick={onClose} disabled={saving}>取消</button>
+                    <button className="btn primary" onClick={onSave} disabled={!canSave}>
+                        {loading ? '读取中…' : saving ? '保存中…' : '保存'}
+                    </button>
+                </>
+            )}
+        >
+            {editor ? (
+                <div className="music-tag-form">
+                    <p className="field-hint">
+                        将直接修改百度网盘中的音频文件标签并覆盖原文件：<code>{fileLabel}</code>
+                    </p>
+                    {loading ? (
+                        <div className="music-tag-loading">
+                            <span className="spinner small"/>
+                            <span>正在读取文件标签…</span>
+                        </div>
+                    ) : null}
+                    {readError ? <div className="banner error" role="alert">{readError}</div> : null}
+                    {editor.error ? <div className="banner error" role="alert">{editor.error}</div> : null}
+                    {!loading && !readError ? (
+                        <div className="form-grid music-tag-grid">
+                            <label className="music-tag-span">
+                                <span>歌名</span>
+                                <input
+                                    className="input"
+                                    value={editor.title}
+                                    onChange={(event) => onChange('title', event.target.value)}
+                                    placeholder="请输入歌名"
+                                    maxLength={256}
+                                    disabled={saving}
+                                    autoFocus
+                                />
+                            </label>
+                            <label>
+                                <span>歌手</span>
+                                <input
+                                    className="input"
+                                    value={editor.artist}
+                                    onChange={(event) => onChange('artist', event.target.value)}
+                                    placeholder="可留空"
+                                    maxLength={256}
+                                    disabled={saving}
+                                />
+                            </label>
+                            <label>
+                                <span>专辑</span>
+                                <input
+                                    className="input"
+                                    value={editor.album}
+                                    onChange={(event) => onChange('album', event.target.value)}
+                                    placeholder="可留空"
+                                    maxLength={256}
+                                    disabled={saving}
+                                />
+                            </label>
+                        </div>
+                    ) : null}
+                    {!readError ? (
+                        <p className="field-hint music-tag-hint">
+                            标签会写入音频文件本身，支持 MP3、FLAC、WAV、M4A、AAC、OGG、OPUS、AIFF、APE；留空歌手或专辑将清除对应标签。
+                        </p>
+                    ) : null}
+                </div>
+            ) : null}
+        </Modal>
+    );
+}
 
 export default function MusicPage({status}) {
     const [tracks, setTracks] = useState([]);
@@ -42,6 +127,7 @@ export default function MusicPage({status}) {
     const [autoText, setAutoText] = useState('');
     const [cacheStats, setCacheStats] = useState({audioBytes: 0, audioCount: 0, lyricCount: 0});
     const [confirm, setConfirm] = useState(null);
+    const [tagEditor, setTagEditor] = useState(null);
     const messageTimerRef = useRef(null);
 
     const currentTrack = useMusicSelector((value) => value.currentTrack);
@@ -295,6 +381,107 @@ export default function MusicPage({status}) {
         } finally {
             setAutoRunning(false);
             setAutoText('');
+        }
+    };
+
+    const openTagEditor = async (track) => {
+        setMenuTrackId('');
+        setTagEditor({
+            track,
+            title: track.title || '',
+            artist: track.artist || '',
+            album: track.album || '',
+            loading: true,
+            saving: false,
+            readError: '',
+            error: '',
+        });
+        try {
+            const result = await api.musicGetTags(
+                track.id,
+                track.path || track.remotePath,
+                track.version,
+                track.format,
+            );
+            setTagEditor((previous) => {
+                if (!previous || previous.track.id !== track.id) return previous;
+                return {
+                    ...previous,
+                    title: result?.title || track.title || '',
+                    artist: result?.artist || '',
+                    album: result?.album || '',
+                    loading: false,
+                    readError: '',
+                };
+            });
+        } catch (err) {
+            setTagEditor((previous) => {
+                if (!previous || previous.track.id !== track.id) return previous;
+                return {
+                    ...previous,
+                    loading: false,
+                    readError: `读取音频标签失败：${errorText(err)}`,
+                };
+            });
+        }
+    };
+
+    const changeTagEditor = (field, value) => {
+        setTagEditor((previous) => (previous ? {...previous, [field]: value, error: ''} : previous));
+    };
+
+    const saveTagEditor = async () => {
+        if (!tagEditor || tagEditor.loading || tagEditor.saving || tagEditor.readError) return;
+        const title = String(tagEditor.title || '').trim();
+        if (!title) {
+            setTagEditor((previous) => (previous ? {...previous, error: '请填写歌名'} : previous));
+            return;
+        }
+        const track = tagEditor.track;
+        const artist = String(tagEditor.artist || '').trim();
+        const album = String(tagEditor.album || '').trim();
+        setTagEditor((previous) => (previous ? {...previous, saving: true, error: ''} : previous));
+        try {
+            const result = await api.musicUpdateTags(
+                track.id,
+                track.path || track.remotePath,
+                track.version,
+                track.format,
+                title,
+                artist,
+                album,
+            );
+            const updatedTrack = {
+                ...track,
+                title: result?.title || title,
+                artist: result?.artist || null,
+                album: result?.album || null,
+                duration: result?.duration ?? track.duration,
+                version: result?.version || track.version,
+                hasTags: result?.hasTags ?? true,
+                cachedSize: result?.cachedSize ?? track.cachedSize,
+                cachedVersion: result?.cachedVersion ?? null,
+                cachedAt: result?.cachedAt ?? null,
+                cacheStale: !!result?.cacheStale,
+                cachedFilename: result?.cachedFilename ?? null,
+                cachedFormat: result?.cachedFormat ?? track.cachedFormat,
+                lyricCached: result?.lyricCached ?? track.lyricCached,
+                lyricCachedVersion: result?.lyricCachedVersion ?? track.lyricCachedVersion,
+            };
+            updateTrackInfo(updatedTrack);
+            setTagEditor(null);
+            const nextTracks = tracks.map((item) => (
+                item.id === updatedTrack.id ? {...item, ...updatedTrack} : item
+            ));
+            setTracks(nextTracks);
+            api.cacheSet(MUSIC_LIST_CACHE, JSON.stringify(nextTracks)).catch(() => {});
+            void refreshCacheStats();
+            showMessage(`已更新《${updatedTrack.title || '未命名音乐'}》的音频标签`);
+            await load();
+        } catch (err) {
+            setTagEditor((previous) => (
+                previous ? {...previous, saving: false, error: errorText(err)} : previous
+            ));
         }
     };
 
@@ -646,6 +833,9 @@ export default function MusicPage({status}) {
                                                     ) : null}
                                                 </div>
                                             ) : null}
+                                            <button onClick={() => openTagEditor(track)} disabled={autoRunning || tagEditor?.saving}>
+                                                编辑音频标签
+                                            </button>
                                             <button onClick={() => runAuto('lyrics', track)} disabled={autoRunning}>
                                                 自动搜索歌词
                                             </button>
@@ -670,6 +860,13 @@ export default function MusicPage({status}) {
             )}
 
             {menuTrackId ? <div className="music-menu-mask" onClick={() => setMenuTrackId('')}/> : null}
+
+            <TagEditorModal
+                editor={tagEditor}
+                onClose={() => setTagEditor(null)}
+                onChange={changeTagEditor}
+                onSave={saveTagEditor}
+            />
 
             <ConfirmModal
                 open={!!confirm}

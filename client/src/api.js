@@ -63,6 +63,10 @@ export const api = {
         invoke('music_auto_lyrics', {id: id || null, overwrite: !!overwrite}),
     musicAutoMetadata: (id, overwrite = false, writeLyrics = true) =>
         invoke('music_auto_metadata', {id: id || null, overwrite: !!overwrite, writeLyrics: !!writeLyrics}),
+    musicGetTags: (id, path, version, format) =>
+        invoke('music_get_tags', {id, path, version, format}),
+    musicUpdateTags: (id, path, version, format, title, artist, album) =>
+        invoke('music_update_tags', {id, path, version, format, title, artist, album}),
     zsxqStatus: () => invoke('zsxq_status'),
     zsxqCloudPull: () => invoke('zsxq_cloud_pull'),
     zsxqSaveConfig: (cookie) => invoke('zsxq_save_config', {cookie}),

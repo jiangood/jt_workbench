@@ -26,6 +26,9 @@ const MAX_MUSIC_DEPTH: usize = 8;
 const AUDIO_EXTS: [&str; 11] = [
     "mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "wma", "ape", "aif", "aiff",
 ];
+const TAG_EDITABLE_EXTS: [&str; 10] = [
+    "mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "ape", "aif", "aiff",
+];
 const STREAM_CHUNK_SIZE: u64 = 1024 * 1024;
 const STREAM_SESSION_TTL_MS: i64 = 6 * 60 * 60 * 1000;
 const CACHE_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -655,23 +658,186 @@ fn write_audio_tags(
         .primary_tag_mut()
         .ok_or_else(|| "当前音频格式暂不支持写入标签".to_string())?;
     tag.set_title(title.to_string());
-    if let Some(artist) = artist.filter(|value| !value.trim().is_empty()) {
-        tag.set_artist(artist.to_string());
+    // None 表示保持原值；Some("") 表示清除该标签。
+    match artist {
+        Some(value) if !value.trim().is_empty() => tag.set_artist(value.trim().to_string()),
+        Some(_) => tag.remove_artist(),
+        None => {}
     }
-    if let Some(album) = album.filter(|value| !value.trim().is_empty()) {
-        tag.set_album(album.to_string());
+    match album {
+        Some(value) if !value.trim().is_empty() => tag.set_album(value.trim().to_string()),
+        Some(_) => tag.remove_album(),
+        None => {}
     }
-    if let Some(lyrics) = lyrics.filter(|value| !value.trim().is_empty()) {
-        let key = if tag_type == TagType::Id3v2 {
-            ItemKey::UnsyncLyrics
-        } else {
-            ItemKey::Lyrics
-        };
-        tag.insert_text(key, lyrics.to_string());
+    let lyrics_key = if tag_type == TagType::Id3v2 {
+        ItemKey::UnsyncLyrics
+    } else {
+        ItemKey::Lyrics
+    };
+    match lyrics {
+        Some(value) if !value.trim().is_empty() => {
+            tag.insert_text(lyrics_key, value.to_string());
+        }
+        Some(_) => tag.remove_key(lyrics_key),
+        None => {}
     }
     tagged
         .save_to_path(path, WriteOptions::default())
         .map_err(|e| format!("写入音频标签失败：{e}"))
+}
+
+fn tag_editable_ext(ext: &str) -> bool {
+    TAG_EDITABLE_EXTS.contains(&ext)
+}
+
+fn tag_unsupported_message(ext: &str) -> String {
+    format!(
+        "当前音频格式（{}）暂不支持编辑标签，请使用 MP3、FLAC、WAV、M4A、AAC、OGG、OPUS、AIFF 或 APE",
+        ext.to_uppercase()
+    )
+}
+
+fn read_audio_tag_fields(path: &Path) -> Result<Value, String> {
+    let probe = Probe::open(path)
+        .map_err(|e| format!("读取音频文件失败：{e}"))?
+        .guess_file_type()
+        .map_err(|e| format!("识别音频格式失败：{e}"))?;
+    let tagged = probe
+        .read()
+        .map_err(|e| format!("解析音频标签失败：{e}"))?;
+    let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
+    let duration = {
+        let secs = tagged.properties().duration().as_secs() as i64;
+        if secs > 0 { Some(secs) } else { None }
+    };
+    Ok(json!({
+        "title": clean_audio_text(tag.and_then(|t| t.title())).unwrap_or_default(),
+        "artist": clean_audio_text(tag.and_then(|t| t.artist())).unwrap_or_default(),
+        "album": clean_audio_text(tag.and_then(|t| t.album())).unwrap_or_default(),
+        "duration": duration,
+    }))
+}
+
+async fn ensure_audio_cache_file(
+    app: &AppHandle,
+    cfg: &store::AppConfig,
+    id: &str,
+    rel: &str,
+    version: &str,
+    ext: &str,
+) -> Result<PathBuf, String> {
+    let dir = cache_dir(app)?;
+    let target = dir.join(format!("{id}.{ext}"));
+    if cached_current(app, id, ext, version) {
+        return Ok(target);
+    }
+    let temp = dir.join(format!(".{id}.{ext}.tmp-{}", now_nanos()));
+    let app_for_progress = app.clone();
+    let id_for_progress = id.to_string();
+    let mut last_emit = Instant::now() - std::time::Duration::from_secs(1);
+    let mut last_total: Option<u64> = None;
+    let result = baidu::download_remote_to_file(app, cfg, rel, &temp, |received, total| {
+        if total.is_some() {
+            last_total = total;
+        }
+        let now = Instant::now();
+        if now.duration_since(last_emit).as_millis() >= 120 {
+            last_emit = now;
+            let known_total = total.or(last_total);
+            let percent = known_total
+                .filter(|t| *t > 0)
+                .map(|t| ((received as f64 / t as f64) * 100.0).round().min(100.0) as u32);
+            let _ = app_for_progress.emit(
+                "music-cache-progress",
+                json!({
+                    "id": id_for_progress.as_str(),
+                    "received": received,
+                    "total": known_total,
+                    "percent": percent,
+                }),
+            );
+        }
+    })
+    .await;
+    match result {
+        Ok(Some(size)) => {
+            if target.exists() {
+                let _ = fs::remove_file(&target);
+            }
+            if let Err(err) = fs::rename(&temp, &target) {
+                let _ = fs::remove_file(&temp);
+                return Err(format!("保存音乐缓存失败：{err}"));
+            }
+            for other in AUDIO_EXTS {
+                if other != ext {
+                    let path = dir.join(format!("{id}.{other}"));
+                    if path.is_file() {
+                        let _ = fs::remove_file(&path);
+                    }
+                }
+            }
+            let meta = AudioCacheMeta {
+                version: version.to_string(),
+                size,
+                format: ext.to_string(),
+                path: rel.to_string(),
+                cached_at: now_millis(),
+            };
+            let raw = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
+            write_atomic(&dir.join(format!("{id}.audio.json")), &raw)?;
+            prune_audio_cache(&dir, &[id.to_string()]);
+            Ok(target)
+        }
+        Ok(None) => {
+            let _ = fs::remove_file(&temp);
+            Err(format!("百度网盘音乐不存在：{rel}"))
+        }
+        Err(err) => {
+            let _ = fs::remove_file(&temp);
+            Err(err)
+        }
+    }
+}
+
+fn write_audio_cache_after_edit(
+    app: &AppHandle,
+    id: &str,
+    rel: &str,
+    ext: &str,
+    bytes: &[u8],
+    version: &str,
+) -> Result<Value, String> {
+    let dir = cache_dir(app)?;
+    let target = dir.join(format!("{id}.{ext}"));
+    write_atomic(&target, bytes)?;
+    for other in AUDIO_EXTS {
+        if other != ext {
+            let path = dir.join(format!("{id}.{other}"));
+            if path.is_file() {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+    let meta = AudioCacheMeta {
+        version: version.to_string(),
+        size: bytes.len() as u64,
+        format: ext.to_string(),
+        path: rel.to_string(),
+        cached_at: now_millis(),
+    };
+    let raw = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
+    write_atomic(&dir.join(format!("{id}.audio.json")), &raw)?;
+    prune_audio_cache(&dir, &[id.to_string()]);
+    Ok(cache_response(app, id, version, ext, false, None))
+}
+
+fn record_music_meta(app: &AppHandle, rel: &str, fields: MetaFields) {
+    let mut music_index = load_music_index(app);
+    music_index.metas.insert(rel.to_string(), fields);
+    music_index.updated_at = now_millis();
+    if let (Ok(raw), Ok(path)) = (serde_json::to_vec(&music_index), index_path(app)) {
+        let _ = write_atomic(&path, &raw);
+    }
 }
 
 fn sidecar_version(
@@ -2054,6 +2220,130 @@ pub async fn music_auto_metadata(
     }))
 }
 
+#[tauri::command]
+pub async fn music_get_tags(
+    app: AppHandle,
+    id: String,
+    path: String,
+    version: String,
+    format: Option<String>,
+) -> Result<Value, String> {
+    let (id, ext) = validate_track_request(&id, &path, &version, format.as_deref())?;
+    if !tag_editable_ext(&ext) {
+        return Err(tag_unsupported_message(&ext));
+    }
+    let (rel, _) = validate_music_path(&path)?;
+    let version = version.trim().to_string();
+    let cfg = baidu::ensure_config(&app, false)?;
+    let audio_path = ensure_audio_cache_file(&app, &cfg, &id, &rel, &version, &ext).await?;
+    let tags = match read_audio_tag_fields(&audio_path) {
+        Ok(value) => value,
+        Err(err) => return Err(format!("读取音频标签失败：{err}")),
+    };
+    let mut payload = cache_response(&app, &id, &version, &ext, false, None);
+    if let (Some(obj), Some(tags)) = (payload.as_object_mut(), tags.as_object()) {
+        for (key, value) in tags {
+            obj.insert(key.clone(), value.clone());
+        }
+    }
+    Ok(payload)
+}
+
+#[tauri::command]
+pub async fn music_update_tags(
+    app: AppHandle,
+    id: String,
+    path: String,
+    version: String,
+    format: Option<String>,
+    title: String,
+    artist: Option<String>,
+    album: Option<String>,
+) -> Result<Value, String> {
+    let (id, ext) = validate_track_request(&id, &path, &version, format.as_deref())?;
+    if !tag_editable_ext(&ext) {
+        return Err(tag_unsupported_message(&ext));
+    }
+    let title = clean_meta_text_str(&title).ok_or_else(|| "歌名不能为空".to_string())?;
+    let artist_value = artist.unwrap_or_default();
+    let artist_clean = clean_meta_text_str(&artist_value);
+    let album_value = album.unwrap_or_default();
+    let album_clean = clean_meta_text_str(&album_value);
+    let (rel, _) = validate_music_path(&path)?;
+    let version = version.trim().to_string();
+    let cfg = baidu::ensure_config(&app, false)?;
+    let cache_path = ensure_audio_cache_file(&app, &cfg, &id, &rel, &version, &ext).await?;
+    let dir = cache_dir(&app)?;
+    let temp = dir.join(format!(".{id}.{ext}.edit-{}", now_nanos()));
+    fs::copy(&cache_path, &temp).map_err(|e| format!("准备音频文件失败：{e}"))?;
+    if let Err(err) = write_audio_tags(
+        &temp,
+        &title,
+        Some(artist_clean.as_deref().unwrap_or("")),
+        Some(album_clean.as_deref().unwrap_or("")),
+        None,
+    ) {
+        let _ = fs::remove_file(&temp);
+        return Err(err);
+    }
+    let bytes = match fs::read(&temp) {
+        Ok(bytes) if !bytes.is_empty() => bytes,
+        Ok(_) => {
+            let _ = fs::remove_file(&temp);
+            return Err("修改后的音频文件为空".into());
+        }
+        Err(err) => {
+            let _ = fs::remove_file(&temp);
+            return Err(format!("读取修改后的音频失败：{err}"));
+        }
+    };
+    if let Err(err) = baidu::save_bytes_remote(&app, &cfg, &rel, &bytes).await {
+        let _ = fs::remove_file(&temp);
+        return Err(err);
+    }
+    let (size, mtime_secs) = match baidu::stat_rel_entry(&app, &rel).await {
+        Ok(Some(entry)) => {
+            let size = entry
+                .get("size")
+                .and_then(Value::as_u64)
+                .unwrap_or(bytes.len() as u64);
+            let mtime_ms = entry.get("mtime").and_then(Value::as_i64).unwrap_or(0);
+            let mtime_secs = if mtime_ms > 0 {
+                mtime_ms / 1000
+            } else {
+                now_millis() / 1000
+            };
+            (size, mtime_secs)
+        }
+        _ => (bytes.len() as u64, now_millis() / 1000),
+    };
+    let rel_in_music = rel.trim_start_matches(&format!("{MUSIC_DIR}/"));
+    let key = format!("{KEY_PREFIX}{rel_in_music}");
+    let next_version = version_for("m", &key, size, mtime_secs);
+    let fields = meta_fields_from_audio(&temp, &next_version).unwrap_or_else(|| MetaFields {
+        version: next_version.clone(),
+        title: clean_meta_text_str(&title),
+        artist: artist_clean.clone(),
+        album: album_clean.clone(),
+        duration: None,
+        has_tags: true,
+    });
+    let _ = fs::remove_file(&temp);
+    let mut payload = write_audio_cache_after_edit(&app, &id, &rel, &ext, &bytes, &next_version)?;
+    record_music_meta(&app, &rel, fields.clone());
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("id".into(), json!(id));
+        obj.insert("path".into(), json!(rel));
+        obj.insert("version".into(), json!(next_version));
+        obj.insert("title".into(), json!(fields.title));
+        obj.insert("artist".into(), json!(fields.artist));
+        obj.insert("album".into(), json!(fields.album));
+        obj.insert("duration".into(), json!(fields.duration));
+        obj.insert("hasTags".into(), json!(fields.has_tags));
+    }
+    Ok(payload)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2199,6 +2489,12 @@ mod tests {
         assert_eq!(fields.album.as_deref(), Some("叶惠美"));
         assert_eq!(fields.duration, Some(1));
         assert!(fields.has_tags);
+        write_audio_tags(&path, "晴天", Some(""), Some(""), None).unwrap();
+        let cleared = meta_fields_from_audio(&path, "m-test-2").unwrap();
+        assert_eq!(cleared.title.as_deref(), Some("晴天"));
+        assert_eq!(cleared.artist, None);
+        assert_eq!(cleared.album, None);
+        assert!(cleared.has_tags);
         let _ = fs::remove_file(&path);
     }
 }
