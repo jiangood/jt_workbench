@@ -1577,10 +1577,14 @@ pub async fn baidu_rename(app: AppHandle, path: String, name: String) -> Result<
             }
         }
     }
-    if let Some(meta) = stat_remote(&app, &cfg, &new_remote, false).await? {
-        if let Some(entry) = meta_to_entry(&target, &meta) {
-            return Ok(entry);
-        }
+    let entry = if let Some(meta) = stat_remote(&app, &cfg, &new_remote, false).await? {
+        meta_to_entry(&target, &meta)
+    } else {
+        None
+    };
+    crate::music::music_sync_remote_rename(&app, &rel, &target, entry.as_ref());
+    if let Some(entry) = entry {
+        return Ok(entry);
     }
     Ok(json!({
         "path": target,
@@ -1598,9 +1602,12 @@ pub async fn baidu_delete(app: AppHandle, paths: Vec<String>) -> Result<Value, S
     if paths.is_empty() {
         return Err("请选择要删除的文件或文件夹".into());
     }
+    let mut rels = Vec::new();
     let mut remotes = Vec::new();
     for path in &paths {
-        remotes.push(remote_path(&cfg, path)?);
+        let rel = normalize_rel(path, false)?;
+        remotes.push(remote_path(&cfg, &rel)?);
+        rels.push(rel);
     }
     let form: Vec<(String, String)> = vec![
         ("async".into(), "0".into()),
@@ -1626,6 +1633,7 @@ pub async fn baidu_delete(app: AppHandle, paths: Vec<String>) -> Result<Value, S
             }
         }
     }
+    crate::music::music_forget_remote_paths(&app, &rels);
     Ok(json!({ "deleted": remotes.len() }))
 }
 
@@ -1659,6 +1667,7 @@ pub async fn baidu_upload_local_file(
     }
     let bytes = fs::read(path).map_err(|e| format!("读取待上传文件失败：{e}"))?;
     save_bytes_remote(&app, &cfg, &target, &bytes).await?;
+    crate::music::music_forget_remote_paths(&app, &[target.clone()]);
     let now = Local::now();
     Ok(json!({
         "path": target,
@@ -1700,6 +1709,7 @@ pub async fn baidu_upload_bytes(
         .map_err(|_| "上传数据格式错误".to_string())?;
     let size = bytes.len();
     save_bytes_remote(&app, &cfg, &target, &bytes).await?;
+    crate::music::music_forget_remote_paths(&app, &[target.clone()]);
     let now = Local::now();
     Ok(json!({
         "path": target,

@@ -204,6 +204,28 @@ pub(crate) fn music_id_for_key(key: &str) -> String {
     format!("m{}", short_sha1(key, 20))
 }
 
+/// 曲库对象键：`baidu:音乐/<相对 音乐 目录的路径>`。
+fn music_key_for_rel_in_music(rel_in_music: &str) -> String {
+    let rel = rel_in_music.trim().trim_start_matches('/');
+    format!("{KEY_PREFIX}{rel}")
+}
+
+/// 曲库对象键：入参可带 `音乐/` 前缀，统一去掉后拼到 `KEY_PREFIX`。
+fn music_key_for_rel(rel: &str) -> String {
+    let rel = rel.trim().trim_start_matches('/');
+    let rel_in_music = rel
+        .strip_prefix(MUSIC_DIR)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .unwrap_or(rel);
+    music_key_for_rel_in_music(rel_in_music)
+}
+
+fn is_music_rel(rel: &str) -> bool {
+    rel.trim()
+        .trim_start_matches('/')
+        .starts_with(&format!("{MUSIC_DIR}/"))
+}
+
 fn version_for(prefix: &str, key: &str, size: u64, mtime_secs: i64) -> String {
     format!(
         "{prefix}-{}",
@@ -1020,7 +1042,7 @@ fn record_music_meta(app: &AppHandle, rel: &str, fields: MetaFields) {
 fn sidecar_version(prefix: &str, rel_in_music: &str, size: Option<u64>, mtime_secs: i64) -> String {
     version_for(
         prefix,
-        &format!("{KEY_PREFIX}{rel_in_music}"),
+        &music_key_for_rel_in_music(rel_in_music),
         size.unwrap_or(0),
         mtime_secs,
     )
@@ -1161,7 +1183,7 @@ pub async fn music_list(app: AppHandle) -> Result<Value, String> {
     let cache_root = cache_dir(&app).ok();
     for draft in drafts.into_iter() {
         let rel_audio = draft.rel_in_music(&draft.name);
-        let key = format!("{KEY_PREFIX}{rel_audio}");
+        let key = music_key_for_rel_in_music(&rel_audio);
         let id = music_id_for_key(&key);
         let version = version_for("m", &key, draft.size, draft.mtime_secs);
         let folder = draft.rel_dir.clone();
@@ -1279,10 +1301,7 @@ fn validate_track_request(
             return Err("音乐格式与文件扩展名不一致".into());
         }
     }
-    let key = format!(
-        "{KEY_PREFIX}{}",
-        rel.trim_start_matches(&format!("{MUSIC_DIR}/"))
-    );
+    let key = music_key_for_rel(&rel);
     if music_id_for_key(&key) != id {
         return Err("音乐 ID 不匹配".into());
     }
@@ -2344,7 +2363,7 @@ pub async fn music_auto_metadata(
                 .unwrap_or(bytes.len() as u64);
             let mtime_ms = entry.get("mtime").and_then(Value::as_i64).unwrap_or(0);
             let mtime_secs = if mtime_ms > 0 { mtime_ms / 1000 } else { 0 };
-            let key = format!("{KEY_PREFIX}{audio_path}");
+            let key = music_key_for_rel(&audio_path);
             let version = version_for("m", &key, size, mtime_secs);
             if let Ok(track_id) = safe_id(&id_value) {
                 let target = cache.join(format!("{track_id}.{ext}"));
@@ -2913,8 +2932,7 @@ async fn apply_fix_impl(
         }
     }
 
-    let rel_in_music = final_rel.trim_start_matches(&format!("{MUSIC_DIR}/"));
-    let key = format!("{KEY_PREFIX}{rel_in_music}");
+    let key = music_key_for_rel(&final_rel);
     let new_id = music_id_for_key(&key);
     let (size, mtime_secs) = match baidu::stat_rel_entry(&app, &final_rel).await {
         Ok(Some(entry)) => {
@@ -3090,8 +3108,7 @@ pub async fn music_update_tags(
         }
         _ => (bytes.len() as u64, now_millis() / 1000),
     };
-    let rel_in_music = rel.trim_start_matches(&format!("{MUSIC_DIR}/"));
-    let key = format!("{KEY_PREFIX}{rel_in_music}");
+    let key = music_key_for_rel(&rel);
     let next_version = version_for("m", &key, size, mtime_secs);
     let fields = meta_fields_from_audio(&temp, &next_version).unwrap_or_else(|| MetaFields {
         version: next_version.clone(),
@@ -3172,6 +3189,125 @@ fn remove_music_meta(app: &AppHandle, rel: &str) {
         if let (Ok(raw), Ok(path)) = (serde_json::to_vec(&music_index), index_path(app)) {
             let _ = write_atomic(&path, &raw);
         }
+    }
+}
+
+fn save_music_index(app: &AppHandle, music_index: &MusicIndex) {
+    if let (Ok(raw), Ok(path)) = (serde_json::to_vec(music_index), index_path(app)) {
+        let _ = write_atomic(&path, &raw);
+    }
+}
+
+fn music_version_from_entry(rel: &str, entry: &Value) -> Option<String> {
+    let size = entry.get("size").and_then(Value::as_u64)?;
+    let mtime_ms = entry.get("mtime").and_then(Value::as_i64)?;
+    if mtime_ms <= 0 {
+        return None;
+    }
+    Some(version_for(
+        "m",
+        &music_key_for_rel(rel),
+        size,
+        mtime_ms / 1000,
+    ))
+}
+
+/// 网盘侧重命名/移动后同步曲库索引与本机缓存：迁移或清理旧路径元数据，清理旧缓存。
+pub(crate) fn music_sync_remote_rename(
+    app: &AppHandle,
+    old_rel: &str,
+    new_rel: &str,
+    new_entry: Option<&Value>,
+) {
+    let old_rel = old_rel.trim().trim_start_matches('/');
+    let new_rel = new_rel.trim().trim_start_matches('/');
+    if old_rel == new_rel {
+        return;
+    }
+    let old_is_music = is_music_rel(old_rel);
+    let new_is_music = is_music_rel(new_rel);
+    if !old_is_music && !new_is_music {
+        return;
+    }
+    let mut music_index = load_music_index(app);
+    let mut changed = false;
+    let mut old_meta = None;
+    if old_is_music {
+        remove_cached_track_files(app, &music_id_for_key(&music_key_for_rel(old_rel)));
+        let existing: Vec<String> = music_index.metas.keys().cloned().collect();
+        for key in existing {
+            let is_exact = key == old_rel;
+            let is_child = key.starts_with(&format!("{old_rel}/"));
+            if !is_exact && !is_child {
+                continue;
+            }
+            if let Some(meta) = music_index.metas.remove(&key) {
+                changed = true;
+                if is_exact {
+                    old_meta = Some(meta);
+                } else {
+                    remove_cached_track_files(app, &music_id_for_key(&music_key_for_rel(&key)));
+                }
+            }
+        }
+    }
+    if new_is_music {
+        remove_cached_track_files(app, &music_id_for_key(&music_key_for_rel(new_rel)));
+        let existing: Vec<String> = music_index.metas.keys().cloned().collect();
+        for key in existing {
+            if key == new_rel || key.starts_with(&format!("{new_rel}/")) {
+                if music_index.metas.remove(&key).is_some() {
+                    changed = true;
+                    remove_cached_track_files(
+                        app,
+                        &music_id_for_key(&music_key_for_rel(&key)),
+                    );
+                }
+            }
+        }
+        if let Some(mut meta) = old_meta {
+            if let Some(version) = new_entry.and_then(|entry| music_version_from_entry(new_rel, entry)) {
+                meta.version = version;
+                music_index.metas.insert(new_rel.to_string(), meta);
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        music_index.updated_at = now_millis();
+        save_music_index(app, &music_index);
+    }
+}
+
+/// 网盘侧删除（文件或目录）后清理曲库索引条目与对应本机缓存。
+pub(crate) fn music_forget_remote_paths(app: &AppHandle, paths: &[String]) {
+    let targets: Vec<String> = paths
+        .iter()
+        .map(|path| path.trim().trim_start_matches('/').to_string())
+        .filter(|path| is_music_rel(path))
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let mut music_index = load_music_index(app);
+    let mut changed = false;
+    let existing: Vec<String> = music_index.metas.keys().cloned().collect();
+    for key in existing {
+        let matched = targets
+            .iter()
+            .any(|target| key == *target || key.starts_with(&format!("{target}/")));
+        if matched {
+            music_index.metas.remove(&key);
+            changed = true;
+            remove_cached_track_files(app, &music_id_for_key(&music_key_for_rel(&key)));
+        }
+    }
+    for target in &targets {
+        remove_cached_track_files(app, &music_id_for_key(&music_key_for_rel(target)));
+    }
+    if changed {
+        music_index.updated_at = now_millis();
+        save_music_index(app, &music_index);
     }
 }
 
@@ -3334,8 +3470,7 @@ async fn save_online_audio(
 ) -> Result<Value, String> {
     let _ = app.emit("music-online-progress", json!({"phase": "upload"}));
     baidu::save_bytes_remote(app, cfg, rel, &prepared.bytes).await?;
-    let rel_in_music = rel.trim_start_matches(&format!("{MUSIC_DIR}/"));
-    let key = format!("{KEY_PREFIX}{rel_in_music}");
+    let key = music_key_for_rel(rel);
     let new_id = music_id_for_key(&key);
     let (size, mtime_secs) = match baidu::stat_rel_entry(app, rel).await {
         Ok(Some(entry)) => {
@@ -3648,6 +3783,16 @@ mod tests {
     #[test]
     fn music_id_and_version_are_stable() {
         let key = format!("{KEY_PREFIX}周杰伦 - 稻香.mp3");
+        assert_eq!(music_key_for_rel("音乐/周杰伦 - 稻香.mp3"), key);
+        assert_eq!(music_key_for_rel("/音乐/周杰伦 - 稻香.mp3"), key);
+        assert_eq!(music_key_for_rel("周杰伦 - 稻香.mp3"), key);
+        assert_eq!(music_key_for_rel_in_music("周杰伦 - 稻香.mp3"), key);
+        assert_eq!(
+            music_key_for_rel("音乐/周杰伦/叶惠美/晴天.flac"),
+            "baidu:音乐/周杰伦/叶惠美/晴天.flac"
+        );
+        assert!(is_music_rel("音乐/周杰伦 - 稻香.mp3"));
+        assert!(!is_music_rel("书籍/测试.mp3"));
         let id = music_id_for_key(&key);
         assert!(id.starts_with('m'));
         assert_eq!(id.len(), 21);
