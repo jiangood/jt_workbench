@@ -26,6 +26,135 @@ import {useAndroidBack} from '../useAndroidBack.js';
 
 const BOOKS_SORT_KEY = 'jt.books.sort';
 
+const SHELF_ICONS = {
+    search: (
+        <>
+            <circle cx="11" cy="11" r="7"/>
+            <line x1="16.5" y1="16.5" x2="21" y2="21"/>
+        </>
+    ),
+    close: (
+        <>
+            <line x1="6" y1="6" x2="18" y2="18"/>
+            <line x1="18" y1="6" x2="6" y2="18"/>
+        </>
+    ),
+    arrowUp: (
+        <>
+            <line x1="12" y1="19" x2="12" y2="5"/>
+            <polyline points="6 11 12 5 18 11"/>
+        </>
+    ),
+    arrowDown: (
+        <>
+            <line x1="12" y1="5" x2="12" y2="19"/>
+            <polyline points="6 13 12 19 18 13"/>
+        </>
+    ),
+    chevronDown: <polyline points="6 9 12 15 18 9"/>,
+    refresh: (
+        <>
+            <polyline points="21 4 21 10 15 10"/>
+            <path d="M20.4 14a8 8 0 1 1-1.9-8.3L21 8"/>
+        </>
+    ),
+    upload: (
+        <>
+            <path d="M12 16V4"/>
+            <polyline points="7 9 12 4 17 9"/>
+            <path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>
+        </>
+    ),
+    download: (
+        <>
+            <path d="M12 4v12"/>
+            <polyline points="7 11 12 16 17 11"/>
+            <path d="M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"/>
+        </>
+    ),
+    more: (
+        <>
+            <circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/>
+            <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/>
+            <circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/>
+        </>
+    ),
+    check: <polyline points="5 12.5 10 17.5 19 7.5"/>,
+    checkCircle: (
+        <>
+            <circle cx="12" cy="12" r="9"/>
+            <polyline points="8 12.5 11 15.5 16 9.5"/>
+        </>
+    ),
+    image: (
+        <>
+            <rect x="3" y="4" width="18" height="16" rx="2"/>
+            <circle cx="8.5" cy="9.5" r="1.5"/>
+            <polyline points="21 15 16 10 5 20"/>
+        </>
+    ),
+    trash: (
+        <>
+            <polyline points="4 7 20 7"/>
+            <path d="M9 7V4h6v3"/>
+            <path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/>
+        </>
+    ),
+    book: (
+        <>
+            <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/>
+            <path d="M4 20.5A2.5 2.5 0 0 1 6.5 18H20v3H6.5A2.5 2.5 0 0 1 4 20.5z"/>
+        </>
+    ),
+};
+
+function ShelfIcon({name, size = 18, className = ''}) {
+    return (
+        <svg
+            className={`shelf-icon ${className}`.trim()}
+            width={size}
+            height={size}
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+        >
+            {SHELF_ICONS[name] || null}
+        </svg>
+    );
+}
+
+const COVER_PALETTES = [
+    ['#326052', '#1c3a31'],
+    ['#41607f', '#25394f'],
+    ['#7d5a45', '#4d3327'],
+    ['#6c5676', '#41324a'],
+    ['#8a6a3f', '#57401f'],
+    ['#436861', '#29403c'],
+    ['#8a4f50', '#552c2e'],
+    ['#505a69', '#2f3540'],
+];
+
+function coverPaletteOf(book) {
+    const source = `${book?.title || ''}:${book?.id || ''}`;
+    let hash = 2166136261;
+    for (let i = 0; i < source.length; i += 1) {
+        hash ^= source.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+    }
+    return COVER_PALETTES[(hash >>> 0) % COVER_PALETTES.length];
+}
+
+const STATUS_FILTERS = [
+    {key: 'all', label: '全部'},
+    {key: 'reading', label: statusLabel('reading')},
+    {key: 'unread', label: statusLabel('unread')},
+    {key: 'read', label: statusLabel('read')},
+];
+
 function readStoredBookSort() {
     try {
         const raw = window.localStorage.getItem(BOOKS_SORT_KEY);
@@ -51,6 +180,7 @@ export default function BooksPage({status}) {
     const [syncWarning, setSyncWarning] = useState('');
     const [message, setMessage] = useState('');
     const [keyword, setKeyword] = useState('');
+    const [statusFilter, setStatusFilter] = useState('all');
     const [sort, setSort] = useState(readStoredBookSort);
     const [uploading, setUploading] = useState(false);
     const [uploadStatus, setUploadStatus] = useState(null);
@@ -74,6 +204,7 @@ export default function BooksPage({status}) {
     const coverLoadingRef = useRef(new Set());
     const coverKeyUrlsRef = useRef(new Map());
     const coverRunningRef = useRef(false);
+    const coverTaskRef = useRef(null);
 
     useEffect(() => {
         authorizedRef.current = !!status?.authorized;
@@ -184,8 +315,39 @@ export default function BooksPage({status}) {
     const drainCoverQueue = useCallback(async () => {
         if (coverRunningRef.current) return;
         coverRunningRef.current = true;
+        let taskId = null;
+        let processed = 0;
+        let completed = 0;
+        let failed = 0;
+        let cancelled = false;
         try {
+            if (coverQueueRef.current.length) {
+                const started = await api.backgroundTaskStart(
+                    'book-covers',
+                    '抽取书籍封面',
+                    `准备抽取 ${coverQueueRef.current.length} 本封面…`,
+                    0,
+                    true,
+                ).catch(() => null);
+                taskId = started?.id || null;
+                coverTaskRef.current = taskId;
+            }
+            const total = Math.max(1, coverQueueRef.current.length);
             while (coverQueueRef.current.length) {
+                if (taskId) {
+                    const percent = Math.min(100, Math.round((processed / total) * 100));
+                    const status = await api.backgroundTaskProgress(
+                        taskId,
+                        percent,
+                        `正在抽取封面 ${Math.min(processed + 1, total)}/${total}…`,
+                    ).catch(() => null);
+                    if (status?.cancelled) {
+                        cancelled = true;
+                        coverQueueRef.current = [];
+                        coverQueuedRef.current.clear();
+                        break;
+                    }
+                }
                 if (!mountedRef.current || !authorizedRef.current) {
                     coverQueueRef.current = [];
                     coverQueuedRef.current.clear();
@@ -194,6 +356,7 @@ export default function BooksPage({status}) {
                 const task = coverQueueRef.current.shift();
                 const book = task?.book;
                 if (!book) continue;
+                processed += 1;
                 const key = coverKeyOf(book);
                 coverQueuedRef.current.delete(key);
                 coverAttemptedRef.current.add(key);
@@ -221,8 +384,10 @@ export default function BooksPage({status}) {
                     api.cacheSet(BOOKS_LIST_CACHE, JSON.stringify(nextBooks)).catch(() => {});
                     coverFailedRef.current.delete(key);
                     void loadCoverUrl(current);
+                    completed += 1;
                     if (task.manual) setMessage(`《${current.title}》封面抽取完成`);
                 } catch (err) {
+                    failed += 1;
                     if (task.manual && mountedRef.current) {
                         setMessage(`《${book.title}》未能抽取封面：${errorText(err)}`);
                     }
@@ -234,6 +399,15 @@ export default function BooksPage({status}) {
             }
         } finally {
             coverRunningRef.current = false;
+            if (taskId) {
+                const message = cancelled
+                    ? '已取消封面抽取'
+                    : failed > 0
+                        ? `封面抽取完成：成功 ${completed} 本，失败 ${failed} 本`
+                        : `封面抽取完成：共 ${completed} 本`;
+                api.backgroundTaskFinish(taskId, !cancelled, message).catch(() => {});
+                if (coverTaskRef.current === taskId) coverTaskRef.current = null;
+            }
         }
     }, [invalidateCoverUrl, loadCoverUrl]);
 
@@ -405,19 +579,39 @@ export default function BooksPage({status}) {
             setError('');
             setOffline(false);
             setSyncWarning('');
+            setStatusFilter('all');
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [status?.authorized]);
 
+    const shelfBooks = useMemo(
+        () => (books || []).map((book) => bookWithProgress(book, progressFile)),
+        [books, progressFile],
+    );
+
+    const statusCounts = useMemo(() => {
+        const counts = {all: shelfBooks.length, unread: 0, reading: 0, read: 0};
+        for (const book of shelfBooks) {
+            const status = ['unread', 'reading', 'read'].includes(book.status) ? book.status : 'unread';
+            counts[status] += 1;
+        }
+        return counts;
+    }, [shelfBooks]);
+
     const visibleBooks = useMemo(() => {
-        const list = (books || []).map((book) => bookWithProgress(book, progressFile));
         const kw = keyword.trim().toLowerCase();
-        const filtered = !kw ? list : list.filter((book) => {
-            const haystack = `${book.title || ''} ${book.filename || ''}`.toLowerCase();
-            return haystack.includes(kw);
-        });
-        return sortBooks(filtered, sort);
-    }, [books, progressFile, keyword, sort]);
+        let list = shelfBooks;
+        if (statusFilter !== 'all') {
+            list = list.filter((book) => (book.status || 'unread') === statusFilter);
+        }
+        if (kw) {
+            list = list.filter((book) => {
+                const haystack = `${book.title || ''} ${book.filename || ''}`.toLowerCase();
+                return haystack.includes(kw);
+            });
+        }
+        return sortBooks(list, sort);
+    }, [shelfBooks, keyword, statusFilter, sort]);
 
     const cachedCount = useMemo(
         () => (books || []).filter((book) => Number(book.cachedSize || 0) > 0).length,
@@ -650,14 +844,16 @@ export default function BooksPage({status}) {
             <div className="page-header books-header">
                 <div>
                     <h2>书籍</h2>
-                    <p className="muted books-header-desc">直接读取百度网盘 <code>{status.rootPath || '/apps/个人工作台'}/书籍</code> 与 <code>书籍/已读完</code> 目录，支持 EPUB 在线阅读与 PDF 分页阅读。</p>
+                    <p className="muted books-header-desc">云端书架 · 支持 EPUB / PDF 在线阅读，阅读进度自动同步。</p>
                 </div>
                 <div className="books-header-actions">
                     <button className="btn" onClick={load} disabled={loading || uploading}>
-                        {loading ? '刷新中…' : '刷新'}
+                        <ShelfIcon name="refresh" size={15} className={loading ? 'spin-icon' : ''}/>
+                        <span>{loading ? '刷新中…' : '刷新'}</span>
                     </button>
                     <button className="btn primary" onClick={pickFiles} disabled={uploading}>
-                        {uploading ? '上传中…' : '上传电子书'}
+                        <ShelfIcon name="upload" size={15}/>
+                        <span>{uploading ? '上传中…' : '上传电子书'}</span>
                     </button>
                 </div>
             </div>
@@ -673,46 +869,69 @@ export default function BooksPage({status}) {
 
             <div className="books-toolbar">
                 <div className="books-search">
-                    <span className="books-search-icon" aria-hidden="true">⌕</span>
+                    <span className="books-search-icon" aria-hidden="true">
+                        <ShelfIcon name="search" size={17}/>
+                    </span>
                     <input
                         className="input"
                         value={keyword}
                         onChange={(e) => setKeyword(e.target.value)}
-                        placeholder="搜索书名"
-                        aria-label="搜索书名"
+                        placeholder="搜索书名或文件名"
+                        aria-label="搜索书名或文件名"
                     />
                     {keyword ? (
-                        <button className="books-search-clear" onClick={() => setKeyword('')} aria-label="清空搜索">×</button>
+                        <button className="books-search-clear" onClick={() => setKeyword('')} aria-label="清空搜索">
+                            <ShelfIcon name="close" size={14}/>
+                        </button>
                     ) : null}
                 </div>
-                <div className="books-sort">
-                    <label className="books-sort-label" htmlFor="books-sort-key">排序</label>
-                    <select
-                        id="books-sort-key"
-                        className="select books-sort-select"
-                        value={sort.key}
-                        onChange={(e) => {
-                            const option = BOOK_SORTS.find((item) => item.key === e.target.value);
-                            if (option) setSort({key: option.key, dir: option.defaultDir});
-                        }}
-                        aria-label="排序方式"
-                    >
-                        {BOOK_SORTS.map((option) => (
-                            <option key={option.key} value={option.key}>{option.label}</option>
-                        ))}
-                    </select>
-                    <button
-                        type="button"
-                        className="books-sort-dir"
-                        onClick={() => setSort((prev) => ({...prev, dir: prev.dir === 'asc' ? 'desc' : 'asc'}))}
-                        title={sort.dir === 'asc' ? '当前升序，点击切换为降序' : '当前降序，点击切换为升序'}
-                        aria-label={sort.dir === 'asc' ? '升序，点击切换为降序' : '降序，点击切换为升序'}
-                    >
-                        {sort.dir === 'asc' ? '↑' : '↓'}
-                    </button>
+                <div className="books-filter" role="group" aria-label="阅读状态筛选">
+                    {STATUS_FILTERS.map((item) => (
+                        <button
+                            key={item.key}
+                            type="button"
+                            className={`books-filter-btn${statusFilter === item.key ? ' active' : ''}`}
+                            onClick={() => setStatusFilter(item.key)}
+                            aria-pressed={statusFilter === item.key}
+                        >
+                            <span>{item.label}</span>
+                            <span className="books-filter-count">{statusCounts[item.key] || 0}</span>
+                        </button>
+                    ))}
                 </div>
-                <div className="books-summary muted small">
-                    共 {books.length} 本 · 已缓存 {cachedCount} 本
+                <div className="books-toolbar-end">
+                    <div className="books-sort">
+                        <div className="books-sort-select-wrap">
+                            <select
+                                className="select books-sort-select"
+                                value={sort.key}
+                                onChange={(e) => {
+                                    const option = BOOK_SORTS.find((item) => item.key === e.target.value);
+                                    if (option) setSort({key: option.key, dir: option.defaultDir});
+                                }}
+                                aria-label="排序方式"
+                            >
+                                {BOOK_SORTS.map((option) => (
+                                    <option key={option.key} value={option.key}>{option.label}</option>
+                                ))}
+                            </select>
+                            <span className="books-sort-caret" aria-hidden="true">
+                                <ShelfIcon name="chevronDown" size={13}/>
+                            </span>
+                        </div>
+                        <button
+                            type="button"
+                            className="books-sort-dir"
+                            onClick={() => setSort((prev) => ({...prev, dir: prev.dir === 'asc' ? 'desc' : 'asc'}))}
+                            title={sort.dir === 'asc' ? '当前升序，点击切换为降序' : '当前降序，点击切换为升序'}
+                            aria-label={sort.dir === 'asc' ? '升序，点击切换为降序' : '降序，点击切换为升序'}
+                        >
+                            <ShelfIcon name={sort.dir === 'asc' ? 'arrowUp' : 'arrowDown'} size={15}/>
+                        </button>
+                    </div>
+                    <div className="books-summary muted small">
+                        共 {books.length} 本 · 已缓存 {cachedCount} 本
+                    </div>
                 </div>
             </div>
 
@@ -725,24 +944,38 @@ export default function BooksPage({status}) {
             ) : null}
 
             {loading && books.length === 0 ? (
-                <div className="books-empty card">
-                    <span className="spinner"/>
-                    <div className="books-empty-title">正在加载书籍…</div>
+                <div className="book-grid" aria-hidden="true">
+                    {Array.from({length: 12}).map((_, index) => (
+                        <div className="book-skeleton" key={index}>
+                            <div className="book-skeleton-cover skeleton-shimmer"/>
+                            <div className="book-skeleton-line skeleton-shimmer"/>
+                            <div className="book-skeleton-line short skeleton-shimmer"/>
+                        </div>
+                    ))}
                 </div>
             ) : visibleBooks.length === 0 ? (
                 <div className="books-empty card">
                     {keyword.trim() ? (
                         <>
-                            <div className="books-empty-icon">⌕</div>
+                            <div className="books-empty-icon"><ShelfIcon name="search" size={26}/></div>
                             <div className="books-empty-title">没有找到匹配的书籍</div>
                             <div className="muted small">换个关键词试试，或清空搜索条件</div>
                             <button className="btn primary" onClick={() => setKeyword('')}>清空搜索</button>
                         </>
+                    ) : statusFilter !== 'all' ? (
+                        <>
+                            <div className="books-empty-icon"><ShelfIcon name="book" size={26}/></div>
+                            <div className="books-empty-title">
+                                暂无{STATUS_FILTERS.find((item) => item.key === statusFilter)?.label || ''}书籍
+                            </div>
+                            <div className="muted small">切换到「全部」查看书架上的其他书籍</div>
+                            <button className="btn" onClick={() => setStatusFilter('all')}>查看全部</button>
+                        </>
                     ) : (
                         <>
-                            <div className="books-empty-icon">▤</div>
+                            <div className="books-empty-icon"><ShelfIcon name="book" size={26}/></div>
                             <div className="books-empty-title">书架还是空的</div>
-                            <div className="muted small">上传 EPUB / PDF 电子书，支持一次多选或整本离线缓存</div>
+                            <div className="muted small">上传 EPUB 或 PDF 电子书，支持一次多选与整本离线缓存</div>
                             <button className="btn primary" onClick={pickFiles} disabled={uploading}>
                                 {uploading ? '上传中…' : '上传电子书'}
                             </button>
@@ -750,121 +983,164 @@ export default function BooksPage({status}) {
                     )}
                 </div>
             ) : (
-                <div className="book-list card flush">
+                <div className="book-grid">
                     {visibleBooks.map((book) => {
                         const cached = Number(book.cachedSize || 0) > 0;
                         const stale = cached && !!book.cacheStale;
                         const downloading = busyBookId === book.id;
                         const menuOpen = menuBookId === book.id && !downloading;
-                        const initial = Array.from(String(book.title || '书'))[0] || '书';
                         const format = String(book.format || 'epub').toLowerCase();
                         const coverUrl = coverUrls[coverKeyOf(book)] || '';
                         const extractingCover = coverBusyId === book.id;
+                        const status = book.status || 'unread';
+                        const progress = Math.max(0, Math.min(100, Math.round(Number(book.progress) || 0)));
+                        const palette = coverPaletteOf(book);
+                        const title = book.title || '未命名书籍';
                         return (
                             <div
                                 key={book.id}
-                                className="book-row"
+                                className={`book-card${menuOpen ? ' menu-open' : ''}${downloading ? ' is-downloading' : ''}`}
                                 role="button"
                                 tabIndex={0}
+                                aria-label={`阅读《${title}》`}
                                 onClick={() => openBook(book)}
                                 onKeyDown={(e) => {
+                                    if (e.target !== e.currentTarget) return;
                                     if (e.key === 'Enter' || e.key === ' ') {
                                         e.preventDefault();
                                         openBook(book);
                                     }
                                 }}
                             >
-                                <div className={`book-cover book-cover-${format}${coverUrl ? ' has-cover' : ''}${extractingCover ? ' extracting' : ''}`}>
-                                    {coverUrl ? (
-                                        <img className="book-cover-img" src={coverUrl} alt="" draggable={false}/>
-                                    ) : (
-                                        <>
-                                            <span>{initial}</span>
-                                            <em>{format.toUpperCase()}</em>
-                                        </>
-                                    )}
-                                    {extractingCover ? (
-                                        <span className="book-cover-loading" aria-label="正在抽取封面">
-                                            <span className="spinner small"/>
-                                        </span>
-                                    ) : null}
-                                </div>
-                                <div className="book-main">
-                                    <div className="book-title-line">
-                                        <span className="book-title">{book.title || '未命名书籍'}</span>
-                                        <span className={`book-status book-status-${book.status || 'unread'}`}>
-                                            {statusLabel(book.status)}
-                                        </span>
-                                    </div>
-                                    <div className="book-meta">
-                                        进度 {book.progress || 0}%
-                                        <span className="book-meta-dot">·</span>
-                                        {cached
-                                            ? `${stale ? '有新版本' : '已缓存'} ${formatBytes(book.cachedSize)}`
-                                            : '未缓存'}
-                                        {book.lastReadAt ? (
-                                            <>
-                                                <span className="book-meta-dot">·</span>
-                                                {formatRelativeTime(book.lastReadAt)}
-                                            </>
+                                <div className="book-cover-shell">
+                                    <div
+                                        className={`book-cover${coverUrl ? ' has-cover' : ''}`}
+                                        style={coverUrl ? undefined : {'--cover-a': palette[0], '--cover-b': palette[1]}}
+                                    >
+                                        {coverUrl ? (
+                                            <img
+                                                className="book-cover-img"
+                                                src={coverUrl}
+                                                alt=""
+                                                draggable={false}
+                                                loading="lazy"
+                                                onError={() => invalidateCoverUrl(book)}
+                                            />
+                                        ) : (
+                                            <div className="book-cover-fallback">
+                                                <span className="book-cover-format">{format === 'pdf' ? 'PDF' : 'EPUB'}</span>
+                                                <span className="book-cover-title">{title}</span>
+                                            </div>
+                                        )}
+                                        {progress > 0 ? (
+                                            <span className="book-cover-progress" aria-hidden="true">
+                                                <span style={{width: `${progress}%`}}/>
+                                            </span>
+                                        ) : null}
+                                        {extractingCover ? (
+                                            <span className="book-cover-extracting" aria-label="正在抽取封面">
+                                                <span className="spinner small"/>
+                                            </span>
+                                        ) : null}
+                                        {downloading ? (
+                                            <div className="book-cover-caching" aria-label="正在缓存">
+                                                <span className="spinner small light"/>
+                                                <span>缓存中</span>
+                                            </div>
                                         ) : null}
                                     </div>
-                                    {format === 'pdf' ? <div className="book-format-hint muted small">PDF 文档</div> : null}
                                 </div>
-                                <div className="book-action" onClick={(e) => e.stopPropagation()}>
-                                    {downloading ? (
-                                        <div className="book-downloading" aria-label="正在缓存">
-                                            <span className="spinner small"/>
-                                            <span>缓存中</span>
-                                        </div>
-                                    ) : (
-                                        <div className="book-action-buttons">
+                                <div className="book-info">
+                                    <div className="book-title" title={title}>{title}</div>
+                                    <div className="book-meta">
+                                        <span
+                                            className={`book-progress book-progress-${status}`}
+                                            title={book.lastReadAt ? `最近阅读：${formatRelativeTime(book.lastReadAt)}` : undefined}
+                                        >
+                                            {status === 'read' ? (
+                                                <>
+                                                    <ShelfIcon name="check" size={12}/>
+                                                    <span>已读完</span>
+                                                </>
+                                            ) : status === 'reading' ? (
+                                                `已读 ${progress}%`
+                                            ) : (
+                                                '未读'
+                                            )}
+                                        </span>
+                                        {cached ? (
+                                            <span
+                                                className={`book-cache-mark${stale ? ' is-stale' : ''}`}
+                                                title={stale ? `本地缓存有新版本（${formatBytes(book.cachedSize)}）` : `已缓存到本地 ${formatBytes(book.cachedSize)}`}
+                                            >
+                                                <ShelfIcon name={stale ? 'refresh' : 'checkCircle'} size={13}/>
+                                            </span>
+                                        ) : null}
+                                    </div>
+                                </div>
+                                <div className="book-card-actions" onClick={(e) => e.stopPropagation()}>
+                                    {!downloading ? (
+                                        <div className="book-card-tools">
                                             {!cached ? (
                                                 <button
-                                                    className="book-action-btn"
+                                                    type="button"
+                                                    className="book-tool-btn book-tool-download"
                                                     onClick={() => downloadCache(book)}
                                                     disabled={!!busyBookId}
                                                     title="下载到本地"
-                                                    aria-label="下载到本地"
+                                                    aria-label={`缓存《${title}》到本地`}
                                                 >
-                                                    ↓
+                                                    <ShelfIcon name="download" size={15}/>
                                                 </button>
                                             ) : stale ? (
                                                 <button
-                                                    className="book-action-btn"
+                                                    type="button"
+                                                    className="book-tool-btn book-tool-download"
                                                     onClick={() => downloadCache(book)}
                                                     disabled={!!busyBookId}
                                                     title="更新本地缓存"
-                                                    aria-label="更新本地缓存"
+                                                    aria-label={`更新《${title}》本地缓存`}
                                                 >
-                                                    ↻
+                                                    <ShelfIcon name="refresh" size={15}/>
                                                 </button>
                                             ) : null}
                                             <button
-                                                className="book-action-btn"
+                                                type="button"
+                                                className={`book-tool-btn${menuOpen ? ' is-active' : ''}`}
                                                 onClick={() => setMenuBookId(menuOpen ? '' : book.id)}
                                                 title="更多操作"
-                                                aria-label="更多操作"
+                                                aria-label={`《${title}》更多操作`}
                                             >
-                                                ⋯
+                                                <ShelfIcon name="more" size={16}/>
                                             </button>
                                         </div>
-                                    )}
+                                    ) : null}
                                     {menuOpen ? (
                                         <div className="book-menu">
                                             {!cached ? (
-                                                <button onClick={() => downloadCache(book)} disabled={!!busyBookId}>下载到本地</button>
+                                                <button onClick={() => downloadCache(book)} disabled={!!busyBookId}>
+                                                    <ShelfIcon name="download" size={14}/>
+                                                    <span>下载到本地</span>
+                                                </button>
                                             ) : stale ? (
-                                                <button onClick={() => downloadCache(book)} disabled={!!busyBookId}>更新本地缓存</button>
+                                                <button onClick={() => downloadCache(book)} disabled={!!busyBookId}>
+                                                    <ShelfIcon name="refresh" size={14}/>
+                                                    <span>更新本地缓存</span>
+                                                </button>
                                             ) : (
-                                                <button onClick={() => removeCache(book)} className="danger">删除本地缓存</button>
+                                                <button onClick={() => removeCache(book)} className="danger">
+                                                    <ShelfIcon name="trash" size={14}/>
+                                                    <span>删除本地缓存</span>
+                                                </button>
                                             )}
                                             <button onClick={() => extractCoverNow(book)} disabled={extractingCover}>
-                                                {extractingCover ? '封面抽取中…' : (book.hasCover ? '重新抽取封面' : '抽取封面')}
+                                                <ShelfIcon name="image" size={14}/>
+                                                <span>{extractingCover ? '封面抽取中…' : (book.hasCover ? '重新抽取封面' : '抽取封面')}</span>
                                             </button>
                                             {cached && !stale ? (
                                                 <button onClick={() => markBookStatus(book, book.status === 'read' ? 'unread' : 'read')}>
-                                                    {book.status === 'read' ? '标记未读' : '标记已读'}
+                                                    <ShelfIcon name="checkCircle" size={14}/>
+                                                    <span>{book.status === 'read' ? '标记未读' : '标记已读'}</span>
                                                 </button>
                                             ) : null}
                                         </div>
