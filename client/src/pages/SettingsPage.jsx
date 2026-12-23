@@ -981,9 +981,9 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
             <section className="card settings-card">
                 <div className="section-head">
                     <div>
-                        <h3>AI 模型（歌曲信息 / 阅读伴读）</h3>
+                        <h3>AI 模型（公共配置）</h3>
                         <p className="muted small">
-                            音乐页「AI 纠正歌曲信息」与阅读页「AI 伴读」共用本机 OpenAI 兼容模型配置；伴读支持划词解释/翻译、总结当前内容与连续提问。
+                            全客户端共用这一份本机 OpenAI 兼容模型配置：音乐「AI 纠正歌曲信息」、阅读「AI 伴读」等 AI 功能都使用它，无需分别配置。
                         </p>
                     </div>
                     <button className="btn" onClick={openAiConfigEditor} disabled={!!busy || aiSaving}>
@@ -1141,7 +1141,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
 
             <Modal
                 open={aiConfigOpen}
-                title="AI 模型配置"
+                title="公共 AI 模型配置"
                 onClose={closeAiConfigEditor}
                 width={500}
                 footer={(
@@ -1209,7 +1209,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                     </button>
                 </div>
                 <p className="field-hint" style={{marginTop: 10}}>
-                    请求由本机直接发送至 Base URL 的 <code>/chat/completions</code> 接口（OpenAI 兼容格式），歌曲信息与阅读伴读共用；API Key 仅保存在本机应用数据目录。默认免费配置额度受限时会尝试备用免费模型；音乐网站（QQ 音乐、酷狗音乐、网易云音乐、LRCLIB）检索无需额外配置。
+                    请求由本机直接发送至 Base URL 的 <code>/chat/completions</code> 接口（OpenAI 兼容格式），所有 AI 功能（歌曲信息、阅读伴读等）共用；API Key 仅保存在本机应用数据目录。默认免费配置额度受限时会尝试备用免费模型；音乐网站（QQ 音乐、酷狗音乐、网易云音乐、LRCLIB）检索无需额外配置。
                 </p>
             </Modal>
 
