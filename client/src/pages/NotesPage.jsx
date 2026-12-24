@@ -106,23 +106,25 @@ export default function NotesPage({status}) {
         }
     };
 
-    const loadIndex = async () => {
+    const loadIndex = async (forceRemote = false) => {
         if (!status?.authorized) return;
-        setLoading(true);
         setError('');
         let cached = null;
         try {
-            cached = await api.cacheGet('notes_index');
-        } catch {
-            /* 忽略本机缓存读取失败 */
-        }
-        if (cached) {
-            try {
-                setIndex(normalizeIndex(JSON.parse(cached)));
-            } catch {
-                cached = null;
+            const rawCache = await api.cacheGet('notes_index');
+            if (rawCache) {
+                cached = rawCache;
+                setIndex(normalizeIndex(JSON.parse(rawCache)));
             }
+        } catch {
+            /* 忽略本机缓存读取失败或损坏 */
+            cached = null;
         }
+        if (!forceRemote && cached) {
+            setOffline(false);
+            return;
+        }
+        setLoading(true);
         try {
             const raw = await readCloudText(CLOUD_PATHS.notesIndex, LEGACY_CLOUD_PATHS.notesIndex);
             let next;
@@ -640,7 +642,7 @@ export default function NotesPage({status}) {
                         onChange={(e) => setKeyword(e.target.value)}
                         placeholder="搜索标题 / 当前笔记…"
                     />
-                    <button className="btn" onClick={loadIndex} disabled={loading}>
+                    <button className="btn" onClick={() => loadIndex(true)} disabled={loading}>
                         {loading ? '刷新中…' : '刷新'}
                     </button>
                     <button className="btn primary" onClick={newNote} disabled={view === VIEW_TRASH}>

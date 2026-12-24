@@ -310,9 +310,8 @@ export default function StockPage({status}) {
         return {data: normalized, synced};
     }, [cacheWrite, pushRemote]);
 
-    const load = useCallback(async () => {
+    const load = useCallback(async (forceRemote = false) => {
         if (!status?.authorized) return;
-        setLoading(true);
         setError('');
         let cached = null;
         try {
@@ -325,6 +324,11 @@ export default function StockPage({status}) {
             fileRef.current = cached;
             setFile(cached);
         }
+        if (!forceRemote && cached) {
+            setOffline(false);
+            return;
+        }
+        setLoading(true);
         try {
             const raw = await readCloudText(STOCKS_SIDECAR, STOCKS_SIDECAR_LEGACY);
             let remote = emptyStockFile();
@@ -483,7 +487,7 @@ export default function StockPage({status}) {
     };
 
     const refresh = () => {
-        load();
+        load(true);
         setQuoteNonce((n) => n + 1);
     };
 

@@ -491,63 +491,67 @@ export default function BooksPage({status}) {
         }
     }, []);
 
-    const load = useCallback(async () => {
+    const load = useCallback(async (forceRemote = false) => {
         if (!status?.authorized) return;
-        setLoading(true);
         setError('');
-        let hadCachedBooks = false;
-        try {
-            // 先读取本机缓存，离线时也能立即展示书架和上次进度。
-            const cachedList = await api.cacheGet(BOOKS_LIST_CACHE).catch(() => null);
-            if (cachedList) {
-                try {
-                    const parsed = JSON.parse(cachedList);
-                    if (Array.isArray(parsed)) {
-                        setBooks(parsed);
-                        hadCachedBooks = true;
-                    }
-                } catch {
-                    /* 忽略损坏的书架缓存 */
-                }
-            }
-            const cachedProgress = await api.cacheGet(BOOKS_PROGRESS_CACHE).catch(() => null);
-            if (cachedProgress != null) {
-                const prog = normalizeProgressFile(cachedProgress);
-                progressRef.current = prog;
-                setProgressFile(prog);
-            }
-
+        let cachedBooks = null;
+        let hasCachedList = false;
+        // 先读取本机缓存，网盘数据以手动刷新为准。
+        const cachedList = await api.cacheGet(BOOKS_LIST_CACHE).catch(() => null);
+        if (cachedList) {
             try {
-                const listed = await api.bookList();
-                const rawBooks = Array.isArray(listed) ? listed : [];
-                coverFailedRef.current.clear();
-                booksRef.current = rawBooks;
-                setBooks(rawBooks);
-                await api.cacheSet(BOOKS_LIST_CACHE, JSON.stringify(rawBooks)).catch(() => {});
-                setOffline(false);
-                setError('');
-                try {
-                    const text = await readCloudText(BOOKS_SIDECAR, BOOKS_SIDECAR_LEGACY);
-                    const remoteProgress = normalizeProgressFile(text);
-                    const mergedProgress = mergeProgressFiles(progressRef.current, remoteProgress);
-                    progressRef.current = mergedProgress;
-                    setProgressFile(mergedProgress);
-                    cacheProgress(mergedProgress);
-                    setSyncWarning('');
-                    if (!progressFilesEqual(mergedProgress, remoteProgress)) {
-                        scheduleProgressSave();
-                    }
-                } catch (err) {
-                    setSyncWarning(`读取网盘阅读进度失败，已使用本机缓存：${errorText(err)}`);
+                const parsed = JSON.parse(cachedList);
+                if (Array.isArray(parsed)) {
+                    cachedBooks = parsed;
+                    hasCachedList = true;
+                    setBooks(parsed);
+                }
+            } catch {
+                /* 忽略损坏的书架缓存 */
+            }
+        }
+        const cachedProgress = await api.cacheGet(BOOKS_PROGRESS_CACHE).catch(() => null);
+        if (cachedProgress != null) {
+            const prog = normalizeProgressFile(cachedProgress);
+            progressRef.current = prog;
+            setProgressFile(prog);
+        }
+        if (!forceRemote && hasCachedList) {
+            setOffline(false);
+            return;
+        }
+        setLoading(true);
+        try {
+            const listed = await api.bookList();
+            const rawBooks = Array.isArray(listed) ? listed : [];
+            coverFailedRef.current.clear();
+            booksRef.current = rawBooks;
+            setBooks(rawBooks);
+            await api.cacheSet(BOOKS_LIST_CACHE, JSON.stringify(rawBooks)).catch(() => {});
+            setOffline(false);
+            setError('');
+            try {
+                const text = await readCloudText(BOOKS_SIDECAR, BOOKS_SIDECAR_LEGACY);
+                const remoteProgress = normalizeProgressFile(text);
+                const mergedProgress = mergeProgressFiles(progressRef.current, remoteProgress);
+                progressRef.current = mergedProgress;
+                setProgressFile(mergedProgress);
+                cacheProgress(mergedProgress);
+                setSyncWarning('');
+                if (!progressFilesEqual(mergedProgress, remoteProgress)) {
+                    scheduleProgressSave();
                 }
             } catch (err) {
-                if (hadCachedBooks) {
-                    setOffline(true);
-                    setError(`无法访问百度网盘，已加载本机缓存书架：${errorText(err)}`);
-                } else {
-                    setBooks([]);
-                    setError(errorText(err));
-                }
+                setSyncWarning(`读取网盘阅读进度失败，已使用本机缓存：${errorText(err)}`);
+            }
+        } catch (err) {
+            if (hasCachedList) {
+                setBooks(cachedBooks || []);
+                setOffline(true);
+                setError(`无法访问百度网盘，已加载本机缓存书架：${errorText(err)}`);
+            } else {
+                setBooks([]);
+                setError(errorText(err));
             }
         } finally {
             setLoading(false);
@@ -715,7 +719,7 @@ export default function BooksPage({status}) {
             }
             if (ok > 0) {
                 setKeyword('');
-                await load();
+                await load(true);
             }
         } finally {
             setUploading(false);
@@ -840,7 +844,7 @@ export default function BooksPage({status}) {
                     <p className="muted books-header-desc">云端书架 · 支持 EPUB / PDF 在线阅读，阅读进度自动同步。</p>
                 </div>
                 <div className="books-header-actions">
-                    <button className="btn" onClick={load} disabled={loading || uploading}>
+                    <button className="btn" onClick={() => load(true)} disabled={loading || uploading}>
                         <ShelfIcon name="refresh" size={15} className={loading ? 'spin-icon' : ''}/>
                         <span>{loading ? '刷新中…' : '刷新'}</span>
                     </button>

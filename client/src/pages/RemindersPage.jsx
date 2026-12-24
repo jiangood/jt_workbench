@@ -476,9 +476,8 @@ export default function RemindersPage({status, onBack}) {
         return {data: normalized, synced};
     }, [cacheWrite, pushRemote]);
 
-    const load = useCallback(async () => {
+    const load = useCallback(async (forceRemote = false) => {
         if (!status?.authorized) return;
-        setLoading(true);
         setError('');
         let cached = null;
         try {
@@ -491,6 +490,11 @@ export default function RemindersPage({status, onBack}) {
             fileRef.current = cached;
             setFile(cached);
         }
+        if (!forceRemote && cached) {
+            setOffline(false);
+            return;
+        }
+        setLoading(true);
         try {
             const raw = await readCloudText(REMINDERS_SIDECAR, REMINDERS_SIDECAR_LEGACY);
             let remote = emptyReminderFile();
@@ -669,7 +673,7 @@ export default function RemindersPage({status, onBack}) {
                     </div>
                 </div>
                 <div className="reminders-header-actions">
-                    <button className="btn" onClick={load} disabled={loading}>
+                    <button className="btn" onClick={() => load(true)} disabled={loading}>
                         {loading ? '刷新中…' : '刷新'}
                     </button>
                     <button

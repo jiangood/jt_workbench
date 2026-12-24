@@ -90,9 +90,8 @@ export default function NetdiskPage({status}) {
 
     const sortedItems = useMemo(() => sortItems(items, sort), [items, sort]);
 
-    const load = useCallback(async (targetDir = '') => {
+    const load = useCallback(async (targetDir = '', forceRemote = false) => {
         if (!status?.authorized) return;
-        setLoading(true);
         setError('');
         const cacheKey = `netdisk_list_${targetDir || '__root__'}`;
         let hadCache = false;
@@ -108,6 +107,11 @@ export default function NetdiskPage({status}) {
                 /* 忽略损坏的目录缓存 */
             }
         }
+        if (!forceRemote && hadCache) {
+            setOffline(false);
+            return;
+        }
+        setLoading(true);
         try {
             const list = await api.listDir(targetDir);
             const normalized = Array.isArray(list) ? list : [];
@@ -252,7 +256,7 @@ export default function NetdiskPage({status}) {
             }
             if (ok > 0) {
                 setMessage(failed > 0 ? `已上传 ${ok} 个文件，失败 ${failed} 个${firstError ? `（${firstError}）` : ''}` : `已上传 ${ok} 个文件`);
-                await load(dir);
+                await load(dir, true);
             } else {
                 setError(`上传失败：${firstError || '未知错误'}`);
             }
@@ -271,7 +275,7 @@ export default function NetdiskPage({status}) {
                 await api.mkdir(dir, name);
                 setPrompt(null);
                 setMessage('文件夹已创建');
-                await load(dir);
+                await load(dir, true);
             },
         });
     };
@@ -286,7 +290,7 @@ export default function NetdiskPage({status}) {
                 await api.rename(item.path, name);
                 setPrompt(null);
                 setMessage('已重命名');
-                await load(dir);
+                await load(dir, true);
             },
         });
     };
@@ -364,7 +368,7 @@ export default function NetdiskPage({status}) {
                         </button>
                     </div>
                     <button className="btn" onClick={goUp} disabled={!dir || loading}>返回上级</button>
-                    <button className="btn" onClick={() => load(dir)} disabled={loading}>刷新</button>
+                    <button className="btn" onClick={() => load(dir, true)} disabled={loading}>刷新</button>
                     <button className="btn" onClick={createFolder} disabled={!!busy}>新建文件夹</button>
                     <button className="btn primary" onClick={pickAndUpload} disabled={!!busy}>
                         {String(busy).startsWith('upload') ? (busy === 'upload' ? '上传中…' : `上传 ${String(busy).slice(7)}…`) : '上传文件'}
