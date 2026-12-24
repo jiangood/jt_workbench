@@ -6,23 +6,9 @@ online-token.txt
 online-cookie.txt
 .playwright-mcp/
 .idea/
-.opencode/*
-!.opencode/skills/
-!.opencode/skills/**
-worker/public/agent-scripts/
-agent/.agent-scripts/
-worker/.test-dist/
-.test-dist/
-worker/node/dist/
 
 # local runtime data
 .data/
-worker/.data/
-deploy/app-data/
-
-# maven / spring boot
-target/
-logs/
 /data/
 
 # unified Tauri client
@@ -40,8 +26,8 @@ python/dist/
 python/build/
 *.pyc
 
-# native clients
-windows/**/bin/
-windows/**/obj/
+# build / signing
+target/
+logs/
 *.jks
 *.keystore

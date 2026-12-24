@@ -1,8 +1,9 @@
 #!/bin/sh
 # 提交前提示：按改动范围运行对应自检（不阻塞提交；执行 git config core.hooksPath .githooks 启用）
 cat >&2 <<'MSG'
-[pre-commit 提示] 提交前建议本地运行（与 release.yml 对齐）：
-  - 后端：cd python && ruff check src tests scripts && pytest -q
-  - 前端：cd web && npm ci --registry=https://registry.npmmirror.com && npm run build
+[pre-commit 提示] 提交前建议本地运行（与 release.yml / clients.yml 对齐）：
+  - worker：cd python && ruff check src tests && pytest -q
+  - 客户端前端：cd client && npm ci --registry=https://registry.npmmirror.com && npm run build
+  - 客户端 Rust：cargo test --manifest-path client/src-tauri/Cargo.toml
 MSG
 exit 0

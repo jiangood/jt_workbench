@@ -1,222 +1,121 @@
-# 知识星球同步、历史回填与风控处理
+# 知识星球同步、回填与风控处理
 
-> **后台 worker 定时任务已恢复**：`python/` worker 在容器内运行 `zsxqSync`（每 15 分钟）、`zsxqCommentBackfill`（每 30 分钟 :10/:40）与 `zsxqBackfill`（每小时 :20），读取网盘 `.db/知识星球/config.json` 的 Cookie，同步/回填结果合并导出到网盘 `.db/知识星球/` 与 `知识星球图片/`；客户端不会自动同步帖子，需手动点击「同步 / 历史回填」或「刷新」拉取网盘共享数据。客户端与 worker 共享进程外网盘数据，服务端导出按话题 `updateTime` 合并，不覆盖客户端较新内容。
+后台 worker（`python/`）负责定时采集知识星球，客户端（`client/`）在页面中手动触发同步/回填；两端共享百度网盘 `.db/知识星球/` 与 `知识星球图片/` 数据。worker 无 Web 页面、无 API 端口，仅以 `jt-worker` CLI 运行定时任务。
 
-| 作业 key | 调度（Asia/Shanghai） | 职责 |
+## 定时任务
+
+| 作业 | 调度（Asia/Shanghai） | 说明 |
 |---|---|---|
-| `zsxqSync` | 每 15 分钟（:00 / :15 / :30 / :45） | 校验 Cookie、同步最新话题、按批次检测已知帖删除状态、到期时同步专栏增量 |
-| `zsxqCommentBackfill` | 每 30 分钟（:10 / :40） | 历史评论回填：每轮为若干老帖补抓楼中楼回复与评论图片 |
-| `zsxqBackfill` | 每小时 :20 | 完整历史回填：话题游标、专栏正文、图片与附件（可设 `ZSXQ_BACKFILL_ENABLED=false` 关闭） |
+| `zsxqSync` | 每 15 分钟（:00 / :15 / :30 / :45） | 增量同步话题、按批次检测已删除帖子、到期时同步专栏 |
+| `zsxqCommentBackfill` | 每 30 分钟（:10 / :40） | 按批次回填历史话题评论与评论图片 |
+| `zsxqBackfill` | 每小时 :20 | 历史话题/专栏/图片/附件完整回填；设 `ZSXQ_BACKFILL_ENABLED=false` 可关闭 |
+| `reminderScan` | 每 10 分钟 | 提醒邮件扫描（见 `README.md`） |
 
-> 同步任务与手动触发共享进程内锁与风控冷却，不会并发抓取（后触发的抢不到锁时跳过本轮）。
+- 调度器位于 `python/src/jt_workbench/scheduler.py`，各任务共享进程内 `RUN_LOCK`，不会并发抓取；已有同步在运行时后续任务跳过本轮。
+- 手动触发：
 
-## 一、执行流程
+```bash
+jt-worker run-once zsxqSync
+jt-worker run-once zsxqCommentBackfill
+jt-worker run-once zsxqBackfill
+# 等价快捷命令：jt-worker zsxq sync | comments | backfill
+jt-worker status
+```
 
-### 增量同步（每 15 分钟）
+## 配置与 Cookie
 
-1. 调用星球列表接口校验 Cookie，失败即结束本轮，不发起后续抓取
-2. 从最新话题往回同步，碰到上一轮已存在的帖子即停；停机期间积累的新帖会继续向前补抓
-3. 专栏默认每 24 小时同步一次，只做列表与头部增量，不翻历史页
-4. 首次增量同步会用头部最旧帖子的时间初始化历史游标，避免手动历史回填重复抓最新页
+- 知识星球 Cookie 优先读取百度网盘 `.db/知识星球/config.json`（客户端可更新）；网盘未配置时回退到 worker 配置 `zsxq.cookie`（环境变量 `ZSXQ_COOKIE` 或 `/data/worker-config.json`），并在网盘可写时写入共享配置。
+- Cookie 必须包含 `zsxq_access_token`（从浏览器 `api.zsxq.com` 请求头完整 Cookie 中提取），其余 Cookie 字段不发送给星球接口。
+- 请求统一使用 App 端 `authorization` token：UA `xiaomiquan/2.83.0 SDK/1.0.0`，带 `x-version: 2.83.0`、`x-request-id` 与按 Cookie 派生固定的 `x-aduid`；不发生成 `x-signature`。
+- 未配置 Cookie、或本轮命中风控冷却时，作业直接跳过（日志提示原因），不发起星球请求。
 
-### 手动同步（`POST /admin/zsxq/sync`）
+## 同步流程
 
-- 权限 `zsxq:manage`；请求体可选 `{"mode": "incremental" | "backfill"}`，默认 `incremental`（增量）
-- **异步执行**：基于框架 `SysTaskExecutor`（`sys_task_log`），请求立即返回 `{"logId": ..., "taskLogKey": ...}`；
-  进度 / 结果 / 取消见 `admin/sys/task`（`task:view`，由框架提供，本项目前端不另开任务日志入口），任务日志自动绑定 `SysTaskExecutor.taskLogKey(logId)`
-- 与定时任务共享进程内锁与风控状态，不会并发执行；已有同步运行 / 未配置 Cookie / 风控冷却中本轮 `SKIPPED`
-  （记入任务日志，`sys_task_log` 仍记为成功），仅真正执行失败（`FAILED`）记为任务失败
-- 知识星球管理页（`/zsxq/manage`）提供「手动同步」按钮（增量）
+### 增量同步（`zsxqSync`）
 
-### 单独同步一个话题（`POST /admin/zsxq/sync-topic`）
+1. 调用 `/v2/groups` 校验 Cookie 并刷新星球列表（名称、星主、成员数等）。
+2. 每个星球从最新话题向更早翻页，默认最多 `zsxq.head-pages` 页（每页 20 条）；某页遇到已存在话题后本轮不再继续向更早翻页。
+3. 新话题写入 `zsxq_topic`：摘要（`talk.text` 或问答/文章摘要，最长 1900 字）、作者/作者 ID、发帖时间、评论数、点赞数、精华标识 `digested`、类型、问答字段、图片与封面；同时保存 `talk.files` 附件元数据到 `zsxq_file`。
+4. 新话题若 `comments_count > 0`，抓取评论（含楼中楼回复与评论图片）并重算 `has_owner_comment`（评论作者与星球星主昵称一致）。
+5. 已存在话题：`visible=false`（本机隐藏）直接跳过；若在星球列表中重新出现则清除 `deleted` 标记、补齐缺失的作者字段；接口评论数大于本地时补抓评论。
+6. 专栏列表与每个专栏首屏话题默认每 `zsxq.column-sync-interval-hours`（24 小时）同步一次；新专栏话题同样补抓评论。
+7. 删除检测：每轮最多检查 `zsxq.delete-check-batch`（默认 5）条未隐藏且未标记删除的话题，优先未检测、最久未检测和较新帖子；调用 `/v2/topics/{id}`，命中 404/1001/1003 或「话题/主题不存在或已删除」时写入 `deleted=true`、`deleted_at`；接口重新返回该帖时清除删除标记。删除标记不改动 `visible`，保留正文/评论/图片/附件。
+8. 将本轮有变动的星球导出到网盘共享 JSON，并与网盘已有话题按 `updateTime` 合并（保留更新的一方，不覆盖客户端较新内容）。
 
-- 权限 `zsxq:manage`；请求体 `{"topicId": "..."}`（或 `{"id": ...}`；话题 id `topic_id`）
-- 同步执行返回本轮 `JobResult`（`status` / `message`），重新拉取 `/v2/topics/{id}/info` 并更新
-  正文/标题/摘要、专栏正文、作者、附件清单、图片、评论计数与话题 UID/问答帖字段；
-  评论按 `comment_id` 幂等去重补抓
-- 与定时任务 / 手动整体同步共享进程内锁与风控状态，不会并发；已有同步运行 / 未配置 Cookie / 风控冷却中返回 `SKIPPED`
-- 话题在星球侧已删除时软删除（`visible=false`）；尚未入库的话题按详情插入
-- 阅读页与专栏页话题卡片（`TopicPost`）提供「同步此话题」`SyncOutlined` 图标（仅 `zsxq:manage`），成功后刷新列表
+### 历史回填（`zsxqBackfill`）
 
-### 历史回填（手动触发）
+1. 校验 Cookie 并刷新星球列表。
+2. 从 `zsxq_sync_state` 中每个星球的话题游标持续向更早翻页，直到空页、末页或游标不再前进；每处理完一页立即提交游标。
+3. 已存在话题跳过（顺带恢复被星球重新返回的 `deleted` 状态、补齐缺失作者）；新话题入库并按评论数抓取评论。
+4. 刷新专栏列表与各专栏首屏话题，拉取话题详情补齐专栏文章正文（`article_content`，仅允许 HTTPS 的 `articles.zsxq.com`，发生重定向即拒绝）与图片。
+5. 图片回填：处理 `image_synced_at` 为空的话题，最多 `zsxq.image-backfill-batch` 条；下载答疑/回答/正文图片到网盘并更新话题 `images`、`cover`。
+6. 附件预下载：对尚未落盘的附件，最多 `zsxq.file-backfill-batch` 个换取下载地址并保存到网盘 `知识星球附件/`。
+7. 执行一轮评论回填；全流程完成后清零连续风控计数并导出网盘数据。
 
-1. 同样先校验 Cookie，并检查共享风控冷却状态
-2. 从 `zsxq_sync_state` 的话题游标连续向更早翻页，直到空页、末页或游标无法前进
-3. 拉取专栏列表，从每个专栏的游标连续回填到最早页
-4. 分批调用话题详情与文章正文页，补齐专栏文章标题、摘要、作者、原文链接与完整正文 HTML
-5. 分批调用话题详情，下载历史帖子图片到对象存储
+### 评论回填（`zsxqCommentBackfill`）
 
-回填**没有单轮请求预算或固定页数上限**。每处理完一页就保存游标；触发风控中止后，下次触发从断点继续。图片和专栏正文仍保留每批条数配置，避免单轮请求量过大。
+- 优先级：`comment_synced_at` 为空的历史话题；无待补抓条目时处理最近话题，批量上限 `zsxq.comment-backfill-batch`（默认 20）。
+- 评论接口分页参数为 `count=30`，同时收集 `comments`、`sticky_comments` 与嵌套在顶层评论里的 `replied_comments`，按 `comment_id` 幂等去重，最多翻 30 页；无新增评论或游标不前进时提前停止。
+- 评论图片下载为网盘图片文件（路径带 `baidu:` 前缀的 `知识星球图片/<sha1>.<ext>`），写入 `zsxq_comment.images`。
+- 评论抓取成功后刷新话题的 `comment_synced_at` 与 `has_owner_comment`。
 
-增量作业与手动同步/手动回填可能同时触发：增量作业发现回填占用锁时会跳过；手动触发的回填会等待增量结束后再执行，不会因为抢锁而丢掉本轮回填。
+## 风控与冷却
 
-数据写入 `zsxq_group / zsxq_column / zsxq_topic / zsxq_comment`，话题与专栏游标分别存 `zsxq_sync_state`、`zsxq_column.sync_cursor`，风控与专栏节流状态存 `zsxq_job_state`。
+识别到 `1059`（风控）、`40001` 或 HTTP 429 时：
 
-> 请求协议与模型已以源码形式内置在 `com.jt.workbench.modules.zsxq.client`，不再依赖 `zsxq-sdk`；
-> 所有 ID 按字符串解析，避免 17 位话题/评论 ID 被 `Double` 舍入。
+1. 同一请求换 `x-request-id` 原地重试，重试间隔按 `zsxq.risk-retry-pause-seconds`（默认 3 秒）指数退避并叠加随机抖动；单请求最多 `zsxq.risk-retry-count`（默认 3）次，单个作业累计风控重试上限 20 次。
+2. 重试仍失败则中止本轮作业（不继续请求星球接口），记录连续触发次数并进入冷却：
+   - 冷却时长 = `zsxq.risk-cooldown-minutes`（默认 240）× 2^(连续第 N 次 - 1)，单次最长 720 分钟；
+   - 状态保存在 worker SQLite 的 `zsxq_job_state` 表（`risk_until`、`risk_strikes`），并导出到网盘 `meta.json` 的 `riskUntil`/`riskStrikes` 供客户端展示；
+   - 冷却期内所有作业直接跳过，不发请求。
+3. 完整跑通一轮（未触发风控）后 `risk_strikes` 清零；已提交的游标与幂等数据保留，冷却结束后从断点继续，不污染已同步数据。
 
-## 二、抓取完整性
+排查与人工重置：
 
-### 话题（星球主列表）
+```bash
+# 查看 worker 配置与任务状态
+docker exec workbench jt-worker status
+docker logs --tail 200 workbench
 
-| 阶段 | 方向 | 默认上限 | 作用 |
+# 清理冷却状态（worker 本地库路径默认 /data/worker.db）
+docker exec workbench python -c 'import sqlite3; c=sqlite3.connect("/data/worker.db"); c.execute("DELETE FROM zsxq_job_state WHERE state_key IN (?, ?)", ("risk_until", "risk_strikes")); c.commit()'
+```
+
+客户端同时维护自己的风控冷却并在页面提示，客户端同步同样遵循风控退避；更换 Cookie 后请刷新页面以使用新凭据。
+
+## 参数
+
+worker 配置优先读取环境变量，其次 `/data/worker-config.json`：
+
+| 配置键 | 环境变量 | 默认 | 说明 |
 |---|---|---|---|
-| 头部增量 | 从最新往回 | 2 页（40 条/星球） | 抓新帖；碰到已同步帖子即停，停机多天也能补齐 |
-| 历史回填 | 从游标向更早 | 连续翻到最早页 | 完整覆盖存量历史，每页 20 条 |
+| `zsxq.cookie` | `ZSXQ_COOKIE` | 空 | 网盘无共享 Cookie 时的兜底 Cookie（必须含 `zsxq_access_token`） |
+| `zsxq.head-pages` | `ZSXQ_HEAD_PAGES` | 2 | 增量同步头部翻页数（1～10，每页 20 条） |
+| `zsxq.page-pause-seconds` | `ZSXQ_PAGE_PAUSE_SECONDS` | 8 | 翻页间隔秒数（1～120，另加 0～0.2 秒随机抖动） |
+| `zsxq.topic-pause-seconds` | `ZSXQ_TOPIC_PAUSE_SECONDS` | 3 | 话题/评论间隔秒数（1～60，另加 0～0.2 秒随机抖动） |
+| `zsxq.risk-retry-count` | `ZSXQ_RISK_RETRY_COUNT` | 3 | 单请求命中风控时的原地重试次数 |
+| `zsxq.risk-retry-pause-seconds` | `ZSXQ_RISK_RETRY_PAUSE_SECONDS` | 3 | 首次重试等待秒数，之后按 2 倍指数退避 |
+| `zsxq.risk-cooldown-minutes` | `ZSXQ_RISK_COOLDOWN_MINUTES` | 240 | 风控冷却基数（分钟），连续触发翻倍，最长 720 |
+| `zsxq.comment-backfill-batch` | `ZSXQ_COMMENT_BACKFILL_BATCH` | 20 | 每轮评论回填处理的话题数（0～200，0=关闭） |
+| `zsxq.image-backfill-batch` | `ZSXQ_IMAGE_BACKFILL_BATCH` | 10 | 每轮图片回填处理的话题数（0～500，0=关闭） |
+| `zsxq.file-backfill-batch` | `ZSXQ_FILE_BACKFILL_BATCH` | 20 | 每轮附件预下载个数（0～500，0=关闭） |
+| `zsxq.column-sync-interval-hours` | `ZSXQ_COLUMN_SYNC_INTERVAL_HOURS` | 24 | 增量作业的专栏同步间隔（小时） |
+| `zsxq.delete-check-batch` | `ZSXQ_DELETE_CHECK_BATCH` | 5 | 每轮增量同步检测已删除帖子的条数（0～50，0=关闭） |
+| `zsxq.backfill-enabled` | `ZSXQ_BACKFILL_ENABLED` | true | 是否启用每小时历史回填作业 |
 
-- 首次增量同步时，头部抓到的最旧时间会作为历史游标起点
-- 每轮回填逐页保存游标，已存在话题按 `topic_id` 去重，只补作者等缺失字段
-- 同一时间戳导致游标没有前进时停止，避免下轮原地打转
-- 已在星球侧删除的帖子接口不再返回，无法通过列表抓取；同步任务按 `zsxq.delete-check-batch`（默认每轮 5 条）分批调用话题详情探测删除状态，命中 404/1001/1003 或「话题/主题不存在或已删除」时标记 `deleted=true`、`deletedAt` 并保留历史正文/评论/图片（`visible` 保持原值，不再用于表示星球侧删除）
-- 客户端信息流、详情页与专栏目录对 `deleted=true` 的帖子显示「已删除」标签；服务端在下次列表/详情重新返回该帖时自动清除删除标记
+## 网盘共享数据
 
-### 精华标识（`digested`）
+- `.db/知识星球/config.json`：客户端与 worker 共享的知识星球 Cookie（含 `cookie`、`updatedAt`）。
+- `.db/知识星球/meta.json`：星球列表、专栏列表、各星球游标、话题数量、同步状态与风控状态（`riskUntil`、`riskStrikes`）。
+- `.db/知识星球/topics/<group>.json`：每个星球的话题/评论/附件元数据与图片文件名引用；导出时按 `updateTime` 与网盘已有内容合并。
+- `知识星球图片/<sha1>.<ext>`：话题、回答、评论图片，按 URL 的 SHA-1 命名幂等存储。
+- `知识星球附件/<file_id>_<文件名>`：附件内容按需预下载到网盘，元数据保存在话题 `files` 中。
+- 兼容旧路径 `工作台数据/知识星球/`、`知识星球/.jt/` 作为读取来源，新写入统一落到 `.db/知识星球/`。
+- 客户端只在用户点击「同步 / 历史回填 / 刷新 / 单帖同步」时抓取或拉取网盘数据，不会自动同步；客户端本机应用数据目录保留离线缓存与待同步数据。
 
-- `ZsxqModels.Topic` 解析星球 `digested` 字段；同步时写入 `zsxq_topic.digested`（显式 true/false 以星球为准，已存在帖子被加精/取消加精后续同步可更新；来源缺省不覆盖已有状态；`ddl-auto: update` 自动补列）
-- 存量帖子在下次增量/回填/单独同步翻到时补齐精华状态
-- 前端 `TopicPost` 对精华帖展示「精华」badge（主信息流与专栏页共用该组件）
+## 已知限制
 
-### 问答帖（type=q&a）
-
-- `ZsxqModels.Topic` 解析问答结构 `question`（提问人 `owner`、被提问人 `questionee`、提问内容 `text`、提问图片 `images`）/ `answer`（回答人 `owner`、回答内容 `text`、回答图片 `images`）/ `answered`；`questionee` 兼容 `question.questionee` 与话题顶层两种位置，未知字段忽略
-- 话题类型落库 `zsxq_topic.type`；问答帖额外落库 `answered`、`questionee`/`questionee_id`、`question_text`、`answer_owner`/`answer_owner_id`、`answer_text`；空值不覆盖已有数据，`answered` 以星球为准；存量问答帖在历史回填/图片回填翻到话题详情时补齐
-- 提问人取 `question.owner`（回退 `talk.owner`/话题顶层 `owner`）；问答帖摘要 `digest` 取提问内容 + 回答内容，避免空摘要
-- 问答帖提问/回答图片与 `talk.images` 一起下载到对象存储（`ZsxqImageService.storeAll/sourceImageCount`），计入 `images`；封面回退到提问/回答首图
-- 升级后对已入库帖子**一次性**重置图片回填标记（`zsxq_job_state:qa_image_backfill_reset`），重新回填问答图片，历史图片对象按 key 幂等复用
-- 前端 `TopicPost` 对 `type=q&a` 渲染问答区块：问答标识、提问人、被提问人、回答状态（已回答/等待回答）、回答人、提问/回答内容，正文图片沿用统一图片区展示
-
-### 专栏
-
-- 专栏列表全量同步（不设上限），专栏话题同样“头部 + 回填”
-- 增量作业默认每 24 小时同步一次；每轮回填也会刷新专栏列表和游标，并重置专栏节流时间
-- 新发布的专栏话题会先出现在主列表，最长 24 小时后补上专栏归属
-- **主信息流（知识星球页）与首页卡片只展示星球话题，归档到专栏的文章不再混入**；专栏文章统一在「知识星球专栏」里查看
-- 专栏接口返回的是文章索引（`topic_id`/`create_time` 等），每轮回填逐篇调用话题详情补齐标题/摘要、作者与完整正文。正文分两类：
-  - 长文章（`article` 元数据）：读取 `articles.zsxq.com` 正文页；
-  - 普通长贴（`type=talk`，本项目的专栏主要是这一类）：完整正文就在 `talk.text`，没有 `article` 对象。回填时把星球自定义 `<e ...>` 标记还原为普通链接、转义文本、换行转 `<br/>`，并把 `talk.images` 追加到正文末尾
-- 专栏正文页（`articles.zsxq.com`）本身不签名；鉴权已与其余请求统一为 `authorization` token（原发送网页 Cookie，未对真实接口验证）。专栏正文统一存入 `zsxq_topic.article_content`（HTML），阅读页直接展示；前端用 DOMPurify 清洗，并把星球图片改走站内代理。正文页仅允许 HTTPS 的 `articles.zsxq.com`，禁止重定向以避免凭据外泄
-- 正文回填按「失败次数升序 + 发帖时间升序」排队，先处理从未尝试过的旧条目，避免新内容一直占满每轮批次、老专栏永远轮不到
-- 专栏阅读页按发布时间正序展示，不提供搜索、星主筛选或「查看原文」入口；专栏内容均为星主发布，不再添加星主标记与强调样式
-
-### 附件
-
-- 话题列表/详情里的 `talk.files` 只保存**元数据**（file_id、文件名、大小、创建时间）到 `zsxq_file`，同步时不会批量下载文件内容
-- 文件下载地址需要用 `file_id` 调星球 `/v2/files/{file_id}/download_url` 换取，该接口有下载量/频率监控，因此下载按需进行；鉴权与全部请求统一为 **App 端 `authorization` token**（从 `zsxq.cookie` 中提取 `zsxq_access_token`，App 版本 `2.83.0`），更高版本 App UA 会命中 1059 风控：
-  - 阅读页点击附件时，服务端换取地址、下载到对象存储 `zsxq-file/<file_id>_<文件名>`，再以原文件名返回给浏览器；同一文件只下载一次
-  - 每轮回填按 `zsxq.file-backfill-batch` 批量预下载，失败 3 次后不再自动重试（仍可手动点击重试）
-  - 历史帖子没有附件清单时，每轮回填按 `zsxq.file-meta-backfill-batch` 调用话题详情补齐；老帖在增量/回填翻页中重新出现时也会顺带补清单，不再额外请求
-- 附件与正文图片一样存对象存储，下载走站内 `admin/zsxq/file`，不依赖会过期的星球临时链接
-
-### 评论
-
-- 新帖入库时抓取评论（最多 30 条顶层评论，含楼中楼回复与评论图片）
-- 评论接口的 `resp_data` 里，顶层评论在 `comments`，置顶评论在 `sticky_comments`（需带 `with_sticky=true`），
-  楼中楼回复内嵌在顶层评论的 `replied_comments` 里；三种都要收集，否则评论会明显少于星球的评论数
-  （星球的 `comments_count` 是「顶层评论 + 楼中楼回复」总数）
-- 评论图片与帖子图片一样下载到对象存储（`zsxq-img/<sha1>`），图片评论的正文 `text` 可能为空
-- 评论抓取成功后重算话题的 `has_owner_comment`（评论作者与星球星主昵称一致即视为星主发言），
-  用于「只看星主」筛选和信息流标记；历史帖子由启动回填一次性补齐
-- 头部页里已存在的帖子，如果接口评论数比本地多，会补抓新评论（星主/成员的新回复也能同步；
-  由系统参数 `zsxq.refresh-old-comments` 控制，默认开启）
-- 历史帖子评论在首次入库时抓取；之后只有进入头部页的帖子才会增量刷新
-- 升级前入库的帖子只存了顶层评论，`comment_synced_at` 为空时由**独立任务 `jt.zsxqCommentBackfill`** 按发帖时间从新到旧补抓一次（含楼中楼回复与评论图片），每轮条数见 `zsxq.comment-backfill-batch`
-
-## 三、只看星主
-
-- 同步时写入：星球 `owner_id/owner`（星主），话题 `author/author_id`（作者）
-- 主阅读页提供 **“只看星主”** 开关：命中「星主发帖」或「评论区含星主发言」的帖子——话题按星主 ID 过滤（旧数据按昵称回退匹配），
-  评论由话题列 `has_owner_comment` 判断（评论抓取成功后重算，历史数据启动时回填）
-- 主阅读页评论区的每条星主发言带星主标记，并提供 **“只看星主（N）”** 开关；评论含星主的话题在信息流里显示“星主评论过”
-- 主阅读页把星主的话题与评论做了强化显示（淡粉底 + 左侧色条），便于扫读时一眼定位；专栏内容均为星主发布，专栏阅读页不再区分星主
-- 历史帖子在头部/回填翻页时会顺带补齐作者名和作者 ID，随抓取进度逐步覆盖
-
-## 四、避免触发风控
-
-知识星球对非官方客户端有风控（业务码 `1059`，提示「不支持非官方工具访问」）。实测它不是固定指纹问题：网页端 48 个请求 0 命中，同一 token 从服务器直连在同样的“干净窗口”里也 0 命中；但短时间密集请求会把账号风险分推高，随后一段时间内请求会被随机拦截。鉴权已按要求统一为 App `authorization` token（**未对真实接口验证**，原为按浏览器真实方式请求 + SHA1 签名）；其余原则仍是**命中后原地重试 + 少发请求/及时停手**：
-
-| 措施 | 实现 |
-|---|---|
-| 鉴权方式已统一 | **所有请求统一用 App 端 `authorization` token**（从 `zsxq.cookie` 提取 `zsxq_access_token`），**不再发送网页 Cookie、不再 SHA1 签名**（无 `x-signature / x-timestamp`）；UA `xiaomiquan/2.83.0 SDK/1.0.0`，`x-version 2.83.0`，带 `x-request-id / x-aduid`；ID 用星球自定义 9-4-4-4-11 位格式。**注意：该统一改动未对真实接口验证**，原网页端接口需要 Cookie + 签名，若命中鉴权失败或 1059 需改回网页端方案 |
-| 1059 原地重试 | 同一请求换 request-id 重试（默认 3 次，3/6/12 秒退避 + 抖动），成功后额外静默 2~3 秒；单轮累计重试上限 20 次，避免在风险窗口里靠重试放大请求量 |
-| 复用请求 | Cookie 校验与星球发现合并为一次 `/v2/groups`，不再额外请求 |
-| 固定间隔 + 随机抖动 | 分页请求 8～10 秒、话题/评论之间 3～5 秒（固定值 + 0～2 秒随机），可用 `zsxq.page-pause-seconds` / `zsxq.topic-pause-seconds` 调整 |
-| 降低请求量 | 专栏默认 24 小时同步一次；话题增量每轮头部 2 页；图片每轮回填 10 条、专栏正文每轮回填 200 条（只处理待回填条目，存量补齐后不会持续产生请求）；老帖新增评论默认只补抓头部页内的帖子（`refresh-old-comments` 可关闭） |
-| 分离长任务 | 增量同步每 15 分钟一次，只抓头部增量；历史评论回填拆成独立任务 `jt.zsxqCommentBackfill`（每轮 `zsxq.comment-backfill-batch` 条）；完整历史回填仅手动触发，三者共享锁不并发 |
-| 设备号稳定 | 无需手工配置：按 `zsxq_access_token` 派生固定的 `x-aduid`，多轮同步保持同一设备 |
-| ID 精度 | 话题/评论/专栏直接按强类型 DTO 解析，所有 ID 用字符串接收，避免 64 位 `topic_id` 被 `Double` 四舍五入 |
-
-## 五、触发风控后的处理
-
-识别到 `1059`（风控）或 `40001`/HTTP 429（限流）时：
-
-1. **先原地重试**：同一请求换 `x-request-id`/时间戳/签名重试（默认 3 次，2/4/8 秒退避），重试成功则本轮继续
-2. **重试仍失败才中止本轮**：不再发任何星球接口请求，避免越刷越严重
-3. **自动冷却**：默认 240 分钟起，连续触发翻倍（240 → 480 → 720 分钟，最长 12 小时）
-4. **冷却期内**：作业直接返回「知识星球风控冷却中，本轮跳过（约 N 分钟后重试）」，不发请求
-5. **不污染数据**：
-   - 评论接口触发风控只跳过该帖评论，不标记帖子删除
-   - 图片回填触发风控不计入帖子失败次数（不会把帖子提前判死）
-   - 已同步的游标/幂等键保留，冷却结束后从断点继续
-6. **自动恢复**：完整跑通一轮（未触发风控）后清零连续触发计数；更换 Cookie 会立即清空冷却
-
-任务结果与任务日志中会记录「触发知识星球风控（code=1059，接口=…，返回=…），本轮中止；冷却 N 分钟后再试（连续第 K 次）」，可直接看出被拦的是哪个接口。
-
-## 六、人工处置
-
-- **想立即重试**：
-  - 更换系统参数 `zsxq.cookie`（会自动清除冷却），或
-  - 删除 `zsxq_job_state` 中 `risk_until`、`risk_strikes` 两行，例如：
-    ```sql
-    DELETE FROM zsxq_job_state WHERE state_key IN ('risk_until', 'risk_strikes');
-    ```
-- **频繁触发**：先确认不是重试次数设置过低（`zsxq.risk-retry-count` 默认 3 次，单次逻辑请求全失败概率约 0.2⁴≈0.16%），
-  再调大 `zsxq.page-pause-seconds` / `zsxq.topic-pause-seconds`，或临时禁用 `jt.zsxqSync`。
-  官方 Skill（`https://garden.zsxq.com/skill/`）不使用，本项目走网页端接口 + **统一 App `authorization` token** + 原地重试的方案（鉴权统一改动未对真实接口验证）。
-- **已删除的配置**：`zsxq.request-budget`、`zsxq.backfill-pages` 已移除，数据库里的旧值不再生效，可自行清理。
-- **已删除的任务**：`jt.zsxqBackfill`（知识星球历史回填，每小时整点）已移除，启动时自动清理遗留记录；历史回填改由手动同步 `mode=backfill` 触发。
-
-## 七、参数
-
-| 参数 | 默认 | 说明 |
-|---|---|---|
-| `zsxq.cookie` | 空 | **必填**：直接粘贴浏览器 `api.zsxq.com` 请求头里的完整 Cookie（**必须含 `zsxq_access_token`**，可含 `zsxqsessionid` 等）；服务端只从中提取 `zsxq_access_token` 作为 `authorization` 发送，不会把整个 Cookie 发给星球 |
-| `zsxq.risk-retry-count` | 3 | 命中 1059/40001 时同一请求的原地重试次数（1～6） |
-| `zsxq.risk-retry-pause-seconds` | 3 | 首次重试等待秒数（1～60），之后按 2/4/8 倍退避并叠加 0～1 秒抖动；单轮累计重试上限 20 次 |
-| `zsxq.head-pages` | 2 | 增量同步头部翻页数（1～10，每页 20 条），碰到已同步帖子即提前停止 |
-| `zsxq.page-pause-seconds` | 8 | 翻页间隔秒数（1～120，另加 0～2 秒抖动） |
-| `zsxq.topic-pause-seconds` | 3 | 话题/评论间隔秒数（1～60，另加 0～2 秒抖动） |
-| `zsxq.refresh-old-comments` | true | 是否补抓老帖新增评论/回复（会增加请求量，关闭可显著降载） |
-| `zsxq.comment-backfill-batch` | 20 | 每轮补抓历史帖子评论（含楼中楼回复与评论图片）的条数（0～200，0=关闭）；只处理 `comment_synced_at` 为空的历史帖子，补完后不再重复 |
-| `zsxq.image-backfill-batch` | 10 | 每轮历史回填处理的帖子数（0～500，0=关闭） |
-| `zsxq.file-backfill-batch` | 20 | 每轮预下载到对象存储的附件数（0～500，0=关闭；点击下载不受限） |
-| `zsxq.file-meta-backfill-batch` | 20000 | 每轮补齐附件清单的历史帖子数（无上限，0=关闭；默认 20000 足以一次覆盖全库） |
-| `zsxq.column-article-backfill-batch` | 200 | 每轮历史回填处理的专栏完整正文条数（0～200，0=关闭）；首次补齐存量时可保持默认一次跑完 |
-| `zsxq.column-sync-interval-hours` | 24 | 增量作业的专栏同步间隔（1～168 小时）；每轮回填不受此间隔限制 |
-| `zsxq.risk-cooldown-minutes` | 240 | 风控冷却基数（30～720 分钟），连续触发翻倍 |
-| `zsxq.delete-check-batch` | 5 | 每轮增量同步探测历史/近期帖子删除状态的条数（0～50，0=关闭）；每条约间隔 1 秒，优先检查从未检测与最久未检测的帖子 |
-
-> 请在「系统参数 → 知识星球」填写 `zsxq.cookie`（仅支持 Cookie）。
-
-## 八、已知限制
-
-- 普通话题正文入库为摘要（`digest` 最多 1900 字），超长帖子只保留前 1900 字；专栏文章另存完整正文
-- 评论每帖最多保存 30 条顶层评论（楼中楼回复随顶层评论一并保存）
-- 已删除的帖子/评论、无权限的内容无法抓取
-- 专栏正文按每轮批次回填（默认 200 条），专栏阅读页在回填前只显示标题或摘要；正文提取规则升级后会一次性清零旧的失败计数，让误判条目重新进入队列
-- 风控频繁时抓取进度会被冷却拖慢，属于预期保护行为
-
-## 九、软删除（隐藏水贴）
-
-- 阅读页与专栏页的话题卡片提供「更多 → 删除帖子」；权限 `zsxq:manage`
-- 删除只写 `visible=false`，保留正文、评论、图片与附件，属于软删除；阅读页与筛选计数不再显示该帖子
-- **专栏不提供删除功能**，也没有隐藏状态：星球侧删除专栏后，本地仍保留已归档内容，便于继续阅读
-- 定时同步与历史回填默认跳过 `visible=false` 的话题：
-  - 增量/回填不再刷新被隐藏帖子的作者、正文、评论、图片、附件清单与附件下载
-- 星球侧已删除的内容标记 `deleted=true` 并保留显示，由客户端显示「已删除」标签；本地手动删除仍使用 `visible=false` 隐藏
-
-## 网盘共享数据（服务端采集 + 客户端采集/阅读）
-
-- 服务端启动后首次自动迁移（幂等，状态记录在 `zsxq_job_state.netdisk_migrated_at`）：把 `zsxq.cookie` 初始化到 `.db/知识星球/config.json`，并把数据库中的星球、专栏、游标、话题、评论、附件清单与图片导出为网盘共享格式；
-- 网盘目录：`.db/知识星球/config.json`（共享 Cookie，客户端更新后服务端下次同步优先使用）、`.db/知识星球/meta.json`、`.db/知识星球/topics/<group>.json`、`知识星球图片/<sha1>.<ext>`；
-- 每次服务端同步/回填/评论回填/单帖同步/隐藏或删除后，只导出受影响星球（并合并网盘上更新的话题，保留客户端采集内容）；客户端打开页面不会自动同步，只有手动点击「刷新」或「同步 / 历史回填」时才拉取网盘数据，客户端采集后也会回写网盘与图片；
-- 旧版 `工作台数据/知识星球/` 与更早的 `知识星球/.jt/` 路径仍作为首次读取兼容与迁移来源，新写入统一落到 `.db/知识星球/`；网盘共享图片沿用 `知识星球图片/` 目录，客户端 `jtmedia` 协议在本地缓存缺失时按需从网盘读取。
+- 普通话题摘要最多保存 1900 字，超长正文请到原帖查看；专栏文章正文单独保存。
+- worker 的专栏同步每轮只处理专栏列表与首屏话题（每页 20 条），更早的专栏话题由客户端历史回填或单帖同步补齐。
+- 已删除或隐藏话题的正文、评论、图片与附件保留在本地/网盘中，仅通过 `deleted`、`visible` 标记区分展示。
+- 风控频繁时抓取进度会被冷却拖慢，属于预期的保护行为。

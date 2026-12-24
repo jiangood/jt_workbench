@@ -9,7 +9,7 @@
 - 笔记保留本机缓存，可在网盘不可用时查看已同步内容；
 - 服务端后台 worker 仅保留定时任务（知识星球定时同步/评论回填/历史回填、读取网盘提醒发送邮件），不提供 Web/API；客户端仍可手动同步与离线阅读。
 
-## 第一阶段已实现
+## 功能概览
 
 - 设置页：连接状态与授权管理、AppKey / SecretKey 配置弹窗（产品名称与应用目录只读固定）、设备码授权与清除授权、版本更新检查、本机音乐缓存统计与清理；
 - 提醒：桌面侧栏与移动端顶栏的铃铛图标进入（不占用侧栏/底部导航标签），直接读写百度网盘 `.db/提醒/reminders.json` 并以本机 `reminders_data` 缓存离线兜底；支持单次/每天/每周/每月/每年与农历（含闰月）重复、多个提前提醒天数、未来 3 次日期预览、搜索与类型/状态/范围筛选、启用停用和删除；不发送邮件、不运行后台定时任务，打开页面即可查看倒计时与今日触发提醒；
@@ -51,7 +51,7 @@
 ```bash
 cd client
 npm install --registry=https://registry.npmmirror.com
-npm run dev            # Quasar/Vite 开发服务，127.0.0.1:1420
+npm run dev            # Vite 开发服务，127.0.0.1:1420
 npm run tauri dev      # 启动桌面客户端（会自动拉起 npm run dev）
 
 npm run build          # 构建前端 dist
@@ -107,13 +107,14 @@ npm run tauri android dev
 
 ```text
 client/
-  src/                 # React 页面（设置 / 提醒 / 网盘 / 笔记 / 书籍 / 音乐）、阅读器/播放器与离线缓存
-    src/reminders.js   # 提醒数据规范化、农历/重复推算、预览与格式标签（lunar-javascript）
-    src/musicPlayer.js # 音乐全局播放器、自动缓存队列、歌词/睡眠定时
-    src/music.js       # 曲库常量、LRC 解析与时间格式
-    src/zsxq.js        # 知识星球富文本解析、文章 HTML 清洗与本地图片地址
-    src/stock.js       # 鱼池 sidecar 规范化、行情时段与信号/导出辅助
-    src/readerAi.js    # 阅读伴读划词/上下文提取与 PDF 当前页文字读取
+  src/                 # React 页面（设置 / 提醒 / 网盘 / 笔记 / 书籍 / 音乐 / 知识星球 / 鱼池）、阅读器/播放器与离线缓存
+    pages/             # 各功能页面组件与交互
+    reminders.js       # 提醒数据规范化、农历/重复推算、预览与格式标签（lunar-javascript）
+    musicPlayer.js     # 音乐全局播放器、自动缓存队列、歌词/睡眠定时
+    music.js           # 曲库常量、LRC 解析与时间格式
+    zsxq.js            # 知识星球富文本解析、文章 HTML 清洗与本地图片地址
+    stock.js           # 鱼池 sidecar 规范化、行情时段与信号/导出辅助
+    readerAi.js        # 阅读伴读划词/上下文提取与 PDF 当前页文字读取
   src-tauri/
     src/baidu.rs       # 百度 OAuth、令牌刷新、xpan API、分片上传下载、字节上传、流式下载
     src/book.rs        # 书籍列表、EPUB/PDF 缓存校验与离线读取
@@ -122,18 +123,25 @@ client/
     src/stock.rs       # 鱼池行情抓取（新浪/腾讯 GB18030 解析）
     src/music.rs       # 音乐列表、缓存、歌词、自动任务与 jtaudio Range 协议
     src/music_online.rs # LRCLIB / 网易云歌词与曲目信息匹配、在线全网搜索与音频解析下载
-    src/crypto.rs      # 笔记 AES-GCM + PBKDF2 加解密（兼容服务端 v1 格式）
+    src/music_service.rs # Android 前台音乐播放服务（通知栏/锁屏控制与保活）
+    src/tts_service.rs # Android 原生听书（TTS）服务与通知栏控制
+    src/update.rs      # 版本检查、更新包下载与安装
+    src/update_service.rs # Android 更新下载前台服务（进度通知与后台保活）
+    src/crypto.rs      # 笔记 AES-GCM + PBKDF2 加解密
     src/store.rs       # 本机配置/令牌/缓存存储
+    src/cache.rs       # 本机缓存统计与清理（保留播放/阅读偏好）
+    src/http.rs        # 统一的 reqwest 客户端构造（Android 根证书适配）
     src/task_service.rs # 通用后台任务句柄（任务通知、进度、取消与前台服务保活）
-    src/update.rs      # Android GitHub Release 版本检查与 APK 下载（桌面端走 tauri-plugin-updater，安装走 tauri-plugin-android-installer）
+    src/reader_selection.rs # Android 阅读页划词菜单控制
     src/lib.rs         # Tauri 命令与插件注册
-    tauri.conf.json    # 含 updater 公钥与 latest.json endpoints
+    src/main.rs        # 桌面端入口
+    tauri.conf.json    # updater 公钥与 latest.json endpoints
   scripts/
     make-update-manifest.mjs  # 生成 latest.json 更新清单
+    set-version.mjs           # 发布前同步各端版本号
 ```
 
 ## 说明
 
 - 旧版 `windows/` 原生客户端、`web/` 前端与 open-admin 后端已下线移除，Android/Windows 统一使用 `client/`。后台仅保留无端口 worker 容器（知识星球定时同步/回填与提醒邮件），数据统一保存在百度网盘（知识星球 `.db/知识星球/`，提醒 `.db/提醒/reminders.json`，鱼池 `.db/鱼池/stocks.json`），客户端仍可离线读取本机缓存；
-- 音乐播放基于 WebView HTMLAudio 解码（APE/WMA 等无法解码的格式会在曲库标出 ⚠ 并在播放前提示），Android 已接入原生前台服务（通知栏/锁屏媒体控制、WakeLock、后台保活），音频焦点仍由系统 WebView 自身处理；音质识别基于 lofty 读取音频属性，均衡器为 Web Audio 可选后处理，不改变源文件；
-- 旧版 `client/` 的 WebView 嵌入服务端方案已被本目录替代。
+- 音乐播放基于 WebView HTMLAudio 解码（APE/WMA 等无法解码的格式会在曲库标出 ⚠ 并在播放前提示），Android 已接入原生前台服务（通知栏/锁屏媒体控制、WakeLock、后台保活），音频焦点仍由系统 WebView 自身处理；音质识别基于 lofty 读取音频属性，均衡器为 Web Audio 可选后处理，不改变源文件。
