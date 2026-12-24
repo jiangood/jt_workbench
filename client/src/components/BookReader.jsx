@@ -18,6 +18,8 @@ import {
     SpeechPlayer,
     domToText,
     formatSpeechRate,
+    formatSpeechVoice,
+    formatSpeechVolume,
     loadSpeechRate,
     loadSpeechVoice,
     loadSpeechVolume,
@@ -41,14 +43,6 @@ import {
     normalizeReaderPrefs,
     themeByKey,
 } from '../books.js';
-import {
-    cancelScroll,
-    clearSpeechHighlights,
-    findTextRange,
-    scrollRangeIntoView,
-    setSpeechHighlight,
-} from '../readerHighlight.js';
-
 function clamp(n, min, max) {
     return Math.max(min, Math.min(max, n));
 }
@@ -441,28 +435,19 @@ function SkipIcon({direction = 1}) {
     );
 }
 
-function SlidersIcon() {
-    return (
-        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor"
-             strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-            <path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h9M17 17h3"/>
-            <circle cx="15" cy="7" r="2"/>
-            <circle cx="9" cy="12" r="2"/>
-            <circle cx="15" cy="17" r="2"/>
-        </svg>
-    );
-}
-
-function SpeechMiniBar({theme, status, title, text, onToggle, onPrev, onNext, onStop, onOpenSettings}) {
+function SpeechMiniBar({theme, status, title, onOpenPlayer, onToggle, onPrev, onNext, onStop}) {
     const paused = status === 'paused';
     return (
         <div className="speech-mini" style={themeStyle(theme)} role="region" aria-label="正在听书">
-            <div className="speech-mini-info">
+            <button
+                className="speech-mini-info speech-mini-info-btn"
+                onClick={onOpenPlayer}
+                aria-label="打开听书播放器"
+                title="打开听书播放器"
+            >
                 <div className="speech-mini-title">{title || '听书'}</div>
-                <div className="speech-mini-sub">
-                    {text || (paused ? '已暂停' : '正在朗读…')}
-                </div>
-            </div>
+                <div className="speech-mini-sub">{paused ? '已暂停' : '正在朗读…'}</div>
+            </button>
             <button className="speech-mini-btn" onClick={onPrev} aria-label="上一句" title="上一句">
                 <SkipIcon direction={-1}/>
             </button>
@@ -473,61 +458,100 @@ function SpeechMiniBar({theme, status, title, text, onToggle, onPrev, onNext, on
             <button className="speech-mini-btn" onClick={onNext} aria-label="下一句" title="下一句">
                 <SkipIcon direction={1}/>
             </button>
-            <button className="speech-mini-btn" onClick={onOpenSettings} aria-label="听书设置" title="听书设置">
-                <SlidersIcon/>
-            </button>
             <button className="speech-mini-btn speech-mini-close" onClick={onStop} aria-label="停止听书" title="停止听书">×</button>
         </div>
     );
 }
 
-function SpeechSettingsModal({
+function SpeechPlayerOverlay({
     open,
-    prefs,
+    theme,
+    book,
+    chapterTitle,
+    status,
+    notice,
+    speechVoice,
+    speechRate,
+    speechVolume,
     onClose,
-    speechVoice = 47,
-    speechRate = 1,
-    speechVolume = 1,
+    onToggle,
+    onPrev,
+    onNext,
+    onStop,
     onSpeechVoiceChange,
     onSpeechRateChange,
     onSpeechVolumeChange,
 }) {
-    const theme = themeByKey(prefs.theme);
+    if (!open) return null;
+    const paused = status === 'paused';
+    const title = String(book?.title || '听书');
+    const coverChar = title.trim().slice(0, 1) || '听';
     return (
-        <Modal
-            open={open}
-            title="听书设置"
-            width={480}
-            onClose={onClose}
-            footer={(
-                <button className="btn primary" onClick={onClose}>完成</button>
-            )}
-        >
-            <div className="reader-settings" style={themeStyle(theme)}>
-                <ReaderChoiceRow
-                    label="音色"
-                    options={SPEECH_VOICES.map((item) => ({value: item.value, label: item.label}))}
-                    value={speechVoice}
-                    onChange={onSpeechVoiceChange}
-                />
-                <ReaderChoiceRow
-                    label="语速"
-                    options={SPEECH_RATES.map((rate) => ({value: rate, label: formatSpeechRate(rate)}))}
-                    value={speechRate}
-                    onChange={onSpeechRateChange}
-                />
-                <ReaderChoiceRow
-                    label="音量"
-                    options={SPEECH_VOLUMES.map((item) => ({value: item.value, label: item.label}))}
-                    value={speechVolume}
-                    onChange={onSpeechVolumeChange}
-                />
-                <p className="field-hint reader-settings-tip">
-                    使用离线神经语音（Kokoro 中英双语，8 个中文音色），首次听书需下载约 360MB 模型；
-                    锁屏或切到后台会继续朗读，可在通知栏和锁屏暂停、切句。调整后立即生效，切换音色会从当前句重新朗读。
+        <div className="speech-player-overlay" style={themeStyle(theme)} role="dialog" aria-modal="true" aria-label="听书播放器">
+            <div className="speech-player-inner">
+                <div className="speech-player-head">
+                    <button className="reader-icon-btn" onClick={onClose} aria-label="查看原文" title="查看原文">
+                        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor"
+                             strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M6 9l6 6 6-6"/>
+                        </svg>
+                    </button>
+                    <div className="speech-player-head-title">正在听书</div>
+                    <span className="speech-player-head-spacer"/>
+                </div>
+                {notice ? <div className="speech-player-notice" role="status">{notice}</div> : null}
+                <div className="speech-player-stage">
+                    <div className={`speech-player-cover ${paused ? 'is-paused' : ''}`}>{coverChar}</div>
+                </div>
+                <div className="speech-player-info">
+                    <div className="speech-player-title">{title}</div>
+                    <div className="speech-player-sub">{chapterTitle || (paused ? '已暂停' : '正在朗读…')}</div>
+                    <div className="speech-player-status">
+                        {paused ? '已暂停' : '正在朗读'} · {formatSpeechVoice(speechVoice)} · {formatSpeechRate(speechRate)} · {formatSpeechVolume(speechVolume)}
+                    </div>
+                </div>
+                <div className="speech-player-controls">
+                    <button className="speech-player-skip" onClick={onPrev} aria-label="上一句" title="上一句">
+                        <SkipIcon direction={-1}/>
+                    </button>
+                    <button className="speech-player-toggle" onClick={onToggle}
+                            aria-label={paused ? '继续听书' : '暂停听书'} title={paused ? '继续听书' : '暂停听书'}>
+                        {paused ? <svg viewBox="0 0 24 24" width="30" height="30" fill="currentColor" aria-hidden="true"><path d="M8 5l11 7-11 7V5z"/></svg> : <PauseIcon/>}
+                    </button>
+                    <button className="speech-player-skip" onClick={onNext} aria-label="下一句" title="下一句">
+                        <SkipIcon direction={1}/>
+                    </button>
+                </div>
+                <div className="speech-player-actions">
+                    <button className="speech-player-action primary" onClick={onClose}>查看原文</button>
+                    <button className="speech-player-action" onClick={onStop}>停止听书</button>
+                </div>
+                <div className="speech-player-settings">
+                    <ReaderChoiceRow
+                        label="音色"
+                        options={SPEECH_VOICES.map((item) => ({value: item.value, label: item.label}))}
+                        value={speechVoice}
+                        onChange={onSpeechVoiceChange}
+                    />
+                    <ReaderChoiceRow
+                        label="语速"
+                        options={SPEECH_RATES.map((rate) => ({value: rate, label: formatSpeechRate(rate)}))}
+                        value={speechRate}
+                        onChange={onSpeechRateChange}
+                    />
+                    <ReaderChoiceRow
+                        label="音量"
+                        options={SPEECH_VOLUMES.map((item) => ({value: item.value, label: item.label}))}
+                        value={speechVolume}
+                        onChange={onSpeechVolumeChange}
+                    />
+                </div>
+                <p className="field-hint speech-player-tip">
+                    离线神经语音（Kokoro 中英双语，8 个中文音色），首次听书需下载约 360MB 模型；
+                    锁屏或切到后台会继续朗读，可在通知栏和锁屏暂停、切句。切换音色会从当前句重新朗读。
                 </p>
             </div>
-        </Modal>
+        </div>
     );
 }
 
@@ -703,7 +727,6 @@ function ReaderTopBar({
     onBack,
     onOpenToc,
     onOpenSettings,
-    onOpenSpeechSettings,
     onOpenAi,
     onCycleTheme,
     theme,
@@ -746,9 +769,6 @@ function ReaderTopBar({
                         <div className="reader-menu-mask" onClick={onToggleMenu}/>
                         <div className="reader-menu">
                             <button onClick={() => { onToggleMenu(); onOpenSettings(); }}>阅读设置</button>
-                            {speechAvailable ? (
-                                <button onClick={() => { onToggleMenu(); onOpenSpeechSettings(); }}>听书设置</button>
-                            ) : null}
                             <button onClick={() => { onToggleMenu(); onOpenAi(); }}>AI 伴读</button>
                             <button onClick={() => { onToggleMenu(); onCycleTheme(); }}>切换背景</button>
                         </div>
@@ -800,7 +820,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     const [controlsVisible, setControlsVisible] = useState(true);
     const [tocOpen, setTocOpen] = useState(false);
     const [settingsOpen, setSettingsOpen] = useState(false);
-    const [speechSettingsOpen, setSpeechSettingsOpen] = useState(false);
+    const [speechPlayerOpen, setSpeechPlayerOpen] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
     const [aiSelection, setAiSelection] = useState(null);
     const [aiOpen, setAiOpen] = useState(false);
@@ -812,7 +832,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     const [speechRate, setSpeechRate] = useState(() => loadSpeechRate());
     const [speechVoice, setSpeechVoice] = useState(() => loadSpeechVoice());
     const [speechVolume, setSpeechVolume] = useState(() => loadSpeechVolume());
-    const [speechText, setSpeechText] = useState('');
+    const [speechChapterTitle, setSpeechChapterTitle] = useState('');
 
     const viewerRef = useRef(null);
     const renditionRef = useRef(null);
@@ -836,17 +856,12 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     const speechRateRef = useRef(speechRate);
     const speechVolumeRef = useRef(speechVolume);
     const speechContinueRef = useRef(null);
-    const speechTextRef = useRef('');
     const speechSessionRef = useRef(0);
     const speechPlayingSpineRef = useRef(-1);
     const speechQueuedSpineRef = useRef(-1);
     const speechPreloadChainRef = useRef(Promise.resolve());
-    const pendingSpeechDisplayRef = useRef(null);
-    const displayedSpeechSpineRef = useRef(-1);
-    const handleSpeechChunkRef = useRef(null);
     const chapterIndexRef = useRef(0);
     const speechStartingRef = useRef(false);
-    const speechFollowRef = useRef({doc: null, root: null, lastEnd: 0, sectionIndex: -1});
 
     useEffect(() => { speechRateRef.current = speechRate; }, [speechRate]);
     useEffect(() => { speechVolumeRef.current = speechVolume; }, [speechVolume]);
@@ -1019,106 +1034,13 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     }, [preloadSpeechAhead]);
     speechContinueRef.current = continueSpeechAfterDrain;
 
-    /** 原生开始朗读新章节时同步正文显示（锁屏隐藏时留到解锁后同步） */
+    /** 原生开始朗读新章节时更新播放标题并继续预加载后续章节（不切换正文显示） */
     const handleSpeechChapter = useCallback((meta) => {
         if (!meta) return;
         speechPlayingSpineRef.current = meta.index;
-        chapterIndexRef.current = meta.index;
-        if (meta.title) setChapterTitle(meta.title);
+        if (meta.title) setSpeechChapterTitle(meta.title);
         void preloadSpeechAhead();
-        const rendition = renditionRef.current;
-        if (!rendition) return;
-        const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
-        if (hidden) {
-            pendingSpeechDisplayRef.current = meta;
-            return;
-        }
-        pendingSpeechDisplayRef.current = null;
-        if (displayedSpeechSpineRef.current === meta.index) return;
-        displayedSpeechSpineRef.current = meta.index;
-        Promise.resolve(rendition.display(meta.href || meta.index)).then(() => {
-            if (!speechRef.current?.active) return;
-            handleSpeechChunkRef.current?.(speechTextRef.current);
-        }).catch(() => {});
     }, [preloadSpeechAhead]);
-
-    /** 高亮正在朗读的句子，并把正文滚到它附近 */
-    const handleSpeechChunk = useCallback((text) => {
-        const rendition = renditionRef.current;
-        const container = rendition?.manager?.container || viewerRef.current;
-        const clearAll = () => {
-            if (!rendition) return;
-            try {
-                clearSpeechHighlights(rendition.getContents ? rendition.getContents() : []);
-            } catch {
-                /* 渲染器已销毁 */
-            }
-        };
-        if (!text) {
-            clearAll();
-            if (container) cancelScroll(container);
-            speechFollowRef.current = {doc: null, root: null, lastEnd: 0, sectionIndex: -1};
-            return;
-        }
-        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-        if (!rendition) return;
-        let contentsList = [];
-        try {
-            const contents = rendition.getContents ? rendition.getContents() : [];
-            contentsList = Array.isArray(contents) ? contents : (contents ? [contents] : []);
-        } catch {
-            contentsList = [];
-        }
-        if (!contentsList.length) return;
-        const locationIndex = Number(rendition.location?.start?.index);
-        const sectionIndex = Number.isFinite(locationIndex) ? locationIndex : chapterIndexRef.current;
-        const follow = speechFollowRef.current;
-        const sameDoc = follow.doc && contentsList.some((item) => item?.document === follow.doc);
-        const target = contentsList.find((item) => Number(item?.sectionIndex) === sectionIndex)
-            || (sameDoc ? contentsList.find((item) => item?.document === follow.doc) : null)
-            || contentsList[0];
-        const doc = target?.document;
-        const root = doc?.body || doc?.documentElement;
-        if (!doc || !root) return;
-        const from = sameDoc && follow.root === root && follow.sectionIndex === sectionIndex
-            ? Math.max(0, follow.lastEnd - 40)
-            : 0;
-        const hit = findTextRange(doc, root, text, from);
-        clearAll();
-        if (!hit) {
-            speechFollowRef.current = {doc, root, lastEnd: 0, sectionIndex};
-            return;
-        }
-        speechFollowRef.current = {doc, root, lastEnd: hit.end, sectionIndex};
-        setSpeechHighlight(doc, hit.range);
-        scrollRangeIntoView(container, hit.range, doc.defaultView?.frameElement || null);
-    }, []);
-    handleSpeechChunkRef.current = handleSpeechChunk;
-
-    // 解锁 / 回到前台后补上朗读章节切换与句子高亮
-    useEffect(() => {
-        if (!speechAvailable || typeof document === 'undefined') return undefined;
-        const onVisibilityChange = () => {
-            if (document.visibilityState !== 'visible') return;
-            if (!speechRef.current?.active) return;
-            const pending = pendingSpeechDisplayRef.current;
-            if (pending) {
-                pendingSpeechDisplayRef.current = null;
-                const rendition = renditionRef.current;
-                if (rendition && displayedSpeechSpineRef.current !== pending.index) {
-                    displayedSpeechSpineRef.current = pending.index;
-                    Promise.resolve(rendition.display(pending.href || pending.index)).then(() => {
-                        if (!speechRef.current?.active) return;
-                        handleSpeechChunkRef.current?.(speechTextRef.current);
-                    }).catch(() => {});
-                }
-                return;
-            }
-            handleSpeechChunkRef.current?.(speechTextRef.current);
-        };
-        document.addEventListener('visibilitychange', onVisibilityChange);
-        return () => document.removeEventListener('visibilitychange', onVisibilityChange);
-    }, [speechAvailable]);
 
     // 原生 TTS 事件监听与生命周期
     useEffect(() => {
@@ -1129,11 +1051,6 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                 void speechContinueRef.current?.();
             },
             onChapter: (meta) => handleSpeechChapter(meta),
-            onChunk: (text) => {
-                speechTextRef.current = text || '';
-                setSpeechText(text || '');
-                handleSpeechChunk(text);
-            },
             onNotice: (message) => {
                 if (message) setNotice(message);
             },
@@ -1150,7 +1067,11 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                 /* ignore */
             }
         };
-    }, [speechAvailable, handleSpeechChunk, handleSpeechChapter]);
+    }, [speechAvailable, handleSpeechChapter]);
+
+    useEffect(() => {
+        if (speechStatus === 'idle') setSpeechPlayerOpen(false);
+    }, [speechStatus]);
 
     const startSpeech = useCallback(async () => {
         const player = speechRef.current;
@@ -1178,15 +1099,15 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
             speechSessionRef.current += 1;
             speechPlayingSpineRef.current = startIndex;
             speechQueuedSpineRef.current = startIndex;
-            displayedSpeechSpineRef.current = startIndex;
-            pendingSpeechDisplayRef.current = null;
             speechPreloadChainRef.current = Promise.resolve();
+            setSpeechChapterTitle(title);
             player.setRate(speechRateRef.current);
             player.setVolume(speechVolumeRef.current);
             if (!player.start(chunks, title, book.title, meta)) {
                 setNotice('无法启动语音朗读');
                 return;
             }
+            setSpeechPlayerOpen(true);
             void preloadSpeechAhead();
         } finally {
             speechStartingRef.current = false;
@@ -1205,15 +1126,13 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
         speechPlayingSpineRef.current = -1;
         speechQueuedSpineRef.current = -1;
         speechPreloadChainRef.current = Promise.resolve();
-        pendingSpeechDisplayRef.current = null;
-        displayedSpeechSpineRef.current = -1;
-        speechTextRef.current = '';
+        setSpeechChapterTitle('');
+        setSpeechPlayerOpen(false);
         try {
             speechRef.current?.stop();
         } catch {
             /* ignore */
         }
-        setSpeechText('');
     }, []);
 
     const prevSpeechSentence = useCallback(() => {
@@ -1256,6 +1175,17 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
         setSpeechVoice(value);
         saveSpeechVoice(value);
         speechRef.current?.setVoice(value);
+    }, []);
+
+    /** 查看原文：跳到正在朗读的章节，不打断播放 */
+    const showSpeechText = useCallback(() => {
+        const spineIndex = speechPlayingSpineRef.current;
+        const rendition = renditionRef.current;
+        if (rendition && spineIndex >= 0) {
+            const href = String(ebookRef.current?.spine?.get?.(spineIndex)?.href || spineIndex);
+            Promise.resolve(rendition.display(href || spineIndex)).catch(() => {});
+        }
+        setSpeechPlayerOpen(false);
     }, []);
 
     const updateContentsStyles = useCallback(() => {
@@ -1303,10 +1233,13 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
             } else if (tocOpen) {
                 event.preventDefault();
                 setTocOpen(false);
+            } else if (speechPlayerOpen) {
+                event.preventDefault();
+                showSpeechText();
             }
             return;
         }
-        if (loading || error || settingsOpen || speechSettingsOpen || tocOpen || menuOpen || aiOpen) return;
+        if (loading || error || settingsOpen || speechPlayerOpen || tocOpen || menuOpen || aiOpen) return;
         if (shouldIgnoreReaderNav(event)) return;
         const container = renditionRef.current?.manager?.container || viewerRef.current;
         if (!container) return;
@@ -1359,8 +1292,8 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
             setSettingsOpen(false);
             return true;
         }
-        if (speechSettingsOpen) {
-            setSpeechSettingsOpen(false);
+        if (speechPlayerOpen) {
+            showSpeechText();
             return true;
         }
         if (tocOpen) {
@@ -1653,12 +1586,6 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
             setAiSelection(null);
             autoScrollRef.current = 0;
             try { speechRef.current?.stop(); } catch { /* ignore */ }
-            try {
-                const contents = rendition?.getContents ? rendition.getContents() : [];
-                clearSpeechHighlights(contents);
-            } catch {
-                /* ignore */
-            }
             try { rendition?.destroy(); } catch { /* ignore */ }
             try { ebook?.destroy(); } catch { /* ignore */ }
             renditionRef.current = null;
@@ -1750,7 +1677,6 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                 onBack={closeReader}
                 onOpenToc={() => { setAiSelection(null); setTocOpen(true); }}
                 onOpenSettings={() => { setAiSelection(null); setSettingsOpen(true); }}
-                onOpenSpeechSettings={() => { setAiSelection(null); setSpeechSettingsOpen(true); }}
                 onOpenAi={() => { setAiSelection(null); setMenuOpen(false); aiRef.current?.open(); }}
                 onCycleTheme={cycleTheme}
                 theme={theme}
@@ -1762,13 +1688,12 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                 <SpeechMiniBar
                     theme={theme}
                     status={speechStatus}
-                    title={chapterTitle}
-                    text={speechText}
+                    title={speechChapterTitle || chapterTitle}
+                    onOpenPlayer={() => { setAiSelection(null); setSpeechPlayerOpen(true); }}
                     onToggle={toggleSpeech}
                     onPrev={prevSpeechSentence}
                     onNext={nextSpeechSentence}
                     onStop={stopSpeech}
-                    onOpenSettings={() => { setAiSelection(null); setSpeechSettingsOpen(true); }}
                 />
             ) : null}
             <div className="reader-stage" style={{background: theme.bg}}>
@@ -1822,13 +1747,21 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                 onClose={() => setSettingsOpen(false)}
             />
             {speechAvailable ? (
-                <SpeechSettingsModal
-                    open={speechSettingsOpen}
-                    prefs={prefs}
-                    onClose={() => setSpeechSettingsOpen(false)}
+                <SpeechPlayerOverlay
+                    open={speechPlayerOpen && speechStatus !== 'idle'}
+                    theme={theme}
+                    book={book}
+                    chapterTitle={speechChapterTitle}
+                    status={speechStatus}
+                    notice={notice}
                     speechVoice={speechVoice}
                     speechRate={speechRate}
                     speechVolume={speechVolume}
+                    onClose={showSpeechText}
+                    onToggle={toggleSpeech}
+                    onPrev={prevSpeechSentence}
+                    onNext={nextSpeechSentence}
+                    onStop={stopSpeech}
                     onSpeechVoiceChange={changeSpeechVoice}
                     onSpeechRateChange={changeSpeechRate}
                     onSpeechVolumeChange={changeSpeechVolume}

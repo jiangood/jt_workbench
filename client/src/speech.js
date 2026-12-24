@@ -51,6 +51,10 @@ export function speechSupported() {
     return !!(window.__TAURI_INTERNALS__ || window.__TAURI__)
 }
 
+export function formatSpeechVoice(voice) {
+    return voiceOption(voice).label
+}
+
 export function formatSpeechRate(rate) {
     const value = Number(rate)
     if (!Number.isFinite(value)) return '1x'
@@ -186,12 +190,11 @@ export function splitSpeechText(text, max = MAX_CHUNK) {
  * 状态：idle / speaking / paused，通过 onState 回传。
  */
 export class SpeechPlayer {
-    constructor({onState, onDrained, onNotice, onError, onChunk, onChapter} = {}) {
+    constructor({onState, onDrained, onNotice, onError, onChapter} = {}) {
         this.onState = onState
         this.onDrained = onDrained
         this.onNotice = onNotice
         this.onError = onError
-        this.onChunk = onChunk
         this.onChapter = onChapter
         this.rate = loadSpeechRate()
         this.volume = loadSpeechVolume()
@@ -200,7 +203,6 @@ export class SpeechPlayer {
         this.paused = false
         this.drained = false
         this.disposed = false
-        this.segmentChunks = []
         this.segmentMeta = []
         this.currentChapterKey = null
         this.lastProgressAt = 0
@@ -266,14 +268,6 @@ export class SpeechPlayer {
         }
     }
 
-    notifyChunk(text, index) {
-        try {
-            this.onChunk?.(text, index)
-        } catch {
-            /* 调用方已卸载 */
-        }
-    }
-
     notifyChapter(meta) {
         try {
             this.onChapter?.(meta)
@@ -290,7 +284,6 @@ export class SpeechPlayer {
         this.paused = false
         this.drained = false
         this.downloadNoticeShown = false
-        this.segmentChunks = list
         this.segmentMeta = list.map(() => meta || null)
         this.currentChapterKey = meta?.key ?? null
         this.lastProgressAt = Date.now()
@@ -311,10 +304,8 @@ export class SpeechPlayer {
         // 与原生保持一致：只有“队列已播完且未暂停”时，原生才会清空旧队列并从 0 开始
         const reset = this.drained && !this.paused
         if (reset) {
-            this.segmentChunks = list
             this.segmentMeta = list.map(() => meta || null)
         } else {
-            this.segmentChunks.push(...list)
             this.segmentMeta.push(...list.map(() => meta || null))
         }
         this.drained = false
@@ -364,11 +355,9 @@ export class SpeechPlayer {
         this.active = false
         this.paused = false
         this.drained = false
-        this.segmentChunks = []
         this.segmentMeta = []
         this.currentChapterKey = null
         this.stopWatchdog()
-        this.notifyChunk(null, -1)
         if (wasActive) this.emit()
         Promise.resolve(api.ttsStop()).catch(() => {})
         return wasActive
@@ -432,8 +421,6 @@ export class SpeechPlayer {
                         this.notifyChapter(meta)
                     }
                 }
-                const text = this.segmentChunks?.[index]
-                if (text) this.notifyChunk(text, index)
                 break
             }
             case 'progress':
@@ -462,10 +449,8 @@ export class SpeechPlayer {
                 if (this.active) {
                     this.active = false
                     this.paused = false
-                    this.segmentChunks = []
                     this.segmentMeta = []
                     this.currentChapterKey = null
-                    this.notifyChunk(null, -1)
                     this.emit()
                 }
                 this.stopWatchdog()
@@ -494,11 +479,9 @@ export class SpeechPlayer {
         this.active = false
         this.paused = false
         this.drained = false
-        this.segmentChunks = []
         this.segmentMeta = []
         this.currentChapterKey = null
         this.stopWatchdog()
-        this.notifyChunk(null, -1)
         this.emit()
         Promise.resolve(api.ttsStop()).catch(() => {})
         try {
