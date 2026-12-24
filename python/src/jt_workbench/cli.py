@@ -14,6 +14,7 @@ from jt_workbench.config import (
     load_settings,
     save_baidu_token,
 )
+from jt_workbench import debug_http
 from jt_workbench.models import init_database
 from jt_workbench.scheduler import JOBS, Scheduler, execute_job, resolve_job
 from jt_workbench.services import baidu_pan
@@ -31,6 +32,9 @@ def _setup_logging(level: str | None = None) -> None:
         format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
         stream=sys.stdout,
     )
+    root = logging.getLogger()
+    if debug_http.RUNTIME.logs not in root.handlers:
+        root.addHandler(debug_http.RUNTIME.logs)
 
 
 def _device_auth(settings) -> int:
@@ -213,7 +217,14 @@ def main(argv: list[str] | None = None) -> int:
         print(message)
         return 1 if message.startswith("执行异常") else 0
     if args.command == "run":
-        migration_service.migrate_legacy_auto(settings, logger)
+        debug_http.start_debug_server(settings, logger)
+        debug_http.RUNTIME.migration_running = True
+        debug_http.RUNTIME.migration_started_at = time.time()
+        try:
+            migration_service.migrate_legacy_auto(settings, logger)
+        finally:
+            debug_http.RUNTIME.migration_running = False
+            debug_http.RUNTIME.migration_finished_at = time.time()
         scheduler = Scheduler(settings, logger)
 
         def _handle_signal(_signum, _frame):

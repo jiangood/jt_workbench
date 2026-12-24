@@ -2,15 +2,43 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Callable
+from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from jt_workbench.services import reminder as reminder_service
 from jt_workbench.services import zsxq as zsxq_service
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
+RUN_HISTORY: deque[dict[str, Any]] = deque(maxlen=80)
+RUN_HISTORY_LOCK = threading.Lock()
+
+
+def recent_runs(limit: int = 30) -> list[dict[str, Any]]:
+    with RUN_HISTORY_LOCK:
+        items = list(RUN_HISTORY)
+    if limit > 0:
+        items = items[-limit:]
+    return items
+
+
+def _record_run(job: JobDef, *, started_at: float, status: str, message: str) -> None:
+    finished = time.time()
+    with RUN_HISTORY_LOCK:
+        RUN_HISTORY.append(
+            {
+                "job": job.name,
+                "label": job.label,
+                "status": status,
+                "message": message,
+                "startedAt": datetime.fromtimestamp(started_at, SHANGHAI).isoformat(timespec="seconds"),
+                "finishedAt": datetime.fromtimestamp(finished, SHANGHAI).isoformat(timespec="seconds"),
+                "durationMs": int(max(0.0, finished - started_at) * 1000),
+            }
+        )
 
 
 @dataclass(frozen=True)
@@ -79,17 +107,23 @@ def is_due(job: JobDef, moment: datetime, settings=None) -> bool:
 
 
 def execute_job(settings, job: JobDef, logger: logging.Logger) -> str:
+    started = time.time()
     try:
         message = job.runner(settings, logger)
     except Exception as exc:
+        text = f"执行异常：{exc}"
         logger.exception("%s 执行异常：%s", job.label, exc)
-        return f"执行异常：{exc}"
+        _record_run(job, started_at=started, status="error", message=text)
+        return text
     text = str(message or "").strip()
     if text.startswith("__SKIP__:"):
         text = text[len("__SKIP__:"):]
         logger.info("%s 跳过：%s", job.label, text)
+        _record_run(job, started_at=started, status="skipped", message=text)
     else:
         logger.info("%s 完成：%s", job.label, text)
+        status = "error" if text.startswith("执行异常") else "ok"
+        _record_run(job, started_at=started, status=status, message=text)
     return text
 
 
