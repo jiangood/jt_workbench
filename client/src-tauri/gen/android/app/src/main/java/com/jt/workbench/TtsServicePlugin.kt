@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.StatFs
 import androidx.core.app.ActivityCompat
 import app.tauri.Logger
 import app.tauri.annotation.Command
@@ -54,7 +55,8 @@ class TtsVolumeArgs {
 
 /**
  * 桥接 Rust 侧命令与 Android 原生听书（TTS）服务。
- * 朗读队列与进度在原生服务侧维护，事件通过 `tts-event` 回传给前端。
+ * 朗读队列与进度在原生服务侧维护，事件通过 `tts-event` 回传给前端；
+ * 离线语音模型的下载状态与进度通过 `tts-model-event` 回传，独立于朗读会话。
  */
 @TauriPlugin
 class TtsServicePlugin(private val activity: Activity) : Plugin(activity) {
@@ -70,14 +72,22 @@ class TtsServicePlugin(private val activity: Activity) : Plugin(activity) {
   private var service: TtsService? = null
   private var bound = false
   private var notificationPermissionRequested = false
+  private var modelListenerAttached = false
+
+  /** 离线语音模型下载进度：独立于朗读会话，供下载界面/状态查询复用 */
+  private val modelListener = object : DownloadListener {
+    override fun onDownloadState(snapshot: DownloadSnapshot) {
+      main.post { emitModelState(snapshot) }
+    }
+  }
 
   private val connection = object : ServiceConnection {
     override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
       val svc = (binder as? TtsService.LocalBinder)?.service() ?: return
       service = svc
       svc.listener = object : TtsService.Listener {
-        override fun onEvent(event: String, index: Int) {
-          emitEvent(event, index)
+        override fun onEvent(event: String, index: Int, text: String) {
+          emitEvent(event, index, text)
         }
       }
     }
@@ -92,6 +102,7 @@ class TtsServicePlugin(private val activity: Activity) : Plugin(activity) {
   init {
     instance = this
     connectService()
+    main.post { attachModelListenerIfActive() }
   }
 
   private fun connectService() {
@@ -102,15 +113,170 @@ class TtsServicePlugin(private val activity: Activity) : Plugin(activity) {
     }.getOrDefault(false)
   }
 
-  private fun emitEvent(event: String, index: Int) {
+  private fun emitEvent(event: String, index: Int, text: String = "") {
     val plugin = instance ?: return
     val payload = JSObject()
     payload.put("event", event)
     payload.put("index", index)
+    if (text.isNotEmpty()) payload.put("text", text)
     try {
       plugin.trigger("tts-event", payload)
     } catch (_: Exception) {
       // WebView 尚未就绪时忽略事件
+    }
+  }
+
+  private fun emitModelState(snapshot: DownloadSnapshot? = null) {
+    val plugin = instance ?: return
+    try {
+      plugin.trigger("tts-model-event", buildModelPayload(snapshot))
+    } catch (_: Exception) {
+      // WebView 尚未就绪时忽略事件
+    }
+  }
+
+  /** 进程内已有下载任务时（例如 Activity 重建后）重新挂上监听 */
+  private fun attachModelListenerIfActive() {
+    if (modelListenerAttached) return
+    val snapshot = DownloadService.status(TtsModel.TASK_ID) ?: return
+    if (snapshot.status == DownloadStatus.QUEUED || snapshot.status == DownloadStatus.DOWNLOADING) {
+      DownloadService.addListener(TtsModel.TASK_ID, modelListener)
+      modelListenerAttached = true
+    }
+  }
+
+  private fun buildModelPayload(snapshot: DownloadSnapshot? = null): JSObject {
+    val abiSupported = TtsModel.abiSupported()
+    val installed = abiSupported && TtsModel.installed(context)
+    val current = snapshot ?: DownloadService.status(TtsModel.TASK_ID)
+    val diskBytes = TtsModel.diskBytes(context)
+    val total = TtsModel.TOTAL_SIZE
+    val ret = JSObject()
+    ret.put("abiSupported", abiSupported)
+    ret.put("sizeLabel", TtsModel.SIZE_LABEL)
+    ret.put("total", total)
+    ret.put("fileCount", TtsModel.FILES.size)
+    ret.put("fileIndex", -1)
+    ret.put("fileName", "")
+    ret.put("error", "")
+
+    if (!abiSupported) {
+      ret.put("status", "unsupported")
+      ret.put("percent", 0)
+      ret.put("received", 0L)
+      return ret
+    }
+    if (installed) {
+      ret.put("status", "installed")
+      ret.put("percent", 100)
+      ret.put("received", total)
+      return ret
+    }
+
+    var status = if (diskBytes > 0L) "partial" else "missing"
+    var received = diskBytes
+    var percent = if (total > 0L) ((diskBytes * 100L) / total).toInt().coerceIn(0, 100) else 0
+    var fileIndex = -1
+    var fileName = ""
+    var error = ""
+
+    if (current != null) {
+      when (current.status) {
+        DownloadStatus.QUEUED -> {
+          status = "queued"
+          received = current.received.coerceAtLeast(0L)
+          percent = current.percent.coerceIn(0, 100)
+          fileIndex = current.fileIndex
+          fileName = TtsModel.FILES.getOrNull(fileIndex)?.name ?: ""
+        }
+        DownloadStatus.DOWNLOADING -> {
+          status = "downloading"
+          received = current.received.coerceAtLeast(0L)
+          percent = current.percent.coerceIn(0, 100)
+          fileIndex = current.fileIndex
+          fileName = TtsModel.FILES.getOrNull(fileIndex)?.name ?: ""
+        }
+        DownloadStatus.FAILED -> {
+          status = "failed"
+          error = current.error.ifBlank { "下载失败，请检查网络后重试" }
+        }
+        DownloadStatus.CANCELLED -> {
+          status = "cancelled"
+        }
+        DownloadStatus.COMPLETED -> {
+          // 标记完成但文件不完整（例如被外部清理）：按失败提示重试
+          if (!installed) {
+            status = "failed"
+            error = "下载文件不完整，请重新下载"
+          }
+        }
+      }
+    }
+
+    ret.put("status", status)
+    ret.put("percent", percent)
+    ret.put("received", received)
+    ret.put("fileIndex", fileIndex)
+    ret.put("fileName", fileName)
+    ret.put("error", error)
+    return ret
+  }
+
+  @Command
+  fun modelStatus(invoke: Invoke) {
+    main.post {
+      try {
+        attachModelListenerIfActive()
+        invoke.resolve(buildModelPayload())
+      } catch (ex: Exception) {
+        val message = ex.message ?: "读取离线语音模型状态失败"
+        Logger.error(message)
+        invoke.reject(message)
+      }
+    }
+  }
+
+  @Command
+  fun downloadModel(invoke: Invoke) {
+    try {
+      if (!TtsModel.abiSupported()) {
+        invoke.reject("当前设备不支持离线语音朗读（需要 arm64 设备）")
+        return
+      }
+      if (TtsModel.installed(context)) {
+        invoke.resolve(buildModelPayload())
+        return
+      }
+      val remaining = TtsModel.remainingBytes(context)
+      val reserve = 32L * 1024L * 1024L
+      val available = runCatching {
+        StatFs(context.filesDir.absolutePath).availableBytes
+      }.getOrDefault(Long.MAX_VALUE)
+      if (available < remaining + reserve) {
+        val needMb = ((remaining + reserve) / (1024L * 1024L)).coerceAtLeast(1L)
+        invoke.reject("存储空间不足，请至少预留约 ${needMb}MB 可用空间")
+        return
+      }
+      requestNotificationPermission()
+      val snapshot = DownloadService.enqueue(context, TtsModel.taskSpec(), modelListener)
+      modelListenerAttached = true
+      invoke.resolve(buildModelPayload(snapshot))
+    } catch (ex: Exception) {
+      val message = ex.message ?: "启动离线语音模型下载失败"
+      Logger.error(message)
+      invoke.reject(message)
+    }
+  }
+
+  @Command
+  fun cancelModelDownload(invoke: Invoke) {
+    try {
+      DownloadService.cancel(context, TtsModel.TASK_ID)
+      invoke.resolve(buildModelPayload())
+    } catch (ex: Exception) {
+      val message = ex.message ?: "取消离线语音模型下载失败"
+      Logger.error(message)
+      invoke.reject(message)
     }
   }
 

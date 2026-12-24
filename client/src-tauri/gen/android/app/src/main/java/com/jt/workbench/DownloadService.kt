@@ -17,12 +17,17 @@ import android.os.PowerManager
 import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SSLException
 
 /** 一个需要下载的文件；urls 按顺序作为镜像重试，支持 .part 断点续传。 */
 data class DownloadFileSpec(
@@ -119,7 +124,7 @@ class DownloadService : Service() {
         @Volatile
         private var instance: DownloadService? = null
 
-        private data class ManagedTask(
+        private class ManagedTask(
             val spec: DownloadTaskSpec,
             var status: DownloadStatus = DownloadStatus.QUEUED,
             var received: Long = 0L,
@@ -130,7 +135,10 @@ class DownloadService : Service() {
             var lastNotifyAt: Long = 0L,
             val cancelled: AtomicBoolean = AtomicBoolean(false),
             val listeners: MutableList<DownloadListener> = mutableListOf(),
-        )
+        ) {
+            @Volatile
+            var activeConnection: HttpURLConnection? = null
+        }
 
         private data class TaskResult(
             val status: DownloadStatus,
@@ -197,6 +205,7 @@ class DownloadService : Service() {
 
         fun cancel(context: Context, id: String) {
             var needWake = false
+            var connToClose: HttpURLConnection? = null
             synchronized(lock) {
                 val managed = tasks[id] ?: return
                 if (managed.status != DownloadStatus.QUEUED &&
@@ -205,11 +214,17 @@ class DownloadService : Service() {
                     return
                 }
                 managed.cancelled.set(true)
+                connToClose = managed.activeConnection
                 if (managed.status == DownloadStatus.QUEUED) {
                     queue.remove(id)
                     managed.status = DownloadStatus.CANCELLED
                     needWake = true
                 }
+            }
+            // 中断阻塞中的 read，让取消尽快生效
+            try {
+                connToClose?.disconnect()
+            } catch (_: Exception) {
             }
             val snapshot = synchronized(lock) { tasks[id]?.let { snapshotOf(it) } }
             if (snapshot != null && snapshot.status == DownloadStatus.CANCELLED) {
@@ -460,94 +475,111 @@ class DownloadService : Service() {
             var saved = false
             var lastError = "下载失败"
             reportProgress(managed, doneBefore, index, force = true)
-            for (url in entry.urls) {
+            val maxRounds = 2
+            for (round in 0 until maxRounds) {
+                if (saved) break
                 if (managed.cancelled.get()) return TaskResult(DownloadStatus.CANCELLED)
-                if (entry.size > 0L && part.isFile && part.length() > entry.size) part.delete()
-                val existing = if (part.isFile) part.length() else 0L
-                reportProgress(managed, doneBefore + existing, index, force = true)
-                var conn: HttpURLConnection? = null
-                try {
-                    conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                        connectTimeout = CONNECT_TIMEOUT_MS
-                        readTimeout = READ_TIMEOUT_MS
-                        instanceFollowRedirects = true
-                        setRequestProperty("User-Agent", "jt-workbench-android")
-                        if (existing > 0L) setRequestProperty("Range", "bytes=$existing-")
+                if (round > 0) {
+                    try {
+                        Thread.sleep(500L)
+                    } catch (_: InterruptedException) {
+                        return TaskResult(DownloadStatus.CANCELLED)
                     }
-                    val code = conn.responseCode
-                    if (code == HttpURLConnection.HTTP_NOT_FOUND ||
-                        code == HttpURLConnection.HTTP_GONE ||
-                        code == 416
-                    ) {
-                        // 416：残留 .part 已无法续传（或服务端不支持该区间），清掉后从头下载
-                        if (code == 416) {
-                            Log.w(TAG, "续传 ${entry.name} 范围无效（HTTP 416），丢弃残片重试")
-                            part.delete()
+                    Log.w(TAG, "重试下载 ${entry.name}（第 ${round + 1} 轮）")
+                }
+                for (url in entry.urls) {
+                    if (managed.cancelled.get()) return TaskResult(DownloadStatus.CANCELLED)
+                    if (entry.size > 0L && part.isFile && part.length() > entry.size) part.delete()
+                    val existing = if (part.isFile) part.length() else 0L
+                    reportProgress(managed, doneBefore + existing, index, force = true)
+                    var conn: HttpURLConnection? = null
+                    try {
+                        conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = CONNECT_TIMEOUT_MS
+                            readTimeout = READ_TIMEOUT_MS
+                            instanceFollowRedirects = true
+                            setRequestProperty("User-Agent", "jt-workbench-android")
+                            if (existing > 0L) setRequestProperty("Range", "bytes=$existing-")
                         }
-                        lastError = "HTTP $code"
-                        Log.w(TAG, "下载 ${entry.name} 失败：$lastError（$url）")
-                        continue
-                    }
-                    if (code != HttpURLConnection.HTTP_OK && code != 206) {
-                        lastError = "HTTP $code"
-                        Log.w(TAG, "下载 ${entry.name} 失败：$lastError（$url）")
-                        continue
-                    }
-                    val append = code == 206 && existing > 0L
-                    if (append && contentRangeStart(conn.getHeaderField("Content-Range")) != existing) {
-                        // 续传起点与服务端返回不一致时丢弃残片，避免拼出损坏文件
-                        Log.w(TAG, "续传 ${entry.name} 起始位置不一致，丢弃残片重试")
-                        part.delete()
-                        lastError = "续传位置不一致"
-                        continue
-                    }
-                    var current = if (append) existing else 0L
-                    FileOutputStream(part, append).use { out ->
-                        conn.inputStream.use { input ->
-                            val buffer = ByteArray(64 * 1024)
-                            while (true) {
-                                if (managed.cancelled.get()) return TaskResult(DownloadStatus.CANCELLED)
-                                val count = input.read(buffer)
-                                if (count < 0) break
-                                out.write(buffer, 0, count)
-                                current += count
-                                reportProgress(managed, doneBefore + current, index)
+                        managed.activeConnection = conn
+                        val code = conn.responseCode
+                        if (code == HttpURLConnection.HTTP_NOT_FOUND ||
+                            code == HttpURLConnection.HTTP_GONE ||
+                            code == 416
+                        ) {
+                            // 416：残留 .part 已无法续传（或服务端不支持该区间），清掉后从头下载
+                            if (code == 416) {
+                                Log.w(TAG, "续传 ${entry.name} 范围无效（HTTP 416），丢弃残片重试")
+                                part.delete()
+                            }
+                            lastError = describeHttpCode(code)
+                            Log.w(TAG, "下载 ${entry.name} 失败：$lastError（$url）")
+                            continue
+                        }
+                        if (code != HttpURLConnection.HTTP_OK && code != 206) {
+                            lastError = describeHttpCode(code)
+                            Log.w(TAG, "下载 ${entry.name} 失败：$lastError（$url）")
+                            continue
+                        }
+                        val append = code == 206 && existing > 0L
+                        if (append && contentRangeStart(conn.getHeaderField("Content-Range")) != existing) {
+                            // 续传起点与服务端返回不一致时丢弃残片，避免拼出损坏文件
+                            Log.w(TAG, "续传 ${entry.name} 起始位置不一致，丢弃残片重试")
+                            part.delete()
+                            lastError = "续传位置不一致"
+                            continue
+                        }
+                        var current = if (append) existing else 0L
+                        FileOutputStream(part, append).use { out ->
+                            conn.inputStream.use { input ->
+                                val buffer = ByteArray(64 * 1024)
+                                while (true) {
+                                    if (managed.cancelled.get()) return TaskResult(DownloadStatus.CANCELLED)
+                                    val count = input.read(buffer)
+                                    if (count < 0) break
+                                    out.write(buffer, 0, count)
+                                    current += count
+                                    reportProgress(managed, doneBefore + current, index)
+                                }
                             }
                         }
-                    }
-                    val length = part.length()
-                    if (entry.size > 0L && length != entry.size) {
-                        lastError = "文件大小不符"
-                        Log.w(TAG, "下载 ${entry.name} 大小不符：$length != ${entry.size}")
-                        if (length > entry.size) part.delete()
-                        continue
-                    }
-                    if (length <= 0L) {
-                        lastError = "下载文件为空"
-                        continue
-                    }
-                    if (!verifyFileSha256(part, entry.sha256)) {
-                        lastError = "文件校验失败"
-                        Log.w(TAG, "下载 ${entry.name} SHA-256 校验失败")
-                        part.delete()
-                        continue
-                    }
-                    if (target.exists()) target.delete()
-                    if (part.renameTo(target)) {
-                        doneBefore += if (entry.size > 0L) entry.size else length
-                        reportProgress(managed, doneBefore, index, force = true)
-                        saved = true
-                        break
-                    }
-                    lastError = "保存文件失败"
-                } catch (e: Exception) {
-                    if (managed.cancelled.get()) return TaskResult(DownloadStatus.CANCELLED)
-                    lastError = e.message ?: "网络错误"
-                    Log.w(TAG, "下载 ${entry.name} 失败（$url）", e)
-                } finally {
-                    try {
-                        conn?.disconnect()
-                    } catch (_: Exception) {
+                        val length = part.length()
+                        if (entry.size > 0L && length != entry.size) {
+                            lastError = "文件大小不符（可能下载不完整）"
+                            Log.w(TAG, "下载 ${entry.name} 大小不符：$length != ${entry.size}")
+                            if (length > entry.size) part.delete()
+                            continue
+                        }
+                        if (length <= 0L) {
+                            lastError = "下载文件为空"
+                            continue
+                        }
+                        if (!verifyFileSha256(part, entry.sha256)) {
+                            lastError = "文件校验失败（内容损坏）"
+                            Log.w(TAG, "下载 ${entry.name} SHA-256 校验失败")
+                            part.delete()
+                            continue
+                        }
+                        if (target.exists()) target.delete()
+                        if (part.renameTo(target)) {
+                            doneBefore += if (entry.size > 0L) entry.size else length
+                            reportProgress(managed, doneBefore, index, force = true)
+                            saved = true
+                            break
+                        }
+                        lastError = "保存文件失败"
+                    } catch (e: Exception) {
+                        if (managed.cancelled.get()) return TaskResult(DownloadStatus.CANCELLED)
+                        lastError = describeException(e)
+                        Log.w(TAG, "下载 ${entry.name} 失败（$url）", e)
+                    } finally {
+                        if (managed.activeConnection === conn) {
+                            managed.activeConnection = null
+                        }
+                        try {
+                            conn?.disconnect()
+                        } catch (_: Exception) {
+                        }
                     }
                 }
             }
@@ -575,6 +607,24 @@ class DownloadService : Service() {
         if (!text.startsWith("bytes ", ignoreCase = true)) return null
         val range = text.substring(6).trim().substringBefore('/').trim()
         return range.substringBefore('-').trim().toLongOrNull()
+    }
+
+    private fun describeHttpCode(code: Int): String = when (code) {
+        403 -> "下载源拒绝访问（HTTP 403）"
+        404, 410 -> "下载文件不存在（HTTP $code）"
+        416 -> "续传位置无效（HTTP 416）"
+        429 -> "下载请求过于频繁（HTTP 429）"
+        in 500..599 -> "下载服务器异常（HTTP $code）"
+        else -> "下载源返回异常（HTTP $code）"
+    }
+
+    private fun describeException(e: Exception): String = when (e) {
+        is UnknownHostException -> "网络不可用或无法解析下载地址"
+        is SocketTimeoutException -> "连接下载服务器超时"
+        is SSLException -> "安全连接失败"
+        is ConnectException -> "无法连接下载服务器"
+        is IOException -> "网络连接中断"
+        else -> e.message?.takeIf { it.isNotBlank() } ?: "网络错误"
     }
 
     private fun reportProgress(

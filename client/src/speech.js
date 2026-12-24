@@ -55,6 +55,66 @@ export function formatSpeechVoice(voice) {
     return voiceOption(voice).label
 }
 
+/** 在线/已下载的离线语音模型状态统一成前端可用的字段 */
+export function normalizeSpeechModelStatus(raw) {
+    const data = raw && typeof raw === 'object' ? raw : {};
+    const status = String(data.status || 'missing');
+    const total = Math.max(0, Number(data.total) || 0);
+    const received = Math.max(0, Number(data.received) || 0);
+    let percent = Number(data.percent);
+    if (!Number.isFinite(percent)) {
+        percent = total > 0 ? Math.round((received * 100) / total) : 0;
+    }
+    const rawIndex = Number(data.fileIndex);
+    return {
+        status,
+        percent: Math.max(0, Math.min(100, Math.round(percent))),
+        received,
+        total,
+        fileIndex: Number.isFinite(rawIndex) ? Math.trunc(rawIndex) : -1,
+        fileCount: Math.max(0, Number(data.fileCount) || 0),
+        fileName: String(data.fileName || ''),
+        error: String(data.error || ''),
+        sizeLabel: String(data.sizeLabel || '约 360MB'),
+        abiSupported: data.abiSupported !== false,
+    }
+}
+
+/** 订阅离线语音模型下载进度事件，返回取消订阅函数 */
+export function listenSpeechModelEvent(handler) {
+    if (!speechSupported()) return () => {}
+    let disposed = false
+    let handle = null
+    const unregister = (target) => {
+        try {
+            const result = target?.unregister?.()
+            if (result && typeof result.catch === 'function') result.catch(() => {})
+        } catch {
+            /* ignore */
+        }
+    }
+    import('@tauri-apps/api/core')
+        .then(({addPluginListener}) => addPluginListener('tts-service', 'tts-model-event', (payload) => {
+            if (disposed) return
+            try {
+                handler?.(payload)
+            } catch {
+                /* 调用方已卸载 */
+            }
+        }))
+        .then((registered) => {
+            if (disposed) unregister(registered)
+            else handle = registered
+        })
+        .catch(() => {})
+    return () => {
+        disposed = true
+        const registered = handle
+        handle = null
+        unregister(registered)
+    }
+}
+
 export function formatSpeechRate(rate) {
     const value = Number(rate)
     if (!Number.isFinite(value)) return '1x'
@@ -190,12 +250,14 @@ export function splitSpeechText(text, max = MAX_CHUNK) {
  * 状态：idle / speaking / paused，通过 onState 回传。
  */
 export class SpeechPlayer {
-    constructor({onState, onDrained, onNotice, onError, onChapter} = {}) {
+    constructor({onState, onDrained, onNotice, onError, onChapter, onBusy, onText} = {}) {
         this.onState = onState
         this.onDrained = onDrained
         this.onNotice = onNotice
         this.onError = onError
         this.onChapter = onChapter
+        this.onBusy = onBusy
+        this.onText = onText
         this.rate = loadSpeechRate()
         this.volume = loadSpeechVolume()
         this.voice = loadSpeechVoice()
@@ -203,13 +265,13 @@ export class SpeechPlayer {
         this.paused = false
         this.drained = false
         this.disposed = false
+        this.busy = ''
         this.segmentMeta = []
         this.currentChapterKey = null
         this.lastProgressAt = 0
         this.watchdog = 0
         this.listener = null
         this.listenerPromise = null
-        this.downloadNoticeShown = false
         this.setupListener()
     }
 
@@ -227,7 +289,11 @@ export class SpeechPlayer {
         this.listenerPromise = import('@tauri-apps/api/core')
             .then(({addPluginListener}) => addPluginListener('tts-service', 'tts-event', (payload) => {
                 if (this.disposed) return
-                this.handleEvent(String(payload?.event || ''), Number(payload?.index ?? -1))
+                this.handleEvent(
+                    String(payload?.event || ''),
+                    Number(payload?.index ?? -1),
+                    String(payload?.text || ''),
+                )
             }))
             .then((handle) => {
                 if (this.disposed) {
@@ -276,6 +342,25 @@ export class SpeechPlayer {
         }
     }
 
+    setBusy(value) {
+        const next = String(value || '')
+        if (this.busy === next) return
+        this.busy = next
+        try {
+            this.onBusy?.(next)
+        } catch {
+            /* 调用方已卸载 */
+        }
+    }
+
+    notifyText(text) {
+        try {
+            this.onText?.(String(text || ''))
+        } catch {
+            /* 调用方已卸载 */
+        }
+    }
+
     start(chunks = [], label = '', bookTitle = '', meta = null) {
         if (!speechSupported()) return false
         const list = this.toChunks(chunks)
@@ -283,10 +368,11 @@ export class SpeechPlayer {
         this.active = true
         this.paused = false
         this.drained = false
-        this.downloadNoticeShown = false
         this.segmentMeta = list.map(() => meta || null)
         this.currentChapterKey = meta?.key ?? null
         this.lastProgressAt = Date.now()
+        this.setBusy('')
+        this.notifyText('')
         this.startWatchdog()
         this.setupListener()
         this.emit()
@@ -357,6 +443,8 @@ export class SpeechPlayer {
         this.drained = false
         this.segmentMeta = []
         this.currentChapterKey = null
+        this.setBusy('')
+        this.notifyText('')
         this.stopWatchdog()
         if (wasActive) this.emit()
         Promise.resolve(api.ttsStop()).catch(() => {})
@@ -395,7 +483,7 @@ export class SpeechPlayer {
         }
     }
 
-    handleEvent(event, index) {
+    handleEvent(event, index, text = '') {
         if (!this.active && event !== 'stopped') return
         switch (event) {
             case 'start':
@@ -403,16 +491,31 @@ export class SpeechPlayer {
                 this.lastProgressAt = Date.now()
                 this.emit()
                 break
-            case 'downloading':
-                // 首次听书由通用后台下载服务下载端侧神经语音模型，进度事件同时用于喂 watchdog
+            case 'loading':
                 this.lastProgressAt = Date.now()
-                if (!this.downloadNoticeShown) {
-                    this.downloadNoticeShown = true
-                    this.notifyNotice('首次听书会在后台下载离线语音模型（约 360MB），可在通知栏查看进度；期间切到其他页面也不影响下载…')
-                }
+                this.setBusy('loading')
+                break
+            case 'buffering':
+                this.lastProgressAt = Date.now()
+                if (!this.busy || this.busy === 'buffering') this.setBusy('buffering')
+                break
+            case 'voice-switching':
+                this.lastProgressAt = Date.now()
+                this.setBusy('voice')
+                break
+            case 'rate-switching':
+                this.lastProgressAt = Date.now()
+                this.setBusy('rate')
+                break
+            case 'downloading':
+                // 兼容旧版原生服务：模型下载已改由独立界面控制
+                this.lastProgressAt = Date.now()
+                this.notifyNotice('正在后台下载离线语音模型，可在通知栏查看进度…')
                 break
             case 'chunk': {
                 this.lastProgressAt = Date.now()
+                this.setBusy('')
+                if (text) this.notifyText(text)
                 const meta = this.segmentMeta?.[index]
                 if (meta) {
                     const key = meta.key ?? String(meta.index)
@@ -428,6 +531,8 @@ export class SpeechPlayer {
                 break
             case 'done':
                 this.lastProgressAt = Date.now()
+                this.setBusy('')
+                this.notifyText('')
                 this.drained = true
                 this.emit()
                 try {
@@ -438,6 +543,7 @@ export class SpeechPlayer {
                 break
             case 'paused':
                 this.paused = true
+                this.setBusy('')
                 this.emit()
                 break
             case 'resumed':
@@ -446,6 +552,8 @@ export class SpeechPlayer {
                 this.emit()
                 break
             case 'stopped':
+                this.setBusy('')
+                this.notifyText('')
                 if (this.active) {
                     this.active = false
                     this.paused = false
@@ -459,7 +567,13 @@ export class SpeechPlayer {
                 this.fail('语音朗读失败，请重试', 'error')
                 break
             case 'neural-download-failed':
-                this.fail('离线语音模型下载失败，请检查网络后重试。', 'neural-download-failed')
+                this.fail('离线语音模型下载失败，请重新下载。', 'neural-download-failed')
+                break
+            case 'neural-model-missing':
+                this.fail('离线语音模型尚未下载', 'neural-model-missing')
+                break
+            case 'neural-model-corrupt':
+                this.fail('离线语音模型文件校验失败', 'neural-model-corrupt')
                 break
             case 'neural-load-failed':
                 this.fail('离线语音模型加载失败，请重试。', 'neural-load-failed')
@@ -481,6 +595,8 @@ export class SpeechPlayer {
         this.drained = false
         this.segmentMeta = []
         this.currentChapterKey = null
+        this.setBusy('')
+        this.notifyText('')
         this.stopWatchdog()
         this.emit()
         Promise.resolve(api.ttsStop()).catch(() => {})

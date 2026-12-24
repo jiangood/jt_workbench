@@ -2405,6 +2405,10 @@ p {
     white-space: nowrap;
 }
 
+.speech-mini-sub.is-busy {
+    opacity: 0.78;
+}
+
 .speech-mini-btn {
     flex-shrink: 0;
     width: 34px;
@@ -2502,23 +2506,32 @@ p {
 }
 
 .speech-player-cover {
-    width: min(54vw, 190px, 27vh);
-    min-width: 110px;
-    aspect-ratio: 1;
-    border-radius: 30px;
+    width: min(44vw, 168px, 26vh);
+    min-width: 112px;
+    aspect-ratio: 2 / 3;
+    border-radius: 22px;
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: min(16vw, 66px);
+    font-size: min(16vw, 60px);
     font-weight: 700;
     background: var(--reader-panel, #fff);
     color: var(--reader-fg, #1f2a24);
     border: 1px solid var(--reader-border, #e2e7e3);
     box-shadow: 0 12px 30px rgba(0, 0, 0, 0.12);
+    overflow: hidden;
 }
 
 .speech-player-cover.is-paused {
     opacity: 0.78;
+}
+
+.speech-player-cover-img {
+    width: 100%;
+    height: 100%;
+    display: block;
+    object-fit: cover;
+    object-position: center;
 }
 
 .speech-player-info {
@@ -2551,6 +2564,45 @@ p {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+.speech-player-status.is-busy {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--reader-fg, #1f2a24);
+    opacity: 0.82;
+}
+
+.speech-spinner {
+    width: 13px;
+    height: 13px;
+    border-width: 2px;
+    flex-shrink: 0;
+    border-color: rgba(128, 128, 128, 0.35);
+    border-top-color: currentColor;
+}
+
+.speech-player-text {
+    margin-top: 10px;
+    padding: 9px 11px;
+    border-radius: 12px;
+    background: rgba(128, 128, 128, 0.12);
+    color: var(--reader-fg, #1f2a24);
+    font-size: 13px;
+    line-height: 1.6;
+    min-height: calc(1.6em * 2 + 18px);
+    max-height: calc(1.6em * 2 + 18px);
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}
+
+.speech-player-text.is-empty {
+    opacity: 0;
 }
 
 .speech-player-controls {
@@ -2638,6 +2690,129 @@ p {
     margin-top: 8px;
     color: var(--reader-sub, #718077);
     flex-shrink: 0;
+}
+
+/* ---------- speech model download modal ---------- */
+
+.speech-model {
+    color: inherit;
+}
+
+.speech-model-hero {
+    padding-bottom: 2px;
+}
+
+.speech-model-badge {
+    display: inline-block;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: rgba(128, 128, 128, 0.16);
+    color: var(--reader-sub, #718077);
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.speech-model-desc {
+    margin: 8px 0 9px;
+    font-size: 13px;
+    line-height: 1.65;
+}
+
+.speech-model-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.speech-model-meta > span {
+    padding: 3px 8px;
+    border: 1px solid var(--reader-border, #e2e7e3);
+    border-radius: 999px;
+    color: var(--reader-sub, #718077);
+    font-size: 11px;
+}
+
+.speech-model-notice {
+    margin-top: 10px;
+    padding: 9px 11px;
+    border-radius: 10px;
+    background: rgba(214, 148, 48, 0.16);
+    font-size: 12px;
+    line-height: 1.55;
+}
+
+.speech-model-box {
+    margin-top: 12px;
+    padding: 12px;
+    border-radius: 12px;
+    border: 1px solid var(--reader-border, #e2e7e3);
+    background: rgba(128, 128, 128, 0.12);
+}
+
+.speech-model-box.is-warn {
+    background: rgba(214, 148, 48, 0.14);
+}
+
+.speech-model-box.is-success {
+    border-color: rgba(44, 143, 109, 0.45);
+    background: rgba(44, 143, 109, 0.13);
+}
+
+.speech-model-box.is-error {
+    border-color: rgba(196, 74, 58, 0.45);
+    background: rgba(196, 74, 58, 0.1);
+}
+
+.speech-model-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 13px;
+}
+
+.speech-model-state {
+    font-weight: 600;
+    min-width: 0;
+}
+
+.speech-model-sub {
+    margin-top: 6px;
+    color: var(--reader-sub, #718077);
+    font-size: 12px;
+}
+
+.speech-model-file {
+    max-width: 58%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.speech-model-progress {
+    margin: 10px 0 2px;
+    background: rgba(128, 128, 128, 0.22);
+}
+
+.speech-model-error {
+    margin-top: 9px;
+    padding-left: 8px;
+    border-left: 3px solid #c44a3a;
+    font-size: 12px;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+}
+
+.speech-model-loading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--reader-sub, #718077);
+    font-size: 13px;
+}
+
+.speech-model-tip {
+    margin: 12px 0 0;
 }
 
 .reader-icon-btn {

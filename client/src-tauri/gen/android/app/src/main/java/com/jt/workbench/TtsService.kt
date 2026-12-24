@@ -40,8 +40,9 @@ import kotlin.math.roundToInt
  * <p>朗读队列放在原生侧，网页只需在开始/续读下一章时把切好的文本发过来；后台播放时
  * WebView 的 JS 定时器可能被节流，但每句读完由原生直接续读，不依赖网页回调。</p>
  *
- * <p>使用端侧神经语音 sherpa-onnx + Kokoro 多语言模型（中文+英文，支持多音色选择；首次听书时
- * 按需下载约 360MB 模型到应用私有目录，离线可用）。不保留系统 TTS 回退，模型不可用时直接提示错误。</p>
+ * <p>使用端侧神经语音 sherpa-onnx + Kokoro 多语言模型（中文+英文，支持多音色选择；前端通过
+ * 独立的模型下载界面按需下载约 360MB 模型到应用私有目录后再开始朗读，离线可用）。不保留系统
+ * TTS 回退，模型未下载或不可用时直接通知前端处理。</p>
  *
  * <p>每句合成到临时 WAV 后做响度归一，用 MediaPlayer + LoudnessEnhancer 播放；后台按顺序提前合成
  * 后续多句，尽量消除句子/段落之间的停顿。</p>
@@ -61,57 +62,14 @@ class TtsService : Service() {
         private const val NOTIFICATION_ID = 4101
         private const val TAG = "JtTts"
         private const val TTS_DIR = "tts"
-        private const val MIN_VOLUME = 1.0f
-        private const val MAX_VOLUME = 2.0f
-        private const val NEURAL_MODEL_DIR = "tts/kokoro-multi-lang-v1_0"
-        private const val LEGACY_NEURAL_MODEL_DIR = "tts/vits-melo-tts-zh_en"
-        private const val NEURAL_TASK_ID = "tts-kokoro-model"
-        private const val NEURAL_MODEL_REVISION = "f7b96bb6bef5c5da4d3aa4f4e0498fbbf62dc78b"
-        private const val NEURAL_MODEL_SIZE_LABEL = "约 360MB"
-        /** 默认音色：Kokoro 中文女声 zf_xiaoxiao（sid=47） */
-        private const val DEFAULT_VOICE_ID = 47
         /** 当前句之外最多提前合成的句数，避免句子/段落之间断档 */
         private const val PREFETCH_AHEAD = 4
         /** 首次开始朗读前至少准备两句音频，降低开头卡顿 */
         private const val START_BUFFER_READY = 2
-        private val NEURAL_MODEL_FILES = listOf(
-            ModelFile("model.onnx", 325560556L, "b40f62b166ac8164b0627ef48a0b358eda0985e272fb03ef5252e7206305da11"),
-            ModelFile("voices.bin", 28200960L, "1c5a5b983d3d50d8586d437a51f3faa2da7919ce76a013c081e65671a3447c29"),
-            ModelFile("tokens.txt", 687L, "6ebb6bb288f20f3ae8d004d3c2ca27697da27c037d75e81a60e2a6a663f95425"),
-            ModelFile("lexicon-us-en.txt", 5956885L, "7daaab53a181be9885b853a8582bf1838186317e5dadacbcef9c426d6fa0da14"),
-            ModelFile("lexicon-zh.txt", 2365182L, "902bc2d20ac7c449c5ecbbbb23c89d12119c03ed5b8ed27f114f0260c9e35229"),
-            ModelFile("date-zh.fst", 59154L, "eb8aa079ae3cb81d8f4404992f39d61a0cb990947512b5b8d1e54d1f6980e718"),
-            ModelFile("number-zh.fst", 64482L, "743f402181fcfebf76cc2f0546b71fa26476e626fbe4e460fb7b4c3a7a8bd5bd"),
-            ModelFile("phone-zh.fst", 88630L, "1ac2b6fa56b1442320c4de7db08353bab8963a2b57f365eebcdd3a2d3562f8d7"),
-        )
-        private val NEURAL_MODEL_BASES = listOf(
-            "https://hf-mirror.com/csukuangfj/kokoro-multi-lang-v1_0/resolve/$NEURAL_MODEL_REVISION/",
-            "https://huggingface.co/csukuangfj/kokoro-multi-lang-v1_0/resolve/$NEURAL_MODEL_REVISION/",
-        )
-
-        private fun neuralModelTaskSpec(): DownloadTaskSpec = DownloadTaskSpec(
-            id = NEURAL_TASK_ID,
-            title = "正在下载离线语音模型",
-            destDir = NEURAL_MODEL_DIR,
-            files = NEURAL_MODEL_FILES.map { entry ->
-                DownloadFileSpec(
-                    name = entry.name,
-                    urls = NEURAL_MODEL_BASES.map { base -> base + entry.name },
-                    size = entry.size,
-                    sha256 = entry.sha256,
-                )
-            },
-            completionTitle = "离线语音模型已就绪",
-            completionText = "下次听书将使用离线语音，无须重新下载",
-            failureTitle = "离线语音模型下载失败",
-            cleanDestination = true,
-        )
     }
 
-    private data class ModelFile(val name: String, val size: Long, val sha256: String)
-
     interface Listener {
-        fun onEvent(event: String, index: Int)
+        fun onEvent(event: String, index: Int, text: String)
     }
 
     inner class LocalBinder : Binder() {
@@ -138,8 +96,6 @@ class TtsService : Service() {
     private var neuralLoading = false
     private var neuralModelVerified = false
     private var prepareToken = 0
-    private var downloadPercent = -1
-    private var downloadListener: DownloadListener? = null
 
     private val chunks = ArrayList<String>()
     private var cursor = 0
@@ -147,7 +103,7 @@ class TtsService : Service() {
     private var waiting = false
     private var paused = false
     private var rate = 1.0f
-    private var voiceId = DEFAULT_VOICE_ID
+    private var voiceId = TtsModel.DEFAULT_VOICE_ID
     private var label = ""
     private var bookTitle = ""
     private var runId = 0
@@ -171,7 +127,7 @@ class TtsService : Service() {
     private var focusHeld = false
     private var pausedByFocus = false
 
-    private var volumeGain = MIN_VOLUME
+    private var volumeGain = TtsModel.MIN_VOLUME
     private var synthEpoch = 0
     private var synthSeq = 0
     /** 已提交合成的音频：key 为句子下标，value 包含合成中/已就绪的片段 */
@@ -189,7 +145,7 @@ class TtsService : Service() {
     override fun onCreate() {
         super.onCreate()
         cleanupTempFiles()
-        cleanupLegacyModels()
+        TtsModel.cleanupLegacy(this)
         createChannel()
         setupMediaSession()
     }
@@ -312,84 +268,37 @@ class TtsService : Service() {
         cancelNeuralPrepare()
         val rid = runId
         val token = prepareToken
-        // JNI 库只打包了 arm64-v8a；其他 ABI 直接提示不支持，不下载模型
-        if (!neuralAbiSupported()) {
+        // JNI 库只打包了 arm64-v8a；其他 ABI 直接提示不支持
+        if (!TtsModel.abiSupported()) {
             neuralLoading = true
             failNeural("unsupported", rid, token)
             return
         }
         if (neuralModelInstalled()) {
             neuralLoading = true
-            downloadPercent = -1
             updateNotification()
             loadNeuralAsync(rid, token)
             return
         }
-        enqueueNeuralDownload(rid, token)
-    }
-
-    private fun enqueueNeuralDownload(rid: Int, token: Int) {
-        neuralLoading = true
-        downloadPercent = 0
-        emit("downloading", 0)
-        updateNotification()
-        val listener = object : DownloadListener {
-            override fun onDownloadState(snapshot: DownloadSnapshot) {
-                main.post {
-                    if (rid != runId || token != prepareToken) return@post
-                    when (snapshot.status) {
-                        DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING -> {
-                            neuralLoading = true
-                            downloadPercent = snapshot.percent.coerceIn(0, 100)
-                            emit("downloading", downloadPercent)
-                            updateNotification()
-                        }
-                        DownloadStatus.COMPLETED -> {
-                            detachDownloadListener()
-                            downloadPercent = -1
-                            if (neuralModelInstalled()) {
-                                // 下载服务已逐个文件校验大小与 SHA-256
-                                neuralModelVerified = true
-                                loadNeuralAsync(rid, token)
-                            } else {
-                                failNeural("neural-load-failed", rid, token)
-                            }
-                        }
-                        DownloadStatus.FAILED, DownloadStatus.CANCELLED -> {
-                            detachDownloadListener()
-                            failNeural("neural-download-failed", rid, token)
-                        }
-                    }
-                }
-            }
-        }
-        downloadListener = listener
-        val snapshot = DownloadService.enqueue(
-            applicationContext,
-            neuralModelTaskSpec(),
-            listener,
-        )
-        if (snapshot.status == DownloadStatus.QUEUED || snapshot.status == DownloadStatus.DOWNLOADING) {
-            downloadPercent = snapshot.percent.coerceIn(0, 100)
-            emit("downloading", downloadPercent)
-            updateNotification()
-        }
+        // 模型下载由前端独立界面控制；这里只汇报缺少模型，由前端弹出下载界面
+        failNeural("neural-model-missing", rid, token)
     }
 
     private fun loadNeuralAsync(rid: Int, token: Int) {
         neuralLoading = true
+        emit("loading")
         neuralExecutor.execute {
             val dir = neuralModelDir()
             var corrupt = false
             // 校验完整 SHA-256，避免上次中断/异常残留的同尺寸损坏模型被交给原生引擎导致闪退
             if (!neuralModelVerified) {
-                val invalid = NEURAL_MODEL_FILES.filter { entry ->
+                val invalid = TtsModel.FILES.filter { entry ->
                     val file = File(dir, entry.name)
                     !file.isFile || file.length() != entry.size || !verifyFileSha256(file, entry.sha256)
                 }
                 if (invalid.isNotEmpty()) {
                     corrupt = true
-                    Log.w(TAG, "离线神经语音模型校验失败，清理并重新下载：${invalid.joinToString(",") { it.name }}")
+                    Log.w(TAG, "离线神经语音模型校验失败，清理损坏文件：${invalid.joinToString(",") { it.name }}")
                     invalid.forEach { entry ->
                         try {
                             File(dir, entry.name).delete()
@@ -424,7 +333,6 @@ class TtsService : Service() {
                     return@post
                 }
                 neuralLoading = false
-                downloadPercent = -1
                 if (loaded != null) {
                     try {
                         neuralTts?.release()
@@ -439,7 +347,7 @@ class TtsService : Service() {
                     }
                 } else if (corrupt) {
                     neuralModelVerified = false
-                    enqueueNeuralDownload(rid, token)
+                    failNeural("neural-model-corrupt", rid, token)
                 } else {
                     failNeural("neural-load-failed", rid, token)
                 }
@@ -454,31 +362,17 @@ class TtsService : Service() {
         fail(event)
     }
 
-    private fun detachDownloadListener() {
-        downloadListener?.let { DownloadService.removeListener(NEURAL_TASK_ID, it) }
-        downloadListener = null
-    }
-
     private fun cancelNeuralPrepare() {
         prepareToken += 1
         neuralLoading = false
-        downloadPercent = -1
-        detachDownloadListener()
     }
 
-    private fun neuralAbiSupported(): Boolean =
-        Build.SUPPORTED_ABIS.any { it == "arm64-v8a" }
-
-    private fun neuralModelDir(): File = File(filesDir, NEURAL_MODEL_DIR)
+    private fun neuralModelDir(): File = TtsModel.modelDir(this)
 
     /** 快速检查模型文件是否齐全且尺寸正确；完整 SHA-256 在后台加载前校验 */
     private fun neuralModelInstalled(): Boolean {
         if (neuralModelVerified) return true
-        val dir = neuralModelDir()
-        return NEURAL_MODEL_FILES.all { entry ->
-            val file = File(dir, entry.name)
-            file.isFile && file.length() == entry.size
-        }
+        return TtsModel.installed(neuralModelDir())
     }
 
     private fun createNeuralTts(dir: File): OfflineTts {
@@ -501,14 +395,6 @@ class TtsService : Service() {
             silenceScale = 0.2f,
         )
         return OfflineTts(config = config)
-    }
-
-    /** 旧版 MeloTTS 单音色模型已不再使用，升级后清理以释放空间 */
-    private fun cleanupLegacyModels() {
-        try {
-            File(filesDir, LEGACY_NEURAL_MODEL_DIR).deleteRecursively()
-        } catch (_: Exception) {
-        }
     }
 
     /** 标记为已启动服务：解绑 Activity 后仍继续后台朗读 */
@@ -579,6 +465,7 @@ class TtsService : Service() {
     private fun resumeInternal() {
         if (!paused) return
         paused = false
+        emit("resumed")
         if (cursor < chunks.size) {
             speaking = true
             waiting = false
@@ -597,7 +484,6 @@ class TtsService : Service() {
             }
         }
         updateNotification()
-        emit("resumed")
     }
 
     fun stop() {
@@ -632,8 +518,10 @@ class TtsService : Service() {
         cancelPendingSynth()
         if (paused) return
         if (hasPlayer) {
+            // 当前句继续播放，后续句子按新语速后台预合成，无需打断或等待
             fillPrefetch()
         } else if (hadClips) {
+            emit("rate-switching")
             playCurrent()
         }
     }
@@ -646,11 +534,14 @@ class TtsService : Service() {
         if (!speaking) return
         cancelPendingSynth()
         releasePlayer()
-        if (!paused && neuralMode && !neuralLoading) playCurrent()
+        if (!paused && neuralMode && !neuralLoading) {
+            emit("voice-switching")
+            playCurrent()
+        }
     }
 
     fun setVolume(value: Float) {
-        volumeGain = value.coerceIn(MIN_VOLUME, MAX_VOLUME)
+        volumeGain = value.coerceIn(TtsModel.MIN_VOLUME, TtsModel.MAX_VOLUME)
         applyVolumeGain()
     }
 
@@ -684,6 +575,7 @@ class TtsService : Service() {
         }
         scheduleSynth(cursor)
         fillPrefetch()
+        if (speaking && !paused) emit("buffering")
     }
 
     /**
@@ -908,7 +800,7 @@ class TtsService : Service() {
             applyVolumeGain()
             mp.start()
             applyVolumeGain()
-            emit("chunk", index)
+            emit("chunk", index, chunks.getOrNull(index).orEmpty())
             updateNotification()
             fillPrefetch()
         } catch (e: Exception) {
@@ -971,7 +863,7 @@ class TtsService : Service() {
 
     private fun applyVolumeGain() {
         val mp = player ?: return
-        if (volumeGain <= MIN_VOLUME + 0.001f) {
+        if (volumeGain <= TtsModel.MIN_VOLUME + 0.001f) {
             try {
                 enhancer?.enabled = false
             } catch (_: Exception) {
@@ -1230,9 +1122,7 @@ class TtsService : Service() {
         val preview = currentPreview()
         val titleText = label.ifBlank { bookTitle.ifBlank { "听书" } }
         val contentText = when {
-            downloadPercent >= 0 && downloadPercent < 100 ->
-                "正在下载离线语音模型 $downloadPercent%（$NEURAL_MODEL_SIZE_LABEL）"
-            neuralLoading && downloadPercent >= 0 -> "正在加载离线语音模型…"
+            neuralLoading -> "正在加载离线语音模型…"
             paused -> if (preview.isNotBlank()) "已暂停 · $preview" else "已暂停"
             speaking -> preview.ifBlank { "正在朗读…" }
             waiting -> "已读完本章"
@@ -1366,9 +1256,9 @@ class TtsService : Service() {
         wakeLock = null
     }
 
-    private fun emit(event: String, index: Int = -1) {
+    private fun emit(event: String, index: Int = -1, text: String = "") {
         try {
-            listener?.onEvent(event, index)
+            listener?.onEvent(event, index, text)
         } catch (_: Exception) {
         }
     }

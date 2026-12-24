@@ -1,7 +1,7 @@
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
-#[cfg(target_os = "android")]
-use serde_json::json;
+use serde_json::{json, Value};
+
 #[cfg(target_os = "android")]
 use std::sync::OnceLock;
 #[cfg(target_os = "android")]
@@ -27,13 +27,20 @@ pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 
 #[cfg(target_os = "android")]
 async fn invoke_android(command: &str, payload: serde_json::Value) -> Result<(), String> {
+    invoke_android_value(command, payload).await.map(|_| ())
+}
+
+#[cfg(target_os = "android")]
+async fn invoke_android_value(
+    command: &str,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, String> {
     let handle = SERVICE_HANDLE
         .get()
         .ok_or_else(|| "语音服务未初始化".to_string())?;
     handle
         .run_mobile_plugin_async::<serde_json::Value>(command, payload)
         .await
-        .map(|_| ())
         .map_err(|e| format!("语音朗读失败：{e}"))
 }
 
@@ -149,4 +156,51 @@ pub async fn tts_set_voice(sid: i64) -> Result<(), String> {
     #[cfg(not(target_os = "android"))]
     let _ = sid;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn tts_model_status() -> Result<Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        return invoke_android_value("modelStatus", json!({})).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(json!({
+            "status": "unsupported",
+            "percent": 0,
+            "received": 0,
+            "total": 0,
+            "fileIndex": -1,
+            "fileCount": 0,
+            "fileName": "",
+            "error": "",
+            "sizeLabel": "约 360MB",
+            "abiSupported": false,
+        }))
+    }
+}
+
+#[tauri::command]
+pub async fn tts_download_model() -> Result<Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        return invoke_android_value("downloadModel", json!({})).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Err("当前客户端不支持离线语音模型下载".to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn tts_cancel_model_download() -> Result<Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        return invoke_android_value("cancelModelDownload", json!({})).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(json!({ "status": "unsupported" }))
+    }
 }
