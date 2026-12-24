@@ -16,6 +16,8 @@ client/artifacts/
 client/src-tauri/gen/android/local.properties
 client/src-tauri/gen/android/keystore.properties
 client/src-tauri/gen/android/app/src/main/jniLibs/
+client/.moss-model-cache/
+client/src-tauri/gen/android/app/src/main/assets/moss/
 # python backend
 python/.venv/
 python/.pytest_cache/

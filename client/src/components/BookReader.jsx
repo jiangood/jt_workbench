@@ -5,7 +5,6 @@ import PdfWorker from '../pdfWorker.js?worker';
 import {api, errorText} from '../api.js';
 import {Modal} from './Modal.jsx';
 import BookAiPanel, {ReaderSelectionBar} from './BookAiPanel.jsx';
-import {SpeechModelModal} from './SpeechModelModal.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
 import {
     captureEpubContext,
@@ -589,8 +588,8 @@ function SpeechPlayerOverlay({
                     />
                 </div>
                 <p className="field-hint speech-player-tip">
-                    离线神经语音（Kokoro 中英双语，8 个中文音色），首次听书会弹出模型下载界面（约 360MB）；
-                    锁屏或切到后台会继续朗读，可在通知栏和锁屏暂停、切句。切换音色会从当前句重新朗读，切换语速从下一句生效。
+                    端侧离线语音（MOSS-TTS-Nano，中英双语，6 个中文风格音色），模型已随安装包内置，全程不联网；
+                    锁屏或切到后台会继续朗读，可在通知栏和锁屏暂停、切句。切换音色会从当前句重新朗读，语速即时生效。
                 </p>
             </div>
         </div>
@@ -878,9 +877,6 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     const [speechVoice, setSpeechVoice] = useState(() => loadSpeechVoice());
     const [speechVolume, setSpeechVolume] = useState(() => loadSpeechVolume());
     const [speechChapterTitle, setSpeechChapterTitle] = useState('');
-    const [modelModalOpen, setModelModalOpen] = useState(false);
-    const [modelModalIntent, setModelModalIntent] = useState('start');
-    const [modelModalNotice, setModelModalNotice] = useState('');
     const speechActive = speechStatus !== 'idle';
 
     const viewerRef = useRef(null);
@@ -1130,18 +1126,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
             onNotice: (message) => {
                 if (message) setNotice(message);
             },
-            onError: (message, code) => {
-                if (code === 'neural-model-missing' || code === 'neural-model-corrupt') {
-                    setSpeechPlayerOpen(false);
-                    setModelModalIntent('start');
-                    setModelModalNotice(
-                        code === 'neural-model-corrupt'
-                            ? '离线语音模型文件校验失败，已清理损坏文件，请重新下载。'
-                            : (message || '请先下载离线语音模型。')
-                    );
-                    setModelModalOpen(true);
-                    return;
-                }
+            onError: (message) => {
                 setNotice(message || '语音朗读失败，请重试');
             },
         });
@@ -1202,25 +1187,11 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
         }
     }, [book.title, chapterSpeechChunks, currentTocTitle, preloadSpeechAhead]);
 
-    /** 点击「听书」入口：先确认离线语音模型是否就绪，未下载时弹出独立下载界面 */
+    /** 点击「听书」入口：模型随安装包内置，直接开始朗读 */
     const startSpeech = useCallback(async () => {
         const player = speechRef.current;
         if (!player) {
             setNotice('当前客户端不支持听书');
-            return;
-        }
-        let state = null;
-        try {
-            state = await api.ttsModelStatus();
-        } catch (err) {
-            setNotice(`检查离线语音模型失败：${errorText(err)}`);
-            return;
-        }
-        if (speechRef.current !== player) return;
-        if (String(state?.status || '') !== 'installed') {
-            setModelModalNotice('');
-            setModelModalIntent('start');
-            setModelModalOpen(true);
             return;
         }
         await beginSpeech();
@@ -1883,22 +1854,6 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                     onSpeechVoiceChange={changeSpeechVoice}
                     onSpeechRateChange={changeSpeechRate}
                     onSpeechVolumeChange={changeSpeechVolume}
-                />
-            ) : null}
-            {speechAvailable ? (
-                <SpeechModelModal
-                    open={modelModalOpen}
-                    intent={modelModalIntent}
-                    notice={modelModalNotice}
-                    onClose={() => {
-                        setModelModalOpen(false);
-                        setModelModalNotice('');
-                    }}
-                    onReady={() => {
-                        setModelModalOpen(false);
-                        setModelModalNotice('');
-                        void beginSpeech();
-                    }}
                 />
             ) : null}
         </div>

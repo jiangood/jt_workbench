@@ -13,6 +13,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.MediaPlayer
+import android.media.PlaybackParams
 import android.media.audiofx.LoudnessEnhancer
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
@@ -23,10 +24,6 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
-import com.k2fsa.sherpa.onnx.OfflineTts
-import com.k2fsa.sherpa.onnx.OfflineTtsConfig
-import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig
-import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.ExecutorService
@@ -40,12 +37,10 @@ import kotlin.math.roundToInt
  * <p>朗读队列放在原生侧，网页只需在开始/续读下一章时把切好的文本发过来；后台播放时
  * WebView 的 JS 定时器可能被节流，但每句读完由原生直接续读，不依赖网页回调。</p>
  *
- * <p>使用端侧神经语音 sherpa-onnx + Kokoro 多语言模型（中文+英文，支持多音色选择；前端通过
- * 独立的模型下载界面按需下载约 360MB 模型到应用私有目录后再开始朗读，离线可用）。不保留系统
- * TTS 回退，模型未下载或不可用时直接通知前端处理。</p>
- *
- * <p>每句合成到临时 WAV 后做响度归一，用 MediaPlayer + LoudnessEnhancer 播放；后台按顺序提前合成
- * 后续多句，尽量消除句子/段落之间的停顿。</p>
+ * <p>使用端侧离线语音 MOSS-TTS-Nano（ONNX Runtime，CPU 推理，6 个中文参考音色，
+ * 约 690MB 模型随 APK 打包，无任何网络访问、无兜底引擎）。每句合成到临时 WAV 后做
+ * 响度归一，用 MediaPlayer + LoudnessEnhancer 播放，语速通过 MediaPlayer 播放参数调整；
+ * 后台按顺序提前合成后续多句，尽量消除句子/段落之间的停顿。</p>
  *
  * <p>前台服务 + 常亮锁保证锁屏/切后台后继续朗读，通知栏提供暂停/继续/停止。</p>
  */
@@ -64,8 +59,10 @@ class TtsService : Service() {
         private const val TTS_DIR = "tts"
         /** 当前句之外最多提前合成的句数，避免句子/段落之间断档 */
         private const val PREFETCH_AHEAD = 4
-        /** 首次开始朗读前至少准备两句音频，降低开头卡顿 */
-        private const val START_BUFFER_READY = 2
+        /** 首个片段就绪即开始播放，避免等待缓冲带来的首句静默 */
+        private const val START_BUFFER_READY = 1
+        /** MOSS-TTS-Nano 输出采样率（48kHz 立体声，合并为单声道播放） */
+        private const val SAMPLE_RATE = 48000
     }
 
     interface Listener {
@@ -91,10 +88,9 @@ class TtsService : Service() {
     private val neuralExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "jt-neural-tts").apply { isDaemon = true }
     }
-    private var neuralTts: OfflineTts? = null
+    private var mossEngine: MossTtsEngine? = null
     private var neuralMode = false
     private var neuralLoading = false
-    private var neuralModelVerified = false
     private var prepareToken = 0
 
     private val chunks = ArrayList<String>()
@@ -103,7 +99,7 @@ class TtsService : Service() {
     private var waiting = false
     private var paused = false
     private var rate = 1.0f
-    private var voiceId = TtsModel.DEFAULT_VOICE_ID
+    private var voiceId = TtsModel.DEFAULT_VOICE_INDEX
     private var label = ""
     private var bookTitle = ""
     private var runId = 0
@@ -175,11 +171,7 @@ class TtsService : Service() {
         cancelPendingSynth()
         cleanupTempFiles()
         abandonAudioFocus()
-        try {
-            neuralTts?.release()
-        } catch (_: Exception) {
-        }
-        neuralTts = null
+        releaseEngine()
         neuralMode = false
         try {
             neuralExecutor.shutdownNow()
@@ -268,86 +260,61 @@ class TtsService : Service() {
         cancelNeuralPrepare()
         val rid = runId
         val token = prepareToken
-        // JNI 库只打包了 arm64-v8a；其他 ABI 直接提示不支持
+        // 安装包只打包了 arm64-v8a 的 ONNX Runtime 与模型
         if (!TtsModel.abiSupported()) {
             neuralLoading = true
             failNeural("unsupported", rid, token)
             return
         }
-        if (neuralModelInstalled()) {
-            neuralLoading = true
-            updateNotification()
-            loadNeuralAsync(rid, token)
-            return
-        }
-        // 模型下载由前端独立界面控制；这里只汇报缺少模型，由前端弹出下载界面
-        failNeural("neural-model-missing", rid, token)
+        neuralLoading = true
+        updateNotification()
+        loadNeuralAsync(rid, token)
     }
 
     private fun loadNeuralAsync(rid: Int, token: Int) {
         neuralLoading = true
         emit("loading")
         neuralExecutor.execute {
-            val dir = neuralModelDir()
-            var corrupt = false
-            // 校验完整 SHA-256，避免上次中断/异常残留的同尺寸损坏模型被交给原生引擎导致闪退
-            if (!neuralModelVerified) {
-                val invalid = TtsModel.FILES.filter { entry ->
-                    val file = File(dir, entry.name)
-                    !file.isFile || file.length() != entry.size || !verifyFileSha256(file, entry.sha256)
-                }
-                if (invalid.isNotEmpty()) {
-                    corrupt = true
-                    Log.w(TAG, "离线神经语音模型校验失败，清理损坏文件：${invalid.joinToString(",") { it.name }}")
-                    invalid.forEach { entry ->
-                        try {
-                            File(dir, entry.name).delete()
-                        } catch (_: Exception) {
-                        }
-                    }
-                } else {
-                    neuralModelVerified = true
-                }
-            }
-            var loaded: OfflineTts? = null
-            if (!corrupt) {
-                try {
-                    loaded = createNeuralTts(dir)
-                } catch (t: Throwable) {
-                    Log.e(TAG, "初始化离线神经语音失败", t)
-                }
+            var loaded: MossTtsEngine? = null
+            var missingAssets = false
+            try {
+                TtsModel.ensureInstalled(this)
+                if (rid != runId || token != prepareToken) return@execute
+                loaded = MossTtsEngine(
+                    modelRoot = TtsModel.ttsModelDir(this),
+                    tokenizerFile = TtsModel.tokenizerFile(this),
+                    cpuThreads = minOf(6, Runtime.getRuntime().availableProcessors().coerceAtLeast(2)),
+                )
+            } catch (e: TtsModel.ModelAssetsMissingException) {
+                missingAssets = true
+                Log.e(TAG, "安装包缺少离线语音模型", e)
+            } catch (t: Throwable) {
+                Log.e(TAG, "初始化离线语音失败", t)
             }
             if (rid != runId || token != prepareToken) {
-                try {
-                    loaded?.release()
-                } catch (_: Exception) {
-                }
+                loaded?.let { try { it.close() } catch (_: Exception) {} }
                 return@execute
+            }
+            if (loaded != null) {
+                // 旧引擎在合成线程上关闭，避免与正在进行的推理并发
+                mossEngine?.let { old -> try { old.close() } catch (_: Exception) {} }
             }
             main.post {
                 if (rid != runId || token != prepareToken) {
-                    try {
-                        loaded?.release()
-                    } catch (_: Exception) {
-                    }
+                    loaded?.let { try { it.close() } catch (_: Exception) {} }
                     return@post
                 }
                 neuralLoading = false
                 if (loaded != null) {
-                    try {
-                        neuralTts?.release()
-                    } catch (_: Exception) {
-                    }
-                    neuralTts = loaded
+                    mossEngine = loaded
                     neuralMode = true
                     updateNotification()
                     if (speaking && !paused) {
                         requestAudioFocus()
                         playCurrent()
                     }
-                } else if (corrupt) {
-                    neuralModelVerified = false
-                    failNeural("neural-model-corrupt", rid, token)
+                } else if (missingAssets) {
+                    failNeural("neural-model-missing", rid, token)
                 } else {
                     failNeural("neural-load-failed", rid, token)
                 }
@@ -355,10 +322,10 @@ class TtsService : Service() {
         }
     }
 
-    /** 离线语音准备失败：停止当前会话并通知前端，不再回退系统 TTS */
+    /** 离线语音准备失败：停止当前会话并通知前端（无兜底引擎） */
     private fun failNeural(event: String, rid: Int = runId, token: Int = prepareToken) {
         if (rid != runId || token != prepareToken) return
-        Log.w(TAG, "离线神经语音不可用：$event")
+        Log.w(TAG, "离线语音不可用：$event")
         fail(event)
     }
 
@@ -367,34 +334,25 @@ class TtsService : Service() {
         neuralLoading = false
     }
 
-    private fun neuralModelDir(): File = TtsModel.modelDir(this)
-
-    /** 快速检查模型文件是否齐全且尺寸正确；完整 SHA-256 在后台加载前校验 */
-    private fun neuralModelInstalled(): Boolean {
-        if (neuralModelVerified) return true
-        return TtsModel.installed(neuralModelDir())
-    }
-
-    private fun createNeuralTts(dir: File): OfflineTts {
-        val config = OfflineTtsConfig(
-            model = OfflineTtsModelConfig(
-                kokoro = OfflineTtsKokoroModelConfig(
-                    model = File(dir, "model.onnx").absolutePath,
-                    voices = File(dir, "voices.bin").absolutePath,
-                    tokens = File(dir, "tokens.txt").absolutePath,
-                    lexicon = listOf("lexicon-us-en.txt", "lexicon-zh.txt")
-                        .joinToString(",") { File(dir, it).absolutePath },
-                ),
-                numThreads = 4,
-                debug = false,
-                provider = "cpu",
-            ),
-            ruleFsts = listOf("phone-zh.fst", "date-zh.fst", "number-zh.fst")
-                .joinToString(",") { File(dir, it).absolutePath },
-            maxNumSentences = 1,
-            silenceScale = 0.2f,
-        )
-        return OfflineTts(config = config)
+    /** 释放 ONNX Runtime 会话（在合成线程中顺序关闭，避免和推理并发） */
+    private fun releaseEngine() {
+        val engine = mossEngine
+        mossEngine = null
+        neuralMode = false
+        if (engine == null) return
+        try {
+            neuralExecutor.execute {
+                try {
+                    engine.close()
+                } catch (_: Exception) {
+                }
+            }
+        } catch (_: Exception) {
+            try {
+                engine.close()
+            } catch (_: Exception) {
+            }
+        }
     }
 
     /** 标记为已启动服务：解绑 Activity 后仍继续后台朗读 */
@@ -474,6 +432,7 @@ class TtsService : Service() {
             if (mp != null) {
                 try {
                     mp.start()
+                    applyPlaybackSpeed()
                     fillPrefetch()
                 } catch (_: Exception) {
                     releasePlayer()
@@ -503,6 +462,7 @@ class TtsService : Service() {
         cancelPendingSynth()
         cleanupTempFiles()
         abandonAudioFocus()
+        releaseEngine()
         releaseWakeLock()
         updatePlaybackState()
         removeForeground()
@@ -512,21 +472,11 @@ class TtsService : Service() {
 
     fun setRate(value: Float) {
         rate = value.coerceIn(0.5f, 2.0f)
-        if (!speaking || neuralLoading || !neuralMode) return
-        val hasPlayer = player != null
-        val hadClips = synthClips.isNotEmpty()
-        cancelPendingSynth()
-        if (paused) return
-        if (hasPlayer) {
-            // 当前句继续播放，后续句子按新语速后台预合成，无需打断或等待
-            fillPrefetch()
-        } else if (hadClips) {
-            emit("rate-switching")
-            playCurrent()
-        }
+        if (!speaking || neuralLoading || !neuralMode || paused) return
+        applyPlaybackSpeed()
     }
 
-    /** 切换音色（sherpa-onnx speaker id）；播放中立即从当前句按新音色重新合成 */
+    /** 切换音色（内置参考音频索引）；播放中立即从当前句按新音色重新合成 */
     fun setVoice(value: Int) {
         val requested = value.coerceAtLeast(0)
         if (requested == voiceId) return
@@ -597,27 +547,20 @@ class TtsService : Service() {
         if (synthClips.containsKey(index)) return
         val text = sanitizeSpeechText(chunks.getOrNull(index))
         if (text.isBlank()) return
-        val engine = neuralTts ?: return
+        val engine = mossEngine ?: return
         val file = newSynthFile(index)
         val clip = SynthClip(index, "jt-n-$runId-$synthEpoch-$synthSeq-$index", file)
         synthClips[index] = clip
         val rid = runId
         val epoch = synthEpoch
-        val speed = rate
-        val requestedSid = voiceId
+        val requestedVoice = TtsModel.voiceName(voiceId)
         neuralExecutor.execute {
             var ok = false
             try {
                 if (rid == runId && epoch == synthEpoch) {
-                    val speakers = try {
-                        engine.numSpeakers()
-                    } catch (_: Throwable) {
-                        0
-                    }
-                    val sid = if (speakers > 0) requestedSid.coerceIn(0, speakers - 1) else requestedSid
-                    val audio = engine.generate(text, sid, speed)
-                    if (audio.samples.isNotEmpty()) {
-                        ok = saveNormalizedWav(audio.samples, audio.sampleRate, file)
+                    val samples = engine.synthesize(text, requestedVoice)
+                    if (samples.isNotEmpty()) {
+                        ok = saveNormalizedWav(samples, SAMPLE_RATE, file)
                     }
                 }
             } catch (t: Throwable) {
@@ -799,6 +742,7 @@ class TtsService : Service() {
             mp.prepare()
             applyVolumeGain()
             mp.start()
+            applyPlaybackSpeed()
             applyVolumeGain()
             emit("chunk", index, chunks.getOrNull(index).orEmpty())
             updateNotification()
@@ -853,6 +797,7 @@ class TtsService : Service() {
         cancelPendingSynth()
         cleanupTempFiles()
         abandonAudioFocus()
+        releaseEngine()
         releaseWakeLock()
         updatePlaybackState()
         removeForeground()
@@ -860,6 +805,18 @@ class TtsService : Service() {
     }
 
     /* ---------------- 音量与临时文件 ---------------- */
+
+    /** 语速通过 MediaPlayer 的时间拉伸播放参数实现（保持音高，不需要重新合成） */
+    private fun applyPlaybackSpeed() {
+        val mp = player ?: return
+        try {
+            val params = (mp.playbackParams ?: PlaybackParams()).setSpeed(rate.coerceIn(0.5f, 2.0f))
+            params.setPitch(1.0f)
+            mp.playbackParams = params
+        } catch (e: Exception) {
+            Log.w(TAG, "调整播放语速失败", e)
+        }
+    }
 
     private fun applyVolumeGain() {
         val mp = player ?: return

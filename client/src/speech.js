@@ -9,29 +9,27 @@
 
 import {api} from './api.js';
 
-const MAX_CHUNK = 160
+const MAX_CHUNK = 80
 const RATE_KEY = 'reader:speech:rate'
 const VOLUME_KEY = 'reader:speech:volume'
 const VOICE_KEY = 'reader:speech:voice'
 const WATCHDOG_MS = 5000
 /** 原生引擎正常会持续回调 progress；长时间没有任何进度视为卡死 */
-const STALL_MS = 60000
+const STALL_MS = 120000
 
 /** 可选语速，和阅读设置抽屉保持一致 */
 export const SPEECH_RATES = [0.8, 1.0, 1.2, 1.5, 1.8, 2.0]
 
-/** Kokoro 多语言模型的中文音色（sid 对应模型说话人编号） */
+/** MOSS-TTS-Nano 内置中文参考音色（value 对应模型 manifest 的说话人顺序） */
 export const SPEECH_VOICES = [
-    {value: 45, label: '女声 · 小北'},
-    {value: 46, label: '女声 · 小妮'},
-    {value: 47, label: '女声 · 晓晓'},
-    {value: 48, label: '女声 · 小艺'},
-    {value: 49, label: '男声 · 云健'},
-    {value: 50, label: '男声 · 云希'},
-    {value: 51, label: '男声 · 云夏'},
-    {value: 52, label: '男声 · 云扬'},
+    {value: 0, label: '中文男声 · 俊豪'},
+    {value: 1, label: '京味闲聊 · 志明'},
+    {value: 2, label: '说书 · 卫国'},
+    {value: 3, label: '女声 · 小雨'},
+    {value: 4, label: '女声 · 月雯'},
+    {value: 5, label: '深夜电台 · 灵语'},
 ]
-export const DEFAULT_SPEECH_VOICE = 47
+export const DEFAULT_SPEECH_VOICE = 2
 
 /** 可选音量档位：原生用 LoudnessEnhancer 做软增益 */
 export const SPEECH_VOLUMES = [
@@ -53,66 +51,6 @@ export function speechSupported() {
 
 export function formatSpeechVoice(voice) {
     return voiceOption(voice).label
-}
-
-/** 在线/已下载的离线语音模型状态统一成前端可用的字段 */
-export function normalizeSpeechModelStatus(raw) {
-    const data = raw && typeof raw === 'object' ? raw : {};
-    const status = String(data.status || 'missing');
-    const total = Math.max(0, Number(data.total) || 0);
-    const received = Math.max(0, Number(data.received) || 0);
-    let percent = Number(data.percent);
-    if (!Number.isFinite(percent)) {
-        percent = total > 0 ? Math.round((received * 100) / total) : 0;
-    }
-    const rawIndex = Number(data.fileIndex);
-    return {
-        status,
-        percent: Math.max(0, Math.min(100, Math.round(percent))),
-        received,
-        total,
-        fileIndex: Number.isFinite(rawIndex) ? Math.trunc(rawIndex) : -1,
-        fileCount: Math.max(0, Number(data.fileCount) || 0),
-        fileName: String(data.fileName || ''),
-        error: String(data.error || ''),
-        sizeLabel: String(data.sizeLabel || '约 360MB'),
-        abiSupported: data.abiSupported !== false,
-    }
-}
-
-/** 订阅离线语音模型下载进度事件，返回取消订阅函数 */
-export function listenSpeechModelEvent(handler) {
-    if (!speechSupported()) return () => {}
-    let disposed = false
-    let handle = null
-    const unregister = (target) => {
-        try {
-            const result = target?.unregister?.()
-            if (result && typeof result.catch === 'function') result.catch(() => {})
-        } catch {
-            /* ignore */
-        }
-    }
-    import('@tauri-apps/api/core')
-        .then(({addPluginListener}) => addPluginListener('tts-service', 'tts-model-event', (payload) => {
-            if (disposed) return
-            try {
-                handler?.(payload)
-            } catch {
-                /* 调用方已卸载 */
-            }
-        }))
-        .then((registered) => {
-            if (disposed) unregister(registered)
-            else handle = registered
-        })
-        .catch(() => {})
-    return () => {
-        disposed = true
-        const registered = handle
-        handle = null
-        unregister(registered)
-    }
 }
 
 export function formatSpeechRate(rate) {
@@ -507,11 +445,6 @@ export class SpeechPlayer {
                 this.lastProgressAt = Date.now()
                 this.setBusy('rate')
                 break
-            case 'downloading':
-                // 兼容旧版原生服务：模型下载已改由独立界面控制
-                this.lastProgressAt = Date.now()
-                this.notifyNotice('正在后台下载离线语音模型，可在通知栏查看进度…')
-                break
             case 'chunk': {
                 this.lastProgressAt = Date.now()
                 this.setBusy('')
@@ -566,14 +499,8 @@ export class SpeechPlayer {
             case 'error':
                 this.fail('语音朗读失败，请重试', 'error')
                 break
-            case 'neural-download-failed':
-                this.fail('离线语音模型下载失败，请重新下载。', 'neural-download-failed')
-                break
             case 'neural-model-missing':
-                this.fail('离线语音模型尚未下载', 'neural-model-missing')
-                break
-            case 'neural-model-corrupt':
-                this.fail('离线语音模型文件校验失败', 'neural-model-corrupt')
+                this.fail('安装包缺少离线语音模型，请重新安装客户端。', 'neural-model-missing')
                 break
             case 'neural-load-failed':
                 this.fail('离线语音模型加载失败，请重试。', 'neural-load-failed')

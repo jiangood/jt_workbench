@@ -3,92 +3,156 @@ package com.jt.workbench
 import android.content.Context
 import android.os.Build
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.FileOutputStream
 
 /**
- * 离线听书模型（Kokoro 中英双语，约 360MB）的共享信息。
+ * 端侧离线听书模型（MOSS-TTS-Nano，约 690MB）的共享信息。
  *
- * <p>TtsService 用这些信息校验/加载模型；TtsServicePlugin 用它向独立的模型下载界面
- * 汇报状态并提交下载任务。</p>
+ * <p>模型与分词器随 APK 的 `assets/moss/` 一起打包，首次听书时复制到应用私有目录，
+ * 之后完全离线可用，不做任何网络下载。</p>
  */
 object TtsModel {
-    const val TASK_ID = "tts-kokoro-model"
-    const val MODEL_DIR = "tts/kokoro-multi-lang-v1_0"
-    const val LEGACY_MODEL_DIR = "tts/vits-melo-tts-zh_en"
-    const val MODEL_REVISION = "f7b96bb6bef5c5da4d3aa4f4e0498fbbf62dc78b"
-    const val SIZE_LABEL = "约 360MB"
-    const val DEFAULT_VOICE_ID = 47
+    const val MODEL_DIR = "tts/moss-nano"
+    const val ASSET_ROOT = "moss"
+    const val LEGACY_KOKORO_DIR = "tts/kokoro-multi-lang-v1_0"
+    const val LEGACY_MELO_DIR = "tts/vits-melo-tts-zh_en"
+    const val SIZE_LABEL = "约 690MB"
+    const val DEFAULT_VOICE_INDEX = 2
     const val MIN_VOLUME = 1.0f
     const val MAX_VOLUME = 2.0f
 
-    data class ModelFile(val name: String, val size: Long, val sha256: String)
+    data class ModelFile(val path: String, val size: Long)
 
+    /** 与 assets/moss/ 下的相对路径一一对应；tokenizer.json 由构建脚本从 tokenizer.model 生成。 */
     val FILES = listOf(
-        ModelFile("model.onnx", 325560556L, "b40f62b166ac8164b0627ef48a0b358eda0985e272fb03ef5252e7206305da11"),
-        ModelFile("voices.bin", 28200960L, "1c5a5b983d3d50d8586d437a51f3faa2da7919ce76a013c081e65671a3447c29"),
-        ModelFile("tokens.txt", 687L, "6ebb6bb288f20f3ae8d004d3c2ca27697da27c037d75e81a60e2a6a663f95425"),
-        ModelFile("lexicon-us-en.txt", 5956885L, "7daaab53a181be9885b853a8582bf1838186317e5dadacbcef9c426d6fa0da14"),
-        ModelFile("lexicon-zh.txt", 2365182L, "902bc2d20ac7c449c5ecbbbb23c89d12119c03ed5b8ed27f114f0260c9e35229"),
-        ModelFile("date-zh.fst", 59154L, "eb8aa079ae3cb81d8f4404992f39d61a0cb990947512b5b8d1e54d1f6980e718"),
-        ModelFile("number-zh.fst", 64482L, "743f402181fcfebf76cc2f0546b71fa26476e626fbe4e460fb7b4c3a7a8bd5bd"),
-        ModelFile("phone-zh.fst", 88630L, "1ac2b6fa56b1442320c4de7db08353bab8963a2b57f365eebcdd3a2d3562f8d7"),
+        ModelFile("MOSS-TTS-Nano-100M-ONNX/browser_poc_manifest.json", 503354L),
+        ModelFile("MOSS-TTS-Nano-100M-ONNX/tokenizer.json", -1L),
+        ModelFile("MOSS-TTS-Nano-100M-ONNX/tts_browser_onnx_meta.json", 4487L),
+        ModelFile("MOSS-TTS-Nano-100M-ONNX/moss_tts_prefill.onnx", 283305L),
+        ModelFile("MOSS-TTS-Nano-100M-ONNX/moss_tts_decode_step.onnx", 291483L),
+        ModelFile("MOSS-TTS-Nano-100M-ONNX/moss_tts_local_fixed_sampled_frame.onnx", 471262L),
+        ModelFile("MOSS-TTS-Nano-100M-ONNX/moss_tts_global_shared.data", 440813568L),
+        ModelFile("MOSS-TTS-Nano-100M-ONNX/moss_tts_local_shared.data", 229678080L),
+        ModelFile("MOSS-Audio-Tokenizer-Nano-ONNX/codec_browser_onnx_meta.json", 17036L),
+        ModelFile("MOSS-Audio-Tokenizer-Nano-ONNX/moss_audio_tokenizer_decode_full.onnx", 681902L),
+        ModelFile("MOSS-Audio-Tokenizer-Nano-ONNX/moss_audio_tokenizer_decode_shared.data", 44198912L),
     )
 
-    val BASES = listOf(
-        "https://hf-mirror.com/csukuangfj/kokoro-multi-lang-v1_0/resolve/$MODEL_REVISION/",
-        "https://huggingface.co/csukuangfj/kokoro-multi-lang-v1_0/resolve/$MODEL_REVISION/",
+    private val VOICES = listOf(
+        "Junhao",
+        "Zhiming",
+        "Weiguo",
+        "Xiaoyu",
+        "Yuewen",
+        "Lingyu",
+        "Trump",
+        "Ava",
+        "Bella",
+        "Adam",
+        "Nathan",
+        "Soyo",
+        "Saki",
+        "Mortis",
+        "Umiri",
+        "Mei",
+        "Anon",
+        "Arisa",
     )
 
-    val TOTAL_SIZE: Long = FILES.sumOf { it.size }
+    class ModelAssetsMissingException(message: String) : Exception(message)
 
     fun abiSupported(): Boolean = Build.SUPPORTED_ABIS.any { it == "arm64-v8a" }
 
     fun modelDir(context: Context): File = File(context.filesDir, MODEL_DIR)
 
-    fun installed(context: Context): Boolean = installed(modelDir(context))
+    fun ttsModelDir(context: Context): File = File(modelDir(context), "MOSS-TTS-Nano-100M-ONNX")
 
-    fun installed(dir: File): Boolean = FILES.all { entry ->
-        val file = File(dir, entry.name)
-        file.isFile && file.length() == entry.size
+    fun tokenizerFile(context: Context): File = File(ttsModelDir(context), "tokenizer.json")
+
+    fun voiceName(index: Int): String = VOICES.getOrElse(index) { VOICES[DEFAULT_VOICE_INDEX] }
+
+    fun voiceIndex(name: String): Int {
+        val found = VOICES.indexOfFirst { it.equals(name, ignoreCase = true) }
+        return if (found >= 0) found else DEFAULT_VOICE_INDEX
     }
 
-    /** 已落盘/可续传的模型字节数：完整文件按声明大小计，未完成文件按 .part 实际长度计。 */
-    fun diskBytes(context: Context): Long {
+    private fun readyMarker(context: Context): File = File(modelDir(context), ".ready")
+
+    fun installed(context: Context): Boolean {
         val dir = modelDir(context)
-        return FILES.sumOf { entry ->
-            val target = File(dir, entry.name)
-            val part = File(dir, entry.name + ".part")
-            when {
-                target.isFile && target.length() == entry.size -> entry.size
-                part.isFile -> part.length().coerceIn(0L, entry.size)
-                else -> 0L
-            }
+        if (!readyMarker(context).isFile) return false
+        return FILES.all { entry ->
+            val file = File(dir, entry.path)
+            file.isFile && (entry.size <= 0L || file.length() == entry.size)
         }
     }
 
-    fun remainingBytes(context: Context): Long =
-        (TOTAL_SIZE - diskBytes(context)).coerceAtLeast(0L)
+    /**
+     * 确保模型已从 APK assets 复制到应用私有目录。
+     * 通过 `.ready` 标记与逐文件大小校验，避免中断后留下残缺文件。
+     */
+    fun ensureInstalled(context: Context) {
+        if (installed(context)) return
+        val assets = context.assets
+        // 先确认打包资源存在，缺资源时不要清掉旧数据
+        for (entry in FILES) {
+            val assetPath = "$ASSET_ROOT/${entry.path}"
+            val exists = try {
+                assets.open(assetPath).use { true }
+            } catch (_: FileNotFoundException) {
+                false
+            }
+            if (!exists) throw ModelAssetsMissingException("安装包缺少离线语音模型文件：$assetPath")
+        }
+        val dir = modelDir(context)
+        try {
+            if (dir.exists()) dir.deleteRecursively()
+            if (!dir.exists() && !dir.mkdirs()) error("无法创建模型目录：${dir.absolutePath}")
+            val buffer = ByteArray(1024 * 1024)
+            for (entry in FILES) {
+                val target = File(dir, entry.path)
+                target.parentFile?.mkdirs()
+                val temp = File(target.absolutePath + ".part")
+                assets.open("$ASSET_ROOT/${entry.path}").use { input ->
+                    FileOutputStream(temp).use { output ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                        }
+                        output.flush()
+                    }
+                }
+                if (entry.size > 0L && temp.length() != entry.size) {
+                    temp.delete()
+                    error("模型文件大小不符：${entry.path}")
+                }
+                if (target.exists()) target.delete()
+                if (!temp.renameTo(target)) {
+                    temp.copyTo(target, overwrite = true)
+                    temp.delete()
+                }
+            }
+            val marker = readyMarker(context)
+            marker.parentFile?.mkdirs()
+            if (!marker.isFile && !marker.createNewFile()) {
+                error("无法写入模型标记")
+            }
+        } catch (t: Throwable) {
+            try {
+                dir.deleteRecursively()
+            } catch (_: Exception) {
+            }
+            throw t
+        }
+    }
 
-    fun taskSpec(): DownloadTaskSpec = DownloadTaskSpec(
-        id = TASK_ID,
-        title = "正在下载离线语音模型",
-        destDir = MODEL_DIR,
-        files = FILES.map { entry ->
-            DownloadFileSpec(
-                name = entry.name,
-                urls = BASES.map { base -> base + entry.name },
-                size = entry.size,
-                sha256 = entry.sha256,
-            )
-        },
-        completionTitle = "离线语音模型已就绪",
-        completionText = "下次听书将使用离线语音，无须重新下载",
-        failureTitle = "离线语音模型下载失败",
-        cleanDestination = true,
-    )
-
+    /** 旧版听书模型（Kokoro / MeloTTS）已不再使用，启动时清理以释放空间。 */
     fun cleanupLegacy(context: Context) {
         try {
-            File(context.filesDir, LEGACY_MODEL_DIR).deleteRecursively()
+            File(context.filesDir, LEGACY_KOKORO_DIR).deleteRecursively()
+            File(context.filesDir, LEGACY_MELO_DIR).deleteRecursively()
         } catch (_: Exception) {
         }
     }

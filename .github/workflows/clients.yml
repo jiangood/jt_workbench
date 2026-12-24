@@ -174,6 +174,16 @@ jobs:
         working-directory: client
         run: npm ci --registry=${{ env.NPM_REGISTRY }}
 
+      - name: Cache MOSS-TTS-Nano model
+        uses: actions/cache@v4
+        with:
+          path: client/.moss-model-cache
+          key: moss-tts-nano-1a901c37-ceff0d07-v1
+
+      - name: Prepare offline TTS model assets
+        working-directory: client
+        run: node scripts/fetch-moss-model.mjs
+
       - name: Restore signing keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}

@@ -1,6 +1,6 @@
 [package]
 name = "jt-workbench-client"
-version = "2.35.1"
+version = "2.36.0"
 description = "JT Workbench personal client (Baidu Netdisk centered, no server)"
 authors = ["jiangood"]
 edition = "2021"
