@@ -127,7 +127,7 @@ const ORGANIZE_STAGE_LABELS = {
     quality: '寻找更高音质',
 };
 
-function OrganizePanel({snapshot, onCancel, onResume, onClose}) {
+function OrganizePanel({snapshot, onCancel, onClose}) {
     if (!snapshot || (!snapshot.running && !snapshot.finishedAt && !snapshot.error)) return null;
     const total = Number(snapshot.total) || 0;
     const done = Number(snapshot.done) || 0;
@@ -176,18 +176,10 @@ function OrganizePanel({snapshot, onCancel, onResume, onClose}) {
                             {cancelling ? '正在取消…' : '取消整理'}
                         </button>
                     ) : (
-                        <>
-                            {snapshot.interrupted && onResume ? (
-                                <button className="btn primary" onClick={onResume}>继续整理</button>
-                            ) : null}
-                            <button className="btn" onClick={onClose}>收起结果</button>
-                        </>
+                        <button className="btn" onClick={onClose}>收起结果</button>
                     )}
                 </div>
             </div>
-            {!running && snapshot.interrupted ? (
-                <div className="muted small">已保留已完成进度，继续整理会跳过已处理歌曲，从中断处接着处理。</div>
-            ) : null}
             <div className="music-organize-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
                 <div className="music-organize-progress-bar" style={{width: `${percent}%`}}/>
             </div>
@@ -535,15 +527,15 @@ export default function MusicPage({status}) {
         setFolderPath(slash > 0 ? current.slice(0, slash) : '');
     };
 
-    const startOrganize = async (track = null) => {
-        if (autoRunning) return;
+    const startOrganize = async (track) => {
+        if (!track || autoRunning) return;
         setMenuTrackId('');
         setHeaderMenuOpen(false);
         setOrganizeHidden(false);
         setMessage('');
         try {
             const snapshot = await api.musicAiOrganizeStart({
-                trackId: track?.id || null,
+                trackId: track.id,
                 overwriteLyrics: false,
                 upgradeQuality: true,
             });
@@ -553,16 +545,13 @@ export default function MusicPage({status}) {
         }
     };
 
-    const askOrganize = (track = null) => {
-        if (autoRunning) return;
+    const askOrganize = (track) => {
+        if (!track || autoRunning) return;
         setMenuTrackId('');
         setHeaderMenuOpen(false);
-        const subject = track
-            ? `歌曲《${track.title || '未命名音乐'}》`
-            : `全部 ${mergedTracks.length} 首歌曲`;
         setConfirm({
-            title: track ? 'AI 整理歌曲' : 'AI 整理全部曲库',
-            message: `将在后台依次整理${subject}：识别并完善歌曲信息与标签、纠正文件名、补全缺失歌词，并在匹配可靠时升级更高音质（同步规范化文件名与标签）。处理过程可切换页面，进度与结果会实时显示；只有高置信度匹配时才会写入网盘文件，确定开始吗？`,
+            title: 'AI 整理歌曲',
+            message: `将在后台整理歌曲《${track.title || '未命名音乐'}》：识别并完善歌曲信息与标签、纠正文件名、补全缺失歌词，并在匹配可靠时升级更高音质（同步规范化文件名与标签）。处理过程可切换页面，进度与结果会实时显示；只有高置信度匹配时才会写入网盘文件，确定开始吗？`,
             confirmText: '开始整理',
             action: async () => {
                 setConfirm(null);
@@ -938,9 +927,6 @@ export default function MusicPage({status}) {
                         </button>
                         {headerMenuOpen ? (
                             <div className="music-header-menu">
-                                <button onClick={() => askOrganize(null)} disabled={autoRunning || !mergedTracks.length}>
-                                    AI 整理全部曲库
-                                </button>
                                 <button
                                     className={lowQualityOnly ? 'is-active' : ''}
                                     onClick={() => {
@@ -1051,7 +1037,6 @@ export default function MusicPage({status}) {
                 <OrganizePanel
                     snapshot={organizeStatus}
                     onCancel={cancelOrganize}
-                    onResume={() => startOrganize(null)}
                     onClose={() => setOrganizeHidden(true)}
                 />
             ) : null}
