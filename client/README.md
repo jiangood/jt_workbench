@@ -26,7 +26,7 @@
 - 音乐播放：全局播放器在切换页面时继续播放，底部迷你播放条（含关闭按钮，停止播放并关闭播放条）+ 全屏播放页，支持播放队列、上一首/下一首、随机、顺序/列表循环/单曲循环、倍速、睡眠定时、10 段均衡器与预设音效（默认直通，开启后才接入 Web Audio 处理）、歌词滚动/点击跳转与进度滑块；未缓存歌曲优先在线流式播放，通过 `jtaudio://` 协议（Windows/Android 为 `http://jtaudio.localhost`）按 HTTP Range 从百度网盘分片透传（1MB/段），同时后台继续缓存到本地；本机缓存同样走 `jtaudio` Range 播放，协议失败回退字节 Blob；Android 端由原生前台服务提供通知栏/锁屏媒体控制、WakeLock 与后台保活；
 - 移动端（Android）界面：底部导航（笔记 / 书籍 / 音乐 / 星球 / 鱼池 / 网盘 / 设置入口在顶栏与侧栏）、安全区适配、文件选择使用 WebView 文件输入并分片/字节上传，网盘、书架与音乐曲库均支持离线缓存展示；硬件返回键按层级返回（弹窗 → 阅读器/播放器 → 子目录/编辑页/筛选 → 上一标签页），无内层可返回时恢复系统默认最小化；
 - 版本更新：设置页自动检查 / 手动检查新版本；桌面端使用 Tauri 官方 `tauri-plugin-updater`（签名校验 `latest.json`，Windows 启动 NSIS 安装程序），Android 在应用内下载 APK 并通过 `tauri-plugin-android-installer` 调起系统安装程序覆盖升级；
-- 后台任务服务模式（Android）：通用 `task-service` 前台服务（dataSync + WakeLock + 通知栏进度/取消）统一承载耗时操作，切后台/锁屏不中断：网盘上传下载（本地文件流式上传、下载 `.part` 断点续传、进度与取消）、整本书离线缓存与未缓存打开（流式校验后落盘）、书籍封面手动抽取（书架菜单「抽取封面/重新抽取封面」，不自动触发）、音乐自动缓存队列（移至 Rust 后台队列）、在线音乐下载/替换（下载与上传均流式）、AI 整理/AI 纠正全部/自动歌词/自动元数据、标签编辑与信息应用、知识星球同步/历史回填/单帖同步/网盘数据拉取/附件流式下载、曲库扫描；`music_upload_bytes` 等仍保留整包入口但已纳入前台服务保活与进度通知；桌面端无前台服务，使用同一套 Rust 后台任务与流式传输逻辑。
+- 后台任务服务模式（Android）：通用 `task-service` 前台服务（dataSync + WakeLock + 通知栏进度/取消）统一承载耗时操作，切后台/锁屏不中断：网盘上传下载（本地文件流式上传、下载 `.part` 断点续传、进度与取消）、整本书离线缓存与未缓存打开（流式校验后落盘）、书籍封面手动抽取（书架菜单「抽取封面/重新抽取封面」，不自动触发）、音乐自动缓存队列（移至 Rust 后台队列）、在线音乐下载/替换（下载与上传均流式）、AI 纠正全部/自动歌词/自动元数据、标签编辑与信息应用、知识星球同步/历史回填/单帖同步/网盘数据拉取/附件流式下载、曲库扫描；`music_upload_bytes` 等仍保留整包入口但已纳入前台服务保活与进度通知；桌面端无前台服务，使用同一套 Rust 后台任务与流式传输逻辑。
 
 知识星球模块：
 
@@ -73,7 +73,6 @@ npm run tauri build -- --debug --no-bundle
 - `music_get_tags` / `music_update_tags`：读取音频文件自身标签并在「编辑音频标签」弹窗中手动修改歌名/歌手/专辑（留空歌手或专辑会清除对应标签），用 lofty 写回音频文件后覆盖上传回网盘原路径，并同步更新本机缓存与 `music/index.json`；
 - `music_online_search` / `music_online_download` / `music_online_replace`：在线聚合搜索（网易云音乐、QQ 音乐、酷我音乐）、解析并流式下载音频（`music-online-progress` 进度事件）写入标签后上传到网盘当前音乐文件夹；替换模式按在线歌曲信息将文件规范化为「歌名 - 歌手.<ext>」（同名自动追加序号），重写歌名/歌手/专辑标签、同步重命名同名 `.lrc` 歌词并删除旧文件、清理旧本地缓存；在线接口请求统一限速（约 1.2–1.8 秒随机间隔），命中上游风控/cookie 异常/429 时立即短路该来源剩余音质与备用地址并进入约 15 分钟冷却，避免连续重试加剧风控；
 - `music_preview_fix_name` / `music_apply_fix`：AI 纠正歌曲信息的预览与写入；`music_ai_fix_all`：批量处理全部曲库，先以本地解析信息在音乐网站匹配（高分且有专辑时跳过 AI），未命中再调用 AI 并二次校验，仅可靠且有变化时自动写入标签并重命名，进度通过 `music-auto-progress`（`kind=fix`）推送；`ai_config_get` / `ai_config_save` 保存本机 OpenAI 兼容模型配置（默认 OpenCode 免费模型 `deepseek-v4.1-flash-free`，Base URL `https://opencode.ai/inference/openai/v1`，免费额度受限时自动回退 `https://text.pollinations.ai/v1` 的 `openai-fast` 匿名模型并进入冷却退避）；预览通过 QQ 音乐、酷狗音乐、网易云音乐与 LRCLIB 检索校验，返回可人工核对的修改项；确认后写入音频标签、重命名百度网盘音频与同名 `.lrc` 并更新本机缓存与 `music/index.json`；
-- `music_ai_organize_start` / `music_ai_organize_status` / `music_ai_organize_cancel`：统一的「AI 整理」后台任务，逐个曲目完成歌曲信息与文件名整理、音频标签更新、缺失歌词补全以及可靠的更高音质替换；状态保存在后端内存并通过 `music-organize-progress` 实时推送进度、当前阶段与逐曲结果，切换页面不中断任务；全部曲库整理每处理完一首即持久化到本机 `music-organize-progress.json`（按最终文件路径去重），取消、异常或应用退出后再次开始会自动跳过已处理曲目继续剩余任务，正常完成后清理进度文件，状态接口在应用重启后也会恢复并提示上次中断进度；
 - 播放器偏好保存在本机缓存 `music_player_prefs`，音效配置保存在 `music_audio_fx`，在线下载音质偏好保存在 `music_online_quality`；播放逻辑位于 `src/musicPlayer.js`（单例 HTMLAudio + Media Session 尽力适配），音效处理位于 `src/audioFx.js`（Web Audio 10 段均衡器，关闭时真正直通）。
 
 书籍模块更新与接口：

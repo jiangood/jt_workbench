@@ -118,116 +118,6 @@ function TagEditorModal({editor, onClose, onChange, onSave}) {
     );
 }
 
-const ORGANIZE_STAGE_LABELS = {
-    prepare: '准备处理',
-    metadata: '识别歌曲信息与标签',
-    apply: '更新音频标签与文件名',
-    lyrics: '匹配歌词',
-    quality: '寻找更高音质',
-};
-
-function OrganizePanel({snapshot, onCancel, onClose}) {
-    if (!snapshot || (!snapshot.running && !snapshot.finishedAt && !snapshot.error)) return null;
-    const total = Number(snapshot.total) || 0;
-    const done = Number(snapshot.done) || 0;
-    const success = Number(snapshot.success) || 0;
-    const skipped = Number(snapshot.skipped) || 0;
-    const failed = Number(snapshot.failed) || 0;
-    const running = !!snapshot.running;
-    const cancelling = running && !!snapshot.cancelRequested;
-    const percent = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
-    const current = snapshot.current;
-    const items = Array.isArray(snapshot.items) ? snapshot.items : [];
-    let title = 'AI 整理';
-    if (running) title = cancelling ? 'AI 整理 · 正在取消' : 'AI 整理中';
-    else if (snapshot.cancelled) title = 'AI 整理已取消';
-    else if (snapshot.interrupted) title = 'AI 整理已中断';
-    else if (snapshot.error) title = 'AI 整理失败';
-    else title = 'AI 整理完成';
-    const currentStage = current
-        ? (current.stageText || ORGANIZE_STAGE_LABELS[current.stage] || '处理中')
-        : '';
-    const itemStatusLabel = (value) => {
-        if (value === 'success') return '已整理';
-        if (value === 'failed') return '失败';
-        return '无需处理';
-    };
-    return (
-        <section className="card music-organize-panel" aria-live="polite">
-            <div className="music-organize-head">
-                <div>
-                    <div className="music-organize-title">
-                        {running ? <span className="spinner small"/> : null}
-                        <strong>{title}</strong>
-                        {total > 0 ? <span className="muted small">（{done}/{total} 首）</span> : null}
-                    </div>
-                    <div className="music-organize-stats muted small">
-                        已整理 {success} 首 · 无需处理 {skipped} 首 · 失败 {failed} 首
-                    </div>
-                </div>
-                <div className="music-organize-actions">
-                    {running ? (
-                        <button
-                            className="btn"
-                            onClick={onCancel}
-                            disabled={cancelling}
-                        >
-                            {cancelling ? '正在取消…' : '取消整理'}
-                        </button>
-                    ) : (
-                        <button className="btn" onClick={onClose}>收起结果</button>
-                    )}
-                </div>
-            </div>
-            <div className="music-organize-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
-                <div className="music-organize-progress-bar" style={{width: `${percent}%`}}/>
-            </div>
-            {running && current ? (
-                <div className="music-organize-current">
-                    <span>{currentStage}：</span>
-                    <strong>{current.title || '未命名音乐'}</strong>
-                </div>
-            ) : null}
-            {!running && snapshot.error ? (
-                <div className="banner error" role="alert">{snapshot.error}</div>
-            ) : null}
-            {items.length ? (
-                <div className="music-organize-results">
-                    {items.map((item, index) => {
-                        const status = item.status || 'skipped';
-                        const actions = Array.isArray(item.actions) ? item.actions : [];
-                        const warnings = Array.isArray(item.warnings) ? item.warnings : [];
-                        return (
-                            <div key={`${item.id || 'item'}:${index}`} className={`music-organize-item is-${status}`}>
-                                <div className="music-organize-item-head">
-                                    <span className={`music-organize-badge is-${status}`}>{itemStatusLabel(status)}</span>
-                                    <strong className="music-organize-item-title">{item.title || '未命名音乐'}</strong>
-                                    {item.filename ? <span className="muted small">{item.filename}</span> : null}
-                                </div>
-                                {actions.length ? (
-                                    <ul className="music-organize-item-lines">
-                                        {actions.map((line, lineIndex) => (
-                                            <li key={`action:${lineIndex}`}>{line}</li>
-                                        ))}
-                                    </ul>
-                                ) : null}
-                                {warnings.length ? (
-                                    <div className="music-organize-item-warn">提示：{warnings.join('；')}</div>
-                                ) : null}
-                                {item.error ? (
-                                    <div className="music-organize-item-error">失败原因：{item.error}</div>
-                                ) : null}
-                            </div>
-                        );
-                    })}
-                </div>
-            ) : running ? (
-                <div className="muted small music-organize-empty">整理结果会在每首歌曲处理完成后显示。</div>
-            ) : null}
-        </section>
-    );
-}
-
 export default function MusicPage({status}) {
     const [tracks, setTracks] = useState([]);
     const [loading, setLoading] = useState(false);
@@ -241,10 +131,6 @@ export default function MusicPage({status}) {
     const [folderPath, setFolderPath] = useState('');
     const [menuTrackId, setMenuTrackId] = useState('');
     const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
-    const [organizeStatus, setOrganizeStatus] = useState(null);
-    const [organizeHidden, setOrganizeHidden] = useState(false);
-    const organizeWasRunningRef = useRef(false);
-    const autoRunning = !!organizeStatus?.running;
     const [cacheStats, setCacheStats] = useState({audioBytes: 0, audioCount: 0, lyricCount: 0});
     const [confirm, setConfirm] = useState(null);
     const [tagEditor, setTagEditor] = useState(null);
@@ -281,35 +167,6 @@ export default function MusicPage({status}) {
             }, 7000);
         }
     }, []);
-
-    useEffect(() => {
-        if (!status?.authorized) return undefined;
-        let disposed = false;
-        let unlisten = null;
-        api.musicAiOrganizeStatus().then((snapshot) => {
-            if (!disposed && snapshot) setOrganizeStatus(snapshot);
-        }).catch(() => {});
-        import('@tauri-apps/api/event')
-            .then(({listen}) => listen('music-organize-progress', (event) => {
-                if (disposed) return;
-                const payload = event?.payload;
-                if (payload) setOrganizeStatus(payload);
-            }))
-            .then((handle) => {
-                if (disposed) handle?.();
-                else unlisten = handle;
-            })
-            .catch(() => {});
-        return () => {
-            disposed = true;
-            try {
-                const result = unlisten?.();
-                if (result && typeof result.catch === 'function') result.catch(() => {});
-            } catch {
-                /* ignore */
-            }
-        };
-    }, [status?.authorized]);
 
     const refreshCacheStats = useCallback(async () => {
         if (!status?.authorized) return;
@@ -371,33 +228,6 @@ export default function MusicPage({status}) {
     }, [status?.authorized, refreshCacheStats]);
 
     useEffect(() => {
-        if (!status?.authorized || !organizeStatus) return;
-        if (organizeStatus.running) {
-            organizeWasRunningRef.current = true;
-            return;
-        }
-        if (!organizeWasRunningRef.current) return;
-        organizeWasRunningRef.current = false;
-        const total = Number(organizeStatus.total) || 0;
-        const success = Number(organizeStatus.success) || 0;
-        const skipped = Number(organizeStatus.skipped) || 0;
-        const failed = Number(organizeStatus.failed) || 0;
-        if (organizeStatus.error) {
-            showMessage(`AI 整理失败：${organizeStatus.error}`, 'error');
-        } else if (organizeStatus.cancelled) {
-            showMessage(`AI 整理已取消（已完成 ${organizeStatus.done || 0}/${total} 首）`, 'warn');
-        } else {
-            let summary = `AI 整理完成（共 ${total} 首）：已整理 ${success} 首`;
-            if (skipped) summary += `，无需处理 ${skipped} 首`;
-            if (failed) summary += `，失败 ${failed} 首`;
-            showMessage(summary, failed > 0 ? (success > 0 ? 'warn' : 'error') : 'info');
-        }
-        void load(true);
-        void refreshCacheStats();
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [organizeStatus?.running, organizeStatus?.finishedAt, status?.authorized]);
-
-    useEffect(() => {
         if (status?.authorized) {
             load();
         } else {
@@ -407,8 +237,6 @@ export default function MusicPage({status}) {
             setFolderPath('');
             setMenuTrackId('');
             setHeaderMenuOpen(false);
-            setOrganizeStatus(null);
-            setOrganizeHidden(false);
             setOnlineModal(null);
             setLowQualityOnly(false);
         }
@@ -527,48 +355,6 @@ export default function MusicPage({status}) {
         const current = normalizeFolderPath(folderPath);
         const slash = current.lastIndexOf('/');
         setFolderPath(slash > 0 ? current.slice(0, slash) : '');
-    };
-
-    const startOrganize = async (track) => {
-        if (!track || autoRunning) return;
-        setMenuTrackId('');
-        setHeaderMenuOpen(false);
-        setOrganizeHidden(false);
-        setMessage('');
-        try {
-            const snapshot = await api.musicAiOrganizeStart({
-                trackId: track.id,
-                overwriteLyrics: false,
-                upgradeQuality: true,
-            });
-            setOrganizeStatus(snapshot);
-        } catch (err) {
-            showMessage(`启动 AI 整理失败：${errorText(err)}`, 'error');
-        }
-    };
-
-    const askOrganize = (track) => {
-        if (!track || autoRunning) return;
-        setMenuTrackId('');
-        setHeaderMenuOpen(false);
-        setConfirm({
-            title: 'AI 整理歌曲',
-            message: `将在后台整理歌曲《${track.title || '未命名音乐'}》：识别并完善歌曲信息与标签、纠正文件名、补全缺失歌词，并在匹配可靠时升级更高音质（同步规范化文件名与标签）。处理过程可切换页面，进度与结果会实时显示；只有高置信度匹配时才会写入网盘文件，确定开始吗？`,
-            confirmText: '开始整理',
-            action: async () => {
-                setConfirm(null);
-                await startOrganize(track);
-            },
-        });
-    };
-
-    const cancelOrganize = async () => {
-        try {
-            const snapshot = await api.musicAiOrganizeCancel();
-            setOrganizeStatus(snapshot);
-        } catch (err) {
-            showMessage(`取消 AI 整理失败：${errorText(err)}`, 'error');
-        }
     };
 
     const openTagEditor = async (track) => {
@@ -914,14 +700,13 @@ export default function MusicPage({status}) {
                             ? <span className="spinner small light"/>
                             : <MusicIcon name={currentInView && isPlaying ? 'pause' : 'play'} size={18}/>}
                     </button>
-                    <button className="btn" onClick={() => load(true)} disabled={loading || autoRunning}>
+                    <button className="btn" onClick={() => load(true)} disabled={loading}>
                         {loading ? '刷新中…' : '刷新'}
                     </button>
                     <div className="music-header-menu-wrap">
                         <button
                             className="btn"
                             onClick={() => setHeaderMenuOpen((value) => !value)}
-                            disabled={autoRunning}
                             aria-label="更多操作"
                         >
                             更多 ⋯
@@ -941,7 +726,7 @@ export default function MusicPage({status}) {
                                 <button
                                     className="danger"
                                     onClick={askClearCache}
-                                    disabled={autoRunning || (!cacheStats.audioCount && !cacheStats.lyricCount && !cachedCount)}
+                                    disabled={!cacheStats.audioCount && !cacheStats.lyricCount && !cachedCount}
                                 >
                                     清理本地缓存{`（${cachedCount} 首${cacheStats.audioBytes > 0 ? ` · ${formatBytes(cacheStats.audioBytes)}` : ''}）`}
                                 </button>
@@ -957,7 +742,6 @@ export default function MusicPage({status}) {
                 <button
                     className="music-online-toggle"
                     onClick={() => openOnlineSearch(null)}
-                    disabled={autoRunning}
                     aria-label="在线全网搜索下载歌曲"
                     title="在线全网搜索下载歌曲"
                 >
@@ -1034,14 +818,6 @@ export default function MusicPage({status}) {
             {offline ? <div className="banner warn">离线缓存模式：曲库列表与已缓存歌曲来自本机，联网后可刷新同步网盘。</div> : null}
             {error ? <div className="banner error">{error}</div> : null}
             {message ? <div className={`banner ${messageKind}`}>{message}</div> : null}
-            {organizeStatus && !organizeHidden && (organizeStatus.running || organizeStatus.finishedAt || organizeStatus.error) ? (
-                <OrganizePanel
-                    snapshot={organizeStatus}
-                    onCancel={cancelOrganize}
-                    onClose={() => setOrganizeHidden(true)}
-                />
-            ) : null}
-
             {loading && mergedTracks.length === 0 ? (
                 <div className="books-empty card">
                     <span className="spinner"/>
@@ -1197,16 +973,13 @@ export default function MusicPage({status}) {
                                                     ) : null}
                                                 </div>
                                             ) : null}
-                                            <button onClick={() => openRenameTrack(track)} disabled={autoRunning || renaming}>
+                                            <button onClick={() => openRenameTrack(track)} disabled={renaming}>
                                                 重命名文件
                                             </button>
-                                            <button onClick={() => openTagEditor(track)} disabled={autoRunning || tagEditor?.saving}>
+                                            <button onClick={() => openTagEditor(track)} disabled={tagEditor?.saving}>
                                                 编辑音频标签
                                             </button>
-                                            <button onClick={() => askOrganize(track)} disabled={autoRunning || renaming}>
-                                                AI 整理歌曲
-                                            </button>
-                                            <button onClick={() => openOnlineSearch(track)} disabled={autoRunning || renaming}>
+                                            <button onClick={() => openOnlineSearch(track)} disabled={renaming}>
                                                 在线更换更好版本
                                             </button>
                                             {cached ? (
