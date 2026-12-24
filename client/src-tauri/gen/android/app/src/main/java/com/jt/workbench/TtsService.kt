@@ -29,6 +29,7 @@ import java.io.FileOutputStream
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.log10
 import kotlin.math.roundToInt
 
@@ -79,7 +80,8 @@ class TtsService : Service() {
         val id: String,
         val file: File,
         var ready: Boolean = false,
-        var future: Future<*>? = null
+        var future: Future<*>? = null,
+        val cancelled: AtomicBoolean = AtomicBoolean(false)
     )
 
     private val binder = LocalBinder()
@@ -88,8 +90,16 @@ class TtsService : Service() {
     /* ---------------- 端侧神经语音 ---------------- */
 
     private val neuralExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "jt-neural-tts").apply { isDaemon = true }
+        Thread({
+            try {
+                // 合成属于实时音频链路，提高线程优先级避免被普通后台任务挤压
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
+            } catch (_: Exception) {
+            }
+            runnable.run()
+        }, "jt-neural-tts").apply { isDaemon = true }
     }
+    @Volatile
     private var mossEngine: MossTtsEngine? = null
     private var neuralMode = false
     private var neuralLoading = false
@@ -104,6 +114,7 @@ class TtsService : Service() {
     private var voiceId = TtsModel.DEFAULT_VOICE_INDEX
     private var label = ""
     private var bookTitle = ""
+    @Volatile
     private var runId = 0
     /** 新一轮朗读开始时等待缓冲达到 START_BUFFER_READY 再播放，降低开头卡顿 */
     private var waitingForBuffer = false
@@ -126,6 +137,7 @@ class TtsService : Service() {
     private var pausedByFocus = false
 
     private var volumeGain = TtsModel.MIN_VOLUME
+    @Volatile
     private var synthEpoch = 0
     private var synthSeq = 0
     /** 已提交合成的音频：key 为句子下标，value 包含合成中/已就绪的片段 */
@@ -491,7 +503,7 @@ class TtsService : Service() {
         releasePlayer()
         if (!paused && neuralMode && !neuralLoading) {
             emit("voice-switching")
-            playCurrent()
+            playCurrent(suppressBuffering = true)
         }
     }
 
@@ -524,7 +536,7 @@ class TtsService : Service() {
 
     /* ---------------- 合成与播放 ---------------- */
 
-    private fun playCurrent() {
+    private fun playCurrent(suppressBuffering: Boolean = false) {
         if (!speaking || paused || neuralLoading || !neuralMode) return
         if (cursor >= chunks.size) {
             onDrained()
@@ -552,7 +564,7 @@ class TtsService : Service() {
         }
         scheduleSynth(cursor)
         fillPrefetch()
-        if (speaking && !paused) emit("buffering")
+        if (speaking && !paused && !suppressBuffering) emit("buffering")
     }
 
     /**
@@ -581,21 +593,29 @@ class TtsService : Service() {
         val rid = runId
         val epoch = synthEpoch
         val requestedVoice = TtsModel.voiceName(voiceId)
+        val cancelled = clip.cancelled
         clip.future = neuralExecutor.submit {
             var ok = false
             try {
-                if (rid == runId && epoch == synthEpoch) {
-                    val samples = engine.synthesize(text, requestedVoice)
-                    if (samples.isNotEmpty()) {
+                if (rid == runId && epoch == synthEpoch && !cancelled.get()) {
+                    val samples = engine.synthesize(text, requestedVoice) {
+                        cancelled.get() || rid != runId || epoch != synthEpoch
+                    }
+                    if (samples.isNotEmpty() && rid == runId && epoch == synthEpoch && !cancelled.get()) {
                         ok = saveNormalizedWav(samples, SAMPLE_RATE, file)
                     }
                 }
+            } catch (_: SynthesisCancelledException) {
+                // 切音色/跳句/暂停已放弃这段合成，立刻让出推理线程给新任务
             } catch (t: Throwable) {
-                Log.e(TAG, "离线语音合成失败", t)
+                if (!cancelled.get() && rid == runId && epoch == synthEpoch) {
+                    Log.e(TAG, "离线语音合成失败", t)
+                }
             }
             if (!ok) deleteFile(file)
+            if (cancelled.get() || rid != runId || epoch != synthEpoch) return@submit
             main.post {
-                if (rid != runId || epoch != synthEpoch) {
+                if (cancelled.get() || rid != runId || epoch != synthEpoch) {
                     deleteFile(file)
                     return@post
                 }
@@ -912,7 +932,8 @@ class TtsService : Service() {
         val pending = synthClips.values.toList()
         synthClips.clear()
         pending.forEach { clip ->
-            // 取消还在单线程队列里排队的合成任务，避免切音色/上一句/下一句后旧任务继续占用推理
+            // 排队中的任务直接取消，正在推理的任务通过协作标记在下一帧中止
+            clip.cancelled.set(true)
             clip.future?.cancel(false)
             deleteFile(clip.file)
         }

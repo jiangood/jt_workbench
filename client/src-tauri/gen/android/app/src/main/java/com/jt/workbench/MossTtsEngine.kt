@@ -51,7 +51,12 @@ class MossTtsEngine(
      * 合成一段（可含多句）文本，返回 48kHz 单声道 PCM。
      * 文本会按分词后的 token 数自动切段（每段 ≤ [MAX_TOKENS_PER_CHUNK]）并拼接。
      */
-    fun synthesize(text: String, voiceName: String): FloatArray {
+    fun synthesize(
+        text: String,
+        voiceName: String,
+        isCancelled: () -> Boolean = { false },
+    ): FloatArray {
+        checkCancelled(isCancelled)
         val prepared = prepareText(text)
         require(prepared.isNotBlank()) { "Empty text" }
         val voice = selectVoice(voiceName)
@@ -60,8 +65,9 @@ class MossTtsEngine(
         var total = 0
         val pauseSamples = (codecMeta.codecConfig.sampleRate * INTER_CHUNK_PAUSE_SECONDS).toInt()
         for ((index, tokenIds) in tokenChunks.withIndex()) {
+            checkCancelled(isCancelled)
             if (tokenIds.isEmpty()) continue
-            val pcm = synthesizeTokens(tokenIds, voice)
+            val pcm = synthesizeTokens(tokenIds, voice, isCancelled)
             if (pcm.isEmpty()) continue
             allChunks.add(pcm)
             total += pcm.size
@@ -70,6 +76,7 @@ class MossTtsEngine(
                 total += pauseSamples
             }
         }
+        checkCancelled(isCancelled)
         require(total > 0) { "No audio generated" }
         val merged = FloatArray(total)
         var offset = 0
@@ -90,11 +97,25 @@ class MossTtsEngine(
         }
     }
 
-    private fun synthesizeTokens(textTokenIds: IntArray, voice: BuiltinVoice): FloatArray {
+    private fun synthesizeTokens(
+        textTokenIds: IntArray,
+        voice: BuiltinVoice,
+        isCancelled: () -> Boolean,
+    ): FloatArray {
+        checkCancelled(isCancelled)
         val inputRows = buildInputRows(textTokenIds, voice)
+        checkCancelled(isCancelled)
         val prefillResult = runPrefill(inputRows)
-        val audioTokens = runDecode(prefillResult, manifest.generationDefaults.maxNewFrames)
-        return decodeAudioTokens(audioTokens)
+        val audioTokens = runDecode(prefillResult, manifest.generationDefaults.maxNewFrames, isCancelled)
+        checkCancelled(isCancelled)
+        val pcm = decodeAudioTokens(audioTokens)
+        checkCancelled(isCancelled)
+        return pcm
+    }
+
+    /** 合成中途放弃时抛出，调用方静默丢弃结果，避免旧音色继续占用单线程推理队列 */
+    private fun checkCancelled(isCancelled: () -> Boolean) {
+        if (isCancelled()) throw SynthesisCancelledException()
     }
 
     private fun resolveRelative(relativePath: String): File {
@@ -185,7 +206,11 @@ class MossTtsEngine(
         }
     }
 
-    private fun runDecode(prefillResult: PrefillResult, maxFrames: Int): List<IntArray> {
+    private fun runDecode(
+        prefillResult: PrefillResult,
+        maxFrames: Int,
+        isCancelled: () -> Boolean,
+    ): List<IntArray> {
         val cfg = manifest.ttsConfig
         val audioTokens = ArrayList<IntArray>()
         val rowWidth = cfg.nVq + 1
@@ -200,6 +225,8 @@ class MossTtsEngine(
 
         try {
             for (step in 0 until cappedMaxFrames) {
+                // 每个音频帧之间检查取消标记：切音色/跳句后能立刻中断旧推理
+                checkCancelled(isCancelled)
                 val frameResult = runLocalFixedSampledFrame(globalHidden, previousTokenSets, random)
                 if (!frameResult.shouldContinue) break
                 val audioRow = IntArray(rowWidth) { index ->
@@ -656,6 +683,8 @@ class MossTtsEngine(
         private val CLOSING_PUNCTUATION = setOf('"', '\'', '”', '’', ')', ']', '}', '）', '】', '》', '」', '』')
     }
 }
+
+internal class SynthesisCancelledException : RuntimeException("Synthesis cancelled")
 
 private fun readJson(file: File): JSONObject {
     require(file.isFile) { "Missing JSON file: ${file.absolutePath}" }
