@@ -12,7 +12,7 @@ import urllib.parse
 import uuid
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from typing import Any
 
@@ -663,6 +663,26 @@ def _enter_cooldown(db, config: Any, logger, exc: ZsxqApiError) -> str:
     return message
 
 
+TOPIC_DELETED_CODES = (404, 1001, 1003)
+
+
+def _is_topic_deleted_error(exc: ZsxqApiError) -> bool:
+    if exc.code in TOPIC_DELETED_CODES:
+        return True
+    message = str(exc.message or "")
+    return ("话题" in message or "主题" in message or "帖子" in message) and (
+        "删除" in message or "不存在" in message
+    )
+
+
+def _set_topic_deleted(row: ZsxqTopic, deleted: bool, *, now_ms: int | None = None) -> None:
+    ts = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    row.deleted = bool(deleted)
+    row.deleted_at = ts if deleted else None
+    row.delete_checked_at = ts
+    row.update_time = now()
+
+
 def _topic_author(topic: dict) -> str:
     q = topic.get("question") or {}
     owner = q.get("owner") or {}
@@ -859,6 +879,8 @@ def upsert_topic(db, ctx: SyncContext, group_id: str, topic_id: str, remote: dic
     row.last_comment_time = _trim(remote.get("last_comment_time")) or row.last_comment_time
     if not row.last_comment_time:
         row.last_comment_time = row.source_create_time
+    row.deleted = False
+    row.deleted_at = None
     row.update_time = now()
     db.add(row)
     db.flush()
@@ -1101,9 +1123,18 @@ def sync_topics(ctx: SyncContext, db, group_ids: list[str], logger) -> str:
                         existing_page += 1
                     if existing.visible is False:
                         continue
+                    changed = False
+                    if existing.deleted:
+                        existing.deleted = False
+                        existing.deleted_at = None
+                        existing.delete_checked_at = int(time.time() * 1000)
+                        changed = True
                     if existing.author in (None, "") or existing.author_id in (None, ""):
                         existing.author = existing.author or _topic_author(t) or None
                         existing.author_id = existing.author_id or _topic_author_id(t) or None
+                        changed = True
+                    if changed:
+                        existing.update_time = now()
                         ctx.changed_groups.add(gid)
                         db.commit()
                     if int(t.get("comments_count") or 0) > int(existing.comment_count or 0):
@@ -1137,6 +1168,74 @@ def sync_topics(ctx: SyncContext, db, group_ids: list[str], logger) -> str:
     return f"话题同步：{len(group_ids)} 个星球，新话题 {topics} 条，评论 {comments} 条，跳过已存在 {skipped} 条"
 
 
+def check_deleted_topics(ctx: SyncContext, db, group_ids: list[str], logger) -> str:
+    limit = max(0, min(int(ctx.config.get("zsxq.delete-check-batch") or 0), 50))
+    if limit <= 0:
+        return "删除检测关闭"
+    if not group_ids:
+        return "删除检测：0 条"
+    rows = (
+        db.execute(
+            select(ZsxqTopic)
+            .where(ZsxqTopic.group_id.in_(group_ids))
+            .where(ZsxqTopic.visible.is_not(False))
+            .where(or_(ZsxqTopic.deleted.is_(None), ZsxqTopic.deleted.is_not(True)))
+            .order_by(
+                ZsxqTopic.delete_checked_at.is_not(None),
+                ZsxqTopic.delete_checked_at.asc(),
+                ZsxqTopic.source_create_time.desc(),
+            )
+            .limit(limit)
+        )
+        .scalars()
+        .all()
+    )
+    checked = marked = restored = 0
+    for row in rows:
+        tid = _trim(row.topic_id)
+        if not tid:
+            continue
+        ts = int(time.time() * 1000)
+        try:
+            detail = ctx.client.topic_detail(tid)
+        except ZsxqApiError as exc:
+            if exc.code in (1059, 40001, 429):
+                raise
+            checked += 1
+            if _is_topic_deleted_error(exc):
+                if not row.deleted:
+                    _set_topic_deleted(row, True, now_ms=ts)
+                    marked += 1
+                else:
+                    row.delete_checked_at = ts
+                if row.group_id:
+                    ctx.changed_groups.add(row.group_id)
+            else:
+                row.delete_checked_at = ts
+            ctx.pause(1)
+            continue
+        checked += 1
+        if not detail:
+            if not row.deleted:
+                _set_topic_deleted(row, True, now_ms=ts)
+                marked += 1
+            else:
+                row.delete_checked_at = ts
+            if row.group_id:
+                ctx.changed_groups.add(row.group_id)
+        elif row.deleted:
+            _set_topic_deleted(row, False, now_ms=ts)
+            restored += 1
+            if row.group_id:
+                ctx.changed_groups.add(row.group_id)
+        else:
+            row.delete_checked_at = ts
+        ctx.pause(1)
+    db.flush()
+    extra = f"，恢复 {restored} 条" if restored else ""
+    return f"删除检测：检查 {checked} 条，标记已删除 {marked} 条{extra}"
+
+
 def backfill_topics(ctx: SyncContext, db, group_ids: list[str], logger) -> str:
     topics = comments = skipped = 0
     for gid in group_ids:
@@ -1165,9 +1264,18 @@ def backfill_topics(ctx: SyncContext, db, group_ids: list[str], logger) -> str:
                     skipped += 1
                     if existing.visible is False:
                         continue
+                    changed = False
+                    if existing.deleted:
+                        existing.deleted = False
+                        existing.deleted_at = None
+                        existing.delete_checked_at = int(time.time() * 1000)
+                        changed = True
                     if existing.author in (None, "") or existing.author_id in (None, ""):
                         existing.author = existing.author or _topic_author(t) or None
                         existing.author_id = existing.author_id or _topic_author_id(t) or None
+                        changed = True
+                    if changed:
+                        existing.update_time = now()
                         ctx.changed_groups.add(gid)
                         db.commit()
                     continue
@@ -1199,7 +1307,16 @@ def backfill_comments(ctx: SyncContext, db, logger) -> str:
     limit = max(0, min(int(ctx.config.get("zsxq.comment-backfill-batch") or 20), 200))
     if limit <= 0:
         return "评论回填关闭"
-    rows = db.execute(select(ZsxqTopic).where(ZsxqTopic.visible.is_not(False)).order_by(ZsxqTopic.source_create_time.desc())).scalars().all()
+    rows = (
+        db.execute(
+            select(ZsxqTopic)
+            .where(ZsxqTopic.visible.is_not(False))
+            .where(or_(ZsxqTopic.deleted.is_(None), ZsxqTopic.deleted.is_not(True)))
+            .order_by(ZsxqTopic.source_create_time.desc())
+        )
+        .scalars()
+        .all()
+    )
     candidates = [r for r in rows if r.comment_synced_at is None or (r.comment_count or 0) > 0 and r.comment_synced_at is None]
     if not candidates:
         candidates = rows[:limit]
@@ -1217,7 +1334,15 @@ def backfill_comments(ctx: SyncContext, db, logger) -> str:
 
 def backfill_images_files(ctx: SyncContext, db, logger) -> str:
     images_done = files_done = 0
-    rows = db.execute(select(ZsxqTopic).where(ZsxqTopic.visible.is_not(False))).scalars().all()
+    rows = (
+        db.execute(
+            select(ZsxqTopic)
+            .where(ZsxqTopic.visible.is_not(False))
+            .where(or_(ZsxqTopic.deleted.is_(None), ZsxqTopic.deleted.is_not(True)))
+        )
+        .scalars()
+        .all()
+    )
     limit = max(0, min(int(ctx.config.get("zsxq.image-backfill-batch") or 10), 500))
     for row in rows:
         if images_done >= limit:
@@ -1289,7 +1414,10 @@ def sync_all(settings, session_factory, logger) -> str:
             db.commit()
             group_ids = _active_group_ids(db, remote_groups)
             try:
-                parts = [sync_topics(ctx, db, group_ids, logger)]
+                parts = [
+                    sync_topics(ctx, db, group_ids, logger),
+                    check_deleted_topics(ctx, db, group_ids, logger),
+                ]
                 last_ok = _state_get(db, "columns_last_ok") or 0
                 interval = (config.get("zsxq.column-sync-interval-hours") or 24) * 3600000
                 if int(time.time() * 1000) - last_ok >= interval:
@@ -1431,9 +1559,9 @@ def sync_one_topic(settings, session_factory, topic_id: str, logger) -> dict:
             except ZsxqApiError as exc:
                 if exc.code in (1059, 40001, 429):
                     return {"status": "FAILED", "message": _enter_cooldown(db, config, logger, exc)}
-                if exc.code in (404, 1001, 1003):
+                if _is_topic_deleted_error(exc):
                     if local is not None:
-                        local.visible = False
+                        _set_topic_deleted(local, True)
                         db.flush()
                         db.commit()
                         if local.group_id:
@@ -1441,13 +1569,27 @@ def sync_one_topic(settings, session_factory, topic_id: str, logger) -> dict:
                                 settings,
                                 db,
                                 group_ids=[local.group_id],
-                                message=f"话题已隐藏 topicId={tid}",
+                                message=f"话题已标记为已删除 topicId={tid}",
                                 sync_at=int(time.time() * 1000),
                                 logger=logger,
                             )
-                    return {"status": "SUCCESS", "message": f"话题已在星球侧删除，已标记隐藏 topicId={tid}"}
+                    return {"status": "SUCCESS", "message": f"话题已在星球侧删除，已标记为已删除 topicId={tid}"}
                 return {"status": "FAILED", "message": f"话题拉取失败：{exc.message}"}
             if not detail:
+                if local is not None:
+                    _set_topic_deleted(local, True)
+                    db.flush()
+                    db.commit()
+                    if local.group_id:
+                        zsxq_netdisk.export_topics(
+                            settings,
+                            db,
+                            group_ids=[local.group_id],
+                            message=f"话题已标记为已删除 topicId={tid}",
+                            sync_at=int(time.time() * 1000),
+                            logger=logger,
+                        )
+                    return {"status": "SUCCESS", "message": f"话题已在星球侧删除，已标记为已删除 topicId={tid}"}
                 return {"status": "FAILED", "message": f"话题不存在或已删除 topicId={tid}"}
             gid = local.group_id if local and local.group_id else _trim((detail.get("group") or {}).get("group_id"))
             column_id = local.column_id if local and local.column_id else None

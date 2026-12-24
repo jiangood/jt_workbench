@@ -236,6 +236,10 @@ struct Topic {
     #[serde(default = "default_true")]
     visible: bool,
     #[serde(default)]
+    deleted: bool,
+    #[serde(default)]
+    deleted_at: Option<i64>,
+    #[serde(default)]
     topic_uid: Option<String>,
     #[serde(default)]
     digested: bool,
@@ -344,6 +348,10 @@ struct TopicIndexEntry {
     #[serde(default = "default_true")]
     visible: bool,
     #[serde(default)]
+    deleted: bool,
+    #[serde(default)]
+    deleted_at: Option<i64>,
+    #[serde(default)]
     topic_uid: Option<String>,
     #[serde(default)]
     digested: bool,
@@ -408,6 +416,8 @@ impl TopicIndexEntry {
             images: topic.images.clone(),
             cover: topic.cover.clone(),
             visible: topic.visible,
+            deleted: topic.deleted,
+            deleted_at: topic.deleted_at,
             topic_uid: topic.topic_uid.clone(),
             digested: topic.digested,
             article_title: topic.article_title.clone(),
@@ -705,6 +715,15 @@ fn union_files(a: Vec<TopicFile>, b: Vec<TopicFile>) -> Vec<TopicFile> {
     map.into_values().collect()
 }
 
+fn mark_topic_deleted(topic: &mut Topic) {
+    let ts = now_ms();
+    topic.deleted = true;
+    if topic.deleted_at.is_none() {
+        topic.deleted_at = Some(ts);
+    }
+    topic.update_time = ts;
+}
+
 fn merge_topic(local: Topic, remote: Topic) -> Topic {
     let (newer, older) = if remote.update_time >= local.update_time {
         (remote, local)
@@ -713,6 +732,18 @@ fn merge_topic(local: Topic, remote: Topic) -> Topic {
     };
     let mut merged = newer;
     merged.visible = merged.visible && older.visible;
+    let deleted = merged.deleted || older.deleted;
+    if deleted {
+        merged.deleted_at = match (merged.deleted_at, older.deleted_at) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+    } else {
+        merged.deleted_at = None;
+    }
+    merged.deleted = deleted;
     merged.comments = union_comments(older.comments, merged.comments);
     merged.files = union_files(older.files, merged.files);
     for key in older.images {
@@ -2454,6 +2485,8 @@ async fn apply_topic(
     images_dir: &Path,
 ) -> Topic {
     let mut topic = existing.unwrap_or_else(|| Topic::new(topic_id, group_id));
+    topic.deleted = false;
+    topic.deleted_at = None;
     let uid = json_text(remote, "topic_uid");
     if !uid.is_empty() {
         topic.topic_uid = Some(uid);
@@ -3620,6 +3653,8 @@ pub fn zsxq_column_toc(app: AppHandle, column_id: String) -> Result<Value, Strin
                 "id": t.topic_id,
                 "title": topic_index_title(t),
                 "sourceCreateTime": t.source_create_time,
+                "deleted": t.deleted,
+                "deletedAt": t.deleted_at,
             })
         })
         .collect();
@@ -3869,12 +3904,12 @@ pub async fn zsxq_sync_topic(app: AppHandle, topic_id: String) -> Result<Value, 
         Ok(Some(detail)) => detail,
         Ok(None) => {
             if let Some(mut topic) = local_topic {
-                topic.visible = false;
+                mark_topic_deleted(&mut topic);
                 let mut topics = load_group_topics(&app, &gid)?;
                 topics.insert(tid.clone(), topic);
                 save_group_topics(&app, &mut meta, &gid, &topics)?;
                 save_meta(&app, &meta)?;
-                let mut value = json!({"status": "SUCCESS", "message": format!("话题已在星球侧删除，已标记隐藏 topicId={tid}")});
+                let mut value = json!({"status": "SUCCESS", "message": format!("话题已在星球侧删除，已标记为已删除 topicId={tid}")});
                 let push = cloud_push_all(&app, false).await;
                 attach_cloud_warning(&mut value, push);
                 return Ok(value);
@@ -3889,14 +3924,19 @@ pub async fn zsxq_sync_topic(app: AppHandle, topic_id: String) -> Result<Value, 
                 save_meta(&app, &meta)?;
                 return Ok(json!({"status": "COOLDOWN", "message": message}));
             }
-            if matches!(sync_err.code, 404 | 1001 | 1003) {
+            if matches!(sync_err.code, 404 | 1001 | 1003)
+                || ((sync_err.message.contains("删除") || sync_err.message.contains("不存在"))
+                    && (sync_err.message.contains("话题")
+                        || sync_err.message.contains("主题")
+                        || sync_err.message.contains("帖子")))
+            {
                 if let Some(mut topic) = local_topic {
-                    topic.visible = false;
+                    mark_topic_deleted(&mut topic);
                     let mut topics = load_group_topics(&app, &gid)?;
                     topics.insert(tid.clone(), topic);
                     save_group_topics(&app, &mut meta, &gid, &topics)?;
                     save_meta(&app, &meta)?;
-                    let mut value = json!({"status": "SUCCESS", "message": format!("话题已在星球侧删除，已标记隐藏 topicId={tid}")});
+                    let mut value = json!({"status": "SUCCESS", "message": format!("话题已在星球侧删除，已标记为已删除 topicId={tid}")});
                     let push = cloud_push_all(&app, false).await;
                     attach_cloud_warning(&mut value, push);
                     return Ok(value);
@@ -4359,6 +4399,8 @@ mod tests {
         local.update_time = 10;
         local.images = vec!["a.jpg".into()];
         local.visible = false;
+        local.deleted = true;
+        local.deleted_at = Some(50);
         local.comments.push(Comment {
             comment_id: "c1".into(),
             text: "本机评论".into(),
@@ -4374,6 +4416,8 @@ mod tests {
         });
         let merged = merge_topic(local, remote);
         assert!(!merged.visible);
+        assert!(merged.deleted);
+        assert_eq!(merged.deleted_at, Some(50));
         assert_eq!(merged.comments.len(), 2);
         assert_eq!(merged.images.len(), 2);
         assert!(merged.images.contains(&"a.jpg".to_string()));
@@ -4420,6 +4464,8 @@ mod tests {
         });
         let mut existing = Topic::new("t1", "g1");
         existing.visible = false;
+        existing.deleted = true;
+        existing.deleted_at = Some(1);
         let topic = tauri::async_runtime::block_on(apply_topic(
             "t1",
             "g1",
@@ -4430,6 +4476,8 @@ mod tests {
         ));
         assert_eq!(topic.topic_id, "t1");
         assert!(!topic.visible);
+        assert!(!topic.deleted);
+        assert!(topic.deleted_at.is_none());
         assert_eq!(topic.author.as_deref(), Some("星主"));
         assert_eq!(topic.author_id.as_deref(), Some("1001"));
         assert!(topic.digested);

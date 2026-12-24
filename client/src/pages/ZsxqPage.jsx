@@ -108,6 +108,7 @@ function TopicTags({topic}) {
     const isOwner = !!topic?.groupOwner && topic?.author === topic?.groupOwner;
     return (
         <>
+            {topic?.deleted ? <span className={authorTagClass('deleted')}>已删除</span> : null}
             {isOwner ? <span className={authorTagClass('owner')}>星主</span> : null}
             {isQa ? <span className={authorTagClass('qa')}>问答</span> : null}
             {topic?.digested ? <span className={authorTagClass('digest')}>精华</span> : null}
@@ -1074,7 +1075,10 @@ export default function ZsxqPage() {
                             >
                                 <span className="zsxq-toc-index">{index + 1}</span>
                                 <span className="zsxq-toc-main">
-                                    <span className="zsxq-toc-title">{entry.title || '无标题'}</span>
+                                    <span className="zsxq-toc-title">
+                                        {entry.deleted ? <span className={authorTagClass('deleted')}>已删除</span> : null}
+                                        {entry.title || '无标题'}
+                                    </span>
                                     <span className="zsxq-toc-time">{formatZsxqTime(entry.sourceCreateTime)}</span>
                                 </span>
                                 <span className="zsxq-toc-arrow">›</span>

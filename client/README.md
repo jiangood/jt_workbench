@@ -31,7 +31,7 @@
 知识星球模块：
 
 - 在「知识星球」页首次使用时粘贴浏览器 `api.zsxq.com` 请求头里的完整 Cookie（必须包含 `zsxq_access_token`），Cookie 保存到百度网盘 `.db/知识星球/config.json`，本机 `zsxq/config.json`（0600 权限）保留一份缓存供离线使用；后台 worker 定时任务优先读取网盘 Cookie，清除 Cookie 会同时清除网盘配置且不会删除已同步内容；
-- 后台 worker 已恢复知识星球定时任务（`zsxqSync` 每 30 分钟增量、`zsxqCommentBackfill` 每 30 分钟评论回填、`zsxqBackfill` 每小时历史回填），并把结果合并导出到网盘 `.db/知识星球/meta.json`、`.db/知识星球/topics/<group>.json` 与 `知识星球图片/`；客户端打开时先拉取共享数据，也可手动点击「同步」/「更多 → 历史回填」触发；
+- 后台 worker 已恢复知识星球定时任务（`zsxqSync` 每 15 分钟增量并检测帖子删除状态、`zsxqCommentBackfill` 每 30 分钟评论回填、`zsxqBackfill` 每小时历史回填），并把结果合并导出到网盘 `.db/知识星球/meta.json`、`.db/知识星球/topics/<group>.json` 与 `知识星球图片/`；客户端打开时先拉取共享数据，也可手动点击「同步」/「更多 → 历史回填」触发；
 - 客户端「同步」拉取各星球最新话题与专栏列表/首屏（专栏默认 24 小时同步一次），「更多 → 历史回填」按游标向更早翻页补全历史话题与专栏，均支持「取消」；页面加载与「刷新」会先拉取网盘中的最新 Cookie 与数据并合并到本机缓存；
 - 同步沿用服务端的风控策略：App `authorization` token + 固定设备号、请求间隔与随机抖动、1059/40001 原地退避重试、触发后风控冷却（240 分钟起逐次翻倍，最长 12 小时，更换 Cookie 自动清空冷却）；
 - 网盘数据：`.db/知识星球/config.json`（共享 Cookie）、`.db/知识星球/meta.json`（星球/专栏/游标/风控状态）、`.db/知识星球/topics/<group>.json`（话题/评论/附件元数据）、`知识星球图片/<sha1>.<ext>`（图片）；本机缓存：`zsxq/meta.json`、`zsxq/topics/<group>.json`、`zsxq/index/<group>.json`（列表轻量索引）、`zsxq/media/images/`、`zsxq/media/files/`（附件按需下载缓存）、`music/index.json`（音乐曲库轻量索引与音频标签缓存）、`music/`（音乐音频与歌词缓存）；

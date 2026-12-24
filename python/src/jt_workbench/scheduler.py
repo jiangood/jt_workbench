@@ -39,7 +39,7 @@ def _run_reminder_scan(settings, logger) -> str:
 
 
 JOBS: dict[str, JobDef] = {
-    "zsxqSync": JobDef("zsxqSync", "知识星球同步", (0, 30), _run_zsxq_sync),
+    "zsxqSync": JobDef("zsxqSync", "知识星球同步", (0, 15, 30, 45), _run_zsxq_sync),
     "zsxqCommentBackfill": JobDef(
         "zsxqCommentBackfill", "知识星球评论回填", (10, 40), _run_zsxq_comment_backfill
     ),

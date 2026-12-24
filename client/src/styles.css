@@ -6059,6 +6059,11 @@ p {
     white-space: nowrap;
 }
 
+.zsxq-tag-deleted {
+    background: #fde8e8;
+    color: #b42318;
+}
+
 .zsxq-tag-owner {
     background: #fce8f0;
     color: #a63b68;
@@ -6214,6 +6219,11 @@ p {
     color: var(--text);
     line-height: 1.45;
     word-break: break-word;
+}
+
+.zsxq-toc-title .zsxq-tag {
+    margin-right: 6px;
+    vertical-align: 1px;
 }
 
 .zsxq-column-row-desc {

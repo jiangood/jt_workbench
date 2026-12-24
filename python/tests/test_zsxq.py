@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 
+from sqlalchemy import select
+
 from jt_workbench.models import ZsxqColumn, ZsxqComment, ZsxqFile, ZsxqGroup, ZsxqTopic
 from jt_workbench.services import zsxq as service
 from jt_workbench.services import zsxq_netdisk
@@ -134,6 +136,9 @@ def test_sync_all_collects_and_exports_to_netdisk(settings, fake_baidu, monkeypa
         def comments(self, topic_id, end_time=None):
             return {"comments": []}
 
+        def topic_detail(self, topic_id):
+            return {"topic_id": topic_id, "type": "talk", "talk": {"text": "hello"}}
+
     monkeypatch.setattr(service, "ZsxqApiClient", FakeApi)
     monkeypatch.setattr(service.SyncContext, "pause", lambda self, seconds: None)
     logger = Logger()
@@ -143,3 +148,67 @@ def test_sync_all_collects_and_exports_to_netdisk(settings, fake_baidu, monkeypa
     assert meta["topicCounts"]["g1"] == 1
     topics = json.loads(fake_baidu.files["/apps/music-test-app/.db/知识星球/topics/g1.json"].decode("utf-8"))
     assert "10001" in topics["topics"]
+
+
+def test_delete_check_marks_deleted_and_restores(settings, fake_baidu, monkeypatch):
+    zsxq_netdisk.save_cookie(settings, "zsxq_access_token=test")
+    with settings.session_factory() as db:
+        db.add(ZsxqGroup(id="g1", name="测试星球", owner_id="1", owner="星主", enabled=True))
+        db.add(
+            ZsxqTopic(
+                id=uuid7(),
+                topic_id="10001",
+                group_id="g1",
+                author="成员",
+                digest="正文",
+                visible=True,
+                source_create_time="2026-12-20T10:00:00.000+0800",
+            )
+        )
+        db.commit()
+
+    class FakeApi:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def groups(self):
+            return [{"group_id": "g1", "name": "测试星球", "owner": {"user_id": "1", "name": "星主"}}]
+
+        def topics(self, group_id, end_time=None):
+            return []
+
+        def columns(self, group_id):
+            return []
+
+        def comments(self, topic_id, end_time=None):
+            return {"comments": []}
+
+        def topic_detail(self, topic_id):
+            raise service.ZsxqApiError(404, "话题不存在")
+
+    monkeypatch.setattr(service, "ZsxqApiClient", FakeApi)
+    monkeypatch.setattr(service.SyncContext, "pause", lambda self, seconds: None)
+    message = service.sync_all(settings, settings.session_factory, Logger())
+    assert "删除检测：检查 1 条，标记已删除 1 条" in message, message
+    with settings.session_factory() as db:
+        row = db.execute(select(ZsxqTopic).where(ZsxqTopic.topic_id == "10001")).scalars().one()
+        assert row.deleted is True
+        assert row.visible is True
+        assert row.deleted_at
+    topics = json.loads(
+        fake_baidu.files["/apps/music-test-app/.db/知识星球/topics/g1.json"].decode("utf-8")
+    )
+    assert topics["topics"]["10001"]["deleted"] is True
+    assert topics["topics"]["10001"]["visible"] is True
+
+    class RestoredApi(FakeApi):
+        def topic_detail(self, topic_id):
+            return {"topic_id": topic_id, "type": "talk", "talk": {"text": "hello"}}
+
+    monkeypatch.setattr(service, "ZsxqApiClient", RestoredApi)
+    message = service.sync_one_topic(settings, settings.session_factory, "10001", Logger())
+    assert message["status"] == "SUCCESS"
+    with settings.session_factory() as db:
+        row = db.execute(select(ZsxqTopic).where(ZsxqTopic.topic_id == "10001")).scalars().one()
+        assert row.deleted is False
+        assert row.deleted_at is None

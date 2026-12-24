@@ -86,6 +86,9 @@ class ZsxqTopic(AuditMixin, Base):
     file_fail_count = Column(Integer, nullable=True, default=0)
     cover = Column(String(2048), nullable=True)
     visible = Column(Boolean, nullable=True, default=True)
+    deleted = Column(Boolean, nullable=True, default=False)
+    deleted_at = Column(BigInteger, nullable=True)
+    delete_checked_at = Column(BigInteger, nullable=True)
     topic_id = Column(String(255), nullable=True)
     topic_uid = Column(String(128), nullable=True)
     digested = Column(Boolean, nullable=True, default=False)
@@ -170,6 +173,30 @@ ZSXQ_TABLES = (
 )
 
 
+_ADDED_COLUMNS = {
+    "zsxq_topic": (
+        ("deleted", "BOOLEAN DEFAULT 0"),
+        ("deleted_at", "BIGINT"),
+        ("delete_checked_at", "BIGINT"),
+    ),
+}
+
+
+def _ensure_sqlite_columns(engine) -> None:
+    """兼容旧 worker 数据库：create_all 不会给已有表补列，这里按需 ALTER TABLE。"""
+    with engine.begin() as conn:
+        for table, columns in _ADDED_COLUMNS.items():
+            existing = {
+                str(row[1])
+                for row in conn.exec_driver_sql(f'PRAGMA table_info("{table}")').fetchall()
+            }
+            if not existing:
+                continue
+            for name, ddl in columns:
+                if name not in existing:
+                    conn.exec_driver_sql(f'ALTER TABLE "{table}" ADD COLUMN "{name}" {ddl}')
+
+
 def init_database(settings):
     engine = create_engine(
         f"sqlite:///{settings.db_path}",
@@ -188,6 +215,7 @@ def init_database(settings):
 
     settings.db_path.parent.mkdir(parents=True, exist_ok=True)
     Base.metadata.create_all(engine)
+    _ensure_sqlite_columns(engine)
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     settings.session_factory = factory
     return engine, factory

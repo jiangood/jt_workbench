@@ -316,6 +316,8 @@ def _topic_payload(
         "imageSyncedAt": topic.image_synced_at,
         "cover": cover,
         "visible": True if topic.visible is None else bool(topic.visible),
+        "deleted": bool(topic.deleted),
+        "deletedAt": topic.deleted_at,
         "topicUid": topic.topic_uid,
         "digested": bool(topic.digested),
         "articleTitle": topic.article_title,

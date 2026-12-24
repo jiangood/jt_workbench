@@ -54,7 +54,7 @@ SYS_DATA_DIR=./data jt-worker migrate       # 从旧 open-admin.db 迁移数据�
 
 | 任务 | 调度（Asia/Shanghai） | 说明 |
 |------|------------------------|------|
-| `zsxqSync` | 每 30 分钟（:00 / :30） | 增量同步最新话题，按 24h 间隔同步专栏 |
+| `zsxqSync` | 每 15 分钟（:00 / :15 / :30 / :45） | 增量同步最新话题、检测已知帖删除状态，按 24h 间隔同步专栏 |
 | `zsxqCommentBackfill` | 每 30 分钟（:10 / :40） | 历史评论、楼中楼与评论图片回填 |
 | `zsxqBackfill` | 每小时 :20 | 历史话题/专栏/图片/附件完整回填（可设 `ZSXQ_BACKFILL_ENABLED=false` 关闭） |
 | `reminderScan` | 每 10 分钟 | 读取网盘 `.db/提醒/reminders.json`，按提醒时刻通过 SMTP 发送邮件 |
@@ -67,7 +67,7 @@ SYS_DATA_DIR=./data jt-worker migrate       # 从旧 open-admin.db 迁移数据�
 
 - 百度：`BAIDU_APP_KEY` / `BAIDU_SECRET_KEY` / `BAIDU_APP_NAME` / `BAIDU_CACHE_MAX_MB`，兼容旧 `SYS_FILE_BAIDU_*`；令牌保存在 `/data/baidu-token.json`（或 `BAIDU_ACCESS_TOKEN` / `BAIDU_REFRESH_TOKEN`）。
 - 邮件：`SMTP_HOST` / `SMTP_PORT` / `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_FROM_NAME` / `SMTP_TO` / `SMTP_SSL` / `SMTP_STARTTLS`；未配置 `SMTP_HOST` 时使用 `EMAIL_PROVIDER`（qq/exmail/163/126/outlook/gmail/aliyun）及 `email.username/password/default-to`（可从旧库自动导入）。
-- 知识星球：`ZSXQ_COOKIE` 可作兜底，其余批次/间隔/冷却参数可用 `ZSXQ_HEAD_PAGES`、`ZSXQ_COMMENT_BACKFILL_BATCH` 等环境变量覆盖。
+- 知识星球：`ZSXQ_COOKIE` 可作兜底，其余批次/间隔/冷却参数可用 `ZSXQ_HEAD_PAGES`、`ZSXQ_COMMENT_BACKFILL_BATCH`、`ZSXQ_DELETE_CHECK_BATCH` 等环境变量覆盖。
 - 数据目录：`SYS_DATA_DIR`（默认 `/data`）；旧库路径 `LEGACY_DB_PATH`（默认 `${SYS_DATA_DIR}/open-admin.db`）；worker 本地库 `WORKER_DB_PATH`（默认 `${SYS_DATA_DIR}/worker.db`）。
 
 ## 发布与运维
