@@ -75,6 +75,6 @@ SYS_DATA_DIR=./data jt-worker migrate       # 从旧 open-admin.db 迁移数据�
 
 - **版本号同步**：每次发布新版本时执行 `node client/scripts/set-version.mjs X.Y.Z`，同步 `client/package.json`、`client/src-tauri` 配置、`python/pyproject.toml`、`python/src/jt_workbench/__init__.py` 与根 `VERSION`。
 - `release.yml`：push `vX.Y.Z` tag 时运行 worker 检查并构建推送 `ghcr.io/jiangood/jt_workbench:latest`（amd64），同时创建 GitHub Release。
-- `clients.yml`：同一 tag 上构建 Windows NSIS 安装包与 Android APK、更新签名和 `latest.json`，附加到同一 GitHub Release。
+- `clients.yml`：由 `release.yml` 在发布 tag 时以 `main` ref 触发（checkout 指定 tag 代码、`publish=true`），构建 Windows NSIS 安装包与 Android APK、更新签名和 `latest.json`，附加到同一 GitHub Release；手动 `workflow_dispatch` 时可按需指定 `version` / `ref` / `publish`。
 - 线上由 Watchtower 监控 `:latest` 自动更新 worker 容器；容器无端口，数据卷 `./data:/data`。详见 `deploy/README.md`。
 - **禁止直操作生产**：线上变更走发布流程；不得直接修改线上数据库/网盘数据（经明确授权的低风险内容标记除外）。

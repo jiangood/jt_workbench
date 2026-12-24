@@ -1,17 +1,25 @@
 name: clients
 
 # 跨端客户端（Tauri 2 + React）：Windows 桌面端与 Android。
-# push v* tag 时构建并附加到 release.yml 创建的 GitHub Release；也可 workflow_dispatch 手动出包。
+# 由 release.yml 在发布 tag 时通过 workflow_dispatch（触发 ref 固定为 main）调用，
+# 这样 Rust/Gradle 缓存都归属默认分支 main，后续发布可持续复用；checkout 指定 ref 构建 tag 对应代码。
+# 也可手动 workflow_dispatch 出包（publish=false 时不会上传到 GitHub Release）。
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       version:
         description: "版本号（留空则读取 tag 或 VERSION，例如 2.4.0）"
         required: false
         type: string
+      ref:
+        description: "构建代码的 git ref（留空使用当前分支，发布时传入 tag 如 v2.38.2）"
+        required: false
+        type: string
+      publish:
+        description: "构建完成后是否附加到对应 GitHub Release（true/false）"
+        required: false
+        type: string
+        default: "false"
 
 permissions:
   contents: write
@@ -28,13 +36,17 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
       - name: Resolve version
         id: version
         shell: bash
         env:
           INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
         run: |
           set -euo pipefail
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
@@ -48,7 +60,15 @@ jobs:
             echo "::error::Invalid version: $VERSION"
             exit 1
           fi
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            PUBLISH="true"
+          elif [ "${INPUT_PUBLISH:-}" = "true" ]; then
+            PUBLISH="true"
+          else
+            PUBLISH="false"
+          fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
 
   windows:
     needs: resolve
@@ -58,6 +78,8 @@ jobs:
       VERSION: ${{ needs.resolve.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -107,7 +129,7 @@ jobs:
           if-no-files-found: error
 
       - name: Attach to GitHub Release
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        if: needs.resolve.outputs.publish == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -135,6 +157,8 @@ jobs:
       VERSION: ${{ needs.resolve.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -144,7 +168,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+          targets: aarch64-linux-android
 
       - name: Cache Rust
         uses: Swatinem/rust-cache@v2
@@ -215,7 +239,7 @@ jobs:
           if-no-files-found: error
 
       - name: Attach to GitHub Release
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        if: needs.resolve.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -238,6 +262,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -270,7 +296,7 @@ jobs:
           if-no-files-found: error
 
       - name: Attach latest.json to GitHub Release
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        if: needs.resolve.outputs.publish == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

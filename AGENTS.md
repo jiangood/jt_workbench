@@ -9,7 +9,7 @@
 - `deploy/`：Docker Compose 基座（worker 容器 + Watchtower，无端口、数据卷 `/data`）；仓库根 `Dockerfile` 为 worker 镜像
 - `docs/`：项目与同步说明文档（`docs/zsxq-sync.md`、`docs/notes-netdisk.md` 等）
 - `tools/`：个人研究/辅助脚本（非主程序）
-- `.github/workflows/`：`release.yml`（worker 检查、构建并推送 `ghcr.io/jiangood/jt_workbench:latest` amd64、创建 GitHub Release）、`clients.yml`（Windows / Android 客户端安装包、更新签名与 `latest.json`）、`cleanup-releases.yml`（每周清理旧 Release，仅保留最新 3 个版本）
+- `.github/workflows/`：`release.yml`（worker 检查、构建并推送 `ghcr.io/jiangood/jt_workbench:latest` amd64、创建 GitHub Release，并以 `main` 为触发 ref 调度 `clients.yml` 复用缓存）、`clients.yml`（Windows / Android 客户端安装包、更新签名与 `latest.json`）、`cleanup-releases.yml`（每周清理旧 Release，仅保留最新 3 个版本）
 - 参考旧项目：`D:\ws\workbench`（只读）
 
 ## Git
@@ -20,7 +20,7 @@
   - 客户端前端变更跑 `cd client && npm ci --registry=https://registry.npmmirror.com && npm run build`
   - 客户端 Rust 变更跑 `cargo test --manifest-path client/src-tauri/Cargo.toml`
   - Android APK / Windows 安装包由 `clients.yml` 构建
-- 直推 `main` **不会触发构建或发布**（`release.yml` 仅 `v*` tag push / `workflow_dispatch` 触发）；发布前务必完成本地自检；触发工作流后需主动监控直至完成。
+- 直推 `main` **不会触发构建或发布**（`release.yml` 仅 `v*` tag push / `workflow_dispatch` 触发；它再以 `main` ref 触发 `clients.yml` 构建设定 tag 的代码）；发布前务必完成本地自检；触发工作流后需主动监控直至完成。
 - 版本号同步：发布前执行 `node client/scripts/set-version.mjs X.Y.Z`（同步客户端 package/tauri/cargo/lock、`python/pyproject.toml`、`python/src/jt_workbench/__init__.py`、根 `VERSION`）。
 
 ## 开发约定
@@ -38,7 +38,7 @@
 
 ## 发布与运维
 
-- **版本发布**：push `vX.Y.Z` tag（或 `workflow_dispatch`）触发 `release.yml` 构建并推送 worker `:latest` 镜像、创建 GitHub Release；`clients.yml` 在同一 tag 上构建客户端安装包、更新签名与 `latest.json`。
+- **版本发布**：push `vX.Y.Z` tag（或 `workflow_dispatch`）触发 `release.yml` 构建并推送 worker `:latest` 镜像、创建 GitHub Release；`release.yml` 随后以 `main` 为触发 ref 调用 `clients.yml`（checkout 传入的 tag 代码，`publish=true`）构建客户端安装包、更新签名与 `latest.json` 并附加到该 Release，Rust/Gradle 缓存归属默认分支以便后续发布复用。
 - **线上自动更新**：目标机由 Watchtower 监控 `ghcr.io/jiangood/jt_workbench:latest`，约每 5 分钟检查一次；发现新镜像后自动拉取、按 60 秒优雅停止旧容器、启动新容器并清理旧镜像。tag 发布成功后即进入自动部署队列，**不要默认要求手工 `docker compose pull && up -d`**；发布后应监控 Watchtower 日志和线上健康状态（worker 无 HTTP 端口，可看日志中的启动与任务输出）。
 - 部署 compose 使用 GHCR 地址 `ghcr.io/jiangood/jt_workbench:latest`；数据卷 `./data:/data`（容器内 `/data`）保存配置、令牌、worker SQLite 与迁移状态。`docker compose pull && docker compose up -d` 仅作为无 Watchtower 环境或应急恢复的手动方式（包为私有时目标机需先 `docker login ghcr.io`；详见 `deploy/README.md`）。
 - 首次切换到 worker 时，容器会自动读取 `/data/open-admin.db` 导入配置/令牌、复制知识星球表并迁移提醒/鱼池数据到网盘；旧数据库保留用于回滚。不要把旧库提前删除。

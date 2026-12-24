@@ -89,7 +89,7 @@ npm run tauri build -- --debug --no-bundle
 
 - 桌面端使用 `tauri-plugin-updater`，配置位于 `src-tauri/tauri.conf.json` 的 `plugins.updater`，默认读取 GitHub Release 最新版的 `latest.json`（`gh-proxy.com` 作为备用地址）；
 - 更新包签名使用仓库 secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，对应公钥写入 `tauri.conf.json`；**请勿随意更换密钥**，否则已安装客户端将无法验证后续更新；
-- `.github/workflows/clients.yml` 构建 Windows 安装包时生成 `.sig` 签名，`manifest` 作业通过 `client/scripts/make-update-manifest.mjs` 汇总为 `latest.json` 并附加到 Release；
+- `.github/workflows/clients.yml` 由 `release.yml` 在 tag 发布时以 `main` ref 调度（checkout 发布 tag 代码），构建 Windows 安装包时生成 `.sig` 签名，`manifest` 作业通过 `client/scripts/make-update-manifest.mjs` 汇总为 `latest.json` 并附加到 Release；
 - Android 不支持 Tauri Updater：设置页检查 GitHub Release 后由 Rust 在应用内下载 APK（`update-download-progress` 进度事件，支持 GitHub 与 gh-proxy 镜像回退，校验文件大小），再通过社区插件 `tauri-plugin-android-installer` 调起系统安装程序覆盖升级（首次需允许「安装未知应用」）。
 
 发布打包：

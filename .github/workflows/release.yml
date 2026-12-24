@@ -16,6 +16,7 @@ on:
 permissions:
   contents: write # 创建 GitHub Release
   packages: write # 推送 GHCR 镜像
+  actions: write # 触发 clients.yml 在 main 上构建（复用默认分支缓存）
 
 # 发布串行执行，避免并发发布冲突
 concurrency:
@@ -66,6 +67,21 @@ jobs:
             echo "::error::发布提交不在 main 上（release 的 tag 必须打在 main 的提交上）"
             exit 1
           fi
+
+      # 以 main 分支为触发 ref 运行 clients.yml，使其 Rust/Gradle 缓存归属默认分支，
+      # 后续发布可以直接恢复缓存；实际构建代码通过 ref 输入固定为本次发布 tag。
+      - name: Trigger clients build on main
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.ref.outputs.tag }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          gh workflow run clients.yml --ref main --repo "$GITHUB_REPOSITORY" \
+            -f "version=$VERSION" \
+            -f "ref=$TAG" \
+            -f "publish=true"
 
       - name: Set up Python
         uses: actions/setup-python@v5
