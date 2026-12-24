@@ -17,6 +17,8 @@ client/src-tauri/gen/android/local.properties
 client/src-tauri/gen/android/keystore.properties
 client/src-tauri/gen/android/app/src/main/jniLibs/
 client/.moss-model-cache/
+client/.vits-model-cache/
+client/.vits-model-int8-cache/
 client/.moss-model-int8-cache/
 client/src-tauri/gen/android/app/src/main/assets/moss/
 # python backend

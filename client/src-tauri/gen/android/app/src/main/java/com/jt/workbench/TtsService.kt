@@ -39,7 +39,7 @@ import kotlin.math.roundToInt
  * <p>朗读队列放在原生侧，网页只需在开始/续读下一章时把切好的文本发过来；后台播放时
  * WebView 的 JS 定时器可能被节流，但每句读完由原生直接续读，不依赖网页回调。</p>
  *
- * <p>使用端侧离线语音 MOSS-TTS-Nano（ONNX Runtime，CPU 推理，6 个中文参考音色，
+ * <p>使用端侧离线语音 Piper VITS（sherpa-onnx，ONNX Runtime CPU 推理，中文单音色，
  * 模型由下载界面提前安装到应用私有目录，朗读时完全离线、无兜底引擎）。每句合成到临时 WAV 后做
  * 响度归一，用 MediaPlayer + LoudnessEnhancer 播放，语速通过 MediaPlayer 播放参数调整；
  * 后台按顺序提前合成后续多句，尽量消除句子/段落之间的停顿。</p>
@@ -60,11 +60,9 @@ class TtsService : Service() {
         private const val TAG = "JtTts"
         private const val TTS_DIR = "tts"
         /** 当前句之外最多提前合成的句数，避免句子/段落之间断档 */
-        private const val PREFETCH_AHEAD = 4
+        private const val PREFETCH_AHEAD = 2
         /** 首个片段就绪即开始播放，避免等待缓冲带来的首句静默 */
         private const val START_BUFFER_READY = 1
-        /** MOSS-TTS-Nano 输出采样率（48kHz 立体声，合并为单声道播放） */
-        private const val SAMPLE_RATE = 48000
     }
 
     interface Listener {
@@ -100,7 +98,7 @@ class TtsService : Service() {
         }, "jt-neural-tts").apply { isDaemon = true }
     }
     @Volatile
-    private var mossEngine: MossTtsEngine? = null
+    private var ttsEngine: VitsTtsEngine? = null
     private var neuralMode = false
     private var neuralLoading = false
     private var prepareToken = 0
@@ -291,17 +289,16 @@ class TtsService : Service() {
         neuralLoading = true
         emit("loading")
         neuralExecutor.execute {
-            var loaded: MossTtsEngine? = null
+            var loaded: VitsTtsEngine? = null
             var missingModel = false
             try {
                 if (!TtsModel.installed(this)) {
                     missingModel = true
                 } else {
                     if (rid != runId || token != prepareToken) return@execute
-                    loaded = MossTtsEngine(
-                        modelRoot = TtsModel.ttsModelDir(this),
-                        tokenizerFile = TtsModel.tokenizerFile(this),
-                        cpuThreads = minOf(6, Runtime.getRuntime().availableProcessors().coerceAtLeast(2)),
+                    loaded = VitsTtsEngine(
+                        modelDir = TtsModel.ttsModelDir(this),
+                        cpuThreads = 2,
                     )
                 }
             } catch (t: Throwable) {
@@ -313,7 +310,7 @@ class TtsService : Service() {
             }
             if (loaded != null) {
                 // 旧引擎在合成线程上关闭，避免与正在进行的推理并发
-                mossEngine?.let { old -> try { old.close() } catch (_: Exception) {} }
+                ttsEngine?.let { old -> try { old.close() } catch (_: Exception) {} }
             }
             main.post {
                 if (rid != runId || token != prepareToken) {
@@ -322,7 +319,7 @@ class TtsService : Service() {
                 }
                 neuralLoading = false
                 if (loaded != null) {
-                    mossEngine = loaded
+                    ttsEngine = loaded
                     neuralMode = true
                     updateNotification()
                     if (speaking && !paused) {
@@ -352,8 +349,8 @@ class TtsService : Service() {
 
     /** 释放 ONNX Runtime 会话（在合成线程中顺序关闭，避免和推理并发） */
     private fun releaseEngine() {
-        val engine = mossEngine
-        mossEngine = null
+        val engine = ttsEngine
+        ttsEngine = null
         neuralMode = false
         if (engine == null) return
         try {
@@ -416,15 +413,15 @@ class TtsService : Service() {
     private fun pauseInternal() {
         if ((!speaking && !waiting) || paused) return
         paused = true
+        // 暂停后不再后台预合成，避免锁屏暂停时继续跑 CPU 推理
+        cancelPendingSynth()
+        releaseWakeLock()
         val mp = player
         if (mp != null) {
             try {
                 if (mp.isPlaying) mp.pause()
             } catch (_: Exception) {
             }
-        } else {
-            // 当前句还在合成：取消后由 resume() 重新开始当前句
-            cancelPendingSynth()
         }
         updateNotification()
         emit("paused")
@@ -439,6 +436,7 @@ class TtsService : Service() {
     private fun resumeInternal() {
         if (!paused) return
         paused = false
+        acquireWakeLock()
         emit("resumed")
         if (cursor < chunks.size) {
             speaking = true
@@ -586,7 +584,7 @@ class TtsService : Service() {
         if (synthClips.containsKey(index)) return
         val text = sanitizeSpeechText(chunks.getOrNull(index))
         if (text.isBlank()) return
-        val engine = mossEngine ?: return
+        val engine = ttsEngine ?: return
         val file = newSynthFile(index)
         val clip = SynthClip(index, "jt-n-$runId-$synthEpoch-$synthSeq-$index", file)
         synthClips[index] = clip
@@ -602,7 +600,7 @@ class TtsService : Service() {
                         cancelled.get() || rid != runId || epoch != synthEpoch
                     }
                     if (samples.isNotEmpty() && rid == runId && epoch == synthEpoch && !cancelled.get()) {
-                        ok = saveNormalizedWav(samples, SAMPLE_RATE, file)
+                        ok = saveNormalizedWav(samples, TtsModel.SAMPLE_RATE, file)
                     }
                 }
             } catch (_: SynthesisCancelledException) {

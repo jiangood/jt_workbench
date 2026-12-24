@@ -574,13 +574,15 @@ function SpeechPlayerOverlay({
                     <button className="speech-player-action" onClick={onStop}>停止听书</button>
                 </div>
                 <div className="speech-player-settings">
-                    <ReaderChoiceRow
-                        className="speech-setting-row speech-setting-voices"
-                        label="音色"
-                        options={SPEECH_VOICES.map((item) => ({value: item.value, label: item.label}))}
-                        value={speechVoice}
-                        onChange={onSpeechVoiceChange}
-                    />
+                    {SPEECH_VOICES.length > 1 ? (
+                        <ReaderChoiceRow
+                            className="speech-setting-row speech-setting-voices"
+                            label="音色"
+                            options={SPEECH_VOICES.map((item) => ({value: item.value, label: item.label}))}
+                            value={speechVoice}
+                            onChange={onSpeechVoiceChange}
+                        />
+                    ) : null}
                     <ReaderChoiceRow
                         className="speech-setting-row speech-setting-rates"
                         label="语速"
@@ -609,8 +611,8 @@ function SpeechPlayerOverlay({
                     ) : null}
                 </div>
                 <p className="field-hint speech-player-tip">
-                    端侧离线语音（MOSS-TTS-Nano，6 个中文风格音色），首次使用按需下载模型并校验，之后全程离线；
-                    支持锁屏与通知栏控制，切换音色从当前句重新朗读，语速即时生效。
+                    端侧离线语音（Piper VITS 中文单音色，体积约 20MB），首次使用按需下载模型并校验，之后全程离线；
+                    支持锁屏与通知栏控制，语速即时生效。
                 </p>
             </div>
         </div>

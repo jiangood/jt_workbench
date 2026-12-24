@@ -64,8 +64,8 @@ jobs:
           mapfile -t release_tags < <(gh release list --limit 500 --json tagName --jq '.[].tagName')
           for tag in "${release_tags[@]}"; do
             [[ -z "$tag" ]] && continue
-            # 保留固定模型资产等特殊 Release（如 moss-model-v1），不参与客户端版本清理
-            if [[ "$tag" == moss-model-* ]]; then
+            # 保留固定模型资产等特殊 Release（如 vits-model-v1 / moss-model-v1），不参与客户端版本清理
+            if [[ "$tag" == moss-model-* || "$tag" == vits-model-* ]]; then
               continue
             fi
             if [[ -z "${kept[$tag]:-}" ]]; then

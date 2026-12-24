@@ -5,18 +5,20 @@ import android.os.Build
 import java.io.File
 
 /**
- * 端侧离线听书模型（MOSS-TTS-Nano INT8）的共享信息与下载任务描述。
+ * 端侧离线听书模型（Piper VITS zh_CN-chaowen-medium INT8）的共享信息与下载任务描述。
  *
  * <p>模型不随 APK 打包，首次听书时由独立的模型下载界面从 GitHub Release（含镜像）
  * 下载并逐文件校验 SHA-256 到应用私有目录，之后完全离线可用。</p>
  */
 object TtsModel {
-    const val TASK_ID = "tts-moss-nano-model"
-    const val MODEL_DIR = "tts/moss-nano"
+    const val TASK_ID = "tts-vits-chaowen-model"
+    const val MODEL_DIR = "tts/vits-piper-zh_CN-chaowen-medium"
+    const val LEGACY_MOSS_DIR = "tts/moss-nano"
     const val LEGACY_KOKORO_DIR = "tts/kokoro-multi-lang-v1_0"
     const val LEGACY_MELO_DIR = "tts/vits-melo-tts-zh_en"
     const val SIZE_LABEL = TtsModelMeta.SIZE_LABEL
-    const val DEFAULT_VOICE_INDEX = 2
+    const val SAMPLE_RATE = 22050
+    const val DEFAULT_VOICE_INDEX = 0
     const val MIN_VOLUME = 1.0f
     const val MAX_VOLUME = 2.0f
 
@@ -27,7 +29,7 @@ object TtsModel {
         val assetName: String,
     )
 
-    /** 与模型目录下的相对路径一一对应；由构建脚本量化后生成并写入 TtsModelMeta。 */
+    /** 与模型目录下的相对路径一一对应；由构建脚本生成并写入 TtsModelMeta。 */
     val FILES: List<ModelFile> = TtsModelMeta.FILES
 
     val TOTAL_SIZE: Long = FILES.sumOf { it.size }
@@ -36,9 +38,7 @@ object TtsModel {
 
     fun modelDir(context: Context): File = File(context.filesDir, MODEL_DIR)
 
-    fun ttsModelDir(context: Context): File = File(modelDir(context), "MOSS-TTS-Nano-100M-ONNX")
-
-    fun tokenizerFile(context: Context): File = File(ttsModelDir(context), "tokenizer.json")
+    fun ttsModelDir(context: Context): File = modelDir(context)
 
     fun voiceName(index: Int): String = TtsModelMeta.VOICES.getOrElse(index) { TtsModelMeta.VOICES[DEFAULT_VOICE_INDEX] }
 
@@ -93,9 +93,10 @@ object TtsModel {
         cleanDestination = true,
     )
 
-    /** 旧版听书模型（Kokoro / MeloTTS）已不再使用，启动时清理以释放空间。 */
+    /** 旧版听书模型（MOSS / Kokoro / MeloTTS）已不再使用，启动时清理以释放空间。 */
     fun cleanupLegacy(context: Context) {
         try {
+            File(context.filesDir, LEGACY_MOSS_DIR).deleteRecursively()
             File(context.filesDir, LEGACY_KOKORO_DIR).deleteRecursively()
             File(context.filesDir, LEGACY_MELO_DIR).deleteRecursively()
         } catch (_: Exception) {

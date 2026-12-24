@@ -20,16 +20,11 @@ const STALL_MS = 120000
 /** 可选语速，和阅读设置抽屉保持一致 */
 export const SPEECH_RATES = [0.8, 1.0, 1.2, 1.5, 1.8, 2.0]
 
-/** MOSS-TTS-Nano 内置中文参考音色（value 对应模型 manifest 的说话人顺序） */
+/** Piper VITS 中文单音色模型（value 对应说话人索引） */
 export const SPEECH_VOICES = [
-    {value: 0, label: '中文男声 · 俊豪'},
-    {value: 1, label: '京味闲聊 · 志明'},
-    {value: 2, label: '说书 · 卫国'},
-    {value: 3, label: '女声 · 小雨'},
-    {value: 4, label: '女声 · 月雯'},
-    {value: 5, label: '深夜电台 · 灵语'},
+    {value: 0, label: '中文女声 · 超文'},
 ]
-export const DEFAULT_SPEECH_VOICE = 2
+export const DEFAULT_SPEECH_VOICE = 0
 
 /** 可选音量档位：原生用 LoudnessEnhancer 做软增益 */
 export const SPEECH_VOLUMES = [

@@ -1,14 +1,14 @@
-name: publish-moss-model
+name: publish-vits-model
 
-# 手动构建并发布固定版本的端侧 TTS 量化模型到独立 prerelease。
-# 模型资产不随普通客户端版本发布；tag 必须与 build-moss-model.mjs 中 MOSS_MODEL_RELEASE_TAG 一致。
+# 手动构建并发布固定版本的端侧离线语音模型到独立 prerelease。
+# 模型资产不随普通客户端版本发布；tag 必须与 build-vits-model.mjs 中 VITS_MODEL_RELEASE_TAG 一致。
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "模型发布 tag（例如 moss-model-v1）"
+        description: "模型发布 tag（例如 vits-model-v1）"
         required: true
-        default: moss-model-v1
+        default: vits-model-v1
         type: string
 
 permissions:
@@ -39,39 +39,25 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Setup Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
       - name: Validate model release tag
         shell: bash
         run: |
           set -euo pipefail
-          expected=$(sed -n "s/.*MOSS_MODEL_RELEASE_TAG = '\([^']*\)'.*/\1/p" client/scripts/build-moss-model.mjs | head -1)
+          expected=$(sed -n "s/.*VITS_MODEL_RELEASE_TAG = '\([^']*\)'.*/\1/p" client/scripts/build-vits-model.mjs | head -1)
           if [[ -z "$expected" || "$TAG" != "$expected" ]]; then
             echo "::error::tag 与脚本不一致：input=$TAG script=${expected:-none}"
             exit 1
           fi
 
-      - name: Install MOSS model build dependencies
-        run: pip install -r client/scripts/moss-model-requirements.txt
-
-      - name: Cache MOSS-TTS-Nano FP32 source model
+      - name: Cache Piper VITS source archive
         uses: actions/cache@v4
         with:
-          path: client/.moss-model-cache
-          key: moss-tts-nano-src-1a901c37-ceff0d07-v1
+          path: client/.vits-model-cache
+          key: vits-piper-chaowen-medium-int8-f5f7c862
 
-      - name: Cache MOSS-TTS-Nano INT8 model
-        uses: actions/cache@v4
-        with:
-          path: client/.moss-model-int8-cache
-          key: moss-tts-nano-int8-${{ hashFiles('client/scripts/build-moss-model.mjs', 'client/scripts/quantize_moss.py', 'client/scripts/moss-model-requirements.txt') }}
-
-      - name: Build quantized model assets
+      - name: Build model assets
         working-directory: client
-        run: node scripts/build-moss-model.mjs --release-dir ../dist/moss
+        run: node scripts/build-vits-model.mjs --release-dir ../dist/vits
 
       - name: Publish fixed prerelease
         shell: bash
@@ -82,13 +68,13 @@ jobs:
           else
             # 绑定到当前 main 提交；prerelease 避免被 /releases/latest 识别为客户端最新版本
             gh release create "$TAG" --target "$(git rev-parse HEAD)" --prerelease \
-              --title "$TAG" --notes "MOSS-TTS-Nano INT8 离线语音模型（固定资产，不随客户端版本发布）"
+              --title "$TAG" --notes "Piper VITS 中文离线语音模型（固定资产，不随客户端版本发布）"
           fi
-          gh release upload "$TAG" dist/moss/* --clobber
+          gh release upload "$TAG" dist/vits/* --clobber
           gh release edit "$TAG" --prerelease
           {
             echo "## 模型发布完成"
             echo "- tag: \`$TAG\`"
-            echo "- 资产数: $(find dist/moss -maxdepth 1 -type f | wc -l)"
-            echo "- 总大小: $(du -sh dist/moss | cut -f1)"
+            echo "- 资产数: $(find dist/vits -maxdepth 1 -type f | wc -l)"
+            echo "- 总大小: $(du -sh dist/vits | cut -f1)"
           } >> "$GITHUB_STEP_SUMMARY"

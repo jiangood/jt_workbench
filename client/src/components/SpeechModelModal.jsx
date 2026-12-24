@@ -198,12 +198,12 @@ export function SpeechModelModal({
                 <div className="speech-model-hero">
                     <span className="speech-model-badge">端侧离线语音</span>
                     <p className="speech-model-desc">
-                        MOSS-TTS-Nano 端侧神经语音（INT8 量化版），内置 6 个中文参考音色。
+                        Piper VITS 端侧离线语音（INT8 量化版，中文单音色），体量小、推理快、功耗低。
                         下载一次即可离线朗读整本书，不依赖系统 TTS，也不占用百度网盘空间。
                     </p>
                     <div className="speech-model-meta">
                         <span>模型大小 {sizeLabel}</span>
-                        <span>6 个中文音色</span>
+                        <span>中文女声</span>
                         <span>支持断点续传</span>
                     </div>
                 </div>

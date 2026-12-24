@@ -32,7 +32,7 @@
 - 知识星球定时任务与客户端手动同步共享网盘数据；服务端导出必须保留合并逻辑（按话题更新时间合并，不覆盖客户端更新），继续使用进程内锁与风控冷却（1059/40001 指数退避）。
 - 提醒邮件任务只读网盘 `.db/提醒/reminders.json`，不回写网盘；发送状态保存在 `/data/reminder-state.json`。邮件/百度令牌等密钥只放本地 `/data` 或环境变量。
 - **上传一律支持分片**：客户端大文件上传继续走百度网盘分片上传实现。
-- **听书离线语音**：Android 听书唯一引擎为 MOSS-TTS-Nano（ONNX Runtime，6 个中文音色，INT8 量化模型约 176MB）；模型不随 APK 打包，固定发布在独立的 GitHub prerelease `moss-model-v1`（不要随普通版本每次上传，也不要删除该 Release；`cleanup-releases.yml` 需保留 `moss-model-*`），端侧首次听书在专属界面按需从该固定 tag（含镜像）下载到应用私有目录并逐文件 SHA-256 校验，下载后完全离线、无联网兜底。更新模型时改 `client/scripts/build-moss-model.mjs` 的 `MOSS_MODEL_RELEASE_TAG` 并执行 `pip install -r client/scripts/moss-model-requirements.txt` 后运行 `node scripts/build-moss-model.mjs --release-dir <dir>`，再通过 `publish-moss-model` 手动工作流或 `gh release` 上传（本地可用 `MOSS_PYTHON` 指定解释器）。
+- **听书离线语音**：Android 听书唯一引擎为 Piper VITS（sherpa-onnx，`zh_CN-chaowen-medium` 中文单音色 INT8 模型约 20MB，非自回归推理，适合手机低功耗长时间朗读）；模型不随 APK 打包，固定发布在独立的 GitHub prerelease `vits-model-v1`（不要随普通版本每次上传，也不要删除该 Release；`cleanup-releases.yml` 需保留 `vits-model-*` 与历史 `moss-model-*`），端侧首次听书在专属界面按需从该固定 tag（含镜像）下载到应用私有目录并逐文件 SHA-256 校验，下载后完全离线、无联网兜底。更新模型时改 `client/scripts/build-vits-model.mjs` 的 `VITS_MODEL_RELEASE_TAG` 后运行 `node scripts/build-vits-model.mjs --release-dir <dir>`，再通过 `publish-vits-model` 手动工作流或 `gh release` 上传。
 - 原生客户端依赖优先选择 star 多、维护活跃的组件；Tauri 客户端不使用服务端 API。
 - **编码红线**：改文件一律使用 UTF-8；避免使用会破坏编码的 PowerShell 重定向/读写方式，优先用编辑工具或 Node 脚本。
 
