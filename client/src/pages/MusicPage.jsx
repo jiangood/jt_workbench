@@ -21,7 +21,6 @@ import {
 } from '../music.js';
 import {
     clearAutoCacheQueue,
-    enqueueAutoCache,
     markCachesRemoved,
     playTrack,
     removeTrackCache,
@@ -326,47 +325,50 @@ export default function MusicPage({status}) {
         }
     }, [status?.authorized]);
 
-    const load = useCallback(async () => {
+    const load = useCallback(async (forceRemote = false) => {
         if (!status?.authorized) return;
-        setLoading(true);
         setError('');
         void refreshCacheStats();
-        let hadCached = false;
-        try {
-            const cachedList = await api.cacheGet(MUSIC_LIST_CACHE).catch(() => null);
-            if (cachedList) {
-                try {
-                    const parsed = JSON.parse(cachedList);
-                    if (Array.isArray(parsed)) {
-                        setTracks(parsed);
-                        hadCached = parsed.length > 0;
-                    }
-                } catch {
-                    /* 忽略损坏的曲库缓存 */
-                }
-            }
+        let cachedTracks = null;
+        let hasCachedList = false;
+        const cachedList = await api.cacheGet(MUSIC_LIST_CACHE).catch(() => null);
+        if (cachedList) {
             try {
-                const listed = await api.musicList();
-                const raw = Array.isArray(listed) ? listed : [];
-                setTracks(raw);
-                await api.cacheSet(MUSIC_LIST_CACHE, JSON.stringify(raw)).catch(() => {});
-                setOffline(false);
-                setError('');
-                enqueueAutoCache(raw, currentTrack?.id || null);
-            } catch (err) {
-                if (hadCached) {
-                    setOffline(true);
-                    setError(`无法访问百度网盘，已加载本机缓存曲库：${errorText(err)}`);
-                } else {
-                    setTracks([]);
-                    setError(errorText(err));
+                const parsed = JSON.parse(cachedList);
+                if (Array.isArray(parsed)) {
+                    cachedTracks = parsed;
+                    hasCachedList = true;
+                    setTracks(parsed);
                 }
+            } catch {
+                /* 忽略损坏的曲库缓存 */
+            }
+        }
+        if (!forceRemote && hasCachedList) {
+            setOffline(false);
+            return;
+        }
+        setLoading(true);
+        try {
+            const listed = await api.musicList();
+            const raw = Array.isArray(listed) ? listed : [];
+            setTracks(raw);
+            await api.cacheSet(MUSIC_LIST_CACHE, JSON.stringify(raw)).catch(() => {});
+            setOffline(false);
+            setError('');
+        } catch (err) {
+            if (hasCachedList) {
+                setTracks(cachedTracks);
+                setOffline(true);
+                setError(`无法访问百度网盘，已加载本机缓存曲库：${errorText(err)}`);
+            } else {
+                setTracks([]);
+                setError(errorText(err));
             }
         } finally {
             setLoading(false);
         }
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [status?.authorized, currentTrack?.id]);
+    }, [status?.authorized, refreshCacheStats]);
 
     useEffect(() => {
         if (!status?.authorized || !organizeStatus) return;
@@ -390,7 +392,7 @@ export default function MusicPage({status}) {
             if (failed) summary += `，失败 ${failed} 首`;
             showMessage(summary, failed > 0 ? (success > 0 ? 'warn' : 'error') : 'info');
         }
-        void load();
+        void load(true);
         void refreshCacheStats();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [organizeStatus?.running, organizeStatus?.finishedAt, status?.authorized]);
@@ -662,7 +664,7 @@ export default function MusicPage({status}) {
             api.cacheSet(MUSIC_LIST_CACHE, JSON.stringify(nextTracks)).catch(() => {});
             void refreshCacheStats();
             showMessage(`已更新《${updatedTrack.title || '未命名音乐'}》的音频标签`);
-            await load();
+            await load(true);
         } catch (err) {
             setTagEditor((previous) => (
                 previous ? {...previous, saving: false, error: errorText(err)} : previous
@@ -737,7 +739,7 @@ export default function MusicPage({status}) {
             const lrcWarning = await renameRemoteTrackFiles(track, name);
             setRenameTrack(null);
             showMessage(`已重命名为 ${name}${lrcWarning}`, lrcWarning ? 'warn' : 'info');
-            await load();
+            await load(true);
         } finally {
             setRenaming(false);
         }
@@ -753,7 +755,7 @@ export default function MusicPage({status}) {
         const label = result?.title || song?.title || '未命名音乐';
         const detail = result?.quality ? `（${result.quality}）` : '';
         showMessage(`已下载《${label}》到 ${result?.path || MUSIC_DIR}${detail}`);
-        await load();
+        await load(true);
         void refreshCacheStats();
     };
 
@@ -773,7 +775,7 @@ export default function MusicPage({status}) {
         }
         if (result?.warning) text += `（${result.warning}）`;
         showMessage(text, result?.warning ? 'warn' : 'info');
-        await load();
+        await load(true);
         void refreshCacheStats();
     };
 
@@ -813,7 +815,6 @@ export default function MusicPage({status}) {
                 setTracks(remaining);
                 api.cacheSet(MUSIC_LIST_CACHE, JSON.stringify(remaining)).catch(() => {});
                 clearAutoCacheQueue();
-                enqueueAutoCache(remaining, currentTrack?.id || null);
                 setConfirm(null);
                 void refreshCacheStats();
                 showMessage(`已删除《${track.title || '未命名音乐'}》`);
@@ -913,7 +914,7 @@ export default function MusicPage({status}) {
                             ? <span className="spinner small light"/>
                             : <MusicIcon name={currentInView && isPlaying ? 'pause' : 'play'} size={18}/>}
                     </button>
-                    <button className="btn" onClick={load} disabled={loading || autoRunning}>
+                    <button className="btn" onClick={() => load(true)} disabled={loading || autoRunning}>
                         {loading ? '刷新中…' : '刷新'}
                     </button>
                     <div className="music-header-menu-wrap">
@@ -1060,7 +1061,7 @@ export default function MusicPage({status}) {
                             <div className="books-empty-icon">♫</div>
                             <div className="books-empty-title">音乐库为空</div>
                             <div className="muted small">请在「网盘」中上传音频文件到「音乐」目录，或直接在百度网盘 App 中增删文件</div>
-                            <button className="btn primary" onClick={load} disabled={loading}>刷新</button>
+                            <button className="btn primary" onClick={() => load(true)} disabled={loading}>刷新</button>
                         </>
                     )}
                 </div>
