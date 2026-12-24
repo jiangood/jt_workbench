@@ -33,7 +33,7 @@ DEFAULTS: dict[str, Any] = {
     "zsxq.risk-retry-pause-seconds": 3,
     "zsxq.refresh-old-comments": True,
     "zsxq.image-backfill-batch": 10,
-    "zsxq.comment-backfill-batch": 20,
+    "zsxq.comment-backfill-batch": 10,
     "zsxq.file-backfill-batch": 20,
     "zsxq.file-meta-backfill-batch": 20000,
     "zsxq.column-article-backfill-batch": 200,

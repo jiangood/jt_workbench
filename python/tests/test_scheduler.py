@@ -18,8 +18,9 @@ def test_schedule_minutes():
     assert is_due(JOBS["zsxqSync"], _moment(10, 30)) is True
     assert is_due(JOBS["zsxqSync"], _moment(10, 45)) is True
     assert is_due(JOBS["zsxqSync"], _moment(10, 10)) is False
-    assert is_due(JOBS["zsxqCommentBackfill"], _moment(10, 10)) is True
-    assert is_due(JOBS["zsxqCommentBackfill"], _moment(10, 40)) is True
+    assert is_due(JOBS["zsxqCommentBackfill"], _moment(10, 5)) is True
+    assert is_due(JOBS["zsxqCommentBackfill"], _moment(10, 35)) is True
+    assert is_due(JOBS["zsxqCommentBackfill"], _moment(10, 10)) is False
     assert is_due(JOBS["zsxqBackfill"], _moment(10, 20)) is True
     assert is_due(JOBS["reminderScan"], _moment(10, 0)) is True
     assert is_due(JOBS["reminderScan"], _moment(10, 5)) is False

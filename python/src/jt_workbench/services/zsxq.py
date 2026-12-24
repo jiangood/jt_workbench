@@ -1305,7 +1305,7 @@ def backfill_topics(ctx: SyncContext, db, group_ids: list[str], logger) -> str:
 
 
 def backfill_comments(ctx: SyncContext, db, logger) -> str:
-    limit = max(0, min(int(ctx.config.get("zsxq.comment-backfill-batch") or 20), 200))
+    limit = max(0, min(int(ctx.config.get("zsxq.comment-backfill-batch", 10) or 0), 200))
     if limit <= 0:
         return "评论回填关闭"
     rows = (

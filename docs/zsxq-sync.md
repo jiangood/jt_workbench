@@ -7,7 +7,7 @@
 | 作业 | 调度（Asia/Shanghai） | 说明 |
 |---|---|---|
 | `zsxqSync` | 每 15 分钟（:00 / :15 / :30 / :45） | 增量同步话题、按批次检测已删除帖子、到期时同步专栏 |
-| `zsxqCommentBackfill` | 每 30 分钟（:10 / :40） | 按批次回填历史话题评论与评论图片 |
+| `zsxqCommentBackfill` | 每 30 分钟（:05 / :35） | 按批次回填历史话题评论与评论图片 |
 | `zsxqBackfill` | 每小时 :20 | 历史话题/专栏/图片/附件完整回填；设 `ZSXQ_BACKFILL_ENABLED=false` 可关闭 |
 | `reminderScan` | 每 10 分钟 | 提醒邮件扫描（见 `README.md`） |
 
@@ -54,7 +54,7 @@ jt-worker status
 
 ### 评论回填（`zsxqCommentBackfill`）
 
-- 优先级：`comment_synced_at` 为空的历史话题；无待补抓条目时处理最近话题，批量上限 `zsxq.comment-backfill-batch`（默认 20）。
+- 优先级：`comment_synced_at` 为空的历史话题；无待补抓条目时处理最近话题，批量上限 `zsxq.comment-backfill-batch`（默认 10）。
 - 评论接口分页参数为 `count=30`，同时收集 `comments`、`sticky_comments` 与嵌套在顶层评论里的 `replied_comments`，按 `comment_id` 幂等去重，最多翻 30 页；无新增评论或游标不前进时提前停止。
 - 评论图片下载为网盘图片文件（路径带 `baidu:` 前缀的 `知识星球图片/<sha1>.<ext>`），写入 `zsxq_comment.images`。
 - 评论抓取成功后刷新话题的 `comment_synced_at` 与 `has_owner_comment`。
@@ -96,7 +96,7 @@ worker 配置优先读取环境变量，其次 `/data/worker-config.json`：
 | `zsxq.risk-retry-count` | `ZSXQ_RISK_RETRY_COUNT` | 3 | 单请求命中风控时的原地重试次数 |
 | `zsxq.risk-retry-pause-seconds` | `ZSXQ_RISK_RETRY_PAUSE_SECONDS` | 3 | 首次重试等待秒数，之后按 2 倍指数退避 |
 | `zsxq.risk-cooldown-minutes` | `ZSXQ_RISK_COOLDOWN_MINUTES` | 240 | 风控冷却基数（分钟），连续触发翻倍，最长 720 |
-| `zsxq.comment-backfill-batch` | `ZSXQ_COMMENT_BACKFILL_BATCH` | 20 | 每轮评论回填处理的话题数（0～200，0=关闭） |
+| `zsxq.comment-backfill-batch` | `ZSXQ_COMMENT_BACKFILL_BATCH` | 10 | 每轮评论回填处理的话题数（0～200，0=关闭） |
 | `zsxq.image-backfill-batch` | `ZSXQ_IMAGE_BACKFILL_BATCH` | 10 | 每轮图片回填处理的话题数（0～500，0=关闭） |
 | `zsxq.file-backfill-batch` | `ZSXQ_FILE_BACKFILL_BATCH` | 20 | 每轮附件预下载个数（0～500，0=关闭） |
 | `zsxq.column-sync-interval-hours` | `ZSXQ_COLUMN_SYNC_INTERVAL_HOURS` | 24 | 增量作业的专栏同步间隔（小时） |
