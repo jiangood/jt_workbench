@@ -5,11 +5,11 @@ object TtsModelMeta {
     const val SIZE_LABEL = "约 176MB"
     val VOICES = listOf("Junhao", "Zhiming", "Weiguo", "Xiaoyu", "Yuewen", "Lingyu", "Trump", "Ava", "Bella", "Adam", "Nathan", "Soyo", "Saki", "Mortis", "Umiri", "Mei", "Anon", "Arisa")
     val URL_BASES = listOf(
-        "https://github.com/jiangood/jt_workbench/releases/download/v2.36.5/",
-        "https://gh-proxy.com/https://github.com/jiangood/jt_workbench/releases/download/v2.36.5/",
-        "https://ghfast.top/https://github.com/jiangood/jt_workbench/releases/download/v2.36.5/",
-        "https://ghproxy.net/https://github.com/jiangood/jt_workbench/releases/download/v2.36.5/",
-        "https://github.moeyy.xyz/https://github.com/jiangood/jt_workbench/releases/download/v2.36.5/",
+        "https://github.com/jiangood/jt_workbench/releases/download/v2.37.0/",
+        "https://gh-proxy.com/https://github.com/jiangood/jt_workbench/releases/download/v2.37.0/",
+        "https://ghfast.top/https://github.com/jiangood/jt_workbench/releases/download/v2.37.0/",
+        "https://ghproxy.net/https://github.com/jiangood/jt_workbench/releases/download/v2.37.0/",
+        "https://github.moeyy.xyz/https://github.com/jiangood/jt_workbench/releases/download/v2.37.0/",
         "https://github.com/jiangood/jt_workbench/releases/latest/download/",
     )
     val FILES = listOf(
