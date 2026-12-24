@@ -53,6 +53,11 @@ class TtsVolumeArgs {
   var volume: Float = 1f
 }
 
+@InvokeArg
+class TtsSleepTimerArgs {
+  var minutes: Int = 0
+}
+
 /**
  * 桥接 Rust 侧命令与 Android 原生听书（TTS）服务。
  * 朗读队列与进度在原生服务侧维护，事件通过 `tts-event` 回传给前端；
@@ -399,6 +404,19 @@ class TtsServicePlugin(private val activity: Activity) : Plugin(activity) {
       withService(invoke) { svc -> svc.setVoice(args.sid) }
     } catch (ex: Exception) {
       val message = ex.message ?: "设置听书音色失败"
+      Logger.error(message)
+      invoke.reject(message)
+    }
+  }
+
+  @Command
+  fun setSleepTimer(invoke: Invoke) {
+    try {
+      val args = invoke.parseArgs(TtsSleepTimerArgs::class.java)
+      val seconds = args.minutes.coerceIn(0, 720) * 60
+      withService(invoke) { svc -> svc.setSleepTimer(seconds) }
+    } catch (ex: Exception) {
+      val message = ex.message ?: "设置定时关闭失败"
       Logger.error(message)
       invoke.reject(message)
     }

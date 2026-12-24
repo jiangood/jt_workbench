@@ -14,10 +14,12 @@ import {
 } from '../readerAi.js';
 import {
     SPEECH_RATES,
+    SPEECH_SLEEP_OPTIONS,
     SPEECH_VOICES,
     SPEECH_VOLUMES,
     SpeechPlayer,
     domToText,
+    formatSleepRemaining,
     formatSpeechRate,
     formatSpeechVoice,
     formatSpeechVolume,
@@ -495,6 +497,8 @@ function SpeechPlayerOverlay({
     speechVoice,
     speechRate,
     speechVolume,
+    sleepTimerMinutes,
+    sleepTimerRemainingMs,
     onClose,
     onToggle,
     onPrev,
@@ -503,6 +507,7 @@ function SpeechPlayerOverlay({
     onSpeechVoiceChange,
     onSpeechRateChange,
     onSpeechVolumeChange,
+    onSleepTimerChange,
 }) {
     if (!open) return null;
     const paused = status === 'paused';
@@ -570,27 +575,42 @@ function SpeechPlayerOverlay({
                 </div>
                 <div className="speech-player-settings">
                     <ReaderChoiceRow
+                        className="speech-setting-row speech-setting-voices"
                         label="音色"
                         options={SPEECH_VOICES.map((item) => ({value: item.value, label: item.label}))}
                         value={speechVoice}
                         onChange={onSpeechVoiceChange}
                     />
                     <ReaderChoiceRow
+                        className="speech-setting-row speech-setting-rates"
                         label="语速"
                         options={SPEECH_RATES.map((rate) => ({value: rate, label: formatSpeechRate(rate)}))}
                         value={speechRate}
                         onChange={onSpeechRateChange}
                     />
                     <ReaderChoiceRow
+                        className="speech-setting-row speech-setting-volumes"
                         label="音量"
                         options={SPEECH_VOLUMES.map((item) => ({value: item.value, label: item.label}))}
                         value={speechVolume}
                         onChange={onSpeechVolumeChange}
                     />
+                    <ReaderChoiceRow
+                        className="speech-setting-row speech-setting-sleep"
+                        label="定时"
+                        options={SPEECH_SLEEP_OPTIONS}
+                        value={sleepTimerMinutes}
+                        onChange={onSleepTimerChange}
+                    />
+                    {sleepTimerMinutes > 0 ? (
+                        <div className="speech-sleep-hint" role="status">
+                            将在 {formatSleepRemaining(sleepTimerRemainingMs)} 后自动停止
+                        </div>
+                    ) : null}
                 </div>
                 <p className="field-hint speech-player-tip">
-                    端侧离线语音（MOSS-TTS-Nano，中英双语，6 个中文风格音色），首次使用需下载离线语音模型，下载后全程不联网；
-                    锁屏或切到后台会继续朗读，可在通知栏和锁屏暂停、切句。切换音色会从当前句重新朗读，语速即时生效。
+                    端侧离线语音（MOSS-TTS-Nano，6 个中文风格音色），首次使用按需下载模型并校验，之后全程离线；
+                    支持锁屏与通知栏控制，切换音色从当前句重新朗读，语速即时生效。
                 </p>
             </div>
         </div>
@@ -695,9 +715,9 @@ function ReaderSettingsModal({
     );
 }
 
-function ReaderChoiceRow({label, options, value, onChange}) {
+function ReaderChoiceRow({label, options, value, onChange, className = ''}) {
     return (
-        <div className="reader-setting-row">
+        <div className={`reader-setting-row${className ? ` ${className}` : ''}`}>
             <span className="reader-setting-label">{label}</span>
             <div className="reader-choice-list">
                 {options.map((item) => (
@@ -877,6 +897,8 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     const [speechRate, setSpeechRate] = useState(() => loadSpeechRate());
     const [speechVoice, setSpeechVoice] = useState(() => loadSpeechVoice());
     const [speechVolume, setSpeechVolume] = useState(() => loadSpeechVolume());
+    const [speechSleepMinutes, setSpeechSleepMinutes] = useState(0);
+    const [speechSleepRemainingMs, setSpeechSleepRemainingMs] = useState(0);
     const [speechChapterTitle, setSpeechChapterTitle] = useState('');
     const [modelModalOpen, setModelModalOpen] = useState(false);
     const [modelModalIntent, setModelModalIntent] = useState('start');
@@ -1130,6 +1152,10 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
             onNotice: (message) => {
                 if (message) setNotice(message);
             },
+            onSleepTimer: (state) => {
+                setSpeechSleepMinutes(Number(state?.minutes) || 0);
+                setSpeechSleepRemainingMs(Number(state?.remainingMs) || 0);
+            },
             onError: (message, code) => {
                 if (code === 'neural-model-missing' || code === 'neural-model-corrupt') {
                     setSpeechPlayerOpen(false);
@@ -1232,6 +1258,10 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
         if (player.active) player.toggle();
         else void startSpeech();
     }, [startSpeech]);
+
+    const changeSpeechSleepTimer = useCallback((minutes) => {
+        speechRef.current?.setSleepTimer(minutes);
+    }, []);
 
     const stopSpeech = useCallback(() => {
         speechSessionRef.current += 1;
@@ -1875,6 +1905,8 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                     speechVoice={speechVoice}
                     speechRate={speechRate}
                     speechVolume={speechVolume}
+                    sleepTimerMinutes={speechSleepMinutes}
+                    sleepTimerRemainingMs={speechSleepRemainingMs}
                     onClose={showSpeechText}
                     onToggle={toggleSpeech}
                     onPrev={prevSpeechSentence}
@@ -1883,6 +1915,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                     onSpeechVoiceChange={changeSpeechVoice}
                     onSpeechRateChange={changeSpeechRate}
                     onSpeechVolumeChange={changeSpeechVolume}
+                    onSleepTimerChange={changeSpeechSleepTimer}
                 />
             ) : null}
             {speechAvailable ? (

@@ -75,6 +75,7 @@ export const api = {
     ttsSetRate: (rate) => invoke('tts_set_rate', {rate}),
     ttsSetVolume: (volume) => invoke('tts_set_volume', {volume}),
     ttsSetVoice: (sid) => invoke('tts_set_voice', {sid}),
+    ttsSetSleepTimer: (minutes) => invoke('tts_set_sleep_timer', {minutes}),
     ttsModelStatus: () => invoke('tts_model_status'),
     ttsDownloadModel: () => invoke('tts_download_model'),
     ttsCancelModelDownload: () => invoke('tts_cancel_model_download'),

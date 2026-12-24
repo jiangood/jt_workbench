@@ -38,6 +38,22 @@ export const SPEECH_VOLUMES = [
     {value: 2, label: '强力', hint: '2.0x'},
 ]
 
+/** 定时关闭可选时长（分钟） */
+export const SPEECH_SLEEP_OPTIONS = [
+    {value: 0, label: '关闭'},
+    {value: 5, label: '5分'},
+    {value: 15, label: '15分'},
+    {value: 30, label: '30分'},
+    {value: 60, label: '60分'},
+]
+
+export function formatSleepRemaining(ms) {
+    const total = Math.max(0, Math.ceil(Number(ms) / 1000))
+    const minutes = Math.floor(total / 60)
+    const seconds = total % 60
+    return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+}
+
 const BLOCK_TAGS = /^(?:ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|CAPTION|DD|DIV|DL|DT|FIGCAPTION|FIGURE|FOOTER|FORM|H[1-6]|HEADER|HR|LI|MAIN|NAV|OL|P|PRE|SECTION|TABLE|TBODY|TD|TFOOT|TH|THEAD|TR|UL)$/
 const SKIP_TAGS = /^(?:SCRIPT|STYLE|NOSCRIPT|TEMPLATE|SVG)$/
 
@@ -248,7 +264,7 @@ export function splitSpeechText(text, max = MAX_CHUNK) {
  * 状态：idle / speaking / paused，通过 onState 回传。
  */
 export class SpeechPlayer {
-    constructor({onState, onDrained, onNotice, onError, onChapter, onBusy, onText} = {}) {
+    constructor({onState, onDrained, onNotice, onError, onChapter, onBusy, onText, onSleepTimer} = {}) {
         this.onState = onState
         this.onDrained = onDrained
         this.onNotice = onNotice
@@ -256,6 +272,7 @@ export class SpeechPlayer {
         this.onChapter = onChapter
         this.onBusy = onBusy
         this.onText = onText
+        this.onSleepTimer = onSleepTimer
         this.rate = loadSpeechRate()
         this.volume = loadSpeechVolume()
         this.voice = loadSpeechVoice()
@@ -264,6 +281,9 @@ export class SpeechPlayer {
         this.drained = false
         this.disposed = false
         this.busy = ''
+        this.sleepMinutes = 0
+        this.sleepDeadline = 0
+        this.sleepTicker = 0
         this.segmentMeta = []
         this.currentChapterKey = null
         this.lastProgressAt = 0
@@ -314,6 +334,7 @@ export class SpeechPlayer {
         this.disposed = true
         this.stop()
         this.stopWatchdog()
+        this.resetSleepTimer()
         const handle = this.listener
         this.listener = null
         try {
@@ -444,9 +465,78 @@ export class SpeechPlayer {
         this.setBusy('')
         this.notifyText('')
         this.stopWatchdog()
+        this.resetSleepTimer()
         if (wasActive) this.emit()
         Promise.resolve(api.ttsStop()).catch(() => {})
         return wasActive
+    }
+
+    emitSleepTimer() {
+        const remainingMs = this.sleepMinutes > 0
+            ? Math.max(0, this.sleepDeadline - Date.now())
+            : 0
+        try {
+            this.onSleepTimer?.({
+                minutes: this.sleepMinutes,
+                deadline: this.sleepDeadline,
+                remainingMs,
+            })
+        } catch {
+            /* 调用方已卸载 */
+        }
+    }
+
+    setSleepTimer(minutes) {
+        const value = Math.round(Number(minutes))
+        if (!Number.isFinite(value) || value <= 0) {
+            this.clearSleepTimer(true)
+            return
+        }
+        const clamped = Math.min(720, value)
+        this.sleepMinutes = clamped
+        this.sleepDeadline = Date.now() + clamped * 60000
+        this.startSleepTicker()
+        this.emitSleepTimer()
+        Promise.resolve(api.ttsSetSleepTimer(clamped)).catch(() => {
+            if (this.sleepMinutes !== clamped) return
+            this.resetSleepTimer()
+            this.notifyNotice('设置定时关闭失败，请重试')
+        })
+    }
+
+    clearSleepTimer(notifyNative = true) {
+        const hadTimer = this.sleepMinutes > 0
+        this.resetSleepTimer()
+        if (notifyNative && hadTimer) {
+            Promise.resolve(api.ttsSetSleepTimer(0)).catch(() => {})
+        }
+    }
+
+    resetSleepTimer() {
+        this.stopSleepTicker()
+        const changed = this.sleepMinutes > 0 || this.sleepDeadline > 0
+        this.sleepMinutes = 0
+        this.sleepDeadline = 0
+        if (changed) this.emitSleepTimer()
+    }
+
+    startSleepTicker() {
+        this.stopSleepTicker()
+        this.sleepTicker = window.setInterval(() => {
+            if (this.sleepMinutes <= 0) return
+            if (this.sleepDeadline - Date.now() <= 0) {
+                this.resetSleepTimer()
+                return
+            }
+            this.emitSleepTimer()
+        }, 1000)
+    }
+
+    stopSleepTicker() {
+        if (this.sleepTicker) {
+            window.clearInterval(this.sleepTicker)
+            this.sleepTicker = 0
+        }
     }
 
     setRate(rate) {
@@ -482,7 +572,7 @@ export class SpeechPlayer {
     }
 
     handleEvent(event, index, text = '') {
-        if (!this.active && event !== 'stopped') return
+        if (!this.active && event !== 'stopped' && event !== 'sleep-timer-done') return
         switch (event) {
             case 'start':
                 this.paused = false
@@ -547,6 +637,7 @@ export class SpeechPlayer {
             case 'stopped':
                 this.setBusy('')
                 this.notifyText('')
+                this.resetSleepTimer()
                 if (this.active) {
                     this.active = false
                     this.paused = false
@@ -555,6 +646,10 @@ export class SpeechPlayer {
                     this.emit()
                 }
                 this.stopWatchdog()
+                break
+            case 'sleep-timer-done':
+                this.resetSleepTimer()
+                this.notifyNotice('定时关闭已停止朗读')
                 break
             case 'error':
                 this.fail('语音朗读失败，请重试', 'error')
@@ -585,6 +680,7 @@ export class SpeechPlayer {
         this.setBusy('')
         this.notifyText('')
         this.stopWatchdog()
+        this.resetSleepTimer()
         this.emit()
         Promise.resolve(api.ttsStop()).catch(() => {})
         try {

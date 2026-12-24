@@ -183,6 +183,7 @@ pub fn run() {
             tts_service::tts_set_rate,
             tts_service::tts_set_volume,
             tts_service::tts_set_voice,
+            tts_service::tts_set_sleep_timer,
             tts_service::tts_model_status,
             tts_service::tts_download_model,
             tts_service::tts_cancel_model_download,

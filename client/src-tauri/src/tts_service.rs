@@ -159,6 +159,15 @@ pub async fn tts_set_voice(sid: i64) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn tts_set_sleep_timer(minutes: i64) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    invoke_android("setSleepTimer", json!({ "minutes": minutes })).await?;
+    #[cfg(not(target_os = "android"))]
+    let _ = minutes;
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn tts_model_status() -> Result<Value, String> {
     #[cfg(target_os = "android")]
     {

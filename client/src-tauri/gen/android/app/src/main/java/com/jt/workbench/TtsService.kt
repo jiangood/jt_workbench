@@ -137,6 +137,7 @@ class TtsService : Service() {
     private var mediaSession: MediaSession? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var foreground = false
+    private var sleepRunnable: Runnable? = null
 
     var listener: Listener? = null
 
@@ -168,6 +169,7 @@ class TtsService : Service() {
 
     override fun onDestroy() {
         runId += 1
+        clearSleepTimer()
         cancelNeuralPrepare()
         releasePlayer()
         cancelPendingSynth()
@@ -449,6 +451,7 @@ class TtsService : Service() {
 
     fun stop() {
         val wasActive = speaking || waiting || paused
+        clearSleepTimer()
         speaking = false
         waiting = false
         paused = false
@@ -495,6 +498,28 @@ class TtsService : Service() {
     fun setVolume(value: Float) {
         volumeGain = value.coerceIn(TtsModel.MIN_VOLUME, TtsModel.MAX_VOLUME)
         applyVolumeGain()
+    }
+
+    /** 定时关闭：seconds <= 0 取消；后台/锁屏时仍由原生计时并停止播放 */
+    fun setSleepTimer(seconds: Int) {
+        clearSleepTimer()
+        if (seconds <= 0) return
+        val delayMs = seconds.toLong() * 1000L
+        val runnable = object : Runnable {
+            override fun run() {
+                if (sleepRunnable !== this) return
+                sleepRunnable = null
+                emit("sleep-timer-done")
+                stop()
+            }
+        }
+        sleepRunnable = runnable
+        main.postDelayed(runnable, delayMs)
+    }
+
+    private fun clearSleepTimer() {
+        sleepRunnable?.let { main.removeCallbacks(it) }
+        sleepRunnable = null
     }
 
     /* ---------------- 合成与播放 ---------------- */
@@ -786,6 +811,7 @@ class TtsService : Service() {
     }
 
     private fun fail(event: String = "error") {
+        clearSleepTimer()
         speaking = false
         waiting = false
         paused = false
