@@ -226,6 +226,7 @@ export function statusLabel(status) {
 }
 
 export const BOOK_SORTS = [
+    {key: 'default', label: '默认排序', defaultDir: 'desc'},
     {key: 'updated', label: '最近更新', defaultDir: 'desc'},
     {key: 'lastRead', label: '最近阅读', defaultDir: 'desc'},
     {key: 'title', label: '书名', defaultDir: 'asc'},
@@ -234,7 +235,7 @@ export const BOOK_SORTS = [
     {key: 'status', label: '阅读状态', defaultDir: 'asc'},
 ];
 
-export const DEFAULT_BOOK_SORT = {key: 'progress', dir: 'desc'};
+export const DEFAULT_BOOK_SORT = {key: 'default', dir: 'desc'};
 
 export function normalizeBookSort(value) {
     const data = value && typeof value === 'object' ? value : {};
@@ -268,8 +269,20 @@ const BOOK_SORT_VALUES = {
 
 export function sortBooks(books, sort) {
     const {key, dir} = normalizeBookSort(sort);
-    const valueOf = BOOK_SORT_VALUES[key];
     const factor = dir === 'asc' ? 1 : -1;
+    if (key === 'default') {
+        // 默认排序：最近阅读时间降序 → 阅读进度降序 → 上传时间正序（先上传的在前）。
+        return [...(books || [])].sort((a, b) => {
+            const readDiff = Number(a?.lastReadAt || 0) - Number(b?.lastReadAt || 0);
+            if (readDiff !== 0) return readDiff * factor;
+            const progressDiff = Number(a?.progress || 0) - Number(b?.progress || 0);
+            if (progressDiff !== 0) return progressDiff * factor;
+            const uploadDiff = bookUpdatedAt(a) - bookUpdatedAt(b);
+            if (uploadDiff !== 0) return uploadDiff;
+            return 0;
+        });
+    }
+    const valueOf = BOOK_SORT_VALUES[key];
     return [...(books || [])].sort((a, b) => {
         const va = valueOf(a);
         const vb = valueOf(b);

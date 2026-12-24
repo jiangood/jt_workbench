@@ -25,7 +25,7 @@ import BookReader from '../components/BookReader.jsx';
 import {extractBookCover} from '../bookCovers.js';
 import {useAndroidBack} from '../useAndroidBack.js';
 
-const BOOKS_SORT_KEY = 'jt.books.sort.v2';
+const BOOKS_SORT_KEY = 'jt.books.sort.v3';
 
 const SHELF_ICONS = {
     search: (
