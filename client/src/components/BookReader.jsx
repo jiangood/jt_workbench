@@ -681,50 +681,6 @@ function ReaderTopBar({
     );
 }
 
-function ReaderBottomBar({
-    controlsVisible,
-    chapterTitle,
-    chapterIndex,
-    chapterCount,
-    progress,
-    seekValue,
-    seeking,
-    onSeekChange,
-    onSeekCommit,
-    canSeek,
-    theme,
-}) {
-    const displayPercent = safeProgress(seekValue ?? progress);
-    return (
-        <div className={`reader-bottom ${controlsVisible ? '' : 'is-hidden'}`} style={themeStyle(theme)}>
-            <div className="reader-bottom-head">
-                <span className="reader-bottom-title">{chapterTitle || '—'}</span>
-                <span className="reader-bottom-percent">{displayPercent}%</span>
-            </div>
-            <input
-                className="reader-slider"
-                type="range"
-                min="0"
-                max="100"
-                step="1"
-                value={displayPercent}
-                disabled={!canSeek}
-                onChange={(e) => onSeekChange(Number(e.target.value))}
-                onPointerUp={onSeekCommit}
-                onTouchEnd={onSeekCommit}
-                onMouseUp={onSeekCommit}
-                onKeyUp={(e) => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) onSeekCommit(); }}
-            />
-            <div className="reader-bottom-row is-center">
-                <span className="reader-chapter-count">
-                    {chapterCount > 0 ? `第 ${chapterIndex + 1} / ${chapterCount} 章` : '—'}
-                </span>
-            </div>
-            {seeking ? <div className="reader-seeking-hint">松开跳转到 {displayPercent}%</div> : null}
-        </div>
-    );
-}
-
 function useReaderPrefs() {
     const [prefs, setPrefs] = useState(normalizeReaderPrefs(DEFAULT_READER_PREFS));
     const prefsRef = useRef(prefs);
@@ -761,8 +717,6 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     const [reloadKey, setReloadKey] = useState(0);
     const [toc, setToc] = useState([]);
     const [chapterTitle, setChapterTitle] = useState('');
-    const [chapterIndex, setChapterIndex] = useState(0);
-    const [chapterCount, setChapterCount] = useState(0);
     const [progress, setProgress] = useState(safeProgress(book.progress));
     const [activeHref, setActiveHref] = useState('');
     const [controlsVisible, setControlsVisible] = useState(true);
@@ -771,8 +725,6 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     const [menuOpen, setMenuOpen] = useState(false);
     const [aiSelection, setAiSelection] = useState(null);
     const [aiOpen, setAiOpen] = useState(false);
-    const [seekValue, setSeekValue] = useState(null);
-    const seekRef = useRef(null);
     const aiRef = useRef(null);
     const overlayRef = useRef(null);
     const [notice, setNotice] = useState('');
@@ -1152,30 +1104,6 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
         }
     }, []);
 
-    const jumpToProgress = useCallback(async (value) => {
-        const rendition = renditionRef.current;
-        const ebook = ebookRef.current;
-        if (!rendition || !ebook) return;
-        stopSpeech();
-        const pct = safeProgress(value);
-        try {
-            if (locationsRef.current) {
-                const cfi = locationsRef.current.cfiFromPercentage(clamp(pct / 100, 0, 1));
-                if (cfi) {
-                    await rendition.display(cfi);
-                    return;
-                }
-            }
-            const total = ebook.spine?.length || 0;
-            if (total > 0) {
-                const index = clamp(Math.floor((pct / 100) * total), 0, total - 1);
-                await rendition.display(index);
-            }
-        } catch (err) {
-            setNotice(`跳转失败：${errorText(err)}`);
-        }
-    }, [stopSpeech]);
-
     const exitingRef = useRef(false);
     const closeReader = useCallback(() => {
         if (exitingRef.current) return;
@@ -1228,11 +1156,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
         setToc([]);
         tocRef.current = [];
         setChapterTitle('');
-        setChapterIndex(0);
-        setChapterCount(0);
         setActiveHref('');
-        seekRef.current = null;
-        setSeekValue(null);
         lastReportRef.current = {cfi: '', progress: -1, ts: 0};
         hasRelocatedRef.current = false;
 
@@ -1372,15 +1296,12 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                     const cfi = start.cfi || '';
                     const href = start.href || '';
                     const spineIndex = Number.isFinite(Number(start.index)) ? Number(start.index) : 0;
-                    const total = ebook.spine?.length || 0;
                     const isInitialRelocation = !hasRelocatedRef.current;
                     hasRelocatedRef.current = true;
                     const pct = progressForLocation(rendition, ebook, location, initialRef.current.progress);
                     const title = currentTocTitle(href, spineIndex);
                     setProgress(pct);
-                    setChapterIndex(spineIndex);
                     chapterIndexRef.current = spineIndex;
-                    setChapterCount(total);
                     setChapterTitle(title);
                     setActiveHref(href);
                     // 首次定位（打开书籍时自动恢复位置）不直接把书标记为已读。
@@ -1554,18 +1475,6 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
         else if (zone === 'right') scrollPage(1);
     };
 
-    const onSeekChange = (value) => {
-        seekRef.current = value;
-        setSeekValue(value);
-    };
-    const onSeekCommit = () => {
-        if (seekRef.current == null) return;
-        const target = seekRef.current;
-        seekRef.current = null;
-        setSeekValue(null);
-        jumpToProgress(target);
-    };
-
     const cycleTheme = () => {
         const index = READER_THEMES.findIndex((item) => item.key === prefs.theme);
         const next = READER_THEMES[(Math.max(0, index) + 1) % READER_THEMES.length];
@@ -1590,9 +1499,6 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
         }
         setReloadKey((key) => key + 1);
     };
-
-    const openCount = chapterCount;
-    const currentIndex = clamp(chapterIndex, 0, Math.max(0, openCount - 1));
 
     return (
         <div className="reader-overlay" style={themeStyle(theme)} ref={overlayRef}>
@@ -1659,25 +1565,12 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                 getContext={captureAiContext}
                 onOpenChange={setAiOpen}
             />
-            <ReaderBottomBar
-                controlsVisible={controlsVisible}
-                chapterTitle={chapterTitle}
-                chapterIndex={currentIndex}
-                chapterCount={openCount}
-                progress={progress}
-                seekValue={seekValue}
-                seeking={seekValue != null}
-                canSeek={!loading && !error}
-                onSeekChange={onSeekChange}
-                onSeekCommit={onSeekCommit}
-                theme={theme}
-            />
             <ReaderTocDrawer
                 open={tocOpen}
                 book={book}
                 toc={toc}
                 activeHref={activeHref}
-                progress={safeProgress(seekValue ?? progress)}
+                progress={safeProgress(progress)}
                 onSelect={handleTocSelect}
                 onClose={() => setTocOpen(false)}
             />
