@@ -4,6 +4,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
+use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -12,6 +13,7 @@ use tauri::{AppHandle, Manager};
 
 const BOOKS_DIR: &str = "书籍";
 const FINISHED_DIR: &str = "书籍/已读完";
+const COVERS_DIR: &str = ".db/书籍/covers";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -204,6 +206,123 @@ fn cover_available(app: &AppHandle, id: &str, version: &str) -> bool {
     read_cover_meta(app, id)
         .map(|meta| !meta.version.trim().is_empty() && meta.version.trim() == version.trim())
         .unwrap_or(false)
+}
+
+fn is_cover_image(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xff, 0xd8])
+        || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || (bytes.len() > 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP")
+}
+
+fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn cover_remote_name(id: &str, version: &str) -> String {
+    format!("{id}__{}.jpg", version.trim())
+}
+
+fn cover_remote_rel(id: &str, version: &str) -> String {
+    format!("{COVERS_DIR}/{}", cover_remote_name(id, version))
+}
+
+fn parse_cover_remote_name(name: &str) -> Option<(String, String)> {
+    let stem = name.strip_suffix(".jpg")?;
+    let (id, version) = stem.split_once("__")?;
+    if safe_id(id).is_err() || version.trim().is_empty() {
+        return None;
+    }
+    Some((id.trim().to_string(), version.trim().to_string()))
+}
+
+fn read_local_cover(app: &AppHandle, id: &str, version: &str) -> Option<Vec<u8>> {
+    let normalized = version.trim();
+    if normalized.is_empty() || !cover_available(app, id, normalized) {
+        return None;
+    }
+    let bytes = fs::read(cover_file(app, id).ok()?).ok()?;
+    if bytes.is_empty() || !is_cover_image(&bytes) {
+        return None;
+    }
+    Some(bytes)
+}
+
+fn write_local_cover(app: &AppHandle, id: &str, version: &str, bytes: &[u8]) -> Result<(), String> {
+    let normalized = version.trim();
+    if normalized.is_empty() {
+        return Err("书籍版本无效".into());
+    }
+    write_atomic(&cover_file(app, id)?, bytes)?;
+    let meta = CoverMeta {
+        version: normalized.to_string(),
+        updated_at: now_millis(),
+    };
+    let raw = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
+    write_atomic(&cover_meta_file(app, id)?, &raw)
+}
+
+async fn upload_cover_remote(
+    app: &AppHandle,
+    id: &str,
+    version: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let cfg = baidu::ensure_config(app, false)?;
+    baidu::save_bytes_remote(app, &cfg, &cover_remote_rel(id, version), bytes).await
+}
+
+async fn fetch_remote_cover(
+    app: &AppHandle,
+    id: &str,
+    version: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    let normalized = version.trim();
+    if normalized.is_empty() {
+        return Ok(None);
+    }
+    let cfg = baidu::ensure_config(app, false)?;
+    let Some(bytes) =
+        baidu::read_bytes_remote(app, &cfg, &cover_remote_rel(id, normalized)).await?
+    else {
+        return Ok(None);
+    };
+    if bytes.is_empty() || !is_cover_image(&bytes) {
+        return Ok(None);
+    }
+    write_local_cover(app, id, normalized, &bytes)?;
+    Ok(Some(bytes))
+}
+
+async fn remote_cover_index(app: &AppHandle) -> Option<HashSet<(String, String)>> {
+    match baidu::baidu_list_dir(app.clone(), COVERS_DIR.to_string()).await {
+        Ok(listed) => {
+            let mut index = HashSet::new();
+            if let Some(entries) = listed.as_array() {
+                for entry in entries {
+                    if entry
+                        .get("isDir")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                    {
+                        continue;
+                    }
+                    let name = entry
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if let Some(pair) = parse_cover_remote_name(name) {
+                        index.insert(pair);
+                    }
+                }
+            }
+            Some(index)
+        }
+        Err(err) if err.contains("目录不存在") => Some(HashSet::new()),
+        Err(_) => None,
+    }
 }
 
 fn write_atomic(path: &PathBuf, bytes: &[u8]) -> Result<(), String> {
@@ -455,6 +574,44 @@ pub async fn book_list(app: AppHandle) -> Result<Value, String> {
     collect_book_folder(&app, BOOKS_DIR, false, &mut rows).await?;
     collect_book_folder(&app, FINISHED_DIR, true, &mut rows).await?;
     rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+    if let Some(index) = remote_cover_index(&app).await {
+        let mut pending_uploads: Vec<(String, String, Vec<u8>)> = Vec::new();
+        for (_, _, _, item) in rows.iter_mut() {
+            let id = item
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let version = item
+                .get("version")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if id.is_empty() || version.is_empty() {
+                continue;
+            }
+            if index.contains(&(id.clone(), version.clone())) {
+                item["hasCover"] = json!(true);
+            } else if item.get("hasCover").and_then(|v| v.as_bool()) == Some(true) {
+                if let Some(bytes) = read_local_cover(&app, &id, &version) {
+                    pending_uploads.push((id, version, bytes));
+                }
+            }
+        }
+        if !pending_uploads.is_empty() {
+            let upload_app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                for (id, version, bytes) in pending_uploads {
+                    if let Err(err) =
+                        upload_cover_remote(&upload_app, &id, &version, &bytes).await
+                    {
+                        eprintln!("同步书籍封面到网盘失败（{id}）：{err}");
+                    }
+                }
+            });
+        }
+    }
     Ok(Value::Array(rows.into_iter().map(|(_, _, _, item)| item).collect()))
 }
 
@@ -534,13 +691,24 @@ pub async fn book_set_finished(
     let (rel, name, _) = split_book_path(&path)?;
     let format = format_of(&name)?;
     let target_rel = book_rel_for(&name, finished);
-    if rel != target_rel {
-        baidu::move_rel(&app, &rel, &target_rel).await?;
-    }
     let old_key = book_key_for_rel(&rel);
     let new_key = book_key_for_rel(&target_rel);
     let old_id = book_id_for_key(&old_key);
     let new_id = book_id_for_key(&new_key);
+    let mut old_cover_version = None;
+    if rel != target_rel {
+        if let Ok(Some(entry)) = baidu::stat_rel_entry(&app, &rel).await {
+            let old_size = entry
+                .get("size")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let old_update_time = entry
+                .get("updateTime")
+                .and_then(|v| v.as_str());
+            old_cover_version = Some(version_for(&old_key, old_size, old_update_time));
+        }
+        baidu::move_rel(&app, &rel, &target_rel).await?;
+    }
     let stat = baidu::stat_rel_entry(&app, &target_rel).await?;
     let size = stat
         .as_ref()
@@ -560,6 +728,34 @@ pub async fn book_set_finished(
     let version = version_for(&new_key, size, update_time.as_deref());
     if rel != target_rel {
         migrate_cache_after_move(&app, &old_id, &new_id, &target_rel, &version);
+        if let Some(old_version) = old_cover_version {
+            if old_id != new_id || old_version != version {
+                let old_cover_rel = cover_remote_rel(&old_id, &old_version);
+                let new_cover_rel = cover_remote_rel(&new_id, &version);
+                if baidu::move_rel(&app, &old_cover_rel, &new_cover_rel)
+                    .await
+                    .is_err()
+                {
+                    if let Some(bytes) = read_local_cover(&app, &new_id, &version) {
+                        let upload_app = app.clone();
+                        let upload_id = new_id.clone();
+                        let upload_version = version.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(err) = upload_cover_remote(
+                                &upload_app,
+                                &upload_id,
+                                &upload_version,
+                                &bytes,
+                            )
+                            .await
+                            {
+                                eprintln!("迁移书籍封面到网盘失败（{upload_id}）：{err}");
+                            }
+                        });
+                    }
+                }
+            }
+        }
     }
     Ok(build_book_item(
         &app,
@@ -841,23 +1037,21 @@ pub async fn book_cache_file(
 }
 
 #[tauri::command]
-pub fn book_get_cover(
+pub async fn book_get_cover(
     app: AppHandle,
     id: String,
     version: String,
 ) -> Result<tauri::ipc::Response, String> {
     let id = safe_id(&id)?;
     let normalized_version = version.trim();
-    let meta = read_cover_meta(&app, &id).ok_or_else(|| "尚未抽取封面".to_string())?;
-    if normalized_version.is_empty() || meta.version.trim() != normalized_version {
-        return Err("封面已过期，请重新抽取".into());
+    if let Some(bytes) = read_local_cover(&app, &id, normalized_version) {
+        return Ok(tauri::ipc::Response::new(bytes));
     }
-    let path = cover_file(&app, &id)?;
-    let bytes = fs::read(&path).map_err(|e| format!("读取封面失败：{e}"))?;
-    if bytes.is_empty() {
-        return Err("封面文件为空".into());
+    match fetch_remote_cover(&app, &id, normalized_version).await {
+        Ok(Some(bytes)) => Ok(tauri::ipc::Response::new(bytes)),
+        Ok(None) => Err("尚未抽取封面".into()),
+        Err(err) => Err(err),
     }
-    Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]
@@ -887,22 +1081,21 @@ pub fn book_save_cover(
     if bytes.len() > 2 * 1024 * 1024 {
         return Err("封面图片过大".into());
     }
-    let is_image = bytes.starts_with(&[0xff, 0xd8])
-        || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-        || (bytes.len() > 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP");
-    if !is_image {
+    if !is_cover_image(&bytes) {
         return Err("封面图片格式无效".into());
     }
-    write_atomic(&cover_file(&app, &id)?, &bytes)?;
-    let meta = CoverMeta {
-        version: normalized_version,
-        updated_at: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0),
-    };
-    let raw = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
-    write_atomic(&cover_meta_file(&app, &id)?, &raw)?;
+    write_local_cover(&app, &id, &normalized_version, &bytes)?;
+    let upload_app = app.clone();
+    let upload_id = id.clone();
+    let upload_version = normalized_version.clone();
+    let upload_bytes = bytes.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(err) =
+            upload_cover_remote(&upload_app, &upload_id, &upload_version, &upload_bytes).await
+        {
+            eprintln!("同步书籍封面到网盘失败（{upload_id}）：{err}");
+        }
+    });
     Ok(json!({"hasCover": true}))
 }
 
@@ -983,5 +1176,33 @@ mod tests {
         assert!(safe_id("../x").is_err());
         assert!(safe_id("a/b").is_err());
         assert!(safe_id("").is_err());
+    }
+
+    #[test]
+    fn cover_remote_name_roundtrips() {
+        let id = book_id_for_key("baidu:书籍/测试之书.epub");
+        let version = version_for("baidu:书籍/测试之书.epub", 1234, Some("2026-12-24 08:00:00"));
+        let name = cover_remote_name(&id, &version);
+        assert_eq!(name, format!("{id}__{version}.jpg"));
+        assert_eq!(
+            parse_cover_remote_name(&name),
+            Some((id.clone(), version.clone()))
+        );
+        assert_eq!(
+            cover_remote_rel(&id, &version),
+            format!(".db/书籍/covers/{id}__{version}.jpg")
+        );
+        assert!(parse_cover_remote_name("invalid.jpg").is_none());
+        assert!(parse_cover_remote_name("b123__x.png").is_none());
+        assert!(parse_cover_remote_name("b123.png").is_none());
+    }
+
+    #[test]
+    fn cover_image_signature_validation() {
+        assert!(is_cover_image(&[0xff, 0xd8, 0xff]));
+        assert!(is_cover_image(b"\x89PNG\r\n\x1a\nrest"));
+        assert!(is_cover_image(b"RIFFxxxxWEBPrest"));
+        assert!(!is_cover_image(b"GIF89a"));
+        assert!(!is_cover_image(b""));
     }
 }
