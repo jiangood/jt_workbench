@@ -28,6 +28,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import kotlin.math.log10
 import kotlin.math.roundToInt
 
@@ -77,7 +78,8 @@ class TtsService : Service() {
         val index: Int,
         val id: String,
         val file: File,
-        var ready: Boolean = false
+        var ready: Boolean = false,
+        var future: Future<*>? = null
     )
 
     private val binder = LocalBinder()
@@ -554,7 +556,7 @@ class TtsService : Service() {
         val rid = runId
         val epoch = synthEpoch
         val requestedVoice = TtsModel.voiceName(voiceId)
-        neuralExecutor.execute {
+        clip.future = neuralExecutor.submit {
             var ok = false
             try {
                 if (rid == runId && epoch == synthEpoch) {
@@ -883,7 +885,11 @@ class TtsService : Service() {
         synthEpoch += 1
         val pending = synthClips.values.toList()
         synthClips.clear()
-        pending.forEach { deleteFile(it.file) }
+        pending.forEach { clip ->
+            // 取消还在单线程队列里排队的合成任务，避免切音色/上一句/下一句后旧任务继续占用推理
+            clip.future?.cancel(false)
+            deleteFile(clip.file)
+        }
     }
 
     private fun ttsDir(): File = File(cacheDir, TTS_DIR)

@@ -495,7 +495,7 @@ export class SpeechPlayer {
                 break
             case 'buffering':
                 this.lastProgressAt = Date.now()
-                if (!this.busy || this.busy === 'buffering') this.setBusy('buffering')
+                this.setBusy('buffering')
                 break
             case 'voice-switching':
                 this.lastProgressAt = Date.now()

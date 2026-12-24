@@ -589,7 +589,7 @@ function SpeechPlayerOverlay({
                     />
                 </div>
                 <p className="field-hint speech-player-tip">
-                    端侧离线语音（MOSS-TTS-Nano，中英双语，6 个中文风格音色），模型已随安装包内置，全程不联网；
+                    端侧离线语音（MOSS-TTS-Nano，中英双语，6 个中文风格音色），首次使用需下载离线语音模型，下载后全程不联网；
                     锁屏或切到后台会继续朗读，可在通知栏和锁屏暂停、切句。切换音色会从当前句重新朗读，语速即时生效。
                 </p>
             </div>
