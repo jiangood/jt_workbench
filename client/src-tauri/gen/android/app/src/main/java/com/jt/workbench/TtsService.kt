@@ -38,7 +38,7 @@ import kotlin.math.roundToInt
  * WebView 的 JS 定时器可能被节流，但每句读完由原生直接续读，不依赖网页回调。</p>
  *
  * <p>使用端侧离线语音 MOSS-TTS-Nano（ONNX Runtime，CPU 推理，6 个中文参考音色，
- * 约 690MB 模型随 APK 打包，无任何网络访问、无兜底引擎）。每句合成到临时 WAV 后做
+ * 模型由下载界面提前安装到应用私有目录，朗读时完全离线、无兜底引擎）。每句合成到临时 WAV 后做
  * 响度归一，用 MediaPlayer + LoudnessEnhancer 播放，语速通过 MediaPlayer 播放参数调整；
  * 后台按顺序提前合成后续多句，尽量消除句子/段落之间的停顿。</p>
  *
@@ -260,7 +260,7 @@ class TtsService : Service() {
         cancelNeuralPrepare()
         val rid = runId
         val token = prepareToken
-        // 安装包只打包了 arm64-v8a 的 ONNX Runtime 与模型
+        // 仅提供 arm64-v8a 的 ONNX Runtime 与 INT8 模型
         if (!TtsModel.abiSupported()) {
             neuralLoading = true
             failNeural("unsupported", rid, token)
@@ -276,18 +276,18 @@ class TtsService : Service() {
         emit("loading")
         neuralExecutor.execute {
             var loaded: MossTtsEngine? = null
-            var missingAssets = false
+            var missingModel = false
             try {
-                TtsModel.ensureInstalled(this)
-                if (rid != runId || token != prepareToken) return@execute
-                loaded = MossTtsEngine(
-                    modelRoot = TtsModel.ttsModelDir(this),
-                    tokenizerFile = TtsModel.tokenizerFile(this),
-                    cpuThreads = minOf(6, Runtime.getRuntime().availableProcessors().coerceAtLeast(2)),
-                )
-            } catch (e: TtsModel.ModelAssetsMissingException) {
-                missingAssets = true
-                Log.e(TAG, "安装包缺少离线语音模型", e)
+                if (!TtsModel.installed(this)) {
+                    missingModel = true
+                } else {
+                    if (rid != runId || token != prepareToken) return@execute
+                    loaded = MossTtsEngine(
+                        modelRoot = TtsModel.ttsModelDir(this),
+                        tokenizerFile = TtsModel.tokenizerFile(this),
+                        cpuThreads = minOf(6, Runtime.getRuntime().availableProcessors().coerceAtLeast(2)),
+                    )
+                }
             } catch (t: Throwable) {
                 Log.e(TAG, "初始化离线语音失败", t)
             }
@@ -313,7 +313,7 @@ class TtsService : Service() {
                         requestAudioFocus()
                         playCurrent()
                     }
-                } else if (missingAssets) {
+                } else if (missingModel) {
                     failNeural("neural-model-missing", rid, token)
                 } else {
                     failNeural("neural-load-failed", rid, token)

@@ -1,7 +1,6 @@
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
-#[cfg(target_os = "android")]
-use serde_json::json;
+use serde_json::{json, Value};
 
 #[cfg(target_os = "android")]
 use std::sync::OnceLock;
@@ -159,3 +158,49 @@ pub async fn tts_set_voice(sid: i64) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+pub async fn tts_model_status() -> Result<Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        return invoke_android_value("modelStatus", json!({})).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(json!({
+            "status": "unsupported",
+            "percent": 0,
+            "received": 0,
+            "total": 0,
+            "fileIndex": -1,
+            "fileCount": 0,
+            "fileName": "",
+            "error": "",
+            "sizeLabel": "",
+            "abiSupported": false,
+        }))
+    }
+}
+
+#[tauri::command]
+pub async fn tts_download_model() -> Result<Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        return invoke_android_value("downloadModel", json!({})).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Err("当前客户端不支持离线语音模型下载".to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn tts_cancel_model_download() -> Result<Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        return invoke_android_value("cancelModelDownload", json!({})).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(json!({ "status": "unsupported" }))
+    }
+}

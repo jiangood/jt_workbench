@@ -69,10 +69,6 @@ android {
             )
         }
     }
-    androidResources {
-        // 模型权重本身是压缩不友好的二进制，避免打包时重复压缩耗时与运行时解压
-        noCompress += listOf("onnx", "data")
-    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_1_8
         targetCompatibility = JavaVersion.VERSION_1_8

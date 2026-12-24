@@ -75,6 +75,9 @@ export const api = {
     ttsSetRate: (rate) => invoke('tts_set_rate', {rate}),
     ttsSetVolume: (volume) => invoke('tts_set_volume', {volume}),
     ttsSetVoice: (sid) => invoke('tts_set_voice', {sid}),
+    ttsModelStatus: () => invoke('tts_model_status'),
+    ttsDownloadModel: () => invoke('tts_download_model'),
+    ttsCancelModelDownload: () => invoke('tts_cancel_model_download'),
     musicAutoLyrics: (id, overwrite = false) =>
         invoke('music_auto_lyrics', {id: id || null, overwrite: !!overwrite}),
     musicAutoMetadata: (id, overwrite = false, writeLyrics = true) =>

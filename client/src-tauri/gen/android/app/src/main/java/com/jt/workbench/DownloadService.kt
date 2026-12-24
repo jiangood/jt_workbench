@@ -458,6 +458,7 @@ class DownloadService : Service() {
                 reportProgress(managed, doneBefore, index, force = true)
                 continue
             }
+            target.parentFile?.mkdirs()
             if (target.exists()) target.delete()
             val part = File(target.path + ".part")
             // 上次进程在写完后、重命名前被终止：.part 已是完整文件，校验通过直接落盘

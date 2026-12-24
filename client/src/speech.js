@@ -53,6 +53,66 @@ export function formatSpeechVoice(voice) {
     return voiceOption(voice).label
 }
 
+/** 在线/已下载的离线语音模型状态统一成前端可用的字段 */
+export function normalizeSpeechModelStatus(raw) {
+    const data = raw && typeof raw === 'object' ? raw : {};
+    const status = String(data.status || 'missing');
+    const total = Math.max(0, Number(data.total) || 0);
+    const received = Math.max(0, Number(data.received) || 0);
+    let percent = Number(data.percent);
+    if (!Number.isFinite(percent)) {
+        percent = total > 0 ? Math.round((received * 100) / total) : 0;
+    }
+    const rawIndex = Number(data.fileIndex);
+    return {
+        status,
+        percent: Math.max(0, Math.min(100, Math.round(percent))),
+        received,
+        total,
+        fileIndex: Number.isFinite(rawIndex) ? Math.trunc(rawIndex) : -1,
+        fileCount: Math.max(0, Number(data.fileCount) || 0),
+        fileName: String(data.fileName || ''),
+        error: String(data.error || ''),
+        sizeLabel: String(data.sizeLabel || ''),
+        abiSupported: data.abiSupported !== false,
+    }
+}
+
+/** 订阅离线语音模型下载进度事件，返回取消订阅函数 */
+export function listenSpeechModelEvent(handler) {
+    if (!speechSupported()) return () => {}
+    let disposed = false
+    let handle = null
+    const unregister = (target) => {
+        try {
+            const result = target?.unregister?.()
+            if (result && typeof result.catch === 'function') result.catch(() => {})
+        } catch {
+            /* ignore */
+        }
+    }
+    import('@tauri-apps/api/core')
+        .then(({addPluginListener}) => addPluginListener('tts-service', 'tts-model-event', (payload) => {
+            if (disposed) return
+            try {
+                handler?.(payload)
+            } catch {
+                /* 调用方已卸载 */
+            }
+        }))
+        .then((registered) => {
+            if (disposed) unregister(registered)
+            else handle = registered
+        })
+        .catch(() => {})
+    return () => {
+        disposed = true
+        const registered = handle
+        handle = null
+        unregister(registered)
+    }
+}
+
 export function formatSpeechRate(rate) {
     const value = Number(rate)
     if (!Number.isFinite(value)) return '1x'
@@ -500,7 +560,7 @@ export class SpeechPlayer {
                 this.fail('语音朗读失败，请重试', 'error')
                 break
             case 'neural-model-missing':
-                this.fail('安装包缺少离线语音模型，请重新安装客户端。', 'neural-model-missing')
+                this.fail('尚未下载离线语音模型，请先下载。', 'neural-model-missing')
                 break
             case 'neural-load-failed':
                 this.fail('离线语音模型加载失败，请重试。', 'neural-load-failed')
