@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "jt-workbench-worker"
-version = "2.33.3"
+version = "2.33.4"
 description = "jt_workbench 后台任务 worker（知识星球同步/回填、提醒邮件）"
 requires-python = ">=3.11"
 dependencies = [
