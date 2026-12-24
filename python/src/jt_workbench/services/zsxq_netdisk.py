@@ -216,12 +216,15 @@ def _ensure_netdisk_image(settings, key: str, verified: set[str] | None = None) 
     if image_exists_in_netdisk(settings, target):
         cache.add(name)
         return name
-    try:
-        data = object_storage.read_object(settings, key)
-        if data:
-            object_storage.save_object(settings, target, data)
-    except Exception:
-        pass
+    key_text = str(key or "").strip()
+    # 新 worker 已移除旧 S3 存储，旧 zsxq-img/... key 在百度网盘不存在，直接跳过避免逐张请求拖慢导出。
+    if key_text.startswith(object_storage.KEY_PREFIX):
+        try:
+            data = object_storage.read_object(settings, key_text)
+            if data:
+                object_storage.save_object(settings, target, data)
+        except Exception:
+            pass
     cache.add(name)
     return name
 
@@ -333,7 +336,7 @@ def _rewrite_article_images(settings, raw: str | None, verified: set[str] | None
         if not url.startswith("https://images.zsxq.com/"):
             return match.group(0)
         if url not in cache:
-            key = zsxq_service.store_image(settings, url)
+            key = zsxq_service.existing_image_key(settings, url)
             name = _ensure_netdisk_image(settings, key or "", verified) if key else ""
             cache[url] = f"/__jtmedia__/{name}" if name else ""
         target = cache[url]
@@ -629,12 +632,14 @@ def export_topics(
                 value = str(gid or "").strip()
                 if value and value not in targets:
                     targets.append(value)
+        started = time.monotonic()
         remote_meta, meta_source = _read_json_source(settings, META_KEY, META_LEGACY_KEYS)
         if remote_meta is None and group_ids is not None:
             group_ids = None
             group_rows = db.execute(select(ZsxqGroup)).scalars().all()
             targets = [row.id for row in group_rows if row.id]
         grouped = _build_group_topics(settings, db, targets if group_ids is not None else None)
+        build_seconds = time.monotonic() - started
         remote_counts = dict((remote_meta or {}).get("topicCounts") or {})
         topic_counts = {str(k): int(v) for k, v in remote_counts.items() if isinstance(v, (int, float))}
         written_topics = 0
@@ -669,6 +674,11 @@ def export_topics(
         )
         if meta != remote_meta or (meta_source is not None and meta_source != META_KEY):
             _save_json(settings, META_KEY, meta)
+        _log(
+            logger,
+            f"知识星球导出完成：{len(targets)} 个星球 / {written_topics} 条话题，"
+            f"构建 {build_seconds:.1f}s，总耗时 {time.monotonic() - started:.1f}s",
+        )
         return {
             "skipped": False,
             "groups": len(targets),

@@ -390,10 +390,9 @@ def _image_urls_of_topic(topic: dict) -> list[str]:
     return urls
 
 
-def store_image(settings, url: str, deadline: float | None = None) -> str | None:
+def existing_image_key(settings, url: str) -> str | None:
+    """仅查询网盘已存在的图片 key，不发网络请求/不下载。"""
     if not url or not url.startswith("https://images.zsxq.com/"):
-        return None
-    if _deadline_reached(deadline):
         return None
     digest = hashlib.sha1(url.encode("utf-8")).hexdigest()
     prefix = image_prefix(settings)
@@ -401,6 +400,19 @@ def store_image(settings, url: str, deadline: float | None = None) -> str | None
         key = f"{prefix}{digest}.{ext}"
         if zsxq_netdisk.image_exists_in_netdisk(settings, key):
             return key
+    return None
+
+
+def store_image(settings, url: str, deadline: float | None = None) -> str | None:
+    if not url or not url.startswith("https://images.zsxq.com/"):
+        return None
+    if _deadline_reached(deadline):
+        return None
+    existing = existing_image_key(settings, url)
+    if existing:
+        return existing
+    digest = hashlib.sha1(url.encode("utf-8")).hexdigest()
+    prefix = image_prefix(settings)
     try:
         with httpx.Client(follow_redirects=True, timeout=httpx.Timeout(30.0, connect=10.0)) as client:
             resp = client.get(

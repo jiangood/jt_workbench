@@ -226,3 +226,13 @@ def test_netdisk_image_cache_lists_once(settings, fake_baidu, monkeypatch):
     assert zsxq_netdisk.image_exists_in_netdisk(settings, "baidu:知识星球图片/existing.jpg") is True
     assert calls == []
     assert zsxq_netdisk._ensure_netdisk_image(settings, "zsxq-img/old-existing.jpg") == "old-existing.jpg"
+
+
+def test_legacy_missing_image_skips_remote_read(settings, fake_baidu, monkeypatch):
+    settings._zsxq_image_names = set()
+    settings._zsxq_image_names_loaded = True
+    calls = []
+    monkeypatch.setattr(zsxq_netdisk.object_storage, "read_object", lambda *a, **k: calls.append(a) or b"x")
+    assert zsxq_netdisk._ensure_netdisk_image(settings, "zsxq-img/missing.png") == "missing.png"
+    assert calls == []
+    assert "missing.png" in settings._zsxq_image_names
