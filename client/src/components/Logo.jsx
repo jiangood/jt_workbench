@@ -48,11 +48,10 @@ export default function BrandLogo({className = 'brand-mark', title = '个人工�
                     strokeLinecap="round"
                     strokeLinejoin="round"
                 >
-                    <path d="M 434 324 L 434 520 A 100 100 0 0 1 234 520 L 234 468"/>
-                    <path d="M 578 324 L 822 324"/>
-                    <path d="M 700 324 L 700 680"/>
+                    <path d="M 390 334 L 634 334"/>
+                    <path d="M 512 334 L 512 690"/>
                 </g>
-                <circle cx="810" cy="742" r="38" fill={`url(#${mint})`}/>
+                <circle cx="622" cy="752" r="38" fill={`url(#${mint})`}/>
             </g>
         </svg>
     );
