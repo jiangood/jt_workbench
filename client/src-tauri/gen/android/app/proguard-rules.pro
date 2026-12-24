@@ -19,3 +19,8 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# ONNX Runtime 的 Java 对象由 JNI 按固定类名与字段名（nativeHandle、closed、value、shape 等）读写：
+# Release 构建启用 R8 优化后，若字段被混淆或裁剪，native 侧 GetFieldID 会失败，
+# 加载离线语音模型时直接在 libonnxruntime4j_jni.so 中触发致命错误闪退。
+-keep class ai.onnxruntime.** { *; }
