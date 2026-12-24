@@ -439,7 +439,19 @@ function SkipIcon({direction = 1}) {
     );
 }
 
-function SpeechMiniBar({theme, status, title, text, onToggle, onPrev, onNext, onStop}) {
+function SlidersIcon() {
+    return (
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor"
+             strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+            <path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h9M17 17h3"/>
+            <circle cx="15" cy="7" r="2"/>
+            <circle cx="9" cy="12" r="2"/>
+            <circle cx="15" cy="17" r="2"/>
+        </svg>
+    );
+}
+
+function SpeechMiniBar({theme, status, title, text, onToggle, onPrev, onNext, onStop, onOpenSettings}) {
     const paused = status === 'paused';
     return (
         <div className="speech-mini" style={themeStyle(theme)} role="region" aria-label="正在听书">
@@ -459,8 +471,56 @@ function SpeechMiniBar({theme, status, title, text, onToggle, onPrev, onNext, on
             <button className="speech-mini-btn" onClick={onNext} aria-label="下一句" title="下一句">
                 <SkipIcon direction={1}/>
             </button>
+            <button className="speech-mini-btn" onClick={onOpenSettings} aria-label="听书设置" title="听书设置">
+                <SlidersIcon/>
+            </button>
             <button className="speech-mini-btn speech-mini-close" onClick={onStop} aria-label="停止听书" title="停止听书">×</button>
         </div>
+    );
+}
+
+function SpeechSettingsModal({
+    open,
+    prefs,
+    onClose,
+    speechRate = 1,
+    speechVolume = 1,
+    onSpeechRateChange,
+    onSpeechVolumeChange,
+}) {
+    const theme = themeByKey(prefs.theme);
+    return (
+        <Modal
+            open={open}
+            title="听书设置"
+            width={480}
+            onClose={onClose}
+            footer={(
+                <>
+                    <button className="btn" onClick={() => openSpeechSettings()}>系统语音设置</button>
+                    <button className="btn primary" onClick={onClose}>完成</button>
+                </>
+            )}
+        >
+            <div className="reader-settings" style={themeStyle(theme)}>
+                <ReaderChoiceRow
+                    label="语速"
+                    options={SPEECH_RATES.map((rate) => ({value: rate, label: formatSpeechRate(rate)}))}
+                    value={speechRate}
+                    onChange={onSpeechRateChange}
+                />
+                <ReaderChoiceRow
+                    label="音量"
+                    options={SPEECH_VOLUMES.map((item) => ({value: item.value, label: item.label}))}
+                    value={speechVolume}
+                    onChange={onSpeechVolumeChange}
+                />
+                <p className="field-hint reader-settings-tip">
+                    离线神经语音（默认女声）优先，不可用时自动回退系统语音；锁屏或切到后台会继续朗读，
+                    可在通知栏和锁屏暂停、切句。调整后立即生效。
+                </p>
+            </div>
+        </Modal>
     );
 }
 
@@ -469,11 +529,6 @@ function ReaderSettingsModal({
     prefs,
     onChange,
     onClose,
-    speechAvailable = false,
-    speechRate = 1,
-    speechVolume = 1,
-    onSpeechRateChange,
-    onSpeechVolumeChange,
 }) {
     const theme = themeByKey(prefs.theme);
     return (
@@ -558,26 +613,9 @@ function ReaderSettingsModal({
                     value={prefs.autoScrollSpeed}
                     onChange={(autoScrollSpeed) => onChange({...prefs, autoScrollSpeed})}
                 />
-                {speechAvailable ? (
-                    <>
-                        <ReaderChoiceRow
-                            label="听书语速"
-                            options={SPEECH_RATES.map((rate) => ({value: rate, label: formatSpeechRate(rate)}))}
-                            value={speechRate}
-                            onChange={onSpeechRateChange}
-                        />
-                        <ReaderChoiceRow
-                            label="听书音量"
-                            options={SPEECH_VOLUMES.map((item) => ({value: item.value, label: item.label}))}
-                            value={speechVolume}
-                            onChange={onSpeechVolumeChange}
-                        />
-                    </>
-                ) : null}
                 <p className="field-hint reader-settings-tip">
                     提示：轻点正文中央显示 / 隐藏工具栏；隐藏后轻点左右两侧可前后翻页。
                     电脑端支持 ← / →、PageUp / PageDown、空格翻页，↑ / ↓ 小幅滚动，Esc 关闭弹层。
-                    {speechAvailable ? '听书入口在顶栏喇叭按钮；锁屏或切到后台会继续朗读，通知栏和锁屏可暂停、切句。' : ''}
                 </p>
             </div>
         </Modal>
@@ -658,6 +696,7 @@ function ReaderTopBar({
     onBack,
     onOpenToc,
     onOpenSettings,
+    onOpenSpeechSettings,
     onOpenAi,
     onCycleTheme,
     theme,
@@ -700,6 +739,9 @@ function ReaderTopBar({
                         <div className="reader-menu-mask" onClick={onToggleMenu}/>
                         <div className="reader-menu">
                             <button onClick={() => { onToggleMenu(); onOpenSettings(); }}>阅读设置</button>
+                            {speechAvailable ? (
+                                <button onClick={() => { onToggleMenu(); onOpenSpeechSettings(); }}>听书设置</button>
+                            ) : null}
                             <button onClick={() => { onToggleMenu(); onOpenAi(); }}>AI 伴读</button>
                             <button onClick={() => { onToggleMenu(); onCycleTheme(); }}>切换背景</button>
                         </div>
@@ -751,6 +793,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     const [controlsVisible, setControlsVisible] = useState(true);
     const [tocOpen, setTocOpen] = useState(false);
     const [settingsOpen, setSettingsOpen] = useState(false);
+    const [speechSettingsOpen, setSpeechSettingsOpen] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
     const [aiSelection, setAiSelection] = useState(null);
     const [aiOpen, setAiOpen] = useState(false);
@@ -1146,7 +1189,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
             }
             return;
         }
-        if (loading || error || settingsOpen || tocOpen || menuOpen || aiOpen) return;
+        if (loading || error || settingsOpen || speechSettingsOpen || tocOpen || menuOpen || aiOpen) return;
         if (shouldIgnoreReaderNav(event)) return;
         const container = renditionRef.current?.manager?.container || viewerRef.current;
         if (!container) return;
@@ -1197,6 +1240,10 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     useAndroidBack(() => {
         if (settingsOpen) {
             setSettingsOpen(false);
+            return true;
+        }
+        if (speechSettingsOpen) {
+            setSpeechSettingsOpen(false);
             return true;
         }
         if (tocOpen) {
@@ -1586,6 +1633,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                 onBack={closeReader}
                 onOpenToc={() => { setAiSelection(null); setTocOpen(true); }}
                 onOpenSettings={() => { setAiSelection(null); setSettingsOpen(true); }}
+                onOpenSpeechSettings={() => { setAiSelection(null); setSpeechSettingsOpen(true); }}
                 onOpenAi={() => { setAiSelection(null); setMenuOpen(false); aiRef.current?.open(); }}
                 onCycleTheme={cycleTheme}
                 theme={theme}
@@ -1603,6 +1651,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                     onPrev={prevSpeechSentence}
                     onNext={nextSpeechSentence}
                     onStop={stopSpeech}
+                    onOpenSettings={() => { setAiSelection(null); setSpeechSettingsOpen(true); }}
                 />
             ) : null}
             <div className="reader-stage" style={{background: theme.bg}}>
@@ -1654,12 +1703,18 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                 prefs={prefs}
                 onChange={updatePrefs}
                 onClose={() => setSettingsOpen(false)}
-                speechAvailable={speechAvailable}
-                speechRate={speechRate}
-                speechVolume={speechVolume}
-                onSpeechRateChange={changeSpeechRate}
-                onSpeechVolumeChange={changeSpeechVolume}
             />
+            {speechAvailable ? (
+                <SpeechSettingsModal
+                    open={speechSettingsOpen}
+                    prefs={prefs}
+                    onClose={() => setSpeechSettingsOpen(false)}
+                    speechRate={speechRate}
+                    speechVolume={speechVolume}
+                    onSpeechRateChange={changeSpeechRate}
+                    onSpeechVolumeChange={changeSpeechVolume}
+                />
+            ) : null}
             {speechAlert ? (
                 <Modal
                     open
