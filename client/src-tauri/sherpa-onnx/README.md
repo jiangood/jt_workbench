@@ -6,8 +6,9 @@
   - `jniLibs/arm64-v8a/libonnxruntime.so`
   - `jniLibs/arm64-v8a/libsherpa-onnx-jni.so`
   - Kotlin API 拷贝在各客户端源码 `com/k2fsa/sherpa/onnx/Tts.kt`（来自上游 v2.0.4 `sherpa-onnx/kotlin-api/Tts.tt`）
-- 模型：`vits-melo-tts-zh_en`（MeloTTS，中英双语，44.1kHz，单女声，fp32；int8 在 CPU 上更慢，不用）
-  - 应用首次听书时从 hf-mirror / HuggingFace 按需下载到应用私有目录 `tts/vits-melo-tts-zh_en/`（由通用 `DownloadService` 数据同步前台服务执行，支持多镜像、断点续传与通知栏进度，独立于朗读会话）：
-    `model.onnx`、`lexicon.txt`、`tokens.txt`、`date.fst`、`number.fst`、`phone.fst`、`new_heteronym.fst`（约 170MB）
-  - 模型固定 revision：`a0d5c6a264c0ef92d70d8661d8cc502d79627cd6`
+- 模型：`kokoro-multi-lang-v1_0`（Kokoro 多语言，中英双语，24kHz，54 个说话人，其中中文音色 8 个：女声 `zf_xiaobei`/`zf_xiaoni`/`zf_xiaoxiao`/`zf_xiaoyi`（sid 45-48），男声 `zm_yunjian`/`zm_yunxi`/`zm_yunxia`/`zm_yunyang`（sid 49-52）；无系统 TTS 回退）
+  - 应用首次听书时从 hf-mirror / HuggingFace 按需下载到应用私有目录 `tts/kokoro-multi-lang-v1_0/`（由通用 `DownloadService` 数据同步前台服务执行，支持多镜像、断点续传与通知栏进度，独立于朗读会话）：
+    `model.onnx`、`voices.bin`、`tokens.txt`、`lexicon-us-en.txt`、`lexicon-zh.txt`、`date-zh.fst`、`number-zh.fst`、`phone-zh.fst`（约 360MB）
+  - 模型固定 revision：`f7b96bb6bef5c5da4d3aa4f4e0498fbbf62dc78b`
+  - 旧版 MeloTTS 单音色模型目录 `tts/vits-melo-tts-zh_en/` 会在升级后自动清理
 - Tauri 客户端 `client/` 使用本目录的 `jniLibs`（通过 `client/src-tauri/gen/android/app/build.gradle.kts` 的 `sourceSets` 引入）。

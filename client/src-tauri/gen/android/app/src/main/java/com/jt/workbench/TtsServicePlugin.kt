@@ -11,7 +11,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import app.tauri.Logger
 import app.tauri.annotation.Command
@@ -28,6 +27,12 @@ class TtsStartArgs {
   var bookTitle: String = ""
   var rate: Float = 1f
   var volume: Float = 1f
+  var sid: Int = 47
+}
+
+@InvokeArg
+class TtsVoiceArgs {
+  var sid: Int = 47
 }
 
 @InvokeArg
@@ -143,6 +148,7 @@ class TtsServicePlugin(private val activity: Activity) : Plugin(activity) {
       }
       requestNotificationPermission()
       withService(invoke) { svc ->
+        svc.setVoice(args.sid)
         svc.setRate(args.rate)
         svc.setVolume(args.volume)
         svc.startQueue(chunks, args.title, args.bookTitle)
@@ -221,25 +227,14 @@ class TtsServicePlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   @Command
-  fun openSettings(invoke: Invoke) {
-    main.post {
-      try {
-        val intent = Intent("com.android.settings.TTS_SETTINGS").apply {
-          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        try {
-          context.startActivity(intent)
-        } catch (_: Exception) {
-          context.startActivity(Intent(Settings.ACTION_SETTINGS).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-          })
-        }
-        invoke.resolve()
-      } catch (ex: Exception) {
-        val message = ex.message ?: "无法打开系统语音设置"
-        Logger.error(message)
-        invoke.reject(message)
-      }
+  fun setVoice(invoke: Invoke) {
+    try {
+      val args = invoke.parseArgs(TtsVoiceArgs::class.java)
+      withService(invoke) { svc -> svc.setVoice(args.sid) }
+    } catch (ex: Exception) {
+      val message = ex.message ?: "设置听书音色失败"
+      Logger.error(message)
+      invoke.reject(message)
     }
   }
 

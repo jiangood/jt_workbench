@@ -44,6 +44,7 @@ pub async fn tts_start(
     rate: Option<f64>,
     volume: Option<f64>,
     book_title: Option<String>,
+    sid: Option<i64>,
 ) -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
@@ -55,12 +56,13 @@ pub async fn tts_start(
                 "bookTitle": book_title.unwrap_or_default(),
                 "rate": rate.unwrap_or(1.0),
                 "volume": volume.unwrap_or(1.0),
+                "sid": sid.unwrap_or(47),
             }),
         )
         .await?;
     }
     #[cfg(not(target_os = "android"))]
-    let _ = (chunks, title, rate, volume, book_title);
+    let _ = (chunks, title, rate, volume, book_title, sid);
     Ok(())
 }
 
@@ -141,8 +143,10 @@ pub async fn tts_set_volume(volume: f64) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn tts_open_settings() -> Result<(), String> {
+pub async fn tts_set_voice(sid: i64) -> Result<(), String> {
     #[cfg(target_os = "android")]
-    invoke_android("openSettings", json!({})).await?;
+    invoke_android("setVoice", json!({ "sid": sid })).await?;
+    #[cfg(not(target_os = "android"))]
+    let _ = sid;
     Ok(())
 }

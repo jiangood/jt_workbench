@@ -185,7 +185,7 @@ pub fn run() {
             tts_service::tts_next,
             tts_service::tts_set_rate,
             tts_service::tts_set_volume,
-            tts_service::tts_open_settings,
+            tts_service::tts_set_voice,
             update::check_update,
             update::clear_update_cache,
             update::download_android_update,
