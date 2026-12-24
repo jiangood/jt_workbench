@@ -188,7 +188,6 @@ export default function ZsxqPage() {
     const [listInitial, setListInitial] = useState(false);
     const [listLoading, setListLoading] = useState(false);
     const [listError, setListError] = useState('');
-    const [dataVersion, setDataVersion] = useState(0);
     const feedSeqRef = useRef(0);
 
     const [columnKeyword, setColumnKeyword] = useState('');
@@ -258,28 +257,8 @@ export default function ZsxqPage() {
     }, [showMessage]);
 
     useEffect(() => {
-        let disposed = false;
         void refreshOverview();
-        (async () => {
-            try {
-                const result = await api.zsxqCloudPull();
-                if (disposed || !result?.available) return;
-                if (result?.errors?.length) {
-                    showMessage(result.message || '网盘数据同步部分失败', 'warn');
-                } else if (result?.updatedTopics > 0 || result?.configChanged) {
-                    showMessage(result.message || '已从网盘同步最新数据');
-                    setDataVersion((value) => value + 1);
-                }
-            } catch {
-                /* 离线时直接使用本机缓存 */
-            } finally {
-                if (!disposed) await refreshOverview();
-            }
-        })();
-        return () => {
-            disposed = true;
-        };
-    }, [refreshOverview, showMessage]);
+    }, [refreshOverview]);
 
     useEffect(() => {
         let disposed = false;
@@ -360,7 +339,7 @@ export default function ZsxqPage() {
             fetchFeed({pageNo: 1, reset: true});
         }, 260);
         return () => window.clearTimeout(timer);
-    }, [tab, keyword, ownerOnly, sortAsc, overview?.totalTopics, overview?.configured, dataVersion, fetchFeed]);
+    }, [tab, keyword, ownerOnly, sortAsc, overview?.totalTopics, overview?.configured, fetchFeed]);
 
     const loadToc = useCallback(async (column) => {
         if (!column?.columnId) return;
@@ -798,7 +777,7 @@ export default function ZsxqPage() {
                         </button>
                     </div>
                     <div className="field-hint zsxq-setup-hint">
-                        打开本页时会从网盘拉取共享数据，同步需要手动点击「同步」触发；数据同步后回写百度网盘，服务端不再运行定时采集任务（仅保留首次数据迁移与手动接口）。同步内置请求间隔与风控冷却保护：命中 1059 风控会自动暂停并在冷却结束后继续。
+                        本页不会自动同步帖子，点击「同步」拉取最新内容，或点击「刷新」拉取网盘共享数据；同步结果会回写百度网盘。同步内置请求间隔与风控冷却保护：命中 1059 风控会自动暂停并在冷却结束后继续。
                     </div>
                 </div>
             </div>
