@@ -51,6 +51,7 @@ const kotlinMetaPath = join(
     'workbench',
     'TtsModelMeta.kt',
 );
+const rustMetaPath = join(clientDir, 'src-tauri', 'src', 'tts_model_meta.rs');
 
 const REPOS = {
     tts: {
@@ -413,6 +414,28 @@ function writeKotlinMeta(meta) {
     log(`已生成 ${kotlinMetaPath}`);
 }
 
+function writeRustMeta(meta) {
+    const lines = [
+        '// 由 client/scripts/build-moss-model.mjs 生成，请勿手工修改。',
+        '',
+        'pub struct ModelFileSpec {',
+        "    pub path: &'static str,",
+        "    pub asset: &'static str,",
+        '    pub size: u64,',
+        "    pub sha256: &'static str,",
+        '}',
+        '',
+        'pub const NETDISK_DIR: &str = "听书模型/moss-tts-nano-int8";',
+        '',
+        'pub const FILES: &[ModelFileSpec] = &[',
+        ...meta.files.map((entry) => `    ModelFileSpec { path: ${kotlinString(entry.path)}, asset: ${kotlinString(entry.assetName)}, size: ${entry.size}, sha256: ${kotlinString(entry.sha256)} },`),
+        '];',
+        '',
+    ];
+    writeFileSync(rustMetaPath, lines.join('\n'), 'utf8');
+    log(`已生成 ${rustMetaPath}`);
+}
+
 function exportReleaseAssets(meta, releaseDir) {
     if (!releaseDir) return;
     const dir = resolve(releaseDir);
@@ -449,6 +472,7 @@ async function main() {
     prepareModel();
     const meta = await collectMeta();
     writeKotlinMeta(meta);
+    writeRustMeta(meta);
     exportReleaseAssets(meta, releaseDir);
     log('模型构建完成');
 }

@@ -182,13 +182,22 @@ pub async fn tts_model_status() -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn tts_download_model() -> Result<Value, String> {
+pub async fn tts_download_model(app: tauri::AppHandle) -> Result<Value, String> {
     #[cfg(target_os = "android")]
     {
-        return invoke_android_value("downloadModel", json!({})).await;
+        match crate::baidu::resolve_tts_model_urls(&app).await {
+            Ok(urls) => {
+                return invoke_android_value("downloadModelWithUrls", json!({ "urls": urls })).await;
+            }
+            Err(err) => {
+                eprintln!("[tts] 百度网盘模型不可用，回退 GitHub 镜像：{err}");
+                return invoke_android_value("downloadModel", json!({})).await;
+            }
+        }
     }
     #[cfg(not(target_os = "android"))]
     {
+        let _ = &app;
         Err("当前客户端不支持离线语音模型下载".to_string())
     }
 }

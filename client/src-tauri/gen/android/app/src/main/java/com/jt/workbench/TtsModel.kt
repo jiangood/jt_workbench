@@ -7,8 +7,9 @@ import java.io.File
 /**
  * 端侧离线听书模型（MOSS-TTS-Nano INT8）的共享信息与下载任务描述。
  *
- * <p>模型不随 APK 打包，首次听书时由独立的模型下载界面从 GitHub Release（含镜像）
- * 下载并逐文件校验 SHA-256 到应用私有目录，之后完全离线可用。</p>
+ * <p>模型不随 APK 打包，首次听书时由独立的模型下载界面优先从百度网盘
+ * 「听书模型/moss-tts-nano-int8/」下载，缺失时回退 GitHub Release 镜像；
+ * 逐文件校验 SHA-256 到应用私有目录，之后完全离线可用。</p>
  */
 object TtsModel {
     const val TASK_ID = "tts-moss-nano-model"
@@ -75,14 +76,21 @@ object TtsModel {
     fun urlsFor(entry: ModelFile): List<String> =
         TtsModelMeta.URL_BASES.map { base -> base + entry.assetName }.distinct()
 
-    fun taskSpec(): DownloadTaskSpec = DownloadTaskSpec(
+    /**
+     * @param netdiskUrls 从百度网盘解析出的逐文件直链（与 FILES 顺序一致）；优先使用，
+     * 失败时 DownloadService 会自动回退到 GitHub Release 镜像。
+     */
+    fun taskSpec(netdiskUrls: List<String> = emptyList()): DownloadTaskSpec = DownloadTaskSpec(
         id = TASK_ID,
         title = "正在下载离线语音模型",
         destDir = MODEL_DIR,
-        files = FILES.map { entry ->
+        files = FILES.mapIndexed { index, entry ->
+            val urls = ArrayList<String>()
+            netdiskUrls.getOrNull(index)?.trim()?.takeIf { it.isNotEmpty() }?.let { urls.add(it) }
+            urls.addAll(urlsFor(entry))
             DownloadFileSpec(
                 name = entry.path,
-                urls = urlsFor(entry),
+                urls = urls,
                 size = entry.size,
                 sha256 = entry.sha256,
             )

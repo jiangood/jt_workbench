@@ -12,6 +12,9 @@ mod store;
 mod stock;
 mod task_service;
 mod tts_service;
+#[cfg(target_os = "android")]
+#[allow(dead_code)]
+mod tts_model_meta;
 mod update;
 mod update_service;
 mod zsxq;
