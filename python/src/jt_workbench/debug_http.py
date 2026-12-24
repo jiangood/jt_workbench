@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -25,6 +26,7 @@ DEFAULT_PORT = 8080
 DEFAULT_TOKEN = "jt-workbench-debug"
 LOG_BUFFER_SIZE = 800
 SENSITIVE_KEY_PARTS = ("secret", "password", "token", "cookie", "pass")
+_LOG_SECRET_RE = re.compile(r"(?i)(access_token|refresh_token|password|cookie|authorization)=([^&\s\"']+)")
 
 
 class MemoryLogHandler(logging.Handler):
@@ -46,6 +48,7 @@ class MemoryLogHandler(logging.Handler):
             line = self.format(record)
         except Exception:
             return
+        line = _LOG_SECRET_RE.sub(r"\1=***", line)
         with self._lock:
             self.records.append(line)
 

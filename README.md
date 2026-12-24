@@ -62,6 +62,7 @@ SYS_DATA_DIR=./data jt-worker migrate       # 从旧 open-admin.db 迁移数据�
 - 知识星球 Cookie 优先读取网盘 `.db/知识星球/config.json`（客户端可修改），同步/回填结果合并导出到 `.db/知识星球/` 与 `知识星球图片/`；共享进程内锁与风控冷却。
 - 提醒任务只读网盘 sidecar、不回写；已发送状态保存在 `/data/reminder-state.json`，避免重复发送。
 - 首次启动若 `/data/open-admin.db` 存在，会自动从旧库导入配置/百度令牌、复制知识星球表，并把旧 `reminder` / `stock_watch` 数据合并迁移到网盘 `.db/提醒/reminders.json` 与 `.db/鱼池/stocks.json`；旧库保持只读，可回滚。笔记/知识星球/书籍进度/音乐由旧后端或客户端直接维护在网盘。
+- 调试 HTTP（默认监听 `0.0.0.0:8080`，`DEBUG_HTTP_PORT=0` 可关闭）：`GET /health`、`GET /debug`（配置/百度/迁移/知识星球状态与最近任务记录）、`GET /logs?limit=200`（内存日志）；`POST /debug/run?job=zsxqSync`、`POST /debug/zsxq/check`、`POST /debug/reset-risk` 需携带 `token`（默认 `jt-workbench-debug`，可用 `DEBUG_HTTP_TOKEN` 覆盖）。
 
 ### 配置（环境变量优先，其次 `/data/worker-config.json`）
 

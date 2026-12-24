@@ -1,10 +1,13 @@
 # jt_workbench 后台任务 worker（知识星球同步/回填、提醒邮件）
-# 无端口、无 Web、无 open-admin；用户数据统一在百度网盘，本地 /data 仅保存配置/令牌/同步状态。
+# 无业务 Web/API；仅保留 8080 调试 HTTP 状态端（旧 compose 映射 8906:8080，DEBUG_HTTP_PORT=0 可关闭）。
+# 用户数据统一在百度网盘，本地 /data 仅保存配置/令牌/同步状态。
 # :latest 镜像由 release 工作流（tag）推送至 GitHub Container Registry，目标机由 Watchtower 自动更新。
 services:
   app:
     image: ghcr.io/jiangood/jt_workbench:latest
     container_name: workbench
+    ports:
+      - "8906:8080"
     stop_grace_period: 60s
     environment:
       TZ: Asia/Shanghai

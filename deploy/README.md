@@ -8,6 +8,7 @@
 - 数据卷 `./data:/data` 保存 worker SQLite、配置/令牌、提醒发送状态与迁移标记；用户数据（笔记/星球/提醒/鱼池等）在百度网盘。
 - 保持单副本运行，避免定时任务重复执行。
 - Watchtower 监控 `:latest` 自动重建容器；发布后查看 `docker logs workbench` 确认启动与任务日志。
+- 调试 HTTP 默认监听容器 `8080`（compose 映射 `8906:8080`，`DEBUG_HTTP_PORT=0` 可关闭）：`/health`、`/debug`、`/logs`；`POST /debug/run?job=zsxqSync`、`POST /debug/zsxq/check`、`POST /debug/reset-risk` 需带 token（默认 `jt-workbench-debug`，`DEBUG_HTTP_TOKEN` 可覆盖）。
 
 ## 首次从旧 Python 后端（open-admin）切换到 worker
 

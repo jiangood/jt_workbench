@@ -35,6 +35,9 @@ def _setup_logging(level: str | None = None) -> None:
     root = logging.getLogger()
     if debug_http.RUNTIME.logs not in root.handlers:
         root.addHandler(debug_http.RUNTIME.logs)
+    # httpx 的 INFO 日志会输出完整 URL（含百度 access_token），降级为 WARNING。
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
 def _device_auth(settings) -> int:

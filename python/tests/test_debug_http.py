@@ -69,3 +69,22 @@ def test_debug_status_masks_cookie(settings, monkeypatch):
     assert summary["present"] is True
     assert summary["hasAccessToken"] is True
     assert "super-secret" not in json.dumps(status)
+
+
+def test_memory_log_redacts_tokens():
+    handler = debug_http.MemoryLogHandler()
+    import logging
+
+    record = logging.LogRecord(
+        "httpx",
+        logging.WARNING,
+        __file__,
+        1,
+        "GET https://example.test/file?access_token=secret123&method=list",
+        (),
+        None,
+    )
+    handler.emit(record)
+    text = "\n".join(handler.tail(10))
+    assert "secret123" not in text
+    assert "access_token=***" in text

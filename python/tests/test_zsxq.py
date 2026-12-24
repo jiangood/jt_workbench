@@ -212,3 +212,17 @@ def test_delete_check_marks_deleted_and_restores(settings, fake_baidu, monkeypat
         row = db.execute(select(ZsxqTopic).where(ZsxqTopic.topic_id == "10001")).scalars().one()
         assert row.deleted is False
         assert row.deleted_at is None
+
+
+def test_netdisk_image_cache_lists_once(settings, fake_baidu, monkeypatch):
+    target = "/apps/music-test-app/知识星球图片/existing.jpg"
+    fake_baidu.files[target] = b"\xff\xd8\xff\xe0demo"
+    settings._zsxq_image_names = set()
+    settings._zsxq_image_names_loaded = False
+    assert zsxq_netdisk.image_exists_in_netdisk(settings, "baidu:知识星球图片/existing.jpg") is True
+    assert "existing.jpg" in settings._zsxq_image_names
+    calls = []
+    monkeypatch.setattr(zsxq_netdisk.object_storage, "object_exists", lambda *a, **k: calls.append(a) or False)
+    assert zsxq_netdisk.image_exists_in_netdisk(settings, "baidu:知识星球图片/existing.jpg") is True
+    assert calls == []
+    assert zsxq_netdisk._ensure_netdisk_image(settings, "zsxq-img/old-existing.jpg") == "old-existing.jpg"

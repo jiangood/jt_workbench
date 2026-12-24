@@ -393,7 +393,7 @@ def store_image(settings, url: str) -> str | None:
     prefix = image_prefix(settings)
     for ext in ("jpg", "png", "webp", "gif"):
         key = f"{prefix}{digest}.{ext}"
-        if object_storage.object_exists(settings, key):
+        if zsxq_netdisk.image_exists_in_netdisk(settings, key):
             return key
     try:
         with httpx.Client(follow_redirects=True, timeout=httpx.Timeout(30.0, connect=10.0)) as client:
@@ -417,6 +417,7 @@ def store_image(settings, url: str) -> str | None:
         ext = {"image/png": "png", "image/webp": "webp", "image/gif": "gif"}.get(content_type, "jpg")
         key = f"{prefix}{digest}.{ext}"
         object_storage.save_object(settings, key, data)
+        zsxq_netdisk.mark_netdisk_image(settings, key)
         return key
     except Exception:
         return None

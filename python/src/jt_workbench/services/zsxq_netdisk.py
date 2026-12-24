@@ -145,6 +145,62 @@ def _remote_available(settings) -> bool:
         return False
 
 
+def _image_cache(settings) -> set[str]:
+    cache = getattr(settings, "_zsxq_image_names", None)
+    if cache is None:
+        cache = set()
+        try:
+            setattr(settings, "_zsxq_image_names", cache)
+        except Exception:
+            pass
+    return cache
+
+
+def _load_image_cache(settings) -> bool:
+    """一次性列出网盘 知识星球图片/ 目录，避免逐张图片调用 filemetas 校验。"""
+    if getattr(settings, "_zsxq_image_names_loaded", False):
+        return True
+    cache = _image_cache(settings)
+    try:
+        client = object_storage.baidu_client(settings)
+        remote_dir = f"{client.cfg.root_path}/知识星球图片"
+        items = client.list_dir(remote_dir)
+    except Exception:
+        return False
+    for item in items or []:
+        if not isinstance(item, dict) or item.get("isdir"):
+            continue
+        name = str(item.get("server_filename") or _basename(item.get("path")) or "").strip()
+        if name:
+            cache.add(name)
+    try:
+        setattr(settings, "_zsxq_image_names_loaded", True)
+    except Exception:
+        pass
+    return True
+
+
+def mark_netdisk_image(settings, key: str | None) -> None:
+    name = _basename(key)
+    if name:
+        _image_cache(settings).add(name)
+
+
+def image_exists_in_netdisk(settings, key: str | None) -> bool:
+    name = _basename(key)
+    if not name:
+        return False
+    cache = _image_cache(settings)
+    if name in cache:
+        return True
+    if _load_image_cache(settings):
+        return name in cache
+    try:
+        return object_storage.object_exists(settings, key)
+    except Exception:
+        return False
+
+
 def _ensure_netdisk_image(settings, key: str, verified: set[str] | None = None) -> str:
     """确保图片存在于网盘 知识星球图片/ 目录，返回共享文件名（sha1.ext）。"""
     name = _basename(key)
@@ -153,14 +209,17 @@ def _ensure_netdisk_image(settings, key: str, verified: set[str] | None = None) 
     target = f"{object_storage.KEY_PREFIX}知识星球图片/{name}"
     if str(key or "").strip() == target:
         return name
-    cache = verified if verified is not None else set()
+    cache = verified if verified is not None else _image_cache(settings)
     if name in cache:
+        cache.add(name)
+        return name
+    if image_exists_in_netdisk(settings, target):
+        cache.add(name)
         return name
     try:
-        if not object_storage.object_exists(settings, target):
-            data = object_storage.read_object(settings, key)
-            if data:
-                object_storage.save_object(settings, target, data)
+        data = object_storage.read_object(settings, key)
+        if data:
+            object_storage.save_object(settings, target, data)
     except Exception:
         pass
     cache.add(name)
@@ -425,7 +484,7 @@ def _build_group_topics(settings, db, group_ids: list[str] | None) -> dict[str, 
         for row in files:
             files_by_topic.setdefault(row.topic_id or "", []).append(row)
     grouped: dict[str, dict[str, Any]] = {}
-    verified_images: set[str] = set()
+    verified_images = _image_cache(settings)
     for row in topics:
         gid = row.group_id or ""
         tid = row.topic_id or row.id or ""
