@@ -52,6 +52,10 @@ def is_managed_image_key(key: str | None) -> bool:
     value = str(key or "").strip()
     return value.startswith(IMAGE_PREFIX) or value.startswith(LEGACY_IMAGE_PREFIX)
 TOPICS_PER_PAGE = 20
+
+
+def _deadline_reached(deadline: float | None) -> bool:
+    return deadline is not None and time.monotonic() >= deadline
 RUN_LOCK = threading.Lock()
 DOWNLOAD_LOCKS: dict[str, threading.Lock] = {}
 DOWNLOAD_LOCKS_LOCK = threading.Lock()
@@ -386,8 +390,10 @@ def _image_urls_of_topic(topic: dict) -> list[str]:
     return urls
 
 
-def store_image(settings, url: str) -> str | None:
+def store_image(settings, url: str, deadline: float | None = None) -> str | None:
     if not url or not url.startswith("https://images.zsxq.com/"):
+        return None
+    if _deadline_reached(deadline):
         return None
     digest = hashlib.sha1(url.encode("utf-8")).hexdigest()
     prefix = image_prefix(settings)
@@ -423,11 +429,15 @@ def store_image(settings, url: str) -> str | None:
         return None
 
 
-def store_topic_images(settings, topic_id: str, topic: dict) -> tuple[list[str], bool]:
+def store_topic_images(
+    settings, topic_id: str, topic: dict, deadline: float | None = None
+) -> tuple[list[str], bool]:
     urls = _image_urls_of_topic(topic)
     keys: list[str] = []
     for url in urls:
-        key = store_image(settings, url)
+        if _deadline_reached(deadline):
+            break
+        key = store_image(settings, url, deadline=deadline)
         if key:
             keys.append(key)
     return keys, len(keys) >= len(urls)
@@ -961,10 +971,16 @@ def _min_comment_time(items: list[dict]) -> str:
     return min(times) if times else ""
 
 
-def fetch_comments(db, ctx: SyncContext, group_id: str, topic_id: str) -> int:
+def fetch_comments(
+    db, ctx: SyncContext, group_id: str, topic_id: str, deadline: float | None = None
+) -> int:
     added = 0
     end_time: str | None = None
+    complete = True
     for page in range(30):
+        if _deadline_reached(deadline):
+            complete = False
+            break
         data = ctx.client.comments(topic_id, end_time)
         items = list(data.get("comments") or []) + list(data.get("sticky_comments") or [])
         if not items:
@@ -982,7 +998,7 @@ def fetch_comments(db, ctx: SyncContext, group_id: str, topic_id: str) -> int:
         end_time = min_time
         ctx.pause(1)
     row = db.execute(select(ZsxqTopic).where(ZsxqTopic.topic_id == topic_id)).scalars().first()
-    if row is not None:
+    if row is not None and complete:
         row.comment_synced_at = int(time.time() * 1000)
         group = db.get(ZsxqGroup, group_id)
         owner_name = group.owner if group else None
@@ -1047,14 +1063,18 @@ def _active_group_ids(db, remote_groups: list[dict]) -> list[str]:
     return ids
 
 
-def _sync_columns(ctx: SyncContext, db, group_ids: list[str], logger) -> str:
+def _sync_columns(ctx: SyncContext, db, group_ids: list[str], logger, deadline: float | None = None) -> str:
     columns_done = topics_added = 0
     for gid in group_ids:
+        if _deadline_reached(deadline):
+            break
         try:
             columns = ctx.client.columns(gid)
         except ZsxqApiError:
             raise
         for c in columns:
+            if _deadline_reached(deadline):
+                break
             cid = _trim(str(c.get("column_id")))
             if not cid:
                 continue
@@ -1237,12 +1257,16 @@ def check_deleted_topics(ctx: SyncContext, db, group_ids: list[str], logger) -> 
     return f"删除检测：检查 {checked} 条，标记已删除 {marked} 条{extra}"
 
 
-def backfill_topics(ctx: SyncContext, db, group_ids: list[str], logger) -> str:
+def backfill_topics(ctx: SyncContext, db, group_ids: list[str], logger, deadline: float | None = None) -> str:
     topics = comments = skipped = 0
     for gid in group_ids:
+        if _deadline_reached(deadline):
+            break
         state = db.get(ZsxqSyncState, gid)
         end = state.cursor_value if state else ""
         while True:
+            if _deadline_reached(deadline):
+                break
             ctx.pause(ctx.page_pause)
             try:
                 items = ctx.client.topics(gid, end or None)
@@ -1253,7 +1277,11 @@ def backfill_topics(ctx: SyncContext, db, group_ids: list[str], logger) -> str:
             if not items:
                 break
             before = end
+            reached_budget = False
             for t in items:
+                if _deadline_reached(deadline):
+                    reached_budget = True
+                    break
                 tid = normalize_id(t.get("topic_id"))
                 if not tid:
                     continue
@@ -1286,11 +1314,13 @@ def backfill_topics(ctx: SyncContext, db, group_ids: list[str], logger) -> str:
                 topics += 1
                 if int(t.get("comments_count") or 0) > 0:
                     try:
-                        comments += fetch_comments(db, ctx, gid, tid)
+                        comments += fetch_comments(db, ctx, gid, tid, deadline=deadline)
                         db.commit()
                     except ZsxqApiError as exc:
                         if exc.code in (1059, 40001):
                             raise
+            if reached_budget:
+                break
             if state is None:
                 state = ZsxqSyncState(group_id=gid, cursor_value=end, last_sync_at=int(time.time() * 1000))
                 db.add(state)
@@ -1304,7 +1334,7 @@ def backfill_topics(ctx: SyncContext, db, group_ids: list[str], logger) -> str:
     return f"历史话题回填：{len(group_ids)} 个星球，新话题 {topics} 条，评论 {comments} 条，跳过已存在 {skipped} 条"
 
 
-def backfill_comments(ctx: SyncContext, db, logger) -> str:
+def backfill_comments(ctx: SyncContext, db, logger, deadline: float | None = None) -> str:
     limit = max(0, min(int(ctx.config.get("zsxq.comment-backfill-batch", 10) or 0), 200))
     if limit <= 0:
         return "评论回填关闭"
@@ -1322,18 +1352,22 @@ def backfill_comments(ctx: SyncContext, db, logger) -> str:
     if not candidates:
         candidates = rows[:limit]
     total = 0
+    processed = 0
     for row in candidates[:limit]:
+        if _deadline_reached(deadline):
+            break
         try:
-            total += fetch_comments(db, ctx, row.group_id or "", row.topic_id or "")
+            total += fetch_comments(db, ctx, row.group_id or "", row.topic_id or "", deadline=deadline)
             db.commit()
+            processed += 1
             ctx.pause(1)
         except ZsxqApiError as exc:
             if exc.code in (1059, 40001):
                 raise
-    return f"评论回填：处理 {min(len(candidates), limit)} 条，新增评论 {total} 条"
+    return f"评论回填：处理 {processed} 条，新增评论 {total} 条"
 
 
-def backfill_images_files(ctx: SyncContext, db, logger) -> str:
+def backfill_images_files(ctx: SyncContext, db, logger, deadline: float | None = None) -> str:
     images_done = files_done = 0
     rows = (
         db.execute(
@@ -1346,7 +1380,7 @@ def backfill_images_files(ctx: SyncContext, db, logger) -> str:
     )
     limit = max(0, min(int(ctx.config.get("zsxq.image-backfill-batch") or 10), 500))
     for row in rows:
-        if images_done >= limit:
+        if images_done >= limit or _deadline_reached(deadline):
             break
         if row.image_synced_at is not None or not row.topic_id:
             continue
@@ -1357,7 +1391,9 @@ def backfill_images_files(ctx: SyncContext, db, logger) -> str:
                 raise
             continue
         if detail:
-            keys, complete = store_topic_images(ctx.settings, row.topic_id, detail)
+            keys, complete = store_topic_images(ctx.settings, row.topic_id, detail, deadline=deadline)
+            if _deadline_reached(deadline) and not complete:
+                break
             row.images = json.dumps(keys, ensure_ascii=False)
             if keys:
                 row.cover = keys[0]
@@ -1377,6 +1413,8 @@ def backfill_images_files(ctx: SyncContext, db, logger) -> str:
         select(ZsxqFile).where((ZsxqFile.s3_key.is_(None)) | (ZsxqFile.s3_key == ""))
     ).scalars().all()
     for file in pending[:file_limit]:
+        if _deadline_reached(deadline):
+            break
         try:
             ensure_file_stored(db, ctx.settings, ctx.config, file)
             files_done += 1
@@ -1471,13 +1509,25 @@ def backfill_all(settings, session_factory, logger) -> str:
             db.commit()
             group_ids = _active_group_ids(db, remote_groups)
             try:
-                parts = [
-                    backfill_topics(ctx, db, group_ids, logger),
-                    _sync_columns(ctx, db, group_ids, logger),
-                    backfill_images_files(ctx, db, logger),
-                    backfill_comments(ctx, db, logger),
-                ]
-                _state_set(db, "columns_last_ok", int(time.time() * 1000))
+                try:
+                    budget = int(config.get("zsxq.backfill-time-budget-seconds") or 300)
+                except (TypeError, ValueError):
+                    budget = 300
+                budget = max(30, min(budget, 1800))
+                deadline = time.monotonic() + budget
+                parts = [backfill_topics(ctx, db, group_ids, logger, deadline=deadline)]
+                columns_done = False
+                if not _deadline_reached(deadline):
+                    parts.append(_sync_columns(ctx, db, group_ids, logger, deadline=deadline))
+                    columns_done = not _deadline_reached(deadline)
+                if not _deadline_reached(deadline):
+                    parts.append(backfill_images_files(ctx, db, logger, deadline=deadline))
+                if not _deadline_reached(deadline):
+                    parts.append(backfill_comments(ctx, db, logger, deadline=deadline))
+                if _deadline_reached(deadline):
+                    parts.append(f"本轮达到时间预算 {budget} 秒，剩余回填下次继续")
+                if columns_done:
+                    _state_set(db, "columns_last_ok", int(time.time() * 1000))
                 _state_set(db, "risk_strikes", 0)
                 db.commit()
                 message = "；".join(parts) + f"（本轮接口 {ctx.requests} 次）"

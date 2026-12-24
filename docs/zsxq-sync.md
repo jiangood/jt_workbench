@@ -102,6 +102,7 @@ worker 配置优先读取环境变量，其次 `/data/worker-config.json`：
 | `zsxq.column-sync-interval-hours` | `ZSXQ_COLUMN_SYNC_INTERVAL_HOURS` | 24 | 增量作业的专栏同步间隔（小时） |
 | `zsxq.delete-check-batch` | `ZSXQ_DELETE_CHECK_BATCH` | 5 | 每轮增量同步检测已删除帖子的条数（0～50，0=关闭） |
 | `zsxq.backfill-enabled` | `ZSXQ_BACKFILL_ENABLED` | true | 是否启用每小时历史回填作业 |
+| `zsxq.backfill-time-budget-seconds` | `ZSXQ_BACKFILL_TIME_BUDGET_SECONDS` | 300 | 单轮历史回填时间预算（30～1800 秒），到时归还锁并把剩余步骤留到下一轮，避免阻塞增量同步 |
 
 ## 网盘共享数据
 
