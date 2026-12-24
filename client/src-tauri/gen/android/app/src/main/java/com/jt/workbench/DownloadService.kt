@@ -499,11 +499,7 @@ class DownloadService : Service() {
                             connectTimeout = CONNECT_TIMEOUT_MS
                             readTimeout = READ_TIMEOUT_MS
                             instanceFollowRedirects = true
-                            setRequestProperty(
-                                "User-Agent",
-                                if (url.contains("baidu", ignoreCase = true)) "pan.baidu.com" else "jt-workbench-android",
-                            )
-                            setRequestProperty("Accept-Encoding", "identity")
+                            setRequestProperty("User-Agent", "jt-workbench-android")
                             if (existing > 0L) setRequestProperty("Range", "bytes=$existing-")
                         }
                         managed.activeConnection = conn

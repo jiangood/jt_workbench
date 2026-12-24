@@ -271,7 +271,7 @@ export function SpeechModelModal({
                         ) : null}
                         <div className="speech-model-error">{errorMessage}</div>
                         <div className="field-hint">
-                            已下载的部分会保留，重试将从断点继续，并自动在百度网盘与镜像源之间重试。
+                            已下载的部分会保留，重试将从断点继续，并自动在 GitHub 与镜像源之间重试。
                         </div>
                     </div>
                 ) : (
@@ -298,8 +298,7 @@ export function SpeechModelModal({
                 {actionError && !failed ? <div className="speech-model-error">{actionError}</div> : null}
 
                 <p className="field-hint speech-model-tip">
-                    模型文件保存在应用私有目录。下载时优先使用百度网盘中的模型文件，缺失时自动回退 GitHub 镜像；
-                    网络中断后重新点击即可续传。
+                    模型文件保存在应用私有目录。下载服务会自动尝试多个镜像，网络中断后重新点击即可续传。
                 </p>
             </div>
         </Modal>

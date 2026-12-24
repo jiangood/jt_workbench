@@ -1530,44 +1530,6 @@ pub(crate) async fn resolve_dlink(
     Ok(Some((dlink, size)))
 }
 
-/// 解析网盘里量化语音模型文件的带 token 直链（与 tts_model_meta::FILES 顺序一致）。
-#[cfg(target_os = "android")]
-pub(crate) async fn resolve_tts_model_urls(app: &AppHandle) -> Result<Vec<String>, String> {
-    let cfg = ensure_config(app, false)?;
-    let files = crate::tts_model_meta::FILES;
-    let mut urls = Vec::with_capacity(files.len());
-    for entry in files {
-        let rel = format!("{}/{}", crate::tts_model_meta::NETDISK_DIR, entry.asset);
-        let remote = remote_path(&cfg, &rel)?;
-        let Some(meta) = stat_remote(app, &cfg, &remote, true).await? else {
-            return Err(format!("百度网盘缺少离线语音模型文件：{rel}"));
-        };
-        let size = meta.get("size").and_then(json_u64).unwrap_or(0);
-        if size != entry.size {
-            return Err(format!(
-                "百度网盘离线语音模型文件大小不符：{rel}（{size} != {}）",
-                entry.size
-            ));
-        }
-        let dlink = meta
-            .get("dlink")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        if dlink.is_empty() {
-            return Err(format!("百度网盘未返回模型文件下载地址：{rel}"));
-        }
-        let token = ensure_access_token(app, false).await?;
-        let mut url = Url::parse(&dlink).map_err(|e| format!("模型下载地址无效：{e}"))?;
-        if !url.query_pairs().any(|(key, _)| key == "access_token") {
-            url.query_pairs_mut().append_pair("access_token", &token);
-        }
-        urls.push(url.to_string());
-    }
-    Ok(urls)
-}
-
 pub(crate) struct RemoteRange {
     pub status: u16,
     pub bytes: Vec<u8>,

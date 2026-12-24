@@ -53,11 +53,6 @@ class TtsVolumeArgs {
   var volume: Float = 1f
 }
 
-@InvokeArg
-class TtsModelUrlsArgs {
-  var urls: List<String> = emptyList()
-}
-
 /**
  * 桥接 Rust 侧命令与 Android 原生听书（TTS）服务。
  * 朗读队列与进度在原生服务侧维护，事件通过 `tts-event` 回传给前端；
@@ -243,21 +238,6 @@ class TtsServicePlugin(private val activity: Activity) : Plugin(activity) {
 
   @Command
   fun downloadModel(invoke: Invoke) {
-    startModelDownload(invoke, emptyList())
-  }
-
-  @Command
-  fun downloadModelWithUrls(invoke: Invoke) {
-    val urls = try {
-      invoke.parseArgs(TtsModelUrlsArgs::class.java).urls
-    } catch (ex: Exception) {
-      invoke.reject("解析模型下载地址失败：${ex.message ?: "参数错误"}")
-      return
-    }
-    startModelDownload(invoke, urls)
-  }
-
-  private fun startModelDownload(invoke: Invoke, netdiskUrls: List<String>) {
     try {
       if (!TtsModel.abiSupported()) {
         invoke.reject("当前设备不支持离线语音朗读（需要 arm64 设备）")
@@ -278,7 +258,7 @@ class TtsServicePlugin(private val activity: Activity) : Plugin(activity) {
         return
       }
       requestNotificationPermission()
-      val snapshot = DownloadService.enqueue(context, TtsModel.taskSpec(netdiskUrls), modelListener)
+      val snapshot = DownloadService.enqueue(context, TtsModel.taskSpec(), modelListener)
       modelListenerAttached = true
       invoke.resolve(buildModelPayload(snapshot))
     } catch (ex: Exception) {

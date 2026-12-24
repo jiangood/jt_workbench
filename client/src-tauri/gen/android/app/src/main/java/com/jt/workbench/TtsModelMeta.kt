@@ -5,12 +5,11 @@ object TtsModelMeta {
     const val SIZE_LABEL = "约 176MB"
     val VOICES = listOf("Junhao", "Zhiming", "Weiguo", "Xiaoyu", "Yuewen", "Lingyu", "Trump", "Ava", "Bella", "Adam", "Nathan", "Soyo", "Saki", "Mortis", "Umiri", "Mei", "Anon", "Arisa")
     val URL_BASES = listOf(
-        "https://github.com/jiangood/jt_workbench/releases/download/v2.38.0/",
-        "https://gh-proxy.com/https://github.com/jiangood/jt_workbench/releases/download/v2.38.0/",
-        "https://ghfast.top/https://github.com/jiangood/jt_workbench/releases/download/v2.38.0/",
-        "https://ghproxy.net/https://github.com/jiangood/jt_workbench/releases/download/v2.38.0/",
-        "https://github.moeyy.xyz/https://github.com/jiangood/jt_workbench/releases/download/v2.38.0/",
-        "https://github.com/jiangood/jt_workbench/releases/latest/download/",
+        "https://github.com/jiangood/jt_workbench/releases/download/moss-model-v1/",
+        "https://gh-proxy.com/https://github.com/jiangood/jt_workbench/releases/download/moss-model-v1/",
+        "https://ghfast.top/https://github.com/jiangood/jt_workbench/releases/download/moss-model-v1/",
+        "https://ghproxy.net/https://github.com/jiangood/jt_workbench/releases/download/moss-model-v1/",
+        "https://github.moeyy.xyz/https://github.com/jiangood/jt_workbench/releases/download/moss-model-v1/",
     )
     val FILES = listOf(
         TtsModel.ModelFile("MOSS-TTS-Nano-100M-ONNX/browser_poc_manifest.json", 503354L, "097d80e993dc29f0bae427590b4f77084a161cb578b50d82c29f455d5faa9eee", "moss-int8-browser_poc_manifest.json"),

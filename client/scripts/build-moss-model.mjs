@@ -31,7 +31,6 @@ import {fileURLToPath} from 'node:url';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const clientDir = resolve(scriptDir, '..');
-const repoDir = resolve(clientDir, '..');
 const cacheRoot = join(clientDir, '.moss-model-cache');
 const outputRoot = join(clientDir, '.moss-model-int8-cache');
 const modelRoot = join(outputRoot, 'model');
@@ -51,7 +50,6 @@ const kotlinMetaPath = join(
     'workbench',
     'TtsModelMeta.kt',
 );
-const rustMetaPath = join(clientDir, 'src-tauri', 'src', 'tts_model_meta.rs');
 
 const REPOS = {
     tts: {
@@ -104,6 +102,8 @@ const MIRROR_PREFIXES = [
     'https://github.moeyy.xyz/',
 ];
 const REPO_SLUG = 'jiangood/jt_workbench';
+// 模型固定发布在一个独立的 prerelease tag 上，不随客户端版本每次发布
+const MOSS_MODEL_RELEASE_TAG = 'moss-model-v1';
 
 function log(...args) {
     console.log('[moss-model]', ...args);
@@ -367,11 +367,8 @@ async function collectMeta() {
         total += size;
         log(`  ${relPath}: ${formatBytes(size)}`);
     }
-    const version = (process.env.VERSION || readFileSync(join(repoDir, 'VERSION'), 'utf8'))
-        .trim()
-        .replace(/^v/i, '');
     const meta = {
-        version,
+        tag: MOSS_MODEL_RELEASE_TAG,
         total,
         sizeLabel: `约 ${Math.ceil(total / (1024 * 1024))}MB`,
         files,
@@ -386,12 +383,10 @@ function kotlinString(value) {
 }
 
 function writeKotlinMeta(meta) {
-    const tag = `v${meta.version}`;
-    const directRelease = `https://github.com/${REPO_SLUG}/releases/download/${tag}/`;
+    const directRelease = `https://github.com/${REPO_SLUG}/releases/download/${MOSS_MODEL_RELEASE_TAG}/`;
     const bases = [
         directRelease,
         ...MIRROR_PREFIXES.map((prefix) => `${prefix}${directRelease}`),
-        `https://github.com/${REPO_SLUG}/releases/latest/download/`,
     ];
     const lines = [
         'package com.jt.workbench',
@@ -412,28 +407,6 @@ function writeKotlinMeta(meta) {
     mkdirSync(dirname(kotlinMetaPath), {recursive: true});
     writeFileSync(kotlinMetaPath, lines.join('\n'), 'utf8');
     log(`已生成 ${kotlinMetaPath}`);
-}
-
-function writeRustMeta(meta) {
-    const lines = [
-        '// 由 client/scripts/build-moss-model.mjs 生成，请勿手工修改。',
-        '',
-        'pub struct ModelFileSpec {',
-        "    pub path: &'static str,",
-        "    pub asset: &'static str,",
-        '    pub size: u64,',
-        "    pub sha256: &'static str,",
-        '}',
-        '',
-        'pub const NETDISK_DIR: &str = "听书模型/moss-tts-nano-int8";',
-        '',
-        'pub const FILES: &[ModelFileSpec] = &[',
-        ...meta.files.map((entry) => `    ModelFileSpec { path: ${kotlinString(entry.path)}, asset: ${kotlinString(entry.assetName)}, size: ${entry.size}, sha256: ${kotlinString(entry.sha256)} },`),
-        '];',
-        '',
-    ];
-    writeFileSync(rustMetaPath, lines.join('\n'), 'utf8');
-    log(`已生成 ${rustMetaPath}`);
 }
 
 function exportReleaseAssets(meta, releaseDir) {
@@ -472,7 +445,6 @@ async function main() {
     prepareModel();
     const meta = await collectMeta();
     writeKotlinMeta(meta);
-    writeRustMeta(meta);
     exportReleaseAssets(meta, releaseDir);
     log('模型构建完成');
 }
