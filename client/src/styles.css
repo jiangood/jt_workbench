@@ -2341,6 +2341,7 @@ p {
 /* ---------- reader ---------- */
 
 .reader-overlay {
+    --reader-column: 860px;
     position: fixed;
     inset: 0;
     z-index: 100;
@@ -2522,7 +2523,7 @@ p {
 
 .reader-viewport {
     width: 100%;
-    max-width: 920px;
+    max-width: var(--reader-column);
     height: 100%;
     margin: 0 auto;
     overflow-y: auto;
@@ -2536,6 +2537,23 @@ p {
 
 .reader-viewport .epub-container {
     width: 100% !important;
+    overscroll-behavior: contain;
+}
+
+/* 阅读区隐藏滚动条：滚轮 / 触控 / 键盘仍可正常滚动 */
+.reader-viewport,
+.reader-viewport .epub-container,
+.pdf-stage {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+}
+
+.reader-viewport::-webkit-scrollbar,
+.reader-viewport .epub-container::-webkit-scrollbar,
+.pdf-stage::-webkit-scrollbar {
+    width: 0;
+    height: 0;
+    display: none;
 }
 
 .reader-state {
@@ -2766,12 +2784,38 @@ p {
     font-size: 12px;
 }
 
+.reader-swatches,
+.reader-choice-list {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+}
+
+.reader-swatches::-webkit-scrollbar,
+.reader-choice-list::-webkit-scrollbar {
+    display: none;
+}
+
 .reader-drawer-list {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
     padding: 8px 0;
     -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+    scrollbar-color: var(--reader-border, #e2e7e3) transparent;
+}
+
+.reader-drawer-list::-webkit-scrollbar {
+    width: 6px;
+}
+
+.reader-drawer-list::-webkit-scrollbar-thumb {
+    background: var(--reader-border, #e2e7e3);
+    border-radius: 999px;
+}
+
+.reader-drawer-list::-webkit-scrollbar-track {
+    background: transparent;
 }
 
 .reader-drawer-empty {
@@ -2809,9 +2853,24 @@ p {
 }
 
 .reader-overlay .modal-card {
+    max-height: calc(100vh - 36px);
+    display: flex;
+    flex-direction: column;
     background: var(--reader-panel, #fff);
     color: var(--reader-fg, #1f2a24);
     border-color: var(--reader-border, #e2e7e3);
+}
+
+.reader-overlay .modal-head,
+.reader-overlay .modal-foot {
+    flex-shrink: 0;
+}
+
+.reader-overlay .modal-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
 }
 
 .reader-overlay .modal-head {
@@ -3383,6 +3442,7 @@ p {
 /* ---------- pdf reader ---------- */
 
 .pdf-reader {
+    --reader-column: 960px;
     --reader-bg: #f3f5f3;
     --reader-fg: var(--text);
     --reader-sub: var(--muted);
@@ -3449,6 +3509,21 @@ p {
 }
 
 /* ---------- responsive ---------- */
+
+@media (min-width: 761px) {
+    /* 桌面端：顶栏、听书条、进度条与正文列对齐，避免元素散落在超宽窗口两端 */
+    .reader-top,
+    .pdf-topbar,
+    .speech-mini {
+        padding-left: max(12px, calc((100% - var(--reader-column, 860px)) / 2));
+        padding-right: max(12px, calc((100% - var(--reader-column, 860px)) / 2));
+    }
+
+    .reader-bottom {
+        padding-left: max(14px, calc((100% - var(--reader-column, 860px)) / 2));
+        padding-right: max(14px, calc((100% - var(--reader-column, 860px)) / 2));
+    }
+}
 
 @media (max-width: 760px) {
     html,

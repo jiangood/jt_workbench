@@ -51,6 +51,22 @@ function clamp(n, min, max) {
     return Math.max(min, Math.min(max, n));
 }
 
+function shouldIgnoreReaderNav(event) {
+    if (event.ctrlKey || event.metaKey || event.altKey) return true;
+    const target = event.target;
+    if (!target || typeof target.closest !== 'function') return false;
+    if (target.isContentEditable) return true;
+    return !!target.closest('input, textarea, select, button, a, [contenteditable]');
+}
+
+function pdfStageWidthFor(width) {
+    const available = Math.max(240, Number(width) || 800);
+    const desktop = typeof window !== 'undefined' && (window.innerWidth || 0) > 760;
+    const gutter = desktop ? 48 : 16;
+    const maxWidth = desktop ? 960 : 1200;
+    return Math.max(240, Math.min(maxWidth, available - gutter));
+}
+
 const IS_ANDROID = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
 let nativeSelectionMenuSuppressed = false;
 
@@ -560,6 +576,7 @@ function ReaderSettingsModal({
                 ) : null}
                 <p className="field-hint reader-settings-tip">
                     提示：轻点正文中央显示 / 隐藏工具栏；隐藏后轻点左右两侧可前后翻页。
+                    电脑端支持 ← / →、PageUp / PageDown、空格翻页，↑ / ↓ 小幅滚动，Esc 关闭弹层。
                     {speechAvailable ? '听书入口在顶栏喇叭按钮；锁屏或切到后台会继续朗读，通知栏和锁屏可暂停、切句。' : ''}
                 </p>
             </div>
@@ -587,8 +604,19 @@ function ReaderChoiceRow({label, options, value, onChange}) {
 }
 
 function ReaderTocDrawer({open, book, toc, activeHref, progress, onSelect, onClose}) {
-    if (!open) return null;
     const normalizedActive = normalizeHref(activeHref);
+    const activeRef = useRef(null);
+    useEffect(() => {
+        if (!open) return;
+        const el = activeRef.current;
+        if (!el) return;
+        try {
+            el.scrollIntoView({block: 'center', inline: 'nearest'});
+        } catch {
+            /* 旧环境不支持选项对象时忽略 */
+        }
+    }, [open, normalizedActive]);
+    if (!open) return null;
     return (
         <div className="reader-drawer-mask" onMouseDown={(e) => {
             if (e.target === e.currentTarget) onClose();
@@ -606,6 +634,7 @@ function ReaderTocDrawer({open, book, toc, activeHref, progress, onSelect, onClo
                         return (
                             <button
                                 key={`${item.href}-${index}`}
+                                ref={active ? activeRef : undefined}
                                 className={`reader-toc-item ${active ? 'active' : ''}`}
                                 style={{paddingLeft: 16 + Math.min(4, item.depth) * 14}}
                                 onClick={() => onSelect(item)}
@@ -751,6 +780,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
         status: book.status || 'unread',
     });
     const zoneHandlerRef = useRef(null);
+    const keyHandlerRef = useRef(null);
     const autoScrollRef = useRef(0);
     const speechRef = useRef(null);
     const speechRateRef = useRef(speechRate);
@@ -1104,6 +1134,50 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
         }
     }, []);
 
+    keyHandlerRef.current = (event) => {
+        if (!event || event.defaultPrevented) return;
+        if (event.key === 'Escape') {
+            if (menuOpen) {
+                event.preventDefault();
+                setMenuOpen(false);
+            } else if (tocOpen) {
+                event.preventDefault();
+                setTocOpen(false);
+            }
+            return;
+        }
+        if (loading || error || settingsOpen || tocOpen || menuOpen || aiOpen) return;
+        if (shouldIgnoreReaderNav(event)) return;
+        const container = renditionRef.current?.manager?.container || viewerRef.current;
+        if (!container) return;
+        const key = event.key;
+        const scrollSmall = (delta) => {
+            container.scrollBy({top: delta, behavior: 'smooth'});
+        };
+        if (key === 'ArrowLeft' || key === 'PageUp') {
+            event.preventDefault();
+            scrollPage(-1);
+        } else if (key === 'ArrowRight' || key === 'PageDown') {
+            event.preventDefault();
+            scrollPage(1);
+        } else if (key === ' ' || key === 'Spacebar') {
+            event.preventDefault();
+            scrollPage(event.shiftKey ? -1 : 1);
+        } else if (key === 'ArrowUp') {
+            event.preventDefault();
+            scrollSmall(-120);
+        } else if (key === 'ArrowDown') {
+            event.preventDefault();
+            scrollSmall(120);
+        }
+    };
+
+    useEffect(() => {
+        const onKey = (event) => keyHandlerRef.current?.(event);
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, []);
+
     const exitingRef = useRef(false);
     const closeReader = useCallback(() => {
         if (exitingRef.current) return;
@@ -1263,6 +1337,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                         for (const eventName of ['mouseup', 'touchend', 'keyup', 'selectionchange']) {
                             doc.addEventListener(eventName, onSelectionChange, {passive: true});
                         }
+                        doc.addEventListener('keydown', (event) => keyHandlerRef.current?.(event));
                     } catch {
                         /* 忽略点击区域绑定失败 */
                     }
@@ -1656,7 +1731,7 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
     const [pageIndex, setPageIndex] = useState(0);
     const [pageCount, setPageCount] = useState(0);
     const [pageSizes, setPageSizes] = useState(null);
-    const [stageWidth, setStageWidth] = useState(() => Math.max(240, Math.min(1200, (window.innerWidth || 800) - 16)));
+    const [stageWidth, setStageWidth] = useState(() => pdfStageWidthFor(window.innerWidth || 800));
     const [renderRange, setRenderRange] = useState({start: 0, end: 0});
     const stageRef = useRef(null);
     const pagesRef = useRef(null);
@@ -1665,6 +1740,7 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
     const frameRef = useRef(0);
     const currentPageRef = useRef(0);
     const pendingScrollRef = useRef(null);
+    const keyHandlerRef = useRef(null);
     const onProgressRef = useRef(onProgress);
     const onCacheUpdatedRef = useRef(onCacheUpdated);
     const lastReportRef = useRef({progress: -1, ts: 0});
@@ -1725,7 +1801,7 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
         if (!stage) return undefined;
         const updateWidth = () => {
             const width = stage.clientWidth || window.innerWidth || 800;
-            setStageWidth(Math.max(240, Math.min(1200, width - 16)));
+            setStageWidth(pdfStageWidthFor(width));
         };
         updateWidth();
         const observer = new ResizeObserver(updateWidth);
@@ -1928,6 +2004,42 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
         if (error && /PDF/.test(error)) api.bookRemoveCache(book.id).catch(() => {});
         setReloadKey((key) => key + 1);
     };
+
+    keyHandlerRef.current = (event) => {
+        if (!event || event.defaultPrevented || event.key === 'Escape') return;
+        if (loading || error || pageCount <= 0) return;
+        if (shouldIgnoreReaderNav(event)) return;
+        const stage = stageRef.current;
+        const key = event.key;
+        if (key === 'ArrowLeft' || key === 'PageUp') {
+            event.preventDefault();
+            goPage(pageIndex - 1);
+        } else if (key === 'ArrowRight' || key === 'PageDown') {
+            event.preventDefault();
+            goPage(pageIndex + 1);
+        } else if (key === ' ' || key === 'Spacebar') {
+            event.preventDefault();
+            goPage(event.shiftKey ? pageIndex - 1 : pageIndex + 1);
+        } else if (key === 'ArrowUp' && stage) {
+            event.preventDefault();
+            stage.scrollBy({top: -120, behavior: 'smooth'});
+        } else if (key === 'ArrowDown' && stage) {
+            event.preventDefault();
+            stage.scrollBy({top: 120, behavior: 'smooth'});
+        } else if (key === 'Home') {
+            event.preventDefault();
+            goPage(0);
+        } else if (key === 'End') {
+            event.preventDefault();
+            goPage(pageCount - 1);
+        }
+    };
+
+    useEffect(() => {
+        const onKey = (event) => keyHandlerRef.current?.(event);
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, []);
 
     useAndroidBack(() => {
         onClose();
