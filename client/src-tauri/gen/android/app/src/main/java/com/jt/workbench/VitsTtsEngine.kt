@@ -8,6 +8,15 @@ import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import java.io.Closeable
 import java.io.File
 
+/** 端侧离线语音引擎统一接口：按句合成 PCM，返回真实采样率。 */
+internal interface TtsEngine : Closeable {
+    fun synthesize(
+        text: String,
+        speakerId: Int,
+        isCancelled: () -> Boolean = { false },
+    ): GeneratedAudio
+}
+
 /**
  * 端侧离线语音 MeloTTS 中英双语 VITS（sherpa-onnx）推理。
  *
@@ -18,7 +27,7 @@ class VitsTtsEngine(
     modelDir: File,
     modelFile: String,
     private val cpuThreads: Int = 4,
-) : Closeable {
+) : TtsEngine {
     private val tts: OfflineTts
 
     init {
@@ -47,12 +56,13 @@ class VitsTtsEngine(
      * <p>文本不含可发音内容（如纯符号/表情）时，底层可能正常返回空数组，
      * 由调用方跳过该句，而不是当作引擎失败中断整段朗读。</p>
      */
-    fun synthesize(
+    override fun synthesize(
         text: String,
-        voiceName: String,
-        isCancelled: () -> Boolean = { false },
+        speakerId: Int,
+        isCancelled: () -> Boolean,
     ): GeneratedAudio {
         checkCancelled(isCancelled)
+        // 当前 MeloTTS 模型为单说话人，忽略 speakerId
         val audio = tts.generate(text, sid = 0, speed = 1.0f)
         checkCancelled(isCancelled)
         return audio

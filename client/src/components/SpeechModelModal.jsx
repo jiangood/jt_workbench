@@ -14,7 +14,7 @@ const EMPTY_MODEL = normalizeSpeechModelStatus(null);
 
 /**
  * 离线语音模型下载界面：展示模型体积/进度/当前文件，支持断点续传、取消与失败重试。
- * 模型不随 APK 打包，约 170MB（MeloTTS 中英双语），首次使用时按需下载；
+ * 模型不随 APK 打包，MeloTTS 轻量音色约 170MB，Kokoro 多音色包约 370MB，首次使用时按需下载；
  * 关闭窗口不会中断下载，由 Android 前台下载服务继续执行。
  */
 export function SpeechModelModal({
@@ -210,8 +210,8 @@ export function SpeechModelModal({
                 <div className="speech-model-hero">
                     <span className="speech-model-badge">端侧离线语音</span>
                     <p className="speech-model-desc">
-                        MeloTTS 端侧离线语音（中英双语 VITS，约 170MB），支持中文与英文单词/缩写自然朗读。
-                        下载一次即可离线朗读整本书，不依赖系统 TTS，也不占用百度网盘空间。
+                        端侧离线语音支持中英双语：MeloTTS 轻量单音色约 170MB，Kokoro 多音色包约 370MB（包含多组中文女声/男声）。
+                        选择对应音色后按需下载，下载一次即可离线朗读整本书，不依赖系统 TTS，也不占用百度网盘空间。
                     </p>
                     <div className="speech-model-meta">
                         <span>当前音色 {voiceLabel}</span>

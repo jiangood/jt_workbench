@@ -1,14 +1,14 @@
 name: publish-vits-model
 
 # 手动构建并发布固定版本的端侧离线语音模型到独立 prerelease。
-# 模型资产不随普通客户端版本发布；tag 必须与 build-vits-model.mjs 中 MODEL.releaseTag 一致。
+# 模型资产不随普通客户端版本发布；tag 必须与 build-vits-model.mjs 中 MODELS 的 releaseTag 一致。
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "模型发布 tag（例如 vits-model-v3）"
+        description: "模型发布 tag（例如 vits-model-v4 / vits-model-v3）"
         required: true
-        default: vits-model-v3
+        default: vits-model-v4
         type: string
 
 permissions:
@@ -49,11 +49,11 @@ jobs:
             exit 1
           fi
 
-      - name: Cache MeloTTS model files
+      - name: Cache TTS model files
         uses: actions/cache@v4
         with:
           path: client/.vits-model-cache
-          key: vits-melo-zh-en-a0d5c6a2
+          key: vits-models-melo-a0d5c6a2-kokoro-423bfb9c
 
       - name: Build model assets
         working-directory: client
@@ -68,7 +68,7 @@ jobs:
           else
             # 绑定到当前 main 提交；prerelease 避免被 /releases/latest 识别为客户端最新版本
             gh release create "$TAG" --target "$(git rev-parse HEAD)" --prerelease \
-              --title "$TAG" --notes "MeloTTS 中英双语离线语音模型（固定资产，不随客户端版本发布）"
+              --title "$TAG" --notes "MeloTTS / Kokoro 离线语音模型（固定资产，不随客户端版本发布）"
           fi
           gh release upload "$TAG" dist/vits/* --clobber
           gh release edit "$TAG" --prerelease

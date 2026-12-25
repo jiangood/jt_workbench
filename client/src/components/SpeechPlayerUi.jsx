@@ -428,7 +428,7 @@ export function SpeechPlayerOverlay() {
                             </span>
                             <span className="listen-voice-copy">
                                 <strong>{item.label}</strong>
-                                <small>{index === 0 ? '清晰自然，适合长时间听书' : '沉稳有力，适合历史与纪实'}</small>
+                                <small>{item.hint || (index === 0 ? '清晰自然，适合长时间听书' : '中英双语，声线更丰富')}</small>
                             </span>
                             <span className="listen-radio" aria-hidden="true">{active ? <CheckIcon/> : null}</span>
                         </button>
@@ -436,7 +436,7 @@ export function SpeechPlayerOverlay() {
                 })}
             </div>
             <p className="listen-setting-hint">
-                切换未下载的音色时会先下载约 170MB 的离线模型，下载完成后即可完全离线朗读。
+                首次切换到未下载的音色时会先下载对应离线模型：轻量音色约 170MB，Kokoro 多音色包约 370MB；下载完成后即可完全离线朗读。
             </p>
         </>
     );

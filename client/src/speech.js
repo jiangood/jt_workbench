@@ -20,9 +20,17 @@ const STALL_MS = 120000
 /** 可选语速，和阅读设置抽屉保持一致 */
 export const SPEECH_RATES = [0.8, 1.0, 1.2, 1.5, 1.8, 2.0]
 
-/** MeloTTS 中英双语 VITS 模型（value 对应端侧音色索引/说话人 sid） */
+/** 可选音色（value 对应端侧 TtsModelMeta.VOICES 索引；首项为 MeloTTS 轻量音色，其余共用 Kokoro 多音色模型） */
 export const SPEECH_VOICES = [
-    {value: 0, label: '女声 · 中英双语'},
+    {value: 0, label: '女声 · 中英双语', hint: 'MeloTTS · 轻量快速 · 约 170MB'},
+    {value: 1, label: '女声 · zf_001', hint: 'Kokoro 多音色包 · 约 370MB'},
+    {value: 2, label: '女声 · zf_002', hint: 'Kokoro 多音色包 · 约 370MB'},
+    {value: 3, label: '女声 · zf_003', hint: 'Kokoro 多音色包 · 约 370MB'},
+    {value: 4, label: '女声 · zf_004', hint: 'Kokoro 多音色包 · 约 370MB'},
+    {value: 5, label: '男声 · zm_009', hint: 'Kokoro 多音色包 · 约 370MB'},
+    {value: 6, label: '男声 · zm_010', hint: 'Kokoro 多音色包 · 约 370MB'},
+    {value: 7, label: '男声 · zm_011', hint: 'Kokoro 多音色包 · 约 370MB'},
+    {value: 8, label: '男声 · zm_012', hint: 'Kokoro 多音色包 · 约 370MB'},
 ]
 export const DEFAULT_SPEECH_VOICE = 0
 

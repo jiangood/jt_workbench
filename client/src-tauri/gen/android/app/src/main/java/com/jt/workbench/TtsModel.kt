@@ -5,9 +5,9 @@ import android.os.Build
 import java.io.File
 
 /**
- * 端侧离线听书模型（MeloTTS 中英双语 VITS，sherpa-onnx）的共享信息与下载任务描述。
+ * 端侧离线听书模型（MeloTTS 轻量模型 + Kokoro 多音色模型，sherpa-onnx）的共享信息与下载任务描述。
  *
- * <p>模型不随 APK 打包，首次使用由独立模型下载界面从 GitHub Release（含镜像）
+ * <p>模型不随 APK 打包，首次使用某音色时由独立模型下载界面从 GitHub Release（含镜像）
  * 下载并逐文件校验 SHA-256 到应用私有目录，之后完全离线可用。</p>
  */
 object TtsModel {
@@ -27,11 +27,13 @@ object TtsModel {
         val assetName: String,
     )
 
-    /** 单个可选音色：模型清单、下载地址与安装目录；由构建脚本生成并写入 TtsModelMeta。 */
+    /** 单个可选音色：引擎类型、说话人编号、模型清单与下载地址；由构建脚本生成并写入 TtsModelMeta。 */
     data class Voice(
         val id: String,
         val label: String,
         val taskId: String,
+        val engine: String,
+        val speakerId: Int,
         val modelDir: String,
         val modelFile: String,
         val sizeLabel: String,
@@ -102,8 +104,8 @@ object TtsModel {
     fun voiceName(index: Int): String = voice(index).id
 
     fun cleanupLegacy(context: Context) {
-        // 旧版听书模型（MOSS / Kokoro / Piper 音色）已不再使用，启动时清理以释放空间；
-        // 当前 MeloTTS 模型目录（tts/vits-melo-tts-zh_en）保留。
+        // 旧版听书模型（MOSS / Kokoro v1.0 / Piper 音色）已不再使用，启动时清理以释放空间；
+        // 当前 MeloTTS 与 Kokoro v1.1 模型目录保留。
         try {
             File(context.filesDir, LEGACY_MOSS_DIR).deleteRecursively()
             File(context.filesDir, LEGACY_KOKORO_DIR).deleteRecursively()

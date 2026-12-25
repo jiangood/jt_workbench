@@ -39,8 +39,8 @@ import kotlin.math.roundToInt
  * <p>朗读队列放在原生侧，网页只需在开始/续读下一章时把切好的文本发过来；后台播放时
  * WebView 的 JS 定时器可能被节流，但每句读完由原生直接续读，不依赖网页回调。</p>
  *
- * <p>使用端侧离线语音 MeloTTS 中英双语（sherpa-onnx，ONNX Runtime CPU 推理，44.1kHz，
- * 模型由下载界面提前安装到应用私有目录，朗读时完全离线、无兜底引擎）。每句合成到临时 WAV 后做
+ * <p>使用端侧离线语音 MeloTTS 轻量中英双语 / Kokoro 多音色（sherpa-onnx，ONNX Runtime CPU 推理，
+ * 按引擎输出采样率，模型由下载界面提前安装到应用私有目录，朗读时完全离线、无兜底引擎）。每句合成到临时 WAV 后做
  * 响度归一，用 MediaPlayer + LoudnessEnhancer 播放，语速通过 MediaPlayer 播放参数调整；
  * 后台按顺序提前合成后续多句，尽量消除句子/段落之间的停顿。</p>
  *
@@ -100,7 +100,7 @@ class TtsService : Service() {
         }, "jt-neural-tts").apply { isDaemon = true }
     }
     @Volatile
-    private var ttsEngine: VitsTtsEngine? = null
+    private var ttsEngine: TtsEngine? = null
     private var loadedVoiceId = TtsModel.DEFAULT_VOICE_INDEX
     private var neuralMode = false
     private var neuralLoading = false
@@ -264,13 +264,26 @@ class TtsService : Service() {
     /** 当前是否具备开始朗读的条件：离线神经语音已就绪且不在准备模型 */
     private fun speechReady(): Boolean = !neuralLoading && neuralMode
 
+    private fun sameEngineModel(first: Int, second: Int): Boolean {
+        val a = TtsModel.voice(TtsModel.normalizeVoice(first))
+        val b = TtsModel.voice(TtsModel.normalizeVoice(second))
+        return a.engine == b.engine && a.modelDir == b.modelDir
+    }
+
+    private fun createEngine(voice: TtsModel.Voice): TtsEngine =
+        if (voice.engine == "kokoro") {
+            KokoroTtsEngine(voice.modelDir(this), voice.modelFile, cpuThreads = 4)
+        } else {
+            VitsTtsEngine(voice.modelDir(this), voice.modelFile, cpuThreads = 4)
+        }
+
     private fun playOrPrepare() {
-        if (neuralMode && loadedVoiceId == TtsModel.normalizeVoice(voiceId) && ttsEngine != null) {
+        if (neuralMode && sameEngineModel(loadedVoiceId, voiceId) && ttsEngine != null) {
             requestAudioFocus()
             playCurrent()
             return
         }
-        // 音色切换后需要重新加载对应模型
+        // 切换模型家族（MeloTTS / Kokoro）时需要重新加载对应模型
         if (neuralMode || ttsEngine != null) releaseEngine()
         prepareNeuralThenPlay()
     }
@@ -296,18 +309,14 @@ class TtsService : Service() {
         val targetIndex = TtsModel.normalizeVoice(voiceId)
         val targetVoice = TtsModel.voice(targetIndex)
         neuralExecutor.execute {
-            var loaded: VitsTtsEngine? = null
+            var loaded: TtsEngine? = null
             var missingModel = false
             try {
                 if (!targetVoice.installed(this)) {
                     missingModel = true
                 } else {
                     if (rid != runId || token != prepareToken) return@execute
-                    loaded = VitsTtsEngine(
-                        modelDir = targetVoice.modelDir(this),
-                        modelFile = targetVoice.modelFile,
-                        cpuThreads = 4,
-                    )
+                    loaded = createEngine(targetVoice)
                 }
             } catch (t: Throwable) {
                 Log.e(TAG, "初始化离线语音失败", t)
@@ -501,7 +510,7 @@ class TtsService : Service() {
         applyPlaybackSpeed()
     }
 
-    /** 切换音色（不同音色对应不同模型）；播放中立即从当前句按新音色重新加载并合成 */
+    /** 切换音色；同模型多音色直接切换说话人，不同模型（MeloTTS / Kokoro）才重新加载 */
     fun setVoice(value: Int) {
         val requested = TtsModel.normalizeVoice(value)
         if (requested == voiceId) return
@@ -509,9 +518,10 @@ class TtsService : Service() {
         if (!speaking) return
         cancelPendingSynth()
         releasePlayer()
-        val sameEngine = neuralMode && !neuralLoading && loadedVoiceId == requested
+        val sameEngine = neuralMode && !neuralLoading && ttsEngine != null &&
+            sameEngineModel(loadedVoiceId, requested)
         if (!sameEngine) {
-            // 音色对应独立模型：释放旧引擎并异步加载新音色模型，完成后自动从当前句继续
+            // 音色对应独立模型：释放旧引擎并异步加载新模型，完成后自动从当前句继续
             releaseEngine()
             prepareNeuralThenPlay()
             return
@@ -618,14 +628,14 @@ class TtsService : Service() {
         synthClips[index] = clip
         val rid = runId
         val epoch = synthEpoch
-        val requestedVoice = TtsModel.voiceName(voiceId)
+        val requestedSpeaker = TtsModel.voice(voiceId).speakerId
         val cancelled = clip.cancelled
         clip.future = neuralExecutor.submit {
             var ok = false
             var skipped = false
             try {
                 if (rid == runId && epoch == synthEpoch && !cancelled.get()) {
-                    val audio = engine.synthesize(text, requestedVoice) {
+                    val audio = engine.synthesize(text, requestedSpeaker) {
                         cancelled.get() || rid != runId || epoch != synthEpoch
                     }
                     if (audio.samples.isEmpty()) {
