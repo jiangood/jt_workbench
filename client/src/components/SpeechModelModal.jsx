@@ -204,7 +204,8 @@ export function SpeechModelModal({
     })();
 
     return (
-        <Modal open={open} title="离线语音模型" width={480} onClose={onClose} footer={footer}>
+        <Modal open={open} title="离线语音模型" width={480} onClose={onClose} footer={footer}
+               maskClassName="speech-model-mask">
             <div className="speech-model">
                 <div className="speech-model-hero">
                     <span className="speech-model-badge">端侧离线语音</span>

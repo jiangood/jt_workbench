@@ -1,0 +1,839 @@
+/**
+ * 全局听书播放器（跨页面保持播放）。
+ *
+ * 原生 Android TTS 队列由 SpeechPlayer 驱动；本模块负责在应用层面持有当前书籍、
+ * 章节加载与预读、封面、模型弹窗与播放状态，供书籍页、阅读器和顶部状态栏共享。
+ * 切换页面不会销毁本模块，因此听书会像音乐一样继续播放。
+ */
+
+import {useRef, useSyncExternalStore} from 'react';
+import ePub from 'epubjs';
+import * as pdfjsLib from 'pdfjs-dist';
+import PdfWorker from './pdfWorker.js?worker';
+import {api, errorText} from './api.js';
+import {
+    SPEECH_VOICES,
+    SpeechPlayer,
+    domToText,
+    formatSpeechVoice,
+    loadSpeechRate,
+    loadSpeechVoice,
+    loadSpeechVolume,
+    saveSpeechRate,
+    saveSpeechVoice,
+    saveSpeechVolume,
+    speechSupported,
+    splitSpeechText,
+} from './speech.js';
+
+function clamp(n, min, max) {
+    return Math.max(min, Math.min(max, n));
+}
+
+function safeProgress(n) {
+    const value = Number(n);
+    if (!Number.isFinite(value)) return 0;
+    return clamp(Math.round(value), 0, 100);
+}
+
+function normalizeHref(href) {
+    return String(href || '').split('#')[0].split('?')[0].replace(/^\.\//, '');
+}
+
+function compactSpeechText(text) {
+    return String(text || '')
+        .replace(/[\s\u00a0]+/g, '')
+        .replace(/[“”"'‘’《》〈〉【】\[\]（）()·•\-—–_:：,，.。!！?？;；、]/g, '');
+}
+
+/** 正文里已经出现章节标题（忽略空白、标点及「第X章」序号差异）时不再额外播报标题 */
+function speechTitleInBody(title, bodyText) {
+    const key = compactSpeechText(title);
+    if (!key) return true;
+    const bodyKey = compactSpeechText(bodyText);
+    if (bodyKey.includes(key)) return true;
+    const tail = key.replace(/^第[0-9一二三四五六七八九十百千零〇两]+[章节回卷部篇集]/, '');
+    return tail.length >= 2 && bodyKey.includes(tail);
+}
+
+function flattenToc(items, depth = 0, out = []) {
+    for (const item of items || []) {
+        const label = String(item?.label || '').replace(/\s+/g, ' ').trim();
+        const href = String(item?.href || '').trim();
+        if (label && href) out.push({label, href, depth});
+        if (Array.isArray(item?.subitems) && item.subitems.length) {
+            flattenToc(item.subitems, Math.min(4, depth + 1), out);
+        }
+    }
+    return out;
+}
+
+const initialState = {
+    status: 'idle',
+    starting: false,
+    busy: '',
+    text: '',
+    book: null,
+    coverUrl: '',
+    chapterTitle: '',
+    chapterIndex: -1,
+    chapterCount: 0,
+    rate: loadSpeechRate(),
+    voice: loadSpeechVoice(),
+    volume: loadSpeechVolume(),
+    sleepMinutes: 0,
+    sleepRemainingMs: 0,
+    notice: '',
+    overlayOpen: false,
+    reveal: null,
+    modelModal: {
+        open: false,
+        intent: 'start',
+        notice: '',
+        voice: loadSpeechVoice(),
+    },
+};
+
+let state = initialState;
+const listeners = new Set();
+
+function getState() {
+    return state;
+}
+
+function subscribe(listener) {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+}
+
+function setState(patch) {
+    const next = typeof patch === 'function' ? patch(state) : patch;
+    state = {...state, ...next};
+    listeners.forEach((listener) => listener());
+}
+
+export function useSpeechPlayer() {
+    return useSyncExternalStore(subscribe, getState, getState);
+}
+
+export function useSpeechSelector(selector, equality = Object.is) {
+    const selectorRef = useRef(selector);
+    selectorRef.current = selector;
+    const cacheRef = useRef({state: null, value: null, ready: false});
+    const getSnapshot = () => {
+        if (cacheRef.current.ready && cacheRef.current.state === state) {
+            return cacheRef.current.value;
+        }
+        const next = selectorRef.current(state);
+        if (cacheRef.current.ready && equality(cacheRef.current.value, next)) {
+            cacheRef.current.state = state;
+            return cacheRef.current.value;
+        }
+        cacheRef.current = {state, value: next, ready: true};
+        return next;
+    };
+    return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+export function getSpeechState() {
+    return state;
+}
+
+let speech = null;
+let session = null;
+let sessionToken = 0;
+let coverUrl = '';
+let noticeTimer = 0;
+let pendingStart = null;
+let lastStartBook = null;
+let lastStartOptions = null;
+
+function revokeCover() {
+    if (!coverUrl) return;
+    try {
+        URL.revokeObjectURL(coverUrl);
+    } catch {
+        /* ignore */
+    }
+    coverUrl = '';
+}
+
+function showNotice(message) {
+    const text = String(message || '').trim();
+    if (!text) return;
+    setState({notice: text});
+    if (noticeTimer) window.clearTimeout(noticeTimer);
+    noticeTimer = window.setTimeout(() => {
+        noticeTimer = 0;
+        if (state.notice === text) setState({notice: ''});
+    }, 3600);
+}
+
+function disposeSession() {
+    const current = session;
+    session = null;
+    if (!current) return;
+    try {
+        current.ebook?.destroy?.();
+    } catch {
+        /* ignore */
+    }
+    try {
+        current.loadingTask?.destroy?.();
+    } catch {
+        /* ignore */
+    }
+    try {
+        current.pdf?.destroy?.();
+    } catch {
+        /* ignore */
+    }
+    try {
+        current.worker?.terminate?.();
+    } catch {
+        /* ignore */
+    }
+}
+
+function cleanupAfterStop() {
+    sessionToken += 1;
+    disposeSession();
+    revokeCover();
+    if (state.status === 'idle'
+        && !state.starting
+        && !state.book
+        && !state.overlayOpen
+        && !state.coverUrl) {
+        return;
+    }
+    setState({
+        status: 'idle',
+        starting: false,
+        busy: '',
+        text: '',
+        book: null,
+        coverUrl: '',
+        chapterTitle: '',
+        chapterIndex: -1,
+        chapterCount: 0,
+        overlayOpen: false,
+        reveal: null,
+    });
+}
+
+function handlePlayerState(status) {
+    if (status === 'idle') {
+        cleanupAfterStop();
+        return;
+    }
+    setState({status});
+}
+
+function handlePlayerError(message, code) {
+    if (code === 'neural-model-missing' || code === 'neural-model-corrupt') {
+        const voice = state.voice;
+        setState({
+            modelModal: {
+                open: true,
+                intent: 'start',
+                voice,
+                notice: code === 'neural-model-corrupt'
+                    ? '离线语音模型文件校验失败，请重新下载。'
+                    : (message || '请先下载离线语音模型。'),
+            },
+        });
+        if (lastStartBook) {
+            pendingStart = {book: lastStartBook, options: lastStartOptions || {}};
+        }
+        return;
+    }
+    showNotice(message || '语音朗读失败，请重试');
+}
+
+function ensureSpeechPlayer() {
+    if (!speechSupported()) return null;
+    if (speech) return speech;
+    speech = new SpeechPlayer({
+        onState: handlePlayerState,
+        onBusy: (busy) => setState({busy: busy || ''}),
+        onText: (text) => setState({text: text || ''}),
+        onDrained: () => {
+            void continueAfterDrain();
+        },
+        onChapter: (meta) => handleSpeechChapter(meta),
+        onNotice: (message) => showNotice(message),
+        onSleepTimer: (timerState) => {
+            setState({
+                sleepMinutes: Number(timerState?.minutes) || 0,
+                sleepRemainingMs: Number(timerState?.remainingMs) || 0,
+            });
+        },
+        onError: (message, code) => handlePlayerError(message, code),
+    });
+    return speech;
+}
+
+export function initSpeechPlayer() {
+    if (!speechSupported()) return null;
+    return ensureSpeechPlayer();
+}
+
+function handleSpeechChapter(meta) {
+    if (!meta) return;
+    const current = session;
+    if (current) current.playingIndex = Number(meta.index);
+    setState({
+        chapterTitle: meta.title || state.chapterTitle,
+        chapterIndex: Number.isFinite(Number(meta.index)) ? Number(meta.index) : state.chapterIndex,
+    });
+    void preloadAhead(sessionToken);
+}
+
+async function loadBookCover(book, token) {
+    if (!book?.id || !book?.version) return;
+    try {
+        const bytes = await api.bookGetCover(book.id, book.version);
+        if (token !== sessionToken) return;
+        const blob = new Blob([bytes], {type: 'image/jpeg'});
+        const nextUrl = URL.createObjectURL(blob);
+        if (token !== sessionToken) {
+            URL.revokeObjectURL(nextUrl);
+            return;
+        }
+        revokeCover();
+        coverUrl = nextUrl;
+        setState({coverUrl: nextUrl});
+    } catch {
+        /* 没有封面时使用书名首字 */
+    }
+}
+
+function resolveStartIndexEpub(ebook, book, options) {
+    const total = Number(ebook.spine?.length) || 0;
+    if (total <= 0) return 0;
+    const explicit = Number(options?.startIndex);
+    if (Number.isFinite(explicit) && explicit >= 0) {
+        return clamp(Math.floor(explicit), 0, total - 1);
+    }
+    const cfi = options?.readCfi
+        || (book?.readCfiVersion && book.readCfiVersion !== book.version ? '' : book?.readCfi)
+        || '';
+    if (cfi) {
+        try {
+            const section = ebook.spine.get(cfi);
+            if (section && Number.isFinite(Number(section.index))) {
+                return clamp(Number(section.index), 0, total - 1);
+            }
+        } catch {
+            /* CFI 解析失败时回退百分比 */
+        }
+    }
+    const progress = safeProgress(book?.progress);
+    if (progress > 0 && ebook.locations) {
+        try {
+            const raw = options?.cachedLocations;
+            if (Array.isArray(raw) && raw.length) {
+                ebook.locations.load(raw);
+                const target = ebook.locations.cfiFromPercentage(clamp(progress / 100, 0, 1));
+                const section = ebook.spine.get(target);
+                if (section && Number.isFinite(Number(section.index))) {
+                    return clamp(Number(section.index), 0, total - 1);
+                }
+            }
+        } catch {
+            /* 定位缓存不可用 */
+        }
+        return clamp(Math.floor((progress / 100) * total), 0, total - 1);
+    }
+    return 0;
+}
+
+async function loadEpubSession(book, options, token) {
+    const bytes = await api.bookGetFile(book.id, book.path, book.version, book.format);
+    if (token !== sessionToken) return null;
+    if (!bytes) throw new Error('读取书籍文件失败');
+    const buffer = bytes instanceof ArrayBuffer
+        ? bytes
+        : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    const ebook = ePub(buffer, {openAs: 'binary'});
+    try {
+        await ebook.ready;
+    } catch (err) {
+        try { ebook.destroy(); } catch { /* ignore */ }
+        throw err;
+    }
+    if (token !== sessionToken) {
+        try { ebook.destroy(); } catch { /* ignore */ }
+        return null;
+    }
+    const navigation = await ebook.loaded.navigation.catch(() => null);
+    const toc = flattenToc(navigation?.toc || []);
+    let cachedLocations = null;
+    try {
+        const raw = await api.cacheGet(`book_locations_${book.id}_${book.version}`);
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed) && parsed.length) cachedLocations = parsed;
+        }
+    } catch {
+        /* 没有定位缓存时按章节比例估算 */
+    }
+    const total = Number(ebook.spine?.length) || 0;
+    if (total <= 0) {
+        try { ebook.destroy(); } catch { /* ignore */ }
+        throw new Error('书籍没有可朗读的章节');
+    }
+    const startIndex = resolveStartIndexEpub(ebook, book, {...options, cachedLocations});
+    const chapterCache = new Map();
+
+    const titleFor = (href, index) => {
+        const normalized = normalizeHref(href);
+        const match = toc.find((item) => normalizeHref(item.href) === normalized);
+        return match?.label || `第 ${index + 1} 章`;
+    };
+
+    const getChapter = async (index) => {
+        if (chapterCache.has(index)) return chapterCache.get(index);
+        const section = ebook.spine?.get?.(index);
+        if (!section) return null;
+        const href = String(section.href || '');
+        const title = titleFor(href, index);
+        let node = null;
+        try {
+            await section.load(ebook.load.bind(ebook));
+            if (token !== sessionToken) return null;
+            const doc = section.document;
+            let body = null;
+            try {
+                body = doc?.getElementsByTagName?.('body')?.[0] || doc?.body || null;
+            } catch {
+                body = null;
+            }
+            node = body || section.contents || doc?.documentElement;
+        } catch {
+            /* 单章加载失败时尝试直接解析文档 */
+        }
+        if (!node && section.url) {
+            try {
+                const xml = await ebook.load(section.url);
+                if (token !== sessionToken) return null;
+                node = xml?.querySelector?.('body') || xml?.documentElement || null;
+            } catch {
+                node = null;
+            }
+        }
+        const chunks = [];
+        if (node) {
+            const bodyText = domToText(node);
+            if (title && !speechTitleInBody(title, bodyText)) chunks.push(...splitSpeechText(title));
+            chunks.push(...splitSpeechText(bodyText));
+        }
+        const entry = {index, href, title, chunks};
+        chapterCache.set(index, entry);
+        return entry;
+    };
+
+    return {
+        type: 'epub',
+        book,
+        ebook,
+        total,
+        startIndex,
+        playingIndex: startIndex,
+        queuedIndex: startIndex,
+        preloadChain: Promise.resolve(),
+        chapterCache,
+        getChapter,
+    };
+}
+
+async function loadPdfSession(book, options, token) {
+    const bytes = await api.bookGetFile(book.id, book.path, book.version, book.format);
+    if (token !== sessionToken) return null;
+    if (!bytes) throw new Error('读取 PDF 文件失败');
+    const buffer = bytes instanceof ArrayBuffer
+        ? new Uint8Array(bytes)
+        : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const worker = new PdfWorker();
+    pdfjsLib.GlobalWorkerOptions.workerPort = worker;
+    const loadingTask = pdfjsLib.getDocument({data: buffer});
+    let pdf;
+    try {
+        pdf = await loadingTask.promise;
+    } catch (err) {
+        try { loadingTask.destroy?.(); } catch { /* ignore */ }
+        try { worker.terminate?.(); } catch { /* ignore */ }
+        throw err;
+    }
+    if (token !== sessionToken) {
+        try { loadingTask.destroy?.(); } catch { /* ignore */ }
+        try { pdf.destroy?.(); } catch { /* ignore */ }
+        try { worker.terminate?.(); } catch { /* ignore */ }
+        return null;
+    }
+    const total = Number(pdf.numPages) || 0;
+    if (total <= 0) {
+        try { loadingTask.destroy?.(); } catch { /* ignore */ }
+        try { pdf.destroy?.(); } catch { /* ignore */ }
+        try { worker.terminate?.(); } catch { /* ignore */ }
+        throw new Error('PDF 没有可朗读的页面');
+    }
+    const explicit = Number(options?.startIndex);
+    const progress = safeProgress(book?.progress);
+    const startIndex = Number.isFinite(explicit) && explicit >= 0
+        ? clamp(Math.floor(explicit), 0, total - 1)
+        : clamp(Math.round((progress / 100) * (total - 1)), 0, total - 1);
+    const chapterCache = new Map();
+
+    const getChapter = async (index) => {
+        if (chapterCache.has(index)) return chapterCache.get(index);
+        const page = await pdf.getPage(index + 1);
+        if (token !== sessionToken) return null;
+        const content = await page.getTextContent();
+        let text = '';
+        for (const item of content?.items || []) {
+            const str = String(item?.str || '');
+            if (str) text += str;
+            if (item?.hasEOL) text += '\n';
+        }
+        const title = `第 ${index + 1} / ${total} 页`;
+        const chunks = splitSpeechText(text);
+        const entry = {index, href: String(index), title, chunks};
+        chapterCache.set(index, entry);
+        return entry;
+    };
+
+    return {
+        type: 'pdf',
+        book,
+        loadingTask,
+        pdf,
+        worker,
+        total,
+        startIndex,
+        playingIndex: startIndex,
+        queuedIndex: startIndex,
+        preloadChain: Promise.resolve(),
+        chapterCache,
+        getChapter,
+    };
+}
+
+async function preloadAhead(token) {
+    const current = session;
+    if (!current || token !== sessionToken || !speech?.active) return;
+    const run = async () => {
+        const active = session;
+        if (!active || token !== sessionToken || !speech?.active) return;
+        const base = active.playingIndex >= 0 ? active.playingIndex : active.queuedIndex;
+        const target = Math.min(active.total - 1, base + 3);
+        try {
+            while (active.queuedIndex < target) {
+                if (token !== sessionToken || !speech?.active || session !== active) return;
+                const nextIndex = active.queuedIndex + 1;
+                const info = await active.getChapter(nextIndex);
+                if (token !== sessionToken || !speech?.active || session !== active) return;
+                if (info?.chunks?.length) {
+                    const meta = {index: nextIndex, href: info.href, title: info.title, key: nextIndex};
+                    speech.append(info.chunks, info.title, active.book.title, meta);
+                }
+                active.queuedIndex = Math.max(active.queuedIndex, nextIndex);
+            }
+        } catch {
+            /* 预加载失败不影响当前章节播放 */
+        }
+    };
+    const chain = current.preloadChain || Promise.resolve();
+    const next = chain.then(run, run);
+    current.preloadChain = next.catch(() => {});
+    return next;
+}
+
+async function continueAfterDrain() {
+    const current = session;
+    if (!current || !speech?.active) return;
+    const token = sessionToken;
+    await preloadAhead(token);
+    if (!speech?.active || session !== current || token !== sessionToken) return;
+    if (speech.drained && current.queuedIndex >= current.total - 1) {
+        showNotice('已朗读到最后一章');
+        stopSpeech();
+    }
+}
+
+async function beginBookSpeech(book, options, voice) {
+    const player = ensureSpeechPlayer();
+    if (!player) {
+        showNotice('当前设备不支持听书');
+        return false;
+    }
+    const token = ++sessionToken;
+    disposeSession();
+    revokeCover();
+    lastStartBook = book;
+    lastStartOptions = options || {};
+    const normalizedBook = {
+        id: book.id,
+        title: book.title || '未命名书籍',
+        version: book.version,
+        path: book.path,
+        format: book.format || 'epub',
+        r2Key: book.r2Key,
+        progress: safeProgress(book.progress),
+    };
+    setState({
+        starting: true,
+        status: 'idle',
+        busy: '',
+        text: '',
+        book: normalizedBook,
+        coverUrl: '',
+        chapterTitle: '',
+        chapterIndex: -1,
+        chapterCount: 0,
+        overlayOpen: !!options?.openPlayer,
+        notice: '',
+        reveal: null,
+    });
+    void loadBookCover(book, token);
+    let nextSession = null;
+    try {
+        const format = String(book.format || 'epub').toLowerCase();
+        nextSession = format === 'pdf'
+            ? await loadPdfSession(book, options, token)
+            : await loadEpubSession(book, options, token);
+        if (token !== sessionToken || !nextSession) {
+            if (nextSession) {
+                try { nextSession.ebook?.destroy?.(); } catch { /* ignore */ }
+                try { nextSession.loadingTask?.destroy?.(); } catch { /* ignore */ }
+                try { nextSession.pdf?.destroy?.(); } catch { /* ignore */ }
+                try { nextSession.worker?.terminate?.(); } catch { /* ignore */ }
+            }
+            return false;
+        }
+        session = nextSession;
+        const startIndex = nextSession.startIndex;
+        const info = await nextSession.getChapter(startIndex);
+        if (token !== sessionToken) return false;
+        if (!info?.chunks?.length) {
+            cleanupAfterStop();
+            showNotice('当前章节没有可朗读的内容');
+            return false;
+        }
+        player.setRate(state.rate);
+        player.setVolume(state.volume);
+        player.setVoice(voice);
+        nextSession.playingIndex = startIndex;
+        nextSession.queuedIndex = startIndex;
+        nextSession.preloadChain = Promise.resolve();
+        setState({
+            starting: false,
+            chapterTitle: info.title,
+            chapterIndex: startIndex,
+            chapterCount: nextSession.total,
+            overlayOpen: !!options?.openPlayer,
+            status: 'speaking',
+        });
+        const meta = {index: startIndex, href: info.href, title: info.title, key: startIndex};
+        if (!player.start(info.chunks, info.title, normalizedBook.title, meta)) {
+            cleanupAfterStop();
+            showNotice('无法启动语音朗读');
+            return false;
+        }
+        void preloadAhead(token);
+        return true;
+    } catch (err) {
+        if (token !== sessionToken) return false;
+        cleanupAfterStop();
+        showNotice(`打开书籍失败：${errorText(err)}`);
+        return false;
+    }
+}
+
+/** 从指定书籍的阅读进度开始听书；同时支持传 startIndex 从阅读器当前章节开始 */
+export async function startBookSpeech(book, options = {}) {
+    if (!book) {
+        showNotice('没有可朗读的书籍');
+        return false;
+    }
+    if (!speechSupported()) {
+        showNotice('当前设备不支持听书');
+        return false;
+    }
+    if (speech?.active || state.status !== 'idle' || state.starting) {
+        stopSpeech();
+    }
+    const voice = state.voice;
+    pendingStart = null;
+    setState({starting: true, notice: ''});
+    let model = null;
+    try {
+        model = await api.ttsModelStatus(voice);
+    } catch (err) {
+        setState({starting: false});
+        showNotice(`检查离线语音模型失败：${errorText(err)}`);
+        return false;
+    }
+    if (String(model?.status || '') !== 'installed') {
+        setState({
+            starting: false,
+            modelModal: {
+                open: true,
+                intent: 'start',
+                notice: '',
+                voice,
+            },
+        });
+        pendingStart = {book, options};
+        return false;
+    }
+    return beginBookSpeech(book, options, voice);
+}
+
+export function stopSpeech() {
+    pendingStart = null;
+    if (speech?.active) {
+        try {
+            speech.stop();
+        } catch {
+            /* ignore */
+        }
+    }
+    cleanupAfterStop();
+}
+
+export function toggleSpeechPlayback() {
+    if (!speech?.active) return false;
+    speech.toggle();
+    return true;
+}
+
+export function prevSpeechSentence() {
+    try {
+        speech?.prev();
+    } catch {
+        /* ignore */
+    }
+}
+
+export function nextSpeechSentence() {
+    try {
+        speech?.next();
+    } catch {
+        /* ignore */
+    }
+}
+
+export function openSpeechOverlay() {
+    if (state.status === 'idle' && !state.starting) return;
+    setState({overlayOpen: true});
+}
+
+export function closeSpeechOverlay() {
+    setState({overlayOpen: false});
+}
+
+/** 查看原文：关闭播放器并通知已打开的同书阅读器跳到正在朗读的章节 */
+export function revealSpeechText() {
+    const book = state.book;
+    const chapterIndex = state.chapterIndex;
+    setState({
+        overlayOpen: false,
+        reveal: book
+            ? {bookId: book.id, chapterIndex, token: Date.now()}
+            : null,
+    });
+}
+
+export function setSpeechRate(rate) {
+    const value = Number(rate);
+    if (!Number.isFinite(value)) return;
+    const next = Math.max(0.5, Math.min(2, value));
+    setState({rate: next});
+    saveSpeechRate(next);
+    speech?.setRate(next);
+}
+
+export function setSpeechVolume(volume) {
+    const value = Number(volume);
+    if (!Number.isFinite(value)) return;
+    setState({volume: value});
+    saveSpeechVolume(value);
+    speech?.setVolume(value);
+}
+
+function applySpeechVoice(voice) {
+    const value = Number(voice);
+    if (!Number.isFinite(value)) return;
+    const normalized = SPEECH_VOICES.some((item) => item.value === value)
+        ? value
+        : loadSpeechVoice();
+    setState({voice: normalized});
+    saveSpeechVoice(normalized);
+    speech?.setVoice(normalized);
+}
+
+export async function changeSpeechVoice(voice) {
+    const value = Number(voice);
+    if (!Number.isFinite(value) || value === state.voice) return;
+    let model = null;
+    try {
+        model = await api.ttsModelStatus(value);
+    } catch (err) {
+        showNotice(`检查离线语音模型失败：${errorText(err)}`);
+        return;
+    }
+    if (String(model?.status || '') !== 'installed') {
+        setState({
+            modelModal: {
+                open: true,
+                intent: 'voice',
+                voice: value,
+                notice: `音色「${formatSpeechVoice(value)}」尚未下载，下载后即可切换。`,
+            },
+        });
+        return;
+    }
+    applySpeechVoice(value);
+}
+
+export function setSpeechSleepTimer(minutes) {
+    speech?.setSleepTimer(minutes);
+}
+
+export function setSpeechModelVoice(voice) {
+    const value = Number(voice);
+    if (!Number.isFinite(value)) return;
+    setState((prev) => ({
+        modelModal: {...prev.modelModal, voice: value},
+    }));
+}
+
+export function closeSpeechModelModal() {
+    pendingStart = null;
+    setState((prev) => ({
+        modelModal: {...prev.modelModal, open: false, notice: ''},
+    }));
+}
+
+export function confirmSpeechModelReady() {
+    const modal = state.modelModal;
+    const voice = Number.isFinite(Number(modal.voice)) ? Number(modal.voice) : state.voice;
+    const pending = pendingStart;
+    pendingStart = null;
+    applySpeechVoice(voice);
+    setState((prev) => ({
+        modelModal: {...prev.modelModal, open: false, notice: ''},
+    }));
+    if (modal.intent === 'start' && pending) {
+        void beginBookSpeech(pending.book, pending.options || {}, voice);
+    }
+}
+
+export function clearSpeechNotice() {
+    if (noticeTimer) {
+        window.clearTimeout(noticeTimer);
+        noticeTimer = 0;
+    }
+    if (state.notice) setState({notice: ''});
+}

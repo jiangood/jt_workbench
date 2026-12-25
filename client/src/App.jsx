@@ -12,7 +12,17 @@ import StockPage from './pages/StockPage.jsx';
 import BrandLogo from './components/Logo.jsx';
 import MusicMiniBar from './components/MusicMiniBar.jsx';
 import NowPlayingPlayer from './components/NowPlayingPlayer.jsx';
+import {GlobalSpeechMiniBar, SpeechGlobalToast, SpeechPlayerOverlay} from './components/SpeechPlayerUi.jsx';
+import {SpeechModelModal} from './components/SpeechModelModal.jsx';
 import {initMusicPlayer, releaseMusicPlayer, useMusicSelector} from './musicPlayer.js';
+import {
+    closeSpeechModelModal,
+    confirmSpeechModelReady,
+    initSpeechPlayer,
+    setSpeechModelVoice,
+    stopSpeech,
+    useSpeechPlayer,
+} from './speechPlayer.js';
 
 const PAGES = [
     {key: 'notes', label: '笔记', icon: '✎'},
@@ -53,6 +63,9 @@ export default function App() {
     const [bootError, setBootError] = useState('');
     const [playerOpen, setPlayerOpen] = useState(false);
     const activeTrackId = useMusicSelector((value) => value.currentTrack?.id || null);
+    const speech = useSpeechPlayer();
+    const speechActive = !!speech.book && (speech.status !== 'idle' || speech.starting);
+    const hasMini = !!activeTrackId || speechActive;
 
     const navigate = useCallback((next) => {
         if (!next || next === pageRef.current) return;
@@ -76,6 +89,7 @@ export default function App() {
 
     useEffect(() => {
         initMusicPlayer();
+        initSpeechPlayer();
     }, []);
 
     useEffect(() => {
@@ -106,6 +120,7 @@ export default function App() {
     useEffect(() => {
         if (status && !status.authorized) {
             releaseMusicPlayer();
+            stopSpeech();
             setPlayerOpen(false);
         }
     }, [status?.authorized]);
@@ -157,7 +172,7 @@ export default function App() {
     };
 
     return (
-        <div className={`app-shell ${activeTrackId ? 'has-mini' : ''}`.trim()}>
+        <div className={`app-shell ${hasMini ? 'has-mini' : ''} ${activeTrackId && speechActive ? 'has-both-mini' : ''}`.trim()}>
             <aside className="sidebar">
                 <div className="brand">
                     <BrandLogo className="brand-mark"/>
@@ -214,6 +229,10 @@ export default function App() {
                     </div>
                 </div>
                 <div className="mobile-header-actions">
+                    <GlobalSpeechMiniBar
+                        className="music-mini-header speech-mini-header"
+                        hidden={playerOpen}
+                    />
                     <MusicMiniBar
                         className="music-mini-header"
                         hidden={playerOpen}
@@ -244,6 +263,11 @@ export default function App() {
                 {renderPage()}
             </div>
 
+            <GlobalSpeechMiniBar
+                className="music-mini-dock speech-mini-dock"
+                hidden={playerOpen}
+            />
+
             <MusicMiniBar
                 className="music-mini-dock"
                 hidden={playerOpen}
@@ -268,6 +292,18 @@ export default function App() {
             {playerOpen && activeTrackId ? (
                 <NowPlayingPlayer onClose={() => setPlayerOpen(false)}/>
             ) : null}
+
+            <SpeechPlayerOverlay/>
+            <SpeechGlobalToast/>
+            <SpeechModelModal
+                open={speech.modelModal.open}
+                intent={speech.modelModal.intent}
+                notice={speech.modelModal.notice}
+                voice={speech.modelModal.voice}
+                onVoiceChange={setSpeechModelVoice}
+                onClose={closeSpeechModelModal}
+                onReady={confirmSpeechModelReady}
+            />
         </div>
     );
 }

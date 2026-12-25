@@ -1,7 +1,7 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {useAndroidBack} from '../useAndroidBack.js';
 
-export function Modal({open, title, onClose, children, footer, width = 460}) {
+export function Modal({open, title, onClose, children, footer, width = 460, maskClassName = ''}) {
     const boxRef = useRef(null);
     useEffect(() => {
         if (!open) return undefined;
@@ -17,7 +17,7 @@ export function Modal({open, title, onClose, children, footer, width = 460}) {
     }, {enabled: open, priority: 100});
     if (!open) return null;
     return (
-        <div className="modal-mask" onMouseDown={(e) => {
+        <div className={`modal-mask${maskClassName ? ` ${maskClassName}` : ''}`} onMouseDown={(e) => {
             if (e.target === e.currentTarget) onClose?.();
         }}>
             <div className="modal-card" style={{maxWidth: width}} ref={boxRef}>

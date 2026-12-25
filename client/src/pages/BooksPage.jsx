@@ -24,6 +24,8 @@ import {ConfirmModal} from '../components/Modal.jsx';
 import BookReader from '../components/BookReader.jsx';
 import {extractBookCover} from '../bookCovers.js';
 import {useAndroidBack} from '../useAndroidBack.js';
+import {speechSupported} from '../speech.js';
+import {startBookSpeech, stopSpeech, useSpeechPlayer} from '../speechPlayer.js';
 
 const BOOKS_SORT_KEY = 'jt.books.sort.v3';
 
@@ -107,6 +109,8 @@ const SHELF_ICONS = {
             <path d="M4 20.5A2.5 2.5 0 0 1 6.5 18H20v3H6.5A2.5 2.5 0 0 1 4 20.5z"/>
         </>
     ),
+    play: <path d="M8 5l11 7-11 7V5z" fill="currentColor" stroke="none"/>,
+    stop: <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>,
 };
 
 function ShelfIcon({name, size = 18, className = ''}) {
@@ -189,6 +193,10 @@ export default function BooksPage({status}) {
     const [coverUrls, setCoverUrls] = useState({});
     const [confirm, setConfirm] = useState(null);
     const [readingBook, setReadingBook] = useState(null);
+    const [speechAvailable] = useState(() => speechSupported());
+    const speech = useSpeechPlayer();
+    const speechActive = !!speech.book && speech.status !== 'idle';
+    const speechStarting = speech.starting;
 
     const progressRef = useRef(emptyProgressFile());
     const saveTimerRef = useRef(null);
@@ -616,6 +624,30 @@ export default function BooksPage({status}) {
         [books],
     );
 
+    /** 最近阅读的一本书（按最近阅读时间，其次阅读进度） */
+    const recentBook = useMemo(() => {
+        if (!shelfBooks.length) return null;
+        const read = shelfBooks.filter((book) => Number(book.lastReadAt || 0) > 0);
+        const pool = read.length ? read : shelfBooks;
+        return [...pool].sort((a, b) => (
+            (Number(b.lastReadAt || 0) - Number(a.lastReadAt || 0))
+            || (Number(b.progress || 0) - Number(a.progress || 0))
+        ))[0] || null;
+    }, [shelfBooks]);
+
+    const toggleListen = useCallback(() => {
+        if (!speechAvailable) return;
+        if (speechActive || speechStarting) {
+            stopSpeech();
+            return;
+        }
+        if (!recentBook) {
+            setMessage('书架上还没有可朗读的书籍');
+            return;
+        }
+        void startBookSpeech(recentBook);
+    }, [recentBook, speechActive, speechAvailable, speechStarting]);
+
     const openBook = (book) => {
         setMenuBookId('');
         setError('');
@@ -844,6 +876,25 @@ export default function BooksPage({status}) {
                     <p className="muted books-header-desc">云端书架 · 支持 EPUB / PDF 在线阅读，阅读进度自动同步。</p>
                 </div>
                 <div className="books-header-actions">
+                    {speechAvailable ? (
+                        <button
+                            className={`btn books-listen-btn${speechActive || speechStarting ? ' is-active' : ''}`}
+                            onClick={toggleListen}
+                            disabled={!recentBook && !speechActive && !speechStarting}
+                            title={speechActive || speechStarting
+                                ? '停止听书'
+                                : (recentBook ? `从《${recentBook.title}》的阅读进度开始听` : '暂无可播放的书籍')}
+                            aria-label={speechActive || speechStarting ? '停止听书' : '播放最近阅读的书'}
+                            aria-pressed={speechActive || speechStarting}
+                        >
+                            {speechStarting ? (
+                                <span className="spinner small" aria-hidden="true"/>
+                            ) : (
+                                <ShelfIcon name={speechActive ? 'stop' : 'play'} size={15}/>
+                            )}
+                            <span>{speechStarting ? '准备中…' : (speechActive ? '停止' : '播放')}</span>
+                        </button>
+                    ) : null}
                     <button className="btn" onClick={() => load(true)} disabled={loading || uploading}>
                         <ShelfIcon name="refresh" size={15} className={loading ? 'spin-icon' : ''}/>
                         <span>{loading ? '刷新中…' : '刷新'}</span>
