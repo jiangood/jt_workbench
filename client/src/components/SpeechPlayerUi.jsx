@@ -13,10 +13,8 @@ import {
 import {
     SPEECH_RATES,
     SPEECH_SLEEP_OPTIONS,
-    SPEECH_VOICES,
     formatSleepRemaining,
     formatSpeechRate,
-    formatSpeechVoice,
 } from '../speech.js';
 import {READER_THEME} from '../books.js';
 import {useAndroidBack} from '../useAndroidBack.js';
@@ -52,9 +50,9 @@ export function PlayIcon({size = 20}) {
 export function speechBusyLabel(busy) {
     switch (busy) {
         case 'loading':
-            return '正在加载离线语音模型…';
-        case 'voice':
-            return '正在切换音色…';
+            return '正在准备系统语音…';
+        case 'buffering':
+            return '正在准备朗读…';
         case 'rate':
             return '正在调整语速…';
         case 'buffering':
@@ -263,8 +261,8 @@ const LISTEN_SHEET_TITLES = {
     all: '播放设置',
 };
 
-function shortSpeechVoice(voice) {
-    return formatSpeechVoice(voice).replace(/\s*·\s*/g, ' ');
+function shortSpeechVoice(label) {
+    return String(label || '系统语音').replace(/\s*·\s*/g, ' ');
 }
 
 export function SpeechPlayerOverlay() {
@@ -333,7 +331,7 @@ export function SpeechPlayerOverlay() {
     React.useEffect(() => {
         if (!open) return undefined;
         const onKey = (event) => {
-            if (event.key !== 'Escape' || speech.modelModal?.open) return;
+            if (event.key !== 'Escape') return;
             event.preventDefault();
             event.stopPropagation();
             if (sheet) setSheet('');
@@ -341,7 +339,7 @@ export function SpeechPlayerOverlay() {
         };
         window.addEventListener('keydown', onKey, true);
         return () => window.removeEventListener('keydown', onKey, true);
-    }, [open, sheet, speech.modelModal?.open]);
+    }, [open, sheet]);
 
     if (!open) return null;
 
@@ -363,6 +361,11 @@ export function SpeechPlayerOverlay() {
     const nextText = String(speech.nextText || '').trim();
     const lyricLines = Array.isArray(speech.lines) ? speech.lines : [];
     const sheetTitle = LISTEN_SHEET_TITLES[sheet] || '播放设置';
+    const voices = Array.isArray(speech.voices) ? speech.voices : [];
+    const voiceLabel = speech.cloudActive
+        ? (speech.cloudVoiceLabel || '云端预生成音色')
+        : (speech.voiceLabel || voices.find((item) => item.value === speech.voice)?.label || '系统语音');
+    const showVoiceAction = speech.cloudActive || voices.length > 0;
     const quickActions = [
         {
             key: 'timer',
@@ -373,11 +376,11 @@ export function SpeechPlayerOverlay() {
                 : '定时关闭，点击设置',
             active: speech.sleepMinutes > 0,
         },
-        ...(SPEECH_VOICES.length > 1 ? [{
+        ...(showVoiceAction ? [{
             key: 'voice',
             Icon: VoiceWaveIcon,
-            label: shortSpeechVoice(speech.voice),
-            ariaLabel: `当前音色 ${formatSpeechVoice(speech.voice)}，点击切换`,
+            label: shortSpeechVoice(voiceLabel),
+            ariaLabel: `当前音色 ${voiceLabel}，点击切换`,
             active: false,
         }] : []),
         {
@@ -418,11 +421,23 @@ export function SpeechPlayerOverlay() {
     const voiceChoices = (
         <>
             <div className="listen-voice-list" role="radiogroup" aria-label="朗读音色">
-                {SPEECH_VOICES.map((item) => {
-                    const active = speech.voice === item.value;
+                {speech.cloudActive ? (
+                    <div className="listen-voice-option is-active">
+                        <span className="listen-voice-avatar" aria-hidden="true">
+                            <VoiceWaveIcon size={20}/>
+                        </span>
+                        <span className="listen-voice-copy">
+                            <strong>{speech.cloudVoiceLabel || '云端预生成音色'}</strong>
+                            <small>云端音频 · {speech.cloudModel || 'MOSS-TTS'}</small>
+                        </span>
+                        <span className="listen-radio" aria-hidden="true"><CheckIcon/></span>
+                    </div>
+                ) : null}
+                {voices.map((item, index) => {
+                    const active = !speech.cloudActive && speech.voice === item.value;
                     return (
                         <button
-                            key={String(item.value)}
+                            key={item.value}
                             type="button"
                             role="radio"
                             aria-checked={active}
@@ -431,12 +446,12 @@ export function SpeechPlayerOverlay() {
                                 if (!active) void changeSpeechVoice(item.value);
                             }}
                         >
-                            <span className={`listen-voice-avatar${item.value % 2 === 0 ? '' : ' is-alt'}`} aria-hidden="true">
+                            <span className={`listen-voice-avatar${index % 2 === 0 ? '' : ' is-alt'}`} aria-hidden="true">
                                 <VoiceWaveIcon size={20}/>
                             </span>
                             <span className="listen-voice-copy">
                                 <strong>{item.label}</strong>
-                                <small>{item.hint || 'MOSS 内置音色'}</small>
+                                <small>{item.hint || '系统语音'}</small>
                             </span>
                             <span className="listen-radio" aria-hidden="true">{active ? <CheckIcon/> : null}</span>
                         </button>
@@ -444,7 +459,9 @@ export function SpeechPlayerOverlay() {
                 })}
             </div>
             <p className="listen-setting-hint">
-                MOSS-TTS-Nano 模型约 176MB，所有音色共用同一份离线模型；首次听书前下载并校验，完成后即可完全离线朗读。
+                {speech.cloudActive
+                    ? '当前书籍优先播放百度网盘中的云端预生成音频；选择下方系统语音可切换为本地系统朗读。'
+                    : '使用系统语音朗读：Android 调用系统文字转语音，Windows 调用 WebView2 系统语音。'}
             </p>
         </>
     );
@@ -475,7 +492,7 @@ export function SpeechPlayerOverlay() {
     if (sheet === 'all') {
         sheetBody = (
             <>
-                {SPEECH_VOICES.length > 1 ? (
+                {showVoiceAction ? (
                     <div className="listen-setting-block">
                         <h3>朗读音色</h3>
                         {voiceChoices}

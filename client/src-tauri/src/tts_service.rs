@@ -1,5 +1,6 @@
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 #[cfg(target_os = "android")]
@@ -10,7 +11,7 @@ use tauri::plugin::PluginHandle;
 #[cfg(target_os = "android")]
 static SERVICE_HANDLE: OnceLock<PluginHandle<tauri::Wry>> = OnceLock::new();
 
-/// Android 原生听书（TTS）服务插件：语音朗读队列、通知栏控制与后台播放。
+/// Android 原生听书（TTS）服务插件：系统语音/云端音频朗读队列、通知栏控制与后台播放。
 pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("tts-service")
         .setup(|_app, _api| {
@@ -44,6 +45,44 @@ async fn invoke_android_value(
         .map_err(|e| format!("语音朗读失败：{e}"))
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudSentenceArg {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub start_ms: i64,
+    #[serde(default)]
+    pub end_ms: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudUnitArg {
+    #[serde(default)]
+    pub file: String,
+    #[serde(default)]
+    pub sentences: Vec<CloudSentenceArg>,
+}
+
+fn cloud_units_json(units: &[CloudUnitArg]) -> Value {
+    Value::Array(
+        units
+            .iter()
+            .map(|unit| {
+                json!({
+                    "file": unit.file,
+                    "sentences": unit.sentences.iter().map(|sentence| json!({
+                        "text": sentence.text,
+                        "startMs": sentence.start_ms,
+                        "endMs": sentence.end_ms,
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect(),
+    )
+}
+
 #[tauri::command]
 pub async fn tts_start(
     chunks: Vec<String>,
@@ -51,7 +90,8 @@ pub async fn tts_start(
     rate: Option<f64>,
     volume: Option<f64>,
     book_title: Option<String>,
-    sid: Option<i64>,
+    voice: Option<String>,
+    paragraph_ends: Option<Vec<bool>>,
 ) -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
@@ -63,13 +103,41 @@ pub async fn tts_start(
                 "bookTitle": book_title.unwrap_or_default(),
                 "rate": rate.unwrap_or(1.0),
                 "volume": volume.unwrap_or(1.0),
-                "sid": sid.unwrap_or(0),
+                "voice": voice.unwrap_or_default(),
+                "paragraphEnds": paragraph_ends.unwrap_or_default(),
             }),
         )
         .await?;
     }
     #[cfg(not(target_os = "android"))]
-    let _ = (chunks, title, rate, volume, book_title, sid);
+    let _ = (chunks, title, rate, volume, book_title, voice, paragraph_ends);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn tts_cloud_start(
+    title: String,
+    book_title: Option<String>,
+    rate: Option<f64>,
+    volume: Option<f64>,
+    units: Vec<CloudUnitArg>,
+) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        invoke_android(
+            "startCloud",
+            json!({
+                "title": title,
+                "bookTitle": book_title.unwrap_or_default(),
+                "rate": rate.unwrap_or(1.0),
+                "volume": volume.unwrap_or(1.0),
+                "units": cloud_units_json(&units),
+            }),
+        )
+        .await?;
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = (title, book_title, rate, volume, units);
     Ok(())
 }
 
@@ -78,6 +146,7 @@ pub async fn tts_append(
     chunks: Vec<String>,
     title: String,
     book_title: Option<String>,
+    paragraph_ends: Option<Vec<bool>>,
 ) -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
@@ -87,12 +156,36 @@ pub async fn tts_append(
                 "chunks": chunks,
                 "title": title,
                 "bookTitle": book_title.unwrap_or_default(),
+                "paragraphEnds": paragraph_ends.unwrap_or_default(),
             }),
         )
         .await?;
     }
     #[cfg(not(target_os = "android"))]
-    let _ = (chunks, title, book_title);
+    let _ = (chunks, title, book_title, paragraph_ends);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn tts_cloud_append(
+    title: String,
+    book_title: Option<String>,
+    units: Vec<CloudUnitArg>,
+) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        invoke_android(
+            "appendCloud",
+            json!({
+                "title": title,
+                "bookTitle": book_title.unwrap_or_default(),
+                "units": cloud_units_json(&units),
+            }),
+        )
+        .await?;
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = (title, book_title, units);
     Ok(())
 }
 
@@ -150,11 +243,11 @@ pub async fn tts_set_volume(volume: f64) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn tts_set_voice(sid: i64) -> Result<(), String> {
+pub async fn tts_set_voice(voice: String) -> Result<(), String> {
     #[cfg(target_os = "android")]
-    invoke_android("setVoice", json!({ "sid": sid })).await?;
+    invoke_android("setVoice", json!({ "voice": voice })).await?;
     #[cfg(not(target_os = "android"))]
-    let _ = sid;
+    let _ = voice;
     Ok(())
 }
 
@@ -168,51 +261,19 @@ pub async fn tts_set_sleep_timer(minutes: i64) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn tts_model_status(sid: Option<i64>) -> Result<Value, String> {
+pub async fn tts_list_voices() -> Result<Value, String> {
     #[cfg(target_os = "android")]
     {
-        return invoke_android_value("modelStatus", json!({ "sid": sid.unwrap_or(0) })).await;
+        return invoke_android_value("listVoices", json!({})).await;
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = sid;
         Ok(json!({
-            "status": "unsupported",
-            "percent": 0,
-            "received": 0,
-            "total": 0,
-            "fileIndex": -1,
-            "fileCount": 0,
-            "fileName": "",
-            "error": "",
-            "sizeLabel": "",
-            "abiSupported": false,
+            "engineAvailable": false,
+            "hasChinese": false,
+            "hasOfflineChinese": false,
+            "message": "当前平台使用浏览器系统语音",
+            "voices": [],
         }))
-    }
-}
-
-#[tauri::command]
-pub async fn tts_download_model(sid: Option<i64>) -> Result<Value, String> {
-    #[cfg(target_os = "android")]
-    {
-        return invoke_android_value("downloadModel", json!({ "sid": sid.unwrap_or(0) })).await;
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        let _ = sid;
-        Err("当前客户端不支持离线语音模型下载".to_string())
-    }
-}
-
-#[tauri::command]
-pub async fn tts_cancel_model_download(sid: Option<i64>) -> Result<Value, String> {
-    #[cfg(target_os = "android")]
-    {
-        return invoke_android_value("cancelModelDownload", json!({ "sid": sid.unwrap_or(0) })).await;
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        let _ = sid;
-        Ok(json!({ "status": "unsupported" }))
     }
 }

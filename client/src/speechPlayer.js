@@ -14,19 +14,19 @@ import {api, errorText} from './api.js';
 import {ensureBookProgressLoaded, getBookProgressFile, updateBookProgress} from './bookProgress.js';
 import {registerSpeechStopper, stopMusicForSpeech} from './playbackBus.js';
 import {
-    SPEECH_VOICES,
     SpeechPlayer,
     domToText,
-    formatSpeechVoice,
+    listSpeechVoices,
     loadSpeechRate,
     loadSpeechVoice,
     loadSpeechVolume,
     saveSpeechRate,
     saveSpeechVoice,
     saveSpeechVolume,
+    speechProtocolUrl,
     speechSupported,
     speechTitleInBody,
-    splitSpeechText,
+    splitSpeechTextDetailed,
 } from './speech.js';
 
 function clamp(n, min, max) {
@@ -72,18 +72,17 @@ const initialState = {
     chapterCount: 0,
     rate: loadSpeechRate(),
     voice: loadSpeechVoice(),
+    voiceLabel: '',
+    voices: [],
     volume: loadSpeechVolume(),
     sleepMinutes: 0,
     sleepRemainingMs: 0,
     notice: '',
     overlayOpen: false,
     reveal: null,
-    modelModal: {
-        open: false,
-        intent: 'start',
-        notice: '',
-        voice: loadSpeechVoice(),
-    },
+    cloudActive: false,
+    cloudVoiceLabel: '',
+    cloudModel: '',
 };
 
 let state = initialState;
@@ -136,9 +135,6 @@ let session = null;
 let sessionToken = 0;
 let coverUrl = '';
 let noticeTimer = 0;
-let pendingStart = null;
-let lastStartBook = null;
-let lastStartOptions = null;
 let lastProgressPersistAt = 0;
 let revealSeq = 0;
 
@@ -223,6 +219,9 @@ function cleanupAfterStop() {
         chapterCount: 0,
         overlayOpen: false,
         reveal: null,
+        cloudActive: false,
+        cloudVoiceLabel: '',
+        cloudModel: '',
     });
 }
 
@@ -236,24 +235,62 @@ function handlePlayerState(status) {
 }
 
 function handlePlayerError(message, code) {
-    if (code === 'neural-model-missing' || code === 'neural-model-corrupt') {
-        const voice = state.voice;
-        setState({
-            modelModal: {
-                open: true,
-                intent: 'start',
-                voice,
-                notice: code === 'neural-model-corrupt'
-                    ? '离线语音模型文件校验失败，请重新下载。'
-                    : (message || '请先下载离线语音模型。'),
-            },
-        });
-        if (lastStartBook) {
-            pendingStart = {book: lastStartBook, options: lastStartOptions || {}};
-        }
-        return;
-    }
     showNotice(message || '语音朗读失败，请重试');
+}
+
+function normalizeVoiceList(raw) {
+    return (Array.isArray(raw?.voices) ? raw.voices : [])
+        .map((item) => ({
+            value: String(item?.value ?? item?.id ?? ''),
+            label: String(item?.label || item?.value || '系统语音'),
+            hint: String(item?.hint || ''),
+            lang: String(item?.lang || ''),
+        }))
+        .filter((item) => item.value);
+}
+
+let voicesPromise = null;
+
+/** 读取/刷新系统语音列表，返回 {available, voices, message} */
+export async function ensureSpeechVoices() {
+    if (voicesPromise) return voicesPromise;
+    voicesPromise = (async () => {
+        try {
+            const info = await listSpeechVoices();
+            const voices = normalizeVoiceList(info);
+            let voice = state.voice;
+            if (!voices.some((item) => item.value === voice)) {
+                voice = voices[0]?.value || '';
+            }
+            const voiceLabel = voices.find((item) => item.value === voice)?.label || '';
+            setState({voices, voice, voiceLabel});
+            if (speech) speech.setVoice(voice);
+            return {
+                available: !!info?.available && voices.length > 0,
+                voices,
+                message: String(info?.message || ''),
+            };
+        } catch (err) {
+            return {
+                available: false,
+                voices: [],
+                message: `读取系统语音失败：${errorText(err)}`,
+            };
+        } finally {
+            voicesPromise = null;
+        }
+    })();
+    return voicesPromise;
+}
+
+function applySpeechVoice(voice) {
+    const value = String(voice ?? '');
+    const found = state.voices.find((item) => item.value === value);
+    if (!found) return false;
+    setState({voice: found.value, voiceLabel: found.label || ''});
+    saveSpeechVoice(found.value);
+    speech?.setVoice(found.value);
+    return true;
 }
 
 function ensureSpeechPlayer() {
@@ -282,7 +319,9 @@ function ensureSpeechPlayer() {
 
 export function initSpeechPlayer() {
     if (!speechSupported()) return null;
-    return ensureSpeechPlayer();
+    const player = ensureSpeechPlayer();
+    void ensureSpeechVoices();
+    return player;
 }
 
 function epubChapterLocation(current, index, fraction) {
@@ -580,12 +619,23 @@ async function loadEpubSession(book, options, token) {
             }
         }
         const chunks = [];
+        const paragraphEnds = [];
         if (node) {
             const bodyText = domToText(node);
-            if (title && !speechTitleInBody(title, bodyText)) chunks.push(...splitSpeechText(title));
-            chunks.push(...splitSpeechText(bodyText));
+            if (title && !speechTitleInBody(title, bodyText)) {
+                const titleChunks = splitSpeechTextDetailed(title);
+                for (const item of titleChunks) {
+                    chunks.push(item.text);
+                    paragraphEnds.push(!!item.paragraphEnd);
+                }
+                if (paragraphEnds.length) paragraphEnds[paragraphEnds.length - 1] = true;
+            }
+            for (const item of splitSpeechTextDetailed(bodyText)) {
+                chunks.push(item.text);
+                paragraphEnds.push(!!item.paragraphEnd);
+            }
         }
-        const entry = {index, href, title, chunks};
+        const entry = {index, href, title, chunks, paragraphEnds};
         chapterCache.set(index, entry);
         return entry;
     };
@@ -660,8 +710,10 @@ async function loadPdfSession(book, options, token) {
             if (item?.hasEOL) text += '\n';
         }
         const title = `第 ${index + 1} / ${total} 页`;
-        const chunks = splitSpeechText(text);
-        const entry = {index, href: String(index), title, chunks};
+        const detailed = splitSpeechTextDetailed(text);
+        const chunks = detailed.map((item) => item.text);
+        const paragraphEnds = detailed.map((item) => !!item.paragraphEnd);
+        const entry = {index, href: String(index), title, chunks, paragraphEnds};
         chapterCache.set(index, entry);
         return entry;
     };
@@ -687,6 +739,89 @@ async function loadPdfSession(book, options, token) {
     };
 }
 
+function bookFilenameFromPath(path) {
+    const rel = String(path || '').trim().replace(/\\/g, '/');
+    const parts = rel.split('/').filter(Boolean);
+    return parts.length ? parts[parts.length - 1] : '';
+}
+
+function buildCloudSentences(rawSentences, chunks, durationMs) {
+    const list = Array.isArray(rawSentences) ? rawSentences : [];
+    const count = chunks.length;
+    if (!count) return [];
+    const result = [];
+    if (list.length === count) {
+        for (let i = 0; i < count; i++) {
+            const item = list[i] || {};
+            const startMs = Math.max(0, Math.round(Number(item.startMs) || 0));
+            const endMs = Math.max(startMs, Math.round(Number(item.endMs) || 0));
+            result.push({text: String(chunks[i] || ''), startMs, endMs});
+        }
+        return result;
+    }
+    const weights = chunks.map((text) => Math.max(1, String(text || '').length));
+    const totalWeight = weights.reduce((sum, value) => sum + value, 0) || count;
+    let totalDuration = Math.max(0, Number(durationMs) || 0);
+    if (!totalDuration) {
+        totalDuration = list.reduce((max, item) => Math.max(max, Number(item?.endMs) || 0), 0);
+    }
+    if (!totalDuration) totalDuration = totalWeight * 220;
+    let cursor = 0;
+    for (let i = 0; i < count; i++) {
+        const span = (weights[i] / totalWeight) * totalDuration;
+        const startMs = Math.round(cursor);
+        const endMs = Math.round(cursor + span);
+        result.push({text: String(chunks[i] || ''), startMs, endMs});
+        cursor += span;
+    }
+    return result;
+}
+
+async function loadCloudManifest(book, total) {
+    if (!book?.path || !total) return null;
+    let manifest = null;
+    try {
+        manifest = await api.bookAudioManifest(book.path, book.version);
+    } catch {
+        return null;
+    }
+    if (!manifest || Number(manifest.schema) !== 1) return null;
+    const chapters = Array.isArray(manifest.chapters) ? manifest.chapters : [];
+    const map = new Map();
+    for (const chapter of chapters) {
+        const index = Number(chapter?.index);
+        if (Number.isFinite(index) && index >= 0) map.set(Math.trunc(index), chapter);
+    }
+    for (let i = 0; i < total; i++) {
+        if (!map.has(i)) return null;
+    }
+    const filename = bookFilenameFromPath(book.path) || String(manifest.book?.filename || '');
+    if (!filename) return null;
+    return {manifest, map, filename};
+}
+
+async function prepareCloudChapter(current, info) {
+    if (!current?.cloud || !info) return null;
+    const entry = current.cloud.map.get(Number(info.index));
+    if (!entry || !entry.audio) return null;
+    const prepared = await api.bookAudioChapter(
+        current.cloud.filename,
+        String(entry.audio),
+        String(entry.sha256 || ''),
+    );
+    if (!prepared?.localPath && !prepared?.cacheName) return null;
+    const sentences = buildCloudSentences(entry.sentences, info.chunks || [], entry.durationMs);
+    if (!sentences.length) return null;
+    const src = prepared.cacheName ? (speechProtocolUrl(prepared.cacheName) || '') : '';
+    return {
+        localPath: String(prepared.localPath || ''),
+        src,
+        cacheName: String(prepared.cacheName || ''),
+        durationMs: Math.max(0, Number(entry.durationMs) || 0),
+        sentences,
+    };
+}
+
 async function preloadAhead(token) {
     const current = session;
     if (!current || token !== sessionToken || !speech?.active) return;
@@ -702,8 +837,26 @@ async function preloadAhead(token) {
                 const info = await active.getChapter(nextIndex);
                 if (token !== sessionToken || !speech?.active || session !== active) return;
                 if (info?.chunks?.length) {
+                    let cloud = null;
+                    if (active.cloud) {
+                        try {
+                            cloud = await prepareCloudChapter(active, info);
+                        } catch (err) {
+                            if (token === sessionToken && speech?.active) {
+                                showNotice(`下载云端朗读音频失败：${errorText(err)}`);
+                                speech.fail('云端朗读音频加载失败，请重试', 'cloud-error');
+                            }
+                            return;
+                        }
+                        if (!cloud) {
+                            if (token === sessionToken && speech?.active) {
+                                speech.fail('云端朗读音频与书籍章节不匹配，请重新生成。', 'cloud-error');
+                            }
+                            return;
+                        }
+                    }
                     const meta = {index: nextIndex, href: info.href, title: info.title, key: nextIndex};
-                    speech.append(info.chunks, info.title, active.book.title, meta);
+                    speech.append(info.chunks, info.title, active.book.title, meta, info.paragraphEnds, cloud);
                 }
                 active.queuedIndex = Math.max(active.queuedIndex, nextIndex);
             }
@@ -731,7 +884,7 @@ async function continueAfterDrain() {
     }
 }
 
-async function beginBookSpeech(book, options, voice) {
+async function beginBookSpeech(book, options = {}) {
     const player = ensureSpeechPlayer();
     if (!player) {
         showNotice('当前设备不支持听书');
@@ -741,13 +894,12 @@ async function beginBookSpeech(book, options, voice) {
     const token = ++sessionToken;
     disposeSession();
     revokeCover();
-    lastStartBook = book;
-    lastStartOptions = options || {};
     const normalizedBook = {
         id: book.id,
         title: book.title || '未命名书籍',
         version: book.version,
         path: book.path,
+        filename: book.filename || bookFilenameFromPath(book.path),
         format: book.format || 'epub',
         r2Key: book.r2Key,
         progress: safeProgress(book.progress),
@@ -770,6 +922,9 @@ async function beginBookSpeech(book, options, voice) {
         overlayOpen: !!options?.openPlayer,
         notice: '',
         reveal: null,
+        cloudActive: false,
+        cloudVoiceLabel: '',
+        cloudModel: '',
     });
     void loadBookCover(book, token);
     let nextSession = null;
@@ -796,10 +951,42 @@ async function beginBookSpeech(book, options, voice) {
             showNotice('当前章节没有可朗读的内容');
             return false;
         }
+        let cloudReady = null;
+        let cloudSession = null;
+        if (!options?.forceLocal) {
+            const cloud = await loadCloudManifest(book, nextSession.total);
+            if (token !== sessionToken) return false;
+            if (cloud) {
+                nextSession.cloud = cloud;
+                try {
+                    cloudReady = await prepareCloudChapter(nextSession, info);
+                } catch {
+                    cloudReady = null;
+                }
+                if (token !== sessionToken) return false;
+                if (cloudReady) {
+                    cloudSession = cloud;
+                } else {
+                    nextSession.cloud = null;
+                }
+            }
+        }
+        if (!cloudReady) {
+            const availability = await ensureSpeechVoices();
+            if (token !== sessionToken) return false;
+            if (!availability.available) {
+                cleanupAfterStop();
+                showNotice(availability.message || '当前设备不支持听书');
+                return false;
+            }
+        } else {
+            // 云端正播放时也异步加载系统语音列表，便于用户切回本地系统语音
+            void ensureSpeechVoices();
+        }
         stopMusicForSpeech();
         player.setRate(state.rate);
         player.setVolume(state.volume);
-        player.setVoice(voice);
+        player.setVoice(state.voice);
         nextSession.playingIndex = startIndex;
         nextSession.queuedIndex = startIndex;
         nextSession.currentTitle = info.title;
@@ -812,9 +999,12 @@ async function beginBookSpeech(book, options, voice) {
             chapterCount: nextSession.total,
             overlayOpen: !!options?.openPlayer,
             status: 'speaking',
+            cloudActive: !!cloudReady,
+            cloudVoiceLabel: cloudReady ? String(cloudSession?.manifest?.voice?.label || cloudSession?.manifest?.voice?.id || '') : '',
+            cloudModel: cloudReady ? String(cloudSession?.manifest?.model || '') : '',
         });
         const meta = {index: startIndex, href: info.href, title: info.title, key: startIndex};
-        if (!player.start(info.chunks, info.title, normalizedBook.title, meta)) {
+        if (!player.start(info.chunks, info.title, normalizedBook.title, meta, info.paragraphEnds, cloudReady)) {
             cleanupAfterStop();
             showNotice('无法启动语音朗读');
             return false;
@@ -845,35 +1035,11 @@ export async function startBookSpeech(book, options = {}) {
     if (speech?.active || state.status !== 'idle' || state.starting) {
         stopSpeech();
     }
-    const voice = state.voice;
-    pendingStart = null;
     setState({starting: true, notice: ''});
-    let model = null;
-    try {
-        model = await api.ttsModelStatus(voice);
-    } catch (err) {
-        setState({starting: false});
-        showNotice(`检查离线语音模型失败：${errorText(err)}`);
-        return false;
-    }
-    if (String(model?.status || '') !== 'installed') {
-        setState({
-            starting: false,
-            modelModal: {
-                open: true,
-                intent: 'start',
-                notice: '',
-                voice,
-            },
-        });
-        pendingStart = {book, options};
-        return false;
-    }
-    return beginBookSpeech(book, options, voice);
+    return beginBookSpeech(book, options);
 }
 
 export function stopSpeech() {
-    pendingStart = null;
     if (speech?.active) {
         try {
             speech.stop();
@@ -944,35 +1110,20 @@ export function setSpeechVolume(volume) {
     speech?.setVolume(value);
 }
 
-function applySpeechVoice(voice) {
-    const value = Number(voice);
-    if (!Number.isFinite(value)) return;
-    const normalized = SPEECH_VOICES.some((item) => item.value === value)
-        ? value
-        : loadSpeechVoice();
-    setState({voice: normalized});
-    saveSpeechVoice(normalized);
-    speech?.setVoice(normalized);
-}
-
 export async function changeSpeechVoice(voice) {
-    const value = Number(voice);
-    if (!Number.isFinite(value) || value === state.voice) return;
-    let model = null;
-    try {
-        model = await api.ttsModelStatus(value);
-    } catch (err) {
-        showNotice(`检查离线语音模型失败：${errorText(err)}`);
-        return;
-    }
-    if (String(model?.status || '') !== 'installed') {
-        setState({
-            modelModal: {
-                open: true,
-                intent: 'voice',
-                voice: value,
-                notice: `音色「${formatSpeechVoice(value)}」尚未下载，下载后即可切换。`,
-            },
+    const value = String(voice ?? '');
+    if (!value) return;
+    const found = state.voices.find((item) => item.value === value);
+    if (!found) return;
+    if (value === state.voice && !state.cloudActive) return;
+    if (state.cloudActive && state.book) {
+        applySpeechVoice(value);
+        showNotice(`已切换为系统语音：${found.label}`);
+        const currentBook = {...state.book};
+        await startBookSpeech(currentBook, {
+            startIndex: state.chapterIndex,
+            openPlayer: !!state.overlayOpen,
+            forceLocal: true,
         });
         return;
     }
@@ -981,35 +1132,6 @@ export async function changeSpeechVoice(voice) {
 
 export function setSpeechSleepTimer(minutes) {
     speech?.setSleepTimer(minutes);
-}
-
-export function setSpeechModelVoice(voice) {
-    const value = Number(voice);
-    if (!Number.isFinite(value)) return;
-    setState((prev) => ({
-        modelModal: {...prev.modelModal, voice: value},
-    }));
-}
-
-export function closeSpeechModelModal() {
-    pendingStart = null;
-    setState((prev) => ({
-        modelModal: {...prev.modelModal, open: false, notice: ''},
-    }));
-}
-
-export function confirmSpeechModelReady() {
-    const modal = state.modelModal;
-    const voice = Number.isFinite(Number(modal.voice)) ? Number(modal.voice) : state.voice;
-    const pending = pendingStart;
-    pendingStart = null;
-    applySpeechVoice(voice);
-    setState((prev) => ({
-        modelModal: {...prev.modelModal, open: false, notice: ''},
-    }));
-    if (modal.intent === 'start' && pending) {
-        void beginBookSpeech(pending.book, pending.options || {}, voice);
-    }
 }
 
 export function clearSpeechNotice() {

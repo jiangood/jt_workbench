@@ -11,34 +11,65 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.os.StatFs
 import androidx.core.app.ActivityCompat
 import app.tauri.Logger
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 
 @InvokeArg
 class TtsStartArgs {
   var chunks: List<String> = emptyList()
+  var paragraphEnds: List<Boolean> = emptyList()
   var title: String = ""
   var bookTitle: String = ""
   var rate: Float = 1f
   var volume: Float = 1f
-  var sid: Int = TtsModel.DEFAULT_VOICE_INDEX
+  var voice: String = ""
 }
 
 @InvokeArg
 class TtsVoiceArgs {
-  var sid: Int = TtsModel.DEFAULT_VOICE_INDEX
+  var voice: String = ""
 }
 
 @InvokeArg
 class TtsAppendArgs {
   var chunks: List<String> = emptyList()
+  var paragraphEnds: List<Boolean> = emptyList()
+  var title: String = ""
+  var bookTitle: String = ""
+}
+
+@InvokeArg
+class TtsCloudSentenceArgs {
+  var text: String = ""
+  var startMs: Long = 0
+  var endMs: Long = 0
+}
+
+@InvokeArg
+class TtsCloudUnitArgs {
+  var file: String = ""
+  var sentences: List<TtsCloudSentenceArgs> = emptyList()
+}
+
+@InvokeArg
+class TtsCloudStartArgs {
+  var units: List<TtsCloudUnitArgs> = emptyList()
+  var title: String = ""
+  var bookTitle: String = ""
+  var rate: Float = 1f
+  var volume: Float = 1f
+}
+
+@InvokeArg
+class TtsCloudAppendArgs {
+  var units: List<TtsCloudUnitArgs> = emptyList()
   var title: String = ""
   var bookTitle: String = ""
 }
@@ -60,8 +91,7 @@ class TtsSleepTimerArgs {
 
 /**
  * 桥接 Rust 侧命令与 Android 原生听书（TTS）服务。
- * 朗读队列与进度在原生服务侧维护，事件通过 `tts-event` 回传给前端；
- * 离线语音模型的下载状态与进度通过 `tts-model-event` 回传，独立于朗读会话。
+ * 朗读队列与进度在原生服务侧维护，事件通过 `tts-event` 回传给前端。
  */
 @TauriPlugin
 class TtsServicePlugin(private val activity: Activity) : Plugin(activity) {
@@ -77,20 +107,6 @@ class TtsServicePlugin(private val activity: Activity) : Plugin(activity) {
   private var service: TtsService? = null
   private var bound = false
   private var notificationPermissionRequested = false
-
-  /** 每个音色一个模型下载监听器，事件回传时携带对应 sid */
-  private val modelListeners = HashMap<Int, DownloadListener>()
-
-  private fun modelListenerFor(index: Int): DownloadListener {
-    val sid = TtsModel.normalizeVoice(index)
-    return modelListeners.getOrPut(sid) {
-      object : DownloadListener {
-        override fun onDownloadState(snapshot: DownloadSnapshot) {
-          main.post { emitModelState(sid, snapshot) }
-        }
-      }
-    }
-  }
 
   private val connection = object : ServiceConnection {
     override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
@@ -113,7 +129,6 @@ class TtsServicePlugin(private val activity: Activity) : Plugin(activity) {
   init {
     instance = this
     connectService()
-    main.post { attachModelListenersIfActive() }
   }
 
   private fun connectService() {
@@ -134,184 +149,6 @@ class TtsServicePlugin(private val activity: Activity) : Plugin(activity) {
       plugin.trigger("tts-event", payload)
     } catch (_: Exception) {
       // WebView 尚未就绪时忽略事件
-    }
-  }
-
-  private fun emitModelState(sid: Int, snapshot: DownloadSnapshot? = null) {
-    val plugin = instance ?: return
-    try {
-      plugin.trigger("tts-model-event", buildModelPayload(sid, snapshot))
-    } catch (_: Exception) {
-      // WebView 尚未就绪时忽略事件
-    }
-  }
-
-  private fun attachModelListener(sid: Int) {
-    val index = TtsModel.normalizeVoice(sid)
-    val voice = TtsModel.voice(index)
-    val snapshot = DownloadService.status(voice.taskId) ?: return
-    if (snapshot.status == DownloadStatus.QUEUED || snapshot.status == DownloadStatus.DOWNLOADING) {
-      DownloadService.addListener(voice.taskId, modelListenerFor(index))
-    }
-  }
-
-  /** 进程内已有下载任务时（例如 Activity 重建后）为各音色重新挂上监听 */
-  private fun attachModelListenersIfActive() {
-    for (index in TtsModel.VOICES.indices) {
-      attachModelListener(index)
-    }
-  }
-
-  private fun buildModelPayload(sid: Int, snapshot: DownloadSnapshot? = null): JSObject {
-    val index = TtsModel.normalizeVoice(sid)
-    val voice = TtsModel.voice(index)
-    val abiSupported = TtsModel.abiSupported()
-    val installed = abiSupported && voice.installed(context)
-    val current = snapshot ?: DownloadService.status(voice.taskId)
-    val diskBytes = voice.diskBytes(context)
-    val total = voice.totalSize
-    val ret = JSObject()
-    ret.put("sid", index)
-    ret.put("voiceId", voice.id)
-    ret.put("voiceLabel", voice.label)
-    ret.put("abiSupported", abiSupported)
-    ret.put("sizeLabel", voice.sizeLabel)
-    ret.put("total", total)
-    ret.put("fileCount", voice.files.size)
-    ret.put("fileIndex", -1)
-    ret.put("fileName", "")
-    ret.put("error", "")
-
-    if (!abiSupported) {
-      ret.put("status", "unsupported")
-      ret.put("percent", 0)
-      ret.put("received", 0L)
-      return ret
-    }
-    if (installed) {
-      ret.put("status", "installed")
-      ret.put("percent", 100)
-      ret.put("received", total)
-      return ret
-    }
-
-    var status = if (diskBytes > 0L) "partial" else "missing"
-    var received = diskBytes
-    var percent = if (total > 0L) ((diskBytes * 100L) / total).toInt().coerceIn(0, 100) else 0
-    var fileIndex = -1
-    var fileName = ""
-    var error = ""
-
-    if (current != null) {
-      when (current.status) {
-        DownloadStatus.QUEUED -> {
-          status = "queued"
-          received = current.received.coerceAtLeast(0L)
-          percent = current.percent.coerceIn(0, 100)
-          fileIndex = current.fileIndex
-          fileName = voice.files.getOrNull(fileIndex)?.path ?: ""
-        }
-        DownloadStatus.DOWNLOADING -> {
-          status = "downloading"
-          received = current.received.coerceAtLeast(0L)
-          percent = current.percent.coerceIn(0, 100)
-          fileIndex = current.fileIndex
-          fileName = voice.files.getOrNull(fileIndex)?.path ?: ""
-        }
-        DownloadStatus.FAILED -> {
-          status = "failed"
-          error = current.error.ifBlank { "下载失败，请检查网络后重试" }
-        }
-        DownloadStatus.CANCELLED -> {
-          status = "cancelled"
-        }
-        DownloadStatus.COMPLETED -> {
-          // 标记完成但文件不完整（例如被外部清理）：按失败提示重试
-          if (!installed) {
-            status = "failed"
-            error = "下载文件不完整，请重新下载"
-          }
-        }
-      }
-    }
-
-    ret.put("status", status)
-    ret.put("percent", percent)
-    ret.put("received", received)
-    ret.put("fileIndex", fileIndex)
-    ret.put("fileName", fileName)
-    ret.put("error", error)
-    return ret
-  }
-
-  private fun parseSid(invoke: Invoke): Int =
-    TtsModel.normalizeVoice(invoke.parseArgs(TtsVoiceArgs::class.java).sid)
-
-  @Command
-  fun modelStatus(invoke: Invoke) {
-    val sid = try {
-      parseSid(invoke)
-    } catch (ex: Exception) {
-      val message = ex.message ?: "读取离线语音模型状态失败"
-      Logger.error(message)
-      invoke.reject(message)
-      return
-    }
-    main.post {
-      try {
-        attachModelListener(sid)
-        invoke.resolve(buildModelPayload(sid))
-      } catch (ex: Exception) {
-        val message = ex.message ?: "读取离线语音模型状态失败"
-        Logger.error(message)
-        invoke.reject(message)
-      }
-    }
-  }
-
-  @Command
-  fun downloadModel(invoke: Invoke) {
-    try {
-      val sid = parseSid(invoke)
-      val voice = TtsModel.voice(sid)
-      if (!TtsModel.abiSupported()) {
-        invoke.reject("当前设备不支持离线语音朗读（需要 arm64 设备）")
-        return
-      }
-      if (voice.installed(context)) {
-        invoke.resolve(buildModelPayload(sid))
-        return
-      }
-      val remaining = voice.remainingBytes(context)
-      val reserve = 64L * 1024L * 1024L
-      val available = runCatching {
-        StatFs(context.filesDir.absolutePath).availableBytes
-      }.getOrDefault(Long.MAX_VALUE)
-      if (available < remaining + reserve) {
-        val needMb = ((remaining + reserve) / (1024L * 1024L)).coerceAtLeast(1L)
-        invoke.reject("存储空间不足，请至少预留约 ${needMb}MB 可用空间")
-        return
-      }
-      requestNotificationPermission()
-      val snapshot = DownloadService.enqueue(context, voice.taskSpec(), modelListenerFor(sid))
-      invoke.resolve(buildModelPayload(sid, snapshot))
-    } catch (ex: Exception) {
-      val message = ex.message ?: "启动离线语音模型下载失败"
-      Logger.error(message)
-      invoke.reject(message)
-    }
-  }
-
-  @Command
-  fun cancelModelDownload(invoke: Invoke) {
-    try {
-      val sid = parseSid(invoke)
-      DownloadService.cancel(context, TtsModel.voice(sid).taskId)
-      invoke.resolve(buildModelPayload(sid))
-    } catch (ex: Exception) {
-      val message = ex.message ?: "取消离线语音模型下载失败"
-      Logger.error(message)
-      invoke.reject(message)
     }
   }
 
@@ -338,21 +175,59 @@ class TtsServicePlugin(private val activity: Activity) : Plugin(activity) {
     }
   }
 
+  /** 查询系统 TTS 引擎与中文语音（离线优先） */
+  @Command
+  fun listVoices(invoke: Invoke) {
+    main.post {
+      try {
+        SystemTtsEngine.queryVoices(context) { engineAvailable, voices, message ->
+          val array = JSArray()
+          for (voice in voices) {
+            val item = JSObject()
+            item.put("id", voice.id)
+            item.put("label", voice.label)
+            item.put("hint", voice.hint)
+            item.put("lang", voice.lang)
+            item.put("local", voice.local)
+            array.put(item)
+          }
+          val ret = JSObject()
+          ret.put("engineAvailable", engineAvailable)
+          ret.put("voices", array)
+          ret.put("hasChinese", voices.isNotEmpty())
+          ret.put("hasOfflineChinese", voices.any { it.local })
+          ret.put("message", message)
+          invoke.resolve(ret)
+        }
+      } catch (ex: Exception) {
+        val message = ex.message ?: "读取系统语音列表失败"
+        Logger.error(message)
+        invoke.reject(message)
+      }
+    }
+  }
+
+  private fun parseChunks(chunks: List<String>, ends: List<Boolean>): List<Pair<String, Boolean>> =
+    chunks.mapIndexedNotNull { index, value ->
+      val text = value.trim()
+      if (text.isEmpty()) null else text to (ends.getOrNull(index) ?: true)
+    }
+
   @Command
   fun start(invoke: Invoke) {
     try {
       val args = invoke.parseArgs(TtsStartArgs::class.java)
-      val chunks = args.chunks.map { it.trim() }.filter { it.isNotEmpty() }
-      if (chunks.isEmpty()) {
+      val pairs = parseChunks(args.chunks, args.paragraphEnds)
+      if (pairs.isEmpty()) {
         invoke.reject("没有可朗读的内容")
         return
       }
       requestNotificationPermission()
       withService(invoke) { svc ->
-        svc.setVoice(args.sid)
+        svc.setVoice(args.voice)
         svc.setRate(args.rate)
         svc.setVolume(args.volume)
-        svc.startQueue(chunks, args.title, args.bookTitle)
+        svc.startQueue(pairs.map { it.first }, args.title, args.bookTitle, pairs.map { it.second })
       }
     } catch (ex: Exception) {
       val message = ex.message ?: "启动语音朗读失败"
@@ -365,14 +240,71 @@ class TtsServicePlugin(private val activity: Activity) : Plugin(activity) {
   fun append(invoke: Invoke) {
     try {
       val args = invoke.parseArgs(TtsAppendArgs::class.java)
-      val chunks = args.chunks.map { it.trim() }.filter { it.isNotEmpty() }
-      if (chunks.isEmpty()) {
+      val pairs = parseChunks(args.chunks, args.paragraphEnds)
+      if (pairs.isEmpty()) {
         invoke.resolve()
         return
       }
-      withService(invoke) { svc -> svc.appendQueue(chunks, args.title, args.bookTitle) }
+      withService(invoke) { svc ->
+        svc.appendQueue(pairs.map { it.first }, args.title, args.bookTitle, pairs.map { it.second })
+      }
     } catch (ex: Exception) {
       val message = ex.message ?: "追加语音朗读内容失败"
+      Logger.error(message)
+      invoke.reject(message)
+    }
+  }
+
+  private fun toCloudUnits(units: List<TtsCloudUnitArgs>): List<CloudUnitInput> =
+    units.map { unit ->
+      CloudUnitInput(
+        file = unit.file,
+        sentences = unit.sentences.map { sentence ->
+          CloudSentenceInput(
+            text = sentence.text,
+            startMs = sentence.startMs.coerceAtLeast(0),
+            endMs = sentence.endMs.coerceAtLeast(sentence.startMs.coerceAtLeast(0)),
+          )
+        },
+      )
+    }
+
+  @Command
+  fun startCloud(invoke: Invoke) {
+    try {
+      val args = invoke.parseArgs(TtsCloudStartArgs::class.java)
+      val units = toCloudUnits(args.units)
+      if (units.isEmpty()) {
+        invoke.reject("没有可播放的云端朗读音频")
+        return
+      }
+      requestNotificationPermission()
+      withService(invoke) { svc ->
+        svc.setVolume(args.volume)
+        svc.setRate(args.rate)
+        svc.startCloudQueue(units, args.title, args.bookTitle)
+      }
+    } catch (ex: Exception) {
+      val message = ex.message ?: "启动云端朗读失败"
+      Logger.error(message)
+      invoke.reject(message)
+    }
+  }
+
+  @Command
+  fun appendCloud(invoke: Invoke) {
+    try {
+      val args = invoke.parseArgs(TtsCloudAppendArgs::class.java)
+      val units = toCloudUnits(args.units)
+      if (units.isEmpty()) {
+        invoke.resolve()
+        return
+      }
+      withService(invoke) { svc ->
+        svc.appendCloudQueue(units, args.title, args.bookTitle)
+      }
+    } catch (ex: Exception) {
+      val message = ex.message ?: "追加云端朗读内容失败"
       Logger.error(message)
       invoke.reject(message)
     }
@@ -431,7 +363,7 @@ class TtsServicePlugin(private val activity: Activity) : Plugin(activity) {
   fun setVoice(invoke: Invoke) {
     try {
       val args = invoke.parseArgs(TtsVoiceArgs::class.java)
-      withService(invoke) { svc -> svc.setVoice(args.sid) }
+      withService(invoke) { svc -> svc.setVoice(args.voice) }
     } catch (ex: Exception) {
       val message = ex.message ?: "设置听书音色失败"
       Logger.error(message)

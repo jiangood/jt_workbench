@@ -7,8 +7,8 @@
 - `client/`：跨端客户端（Tauri 2 + React + Vite），页面 `client/src/pages/`，Rust 命令 `client/src-tauri/src/`；已含网盘、笔记、书籍 EPUB/PDF 阅读与听书、音乐曲库/播放/在线下载、知识星球、提醒、鱼池（自选股行情）与离线缓存；桌面端 Tauri Updater 自动更新，Android 应用内下载 APK 并调起系统安装
 - `python/`：后台任务 worker（`jt-worker` CLI，依赖 `httpx`、`lunar_python`、`SQLAlchemy`；`src/jt_workbench/` 含配置、模型、调度、CLI 与 `services/`）；定时任务为知识星球同步/评论回填/历史回填与提醒邮件扫描
 - `deploy/`：Docker Compose 基座（worker 容器 + Watchtower，无端口、数据卷 `/data`）；仓库根 `Dockerfile` 为 worker 镜像
-- `docs/`：项目与同步说明文档（`docs/zsxq-sync.md`、`docs/notes-netdisk.md` 等）
-- `tools/`：个人研究/辅助脚本（非主程序）
+- `docs/`：项目与同步说明文档（`docs/zsxq-sync.md`、`docs/notes-netdisk.md`、`docs/book-audio.md` 等）
+- `tools/`：个人研究/辅助脚本（非主程序；`tools/book-audio/` 为高配 Windows 离线生成听书音频并上传网盘的工具）
 - `.github/workflows/`：`release.yml`（worker 检查、构建并推送 `ghcr.io/jiangood/jt_workbench:latest` amd64、创建 GitHub Release，并以 `main` 为触发 ref 调度 `clients.yml` 复用缓存）、`clients.yml`（Windows / Android 客户端安装包、更新签名与 `latest.json`）、`cleanup-releases.yml`（每周清理旧 Release，仅保留最新 3 个版本）
 - 参考旧项目：`D:\ws\workbench`（只读）
 
@@ -32,14 +32,14 @@
 - 知识星球定时任务与客户端手动同步共享网盘数据；服务端导出必须保留合并逻辑（按话题更新时间合并，不覆盖客户端更新），继续使用进程内锁与风控冷却（1059/40001 指数退避）。
 - 提醒邮件任务只读网盘 `.db/提醒/reminders.json`，不回写网盘；发送状态保存在 `/data/reminder-state.json`。邮件/百度令牌等密钥只放本地 `/data` 或环境变量。
 - **上传一律支持分片**：客户端大文件上传继续走百度网盘分片上传实现。
-- **听书离线语音**：Android 听书只使用端侧离线语音 MOSS-TTS-Nano INT8（ONNX Runtime，`MOSS-TTS-Nano-100M-ONNX` + `MOSS-Audio-Tokenizer-Nano-ONNX`，6 个中文参考音色，约 176MB，固定 prerelease `moss-model-v1`，所有音色共用同一模型包）。模型不随 APK 打包，固定发布在独立 GitHub prerelease（不要随普通版本每次上传，也不要删除历史 `vits-model-*` 与 `moss-model-*`；`cleanup-releases.yml` 需保留这两类 tag），端侧首次使用在专属界面按需从固定 tag（含镜像）下载到应用私有目录并逐文件 SHA-256 校验，下载后完全离线、无联网兜底。为控制手机发热：MOSS 推理线程数限制为 3、后台线程优先级、仅预取当前句后 1 句、暂停时取消预合成并释放常亮锁。更新模型时改 `client/scripts/build-moss-model.mjs` 的 `MOSS_MODEL_RELEASE_TAG`，运行 `node scripts/build-moss-model.mjs` 生成 `TtsModelMeta.kt`，再通过 `publish-moss-model` 手动工作流或 `gh release` 上传对应 tag 的模型资产；升级会自动清理旧版 MeloTTS/Kokoro/Piper 模型目录（保留当前 MOSS 模型目录）。
-- **Android R8 混淆红线（曾两次导致听书闪退）**：Release 启用了 R8，任何由 JNI/native 按固定类名、字段名、方法名访问的 Java/Kotlin 类必须在 `client/src-tauri/gen/android/app/proguard-rules.pro` 中显式 `-keep`，否则会正常编译但运行时在加载/推理瞬间闪退。现有规则：`ai.onnxruntime.**`（ONNX Runtime）；新增或升级原生推理/二进制依赖时同步检查 JNI 引用并补 keep 规则（历史上 sherpa-onnx 需要 `com.k2fsa.sherpa.onnx.**`，已随 VITS 模型移除），并用 Release APK 实测相关功能，不要只依赖 debug 构建。
+- **听书朗读**：Android 使用系统 `TextToSpeech`（`synthesizeToFile` + 现有 `MediaPlayer` 队列，保留队列/通知栏/锁屏/定时关闭/暂停继续），Windows 使用 WebView2 `window.speechSynthesis` 系统语音；Android 不再内置 MOSS/ONNX Runtime，历史 `moss-model-*` 与 `vits-model-*` GitHub Release 资产按约定保留不删除（`cleanup-releases.yml` 继续保留这两类 tag）。客户端优先播放百度网盘 `.db/书籍/audio/<书名>/manifest.json` 指向的云端预生成章节音频（逐文件 SHA-256 校验、按句子时间轴高亮），无云端音频或校验失败时回退本地系统 TTS；详见 `docs/book-audio.md`。高配 Windows 离线生成工具位于 `tools/book-audio/generate.py`，模型优先 MOSS-TTS 系列（8B > Local-v1.5 4B > Local 1.7B > Nano）。
+- **Android R8 混淆红线（曾两次导致听书闪退）**：Release 启用了 R8，任何由 JNI/native 按固定类名、字段名、方法名访问的 Java/Kotlin 类必须在 `client/src-tauri/gen/android/app/proguard-rules.pro` 中显式 `-keep`，否则会正常编译但运行时在加载/推理瞬间闪退。现有规则：已随 ONNX Runtime 移除；新增或升级原生推理/二进制依赖时同步检查 JNI 引用并补 keep 规则，并用 Release APK 实测相关功能，不要只依赖 debug 构建。
 - 原生客户端依赖优先选择 star 多、维护活跃的组件；Tauri 客户端不使用服务端 API。
 - **编码红线**：改文件一律使用 UTF-8；避免使用会破坏编码的 PowerShell 重定向/读写方式，优先用编辑工具或 Node 脚本。
 
 ## 发布与运维
 
-- **发布前 Android 模拟器实测（用户约定，2026-12-25）**：每次发布前必须在本地 Android 模拟器（SDK `/root/android-sdk`，`~/android-sdk/emulator/emulator`，可用 AVD 见 `~/.android/avd/` 如 `jt_e2e`、`music_test`；`adb` 在 `/root/android-sdk/platform-tools/adb`）安装最新 Release APK 并实际跑通变更相关核心路径（启动、网盘/笔记/星球/鱼池等数据加载、听书下载与离线合成等），确认无闪退/功能异常后才允许打 tag 发布；模拟器测试未通过不得发布。
+- **发布前 Android 模拟器实测（用户约定，2026-12-25）**：每次发布前必须在本地 Android 模拟器（SDK `/root/android-sdk`，`~/android-sdk/emulator/emulator`，可用 AVD 见 `~/.android/avd/` 如 `jt_e2e`、`music_test`；`adb` 在 `/root/android-sdk/platform-tools/adb`）安装最新 Release APK 并实际跑通变更相关核心路径（启动、网盘/笔记/星球/鱼池等数据加载、听书系统 TTS 与云端音频等），确认无闪退/功能异常后才允许打 tag 发布；模拟器测试未通过不得发布。
 - **版本发布**：push `vX.Y.Z` tag（或 `workflow_dispatch`）触发 `release.yml` 构建并推送 worker `:latest` 镜像、创建 GitHub Release；`release.yml` 随后以 `main` 为触发 ref 调用 `clients.yml`（checkout 传入的 tag 代码，`publish=true`）构建客户端安装包、更新签名与 `latest.json` 并附加到该 Release，Rust/Gradle 缓存归属默认分支以便后续发布复用。
 - **线上自动更新**：目标机由 Watchtower 监控 `ghcr.io/jiangood/jt_workbench:latest`，约每 5 分钟检查一次；发现新镜像后自动拉取、按 60 秒优雅停止旧容器、启动新容器并清理旧镜像。tag 发布成功后即进入自动部署队列，**不要默认要求手工 `docker compose pull && up -d`**；发布后应监控 Watchtower 日志和线上健康状态（worker 无 HTTP 端口，可看日志中的启动与任务输出）。
 - 部署 compose 使用 GHCR 地址 `ghcr.io/jiangood/jt_workbench:latest`；数据卷 `./data:/data`（容器内 `/data`）保存配置、令牌、worker SQLite 与迁移状态。`docker compose pull && docker compose up -d` 仅作为无 Watchtower 环境或应急恢复的手动方式（包为私有时目标机需先 `docker login ghcr.io`；详见 `deploy/README.md`）。

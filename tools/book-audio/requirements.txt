@@ -1,0 +1,9 @@
+torch
+torchaudio
+transformers>=4.48
+numpy
+pypdf
+# 可选：低显存 4bit / offload
+# bitsandbytes
+# accelerate
+# flash-attn

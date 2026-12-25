@@ -30,21 +30,36 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.roundToInt
+import kotlin.math.tanh
+
+internal data class CloudSentenceInput(
+    val text: String,
+    val startMs: Long,
+    val endMs: Long,
+)
+
+internal data class CloudUnitInput(
+    val file: String,
+    val sentences: List<CloudSentenceInput>,
+)
 
 /**
- * 原生语音合成（听书）。
+ * 原生听书（TTS）服务。
  *
- * <p>朗读队列放在原生侧，网页只需在开始/续读下一章时把切好的文本发过来；后台播放时
- * WebView 的 JS 定时器可能被节流，但每句读完由原生直接续读，不依赖网页回调。</p>
+ * <p>朗读队列放在原生侧，网页只需在开始/续读下一章时把切好的文本或云端音频地址发过来；
+ * 后台播放时 WebView 的 JS 定时器可能被节流，但由原生直接续读，不依赖网页回调。</p>
  *
- * <p>使用端侧离线语音 MOSS-TTS-Nano（ONNX Runtime CPU 推理，6 个中文参考音色，
- * 模型由下载界面提前安装到应用私有目录，朗读时完全离线、无兜底引擎）。每句合成到临时 WAV 后做
- * 响度归一，用 MediaPlayer + LoudnessEnhancer 播放，语速通过 MediaPlayer 播放参数调整；
- * 后台按顺序提前合成后续一句，尽量消除句子/段落之间的停顿；同时限制推理线程数以降低发热。</p>
+ * <p>合成来源支持两种：</p>
+ * <ul>
+ *   <li>系统文本合成：Android [android.speech.tts.TextToSpeech] 逐段 synthesizeToFile 生成 WAV，
+ *   统一做响度归一与软限幅后用 MediaPlayer + LoudnessEnhancer 播放；</li>
+ *   <li>云端预生成音频：播放本机缓存的章节音频文件，并按 manifest 的句子时间轴回传高亮进度。</li>
+ * </ul>
  *
- * <p>前台服务 + 常亮锁保证锁屏/切后台后继续朗读，通知栏提供暂停/继续/停止。</p>
+ * <p>前台服务 + 常亮锁保证锁屏/切后台后继续朗读，通知栏提供暂停/继续/上一句/下一句/停止。</p>
  */
 class TtsService : Service() {
 
@@ -59,10 +74,22 @@ class TtsService : Service() {
         private const val NOTIFICATION_ID = 4101
         private const val TAG = "JtTts"
         private const val TTS_DIR = "tts"
-        /** 当前句之外最多提前合成的句数：MOSS 自回归推理较耗电，只预取 1 句以降低发热 */
-        private const val PREFETCH_AHEAD = 1
-        /** 首个片段就绪即开始播放，避免等待缓冲带来的首句静默 */
+        private const val MIN_VOLUME = 1.0f
+        private const val MAX_VOLUME = 2.0f
+        /** 当前合成段之外最多提前合成的段数 */
+        private const val PREFETCH_GROUPS = 3
+        /** 同一自然段内单次连续合成最多合并的文本字符数 */
+        private const val MAX_SYNTH_GROUP_CHARS = 64
+        /** 自然段结束后的停顿 */
+        private const val PARAGRAPH_PAUSE_SECONDS = 0.42
+        /** 同一自然段因长度拆段时的段间停顿 */
+        private const val GROUP_PAUSE_SECONDS = 0.12
+        /** 段内多句播放时更新当前句高亮/进度的时间间隔 */
+        private const val SENTENCE_TICK_MS = 120L
+        /** 首个片段就绪即开始播放 */
         private const val START_BUFFER_READY = 1
+        private const val SOFT_LIMIT_KNEE = 0.82f
+        private const val SOFT_LIMIT_CEILING = 0.97f
     }
 
     interface Listener {
@@ -75,50 +102,71 @@ class TtsService : Service() {
 
     private data class SynthClip(
         val index: Int,
+        val endIndex: Int,
         val id: String,
         val file: File,
+        val paragraphEnd: Boolean = false,
+        val sentenceWeights: IntArray = intArrayOf(1),
         var ready: Boolean = false,
-        /** 文本无可发音内容（纯英文/符号等），跳过该句而不是报合成失败 */
         var skipped: Boolean = false,
         var future: Future<*>? = null,
-        val cancelled: AtomicBoolean = AtomicBoolean(false)
+        val cancelled: AtomicBoolean = AtomicBoolean(false),
+    )
+
+    private data class CloudUnit(
+        val file: String,
+        val sentences: List<CloudSentenceInput>,
+        val chunkBase: Int,
     )
 
     private val binder = LocalBinder()
     private val main = Handler(Looper.getMainLooper())
 
-    /* ---------------- 端侧神经语音 ---------------- */
+    /* ---------------- 系统语音合成 ---------------- */
 
-    private val neuralExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+    private val synthExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread({
             try {
-                // 神经语音合成本身已受限线程数，用后台优先级让出 UI/音频线程，避免抢占导致整机功耗抬升
-                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
             } catch (_: Exception) {
             }
             runnable.run()
-        }, "jt-neural-tts").apply { isDaemon = true }
+        }, "jt-system-tts").apply { isDaemon = true }
     }
+
     @Volatile
     private var ttsEngine: TtsEngine? = null
-    private var loadedVoiceId = TtsModel.DEFAULT_VOICE_INDEX
-    private var neuralMode = false
-    private var neuralLoading = false
+    private var loadedVoiceId = ""
+    private var systemMode = false
+    private var systemLoading = false
     private var prepareToken = 0
 
     private val chunks = ArrayList<String>()
+    private val paragraphEnds = ArrayList<Boolean>()
     private var cursor = 0
+    private var activeClip: SynthClip? = null
+    private var activeSentenceIndex = -1
+    private var sentenceTicker: Runnable? = null
     private var speaking = false
     private var waiting = false
     private var paused = false
     private var rate = 1.0f
-    private var voiceId = TtsModel.DEFAULT_VOICE_INDEX
+    private var voiceId = ""
     private var label = ""
     private var bookTitle = ""
     @Volatile
     private var runId = 0
-    /** 新一轮朗读开始时等待缓冲达到 START_BUFFER_READY 再播放，降低开头卡顿 */
     private var waitingForBuffer = false
+
+    /* ---------------- 云端音频播放 ---------------- */
+
+    private var cloudMode = false
+    private val cloudUnits = ArrayList<CloudUnit>()
+    private var cloudTotalChunks = 0
+    private var cloudUnitIndex = -1
+    private var activeCloudUnit: CloudUnit? = null
+    private var cloudSentenceIndex = -1
+    private var cloudTicker: Runnable? = null
 
     /* ---------------- 音频输出 ---------------- */
 
@@ -137,11 +185,10 @@ class TtsService : Service() {
     private var focusHeld = false
     private var pausedByFocus = false
 
-    private var volumeGain = TtsModel.MIN_VOLUME
+    private var volumeGain = MIN_VOLUME
     @Volatile
     private var synthEpoch = 0
     private var synthSeq = 0
-    /** 已提交合成的音频：key 为句子下标，value 包含合成中/已就绪的片段 */
     private val synthClips = HashMap<Int, SynthClip>()
     private var player: MediaPlayer? = null
     private var enhancer: LoudnessEnhancer? = null
@@ -157,7 +204,7 @@ class TtsService : Service() {
     override fun onCreate() {
         super.onCreate()
         cleanupTempFiles()
-        TtsModel.cleanupLegacy(this)
+        cleanupLegacyModelDirs()
         createChannel()
         setupMediaSession()
     }
@@ -176,22 +223,23 @@ class TtsService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // 和媒体播放一样：划掉最近任务后朗读继续，由通知栏 / 锁屏控制停止
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
         runId += 1
         clearSleepTimer()
-        cancelNeuralPrepare()
+        cancelPrepare()
         releasePlayer()
         cancelPendingSynth()
         cleanupTempFiles()
         abandonAudioFocus()
         releaseEngine()
-        neuralMode = false
+        systemMode = false
+        cloudMode = false
+        cloudUnits.clear()
         try {
-            neuralExecutor.shutdownNow()
+            synthExecutor.shutdownNow()
         } catch (_: Exception) {
         }
         releaseWakeLock()
@@ -203,9 +251,33 @@ class TtsService : Service() {
 
     fun isReady(): Boolean = speechReady()
 
-    /* ---------------- 队列控制 ---------------- */
+    /** 旧版离线模型目录（MOSS/Kokoro/MeloTTS/Piper）不再使用，清理以释放空间 */
+    private fun cleanupLegacyModelDirs() {
+        try {
+            val root = File(filesDir, "tts")
+            if (root.isDirectory) {
+                root.listFiles()?.forEach { child ->
+                    val name = child.name
+                    if (name.startsWith("moss-") ||
+                        name.startsWith("kokoro-") ||
+                        name.startsWith("vits-")
+                    ) {
+                        child.deleteRecursively()
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
 
-    fun startQueue(list: List<String>, title: String, bookTitle: String = "") {
+    /* ---------------- 系统语音队列 ---------------- */
+
+    fun startQueue(
+        list: List<String>,
+        title: String,
+        bookTitle: String = "",
+        paragraphEnd: List<Boolean> = emptyList(),
+    ) {
         if (list.isEmpty()) return
         releasePlayer()
         cancelPendingSynth()
@@ -215,11 +287,19 @@ class TtsService : Service() {
         this.bookTitle = bookTitle
         chunks.clear()
         chunks.addAll(list)
+        paragraphEnds.clear()
+        paragraphEnds.addAll(normalizeParagraphEnds(list.size, paragraphEnd))
         cursor = 0
         paused = false
         speaking = true
         waiting = false
         waitingForBuffer = true
+        cloudMode = false
+        cloudUnits.clear()
+        cloudTotalChunks = 0
+        cloudUnitIndex = -1
+        activeCloudUnit = null
+        cloudSentenceIndex = -1
         runId += 1
         acquireWakeLock()
         ensureForeground()
@@ -230,19 +310,27 @@ class TtsService : Service() {
         emit("start")
     }
 
-    fun appendQueue(list: List<String>, title: String, bookTitle: String = "") {
+    fun appendQueue(
+        list: List<String>,
+        title: String,
+        bookTitle: String = "",
+        paragraphEnd: List<Boolean> = emptyList(),
+    ) {
         if (list.isEmpty()) return
         if (title.isNotBlank()) label = title
         if (bookTitle.isNotBlank()) this.bookTitle = bookTitle
         val idle = !speaking && !paused
         if (cursor >= chunks.size) {
             chunks.clear()
+            paragraphEnds.clear()
             cursor = 0
         }
         chunks.addAll(list)
+        paragraphEnds.addAll(normalizeParagraphEnds(list.size, paragraphEnd))
         if (idle) {
             releasePlayer()
             cancelPendingSynth()
+            cloudMode = false
             paused = false
             pausedByFocus = false
             waiting = false
@@ -255,78 +343,60 @@ class TtsService : Service() {
             ensureStarted()
             playOrPrepare()
             emit("start")
-        } else if (neuralMode && !neuralLoading) {
+        } else if (systemMode && !systemLoading) {
             fillPrefetch()
         }
         updateNotification()
     }
 
-    /** 当前是否具备开始朗读的条件：离线神经语音已就绪且不在准备模型 */
-    private fun speechReady(): Boolean = !neuralLoading && neuralMode
-
-    private fun sameEngineModel(first: Int, second: Int): Boolean {
-        val a = TtsModel.voice(TtsModel.normalizeVoice(first))
-        val b = TtsModel.voice(TtsModel.normalizeVoice(second))
-        return a.engine == b.engine && a.modelDir == b.modelDir
+    private fun speechReady(): Boolean = when {
+        cloudMode -> true
+        else -> !systemLoading && systemMode
     }
 
-    private fun createEngine(voice: TtsModel.Voice): TtsEngine =
-        MossTtsEngine(
-            modelRoot = TtsModel.ttsModelDir(this),
-            tokenizerFile = TtsModel.tokenizerFile(this),
-            cpuThreads = TtsModel.mossThreadCount(),
-        )
+    private fun normalizeParagraphEnds(size: Int, values: List<Boolean>): List<Boolean> =
+        List(size) { index -> values.getOrNull(index) ?: true }
 
     private fun playOrPrepare() {
-        if (neuralMode && sameEngineModel(loadedVoiceId, voiceId) && ttsEngine != null) {
+        if (systemMode && loadedVoiceId == voiceId && ttsEngine != null) {
             requestAudioFocus()
             playCurrent()
             return
         }
-        // 音色共用同一 MOSS 模型包；只有模型未加载或需要重建引擎时才重新加载
-        if (neuralMode || ttsEngine != null) releaseEngine()
-        prepareNeuralThenPlay()
+        if (systemMode || ttsEngine != null) releaseEngine()
+        prepareSystemThenPlay()
     }
 
-    private fun prepareNeuralThenPlay() {
-        cancelNeuralPrepare()
+    private fun prepareSystemThenPlay() {
+        cancelPrepare()
         val rid = runId
         val token = prepareToken
-        // 仅提供 arm64-v8a 的 ONNX Runtime 与 INT8 模型
-        if (!TtsModel.abiSupported()) {
-            neuralLoading = true
-            failNeural("unsupported", rid, token)
-            return
-        }
-        neuralLoading = true
+        systemLoading = true
         updateNotification()
-        loadNeuralAsync(rid, token)
+        loadSystemAsync(rid, token)
     }
 
-    private fun loadNeuralAsync(rid: Int, token: Int) {
-        neuralLoading = true
+    private fun loadSystemAsync(rid: Int, token: Int) {
+        systemLoading = true
         emit("loading")
-        val targetIndex = TtsModel.normalizeVoice(voiceId)
-        val targetVoice = TtsModel.voice(targetIndex)
-        neuralExecutor.execute {
+        val targetVoice = voiceId
+        synthExecutor.execute {
             var loaded: TtsEngine? = null
-            var missingModel = false
+            var errorCode: String? = null
             try {
-                if (!targetVoice.installed(this)) {
-                    missingModel = true
-                } else {
-                    if (rid != runId || token != prepareToken) return@execute
-                    loaded = createEngine(targetVoice)
-                }
+                if (rid != runId || token != prepareToken) return@execute
+                loaded = SystemTtsEngine(this, targetVoice)
+            } catch (t: TtsUnavailableException) {
+                errorCode = t.code
             } catch (t: Throwable) {
-                Log.e(TAG, "初始化离线语音失败", t)
+                Log.e(TAG, "初始化系统语音失败", t)
+                errorCode = "tts-unavailable"
             }
             if (rid != runId || token != prepareToken) {
                 loaded?.let { try { it.close() } catch (_: Exception) {} }
                 return@execute
             }
             if (loaded != null) {
-                // 旧引擎在合成线程上关闭，避免与正在进行的推理并发
                 ttsEngine?.let { old -> try { old.close() } catch (_: Exception) {} }
             }
             main.post {
@@ -334,46 +404,36 @@ class TtsService : Service() {
                     loaded?.let { try { it.close() } catch (_: Exception) {} }
                     return@post
                 }
-                neuralLoading = false
+                systemLoading = false
                 if (loaded != null) {
                     ttsEngine = loaded
-                    loadedVoiceId = targetIndex
-                    neuralMode = true
+                    loadedVoiceId = targetVoice
+                    systemMode = true
                     updateNotification()
-                    if (speaking && !paused) {
+                    if (speaking && !paused && !cloudMode) {
                         requestAudioFocus()
                         playCurrent()
                     }
-                } else if (missingModel) {
-                    failNeural("neural-model-missing", rid, token)
                 } else {
-                    failNeural("neural-load-failed", rid, token)
+                    fail(errorCode ?: "tts-unavailable")
                 }
             }
         }
     }
 
-    /** 离线语音准备失败：停止当前会话并通知前端（无兜底引擎） */
-    private fun failNeural(event: String, rid: Int = runId, token: Int = prepareToken) {
-        if (rid != runId || token != prepareToken) return
-        Log.w(TAG, "离线语音不可用：$event")
-        fail(event)
-    }
-
-    private fun cancelNeuralPrepare() {
+    private fun cancelPrepare() {
         prepareToken += 1
-        neuralLoading = false
+        systemLoading = false
     }
 
-    /** 释放 ONNX Runtime 会话（在合成线程中顺序关闭，避免和推理并发） */
     private fun releaseEngine() {
         val engine = ttsEngine
         ttsEngine = null
-        loadedVoiceId = -1
-        neuralMode = false
+        loadedVoiceId = ""
+        systemMode = false
         if (engine == null) return
         try {
-            neuralExecutor.execute {
+            synthExecutor.execute {
                 try {
                     engine.close()
                 } catch (_: Exception) {
@@ -387,7 +447,6 @@ class TtsService : Service() {
         }
     }
 
-    /** 标记为已启动服务：解绑 Activity 后仍继续后台朗读 */
     private fun ensureStarted() {
         try {
             startService(Intent(this, TtsService::class.java).setAction(ACTION_START))
@@ -395,12 +454,255 @@ class TtsService : Service() {
         }
     }
 
-    /** 上一句 / 下一句（通知栏、锁屏与前端迷你条共用） */
+    /* ---------------- 云端音频队列 ---------------- */
+
+    fun startCloudQueue(
+        units: List<CloudUnitInput>,
+        title: String,
+        bookTitle: String = "",
+    ) {
+        releasePlayer()
+        cancelPendingSynth()
+        cleanupTempFiles()
+        cancelPrepare()
+        releaseEngine()
+        pausedByFocus = false
+        label = title
+        this.bookTitle = bookTitle
+        chunks.clear()
+        paragraphEnds.clear()
+        cursor = 0
+        cloudUnits.clear()
+        cloudTotalChunks = 0
+        cloudUnitIndex = -1
+        activeCloudUnit = null
+        cloudSentenceIndex = -1
+        addCloudUnits(units)
+        cloudMode = true
+        systemLoading = false
+        paused = false
+        speaking = true
+        waiting = false
+        waitingForBuffer = false
+        runId += 1
+        acquireWakeLock()
+        ensureForeground()
+        if (!speaking) return
+        ensureStarted()
+        emit("start")
+        if (cloudUnits.isEmpty()) {
+            fail("error")
+            return
+        }
+        playCloudUnit(0)
+        updateNotification()
+    }
+
+    fun appendCloudQueue(
+        units: List<CloudUnitInput>,
+        title: String,
+        bookTitle: String = "",
+    ) {
+        if (units.isEmpty()) return
+        if (title.isNotBlank()) label = title
+        if (bookTitle.isNotBlank()) this.bookTitle = bookTitle
+        cloudMode = true
+        val idle = !speaking && !paused
+        if (idle) {
+            releasePlayer()
+            cancelPendingSynth()
+            cloudUnits.clear()
+            cloudTotalChunks = 0
+            cloudUnitIndex = -1
+            activeCloudUnit = null
+            cloudSentenceIndex = -1
+            paused = false
+            pausedByFocus = false
+            waiting = false
+            speaking = true
+            waitingForBuffer = false
+            runId += 1
+            addCloudUnits(units)
+            acquireWakeLock()
+            ensureForeground()
+            if (!speaking) return
+            ensureStarted()
+            emit("start")
+            if (cloudUnits.isEmpty()) {
+                fail("error")
+                return
+            }
+            playCloudUnit(0)
+        } else {
+            addCloudUnits(units)
+        }
+        updateNotification()
+    }
+
+    private fun addCloudUnits(inputs: List<CloudUnitInput>) {
+        for (input in inputs) {
+            val sentences = input.sentences.filter { it.text.isNotBlank() }
+            if (input.file.isBlank() || sentences.isEmpty()) continue
+            val unit = CloudUnit(
+                file = input.file,
+                sentences = sentences,
+                chunkBase = cloudTotalChunks,
+            )
+            cloudUnits.add(unit)
+            cloudTotalChunks += sentences.size
+        }
+    }
+
+    private fun playCloudUnit(index: Int, startSentence: Int = 0) {
+        if (!speaking || paused || !cloudMode) return
+        if (index >= cloudUnits.size) {
+            onDrained()
+            return
+        }
+        val unit = cloudUnits[index]
+        if (unit.sentences.isEmpty()) {
+            playCloudUnit(index + 1)
+            return
+        }
+        val file = File(unit.file)
+        if (!file.isFile || file.length() <= 0L) {
+            Log.w(TAG, "云端朗读音频不存在：${unit.file}")
+            fail("error")
+            return
+        }
+        releasePlayer()
+        val mp = MediaPlayer()
+        player = mp
+        activeCloudUnit = unit
+        cloudUnitIndex = index
+        cloudSentenceIndex = -1
+        try {
+            mp.setAudioAttributes(audioAttributes)
+            mp.setDataSource(unit.file)
+            mp.setOnCompletionListener { completed ->
+                if (completed === mp) main.post { onCloudUnitComplete(mp, unit) }
+            }
+            mp.setOnErrorListener { _, what, extra ->
+                Log.w(TAG, "云端音频播放错误 what=$what extra=$extra")
+                main.post { if (player === mp) fail("error") }
+                true
+            }
+            mp.prepare()
+            applyVolumeGain()
+            applyPlaybackSpeed()
+            mp.start()
+            val startIdx = startSentence.coerceIn(0, unit.sentences.size - 1)
+            if (startIdx > 0) {
+                try {
+                    mp.seekTo(unit.sentences[startIdx].startMs.toInt())
+                } catch (_: Exception) {
+                }
+            }
+            cloudSentenceIndex = startIdx
+            emit("chunk", unit.chunkBase + startIdx, unit.sentences[startIdx].text)
+            emit("progress")
+            startCloudTicker(unit)
+            updateNotification()
+        } catch (e: Exception) {
+            Log.w(TAG, "云端音频播放失败", e)
+            releasePlayer()
+            fail("error")
+        }
+    }
+
+    private fun startCloudTicker(unit: CloudUnit) {
+        stopCloudTicker()
+        val runnable = object : Runnable {
+            override fun run() {
+                if (activeCloudUnit !== unit) return
+                val mp = player
+                if (mp == null || paused || !speaking) return
+                val position = try {
+                    mp.currentPosition.toLong()
+                } catch (_: Exception) {
+                    0L
+                }
+                var idx = 0
+                for (i in unit.sentences.indices) {
+                    if (unit.sentences[i].startMs <= position) idx = i else break
+                }
+                if (idx in unit.sentences.indices && idx != cloudSentenceIndex) {
+                    cloudSentenceIndex = idx
+                    emit("chunk", unit.chunkBase + idx, unit.sentences[idx].text)
+                    emit("progress")
+                    updateNotification()
+                }
+                main.postDelayed(this, SENTENCE_TICK_MS)
+            }
+        }
+        cloudTicker = runnable
+        main.postDelayed(runnable, SENTENCE_TICK_MS)
+    }
+
+    private fun stopCloudTicker() {
+        cloudTicker?.let { main.removeCallbacks(it) }
+        cloudTicker = null
+    }
+
+    private fun onCloudUnitComplete(mp: MediaPlayer, unit: CloudUnit) {
+        if (player !== mp || activeCloudUnit !== unit) return
+        releasePlayer()
+        if (!speaking || paused) return
+        emit("progress")
+        val next = cloudUnitIndex + 1
+        if (next < cloudUnits.size) playCloudUnit(next) else onDrained()
+    }
+
+    private fun cloudSkip(delta: Int) {
+        val unit = activeCloudUnit ?: return
+        val mp = player ?: return
+        if (!cloudMode || !speaking) return
+        val target = cloudSentenceIndex + delta
+        when {
+            target in unit.sentences.indices -> {
+                try {
+                    mp.seekTo(unit.sentences[target].startMs.toInt())
+                } catch (_: Exception) {
+                    return
+                }
+                cloudSentenceIndex = target
+                emit("chunk", unit.chunkBase + target, unit.sentences[target].text)
+                emit("progress")
+                updateNotification()
+            }
+            target < 0 -> {
+                val prev = cloudUnitIndex - 1
+                if (prev >= 0) {
+                    val prevUnit = cloudUnits[prev]
+                    releasePlayer()
+                    playCloudUnit(prev, prevUnit.sentences.lastIndex)
+                }
+            }
+            else -> {
+                val next = cloudUnitIndex + 1
+                if (next < cloudUnits.size) {
+                    releasePlayer()
+                    playCloudUnit(next, 0)
+                }
+            }
+        }
+    }
+
+    /* ---------------- 队列控制 ---------------- */
+
     fun skipPrevious() {
+        if (cloudMode) {
+            cloudSkip(-1)
+            return
+        }
         skipTo(cursor - 1, restartAtEdge = true)
     }
 
     fun skipNext() {
+        if (cloudMode) {
+            cloudSkip(1)
+            return
+        }
         skipTo(cursor + 1, restartAtEdge = false)
     }
 
@@ -432,8 +734,8 @@ class TtsService : Service() {
     private fun pauseInternal() {
         if ((!speaking && !waiting) || paused) return
         paused = true
-        // 暂停后不再后台预合成，避免锁屏暂停时继续跑 CPU 推理
-        cancelPendingSynth()
+        stopSentenceTicker()
+        stopCloudTicker()
         releaseWakeLock()
         val mp = player
         if (mp != null) {
@@ -457,6 +759,34 @@ class TtsService : Service() {
         paused = false
         acquireWakeLock()
         emit("resumed")
+        if (cloudMode) {
+            if (activeCloudUnit != null) {
+                speaking = true
+                waiting = false
+                requestAudioFocus()
+                val mp = player
+                if (mp != null) {
+                    try {
+                        mp.start()
+                        applyPlaybackSpeed()
+                        activeCloudUnit?.let { startCloudTicker(it) }
+                        updateNotification()
+                    } catch (_: Exception) {
+                        releasePlayer()
+                        playCloudUnit(cloudUnitIndex.coerceAtLeast(0), cloudSentenceIndex.coerceAtLeast(0))
+                    }
+                } else {
+                    playCloudUnit(cloudUnitIndex.coerceAtLeast(0), cloudSentenceIndex.coerceAtLeast(0))
+                }
+            } else if (cloudUnitIndex >= 0 && cloudUnitIndex < cloudUnits.size) {
+                speaking = true
+                waiting = false
+                requestAudioFocus()
+                playCloudUnit(cloudUnitIndex)
+            }
+            updateNotification()
+            return
+        }
         if (cursor < chunks.size) {
             speaking = true
             waiting = false
@@ -466,6 +796,7 @@ class TtsService : Service() {
                 try {
                     mp.start()
                     applyPlaybackSpeed()
+                    activeClip?.let { startSentenceTicker(it) }
                     fillPrefetch()
                 } catch (_: Exception) {
                     releasePlayer()
@@ -486,12 +817,19 @@ class TtsService : Service() {
         paused = false
         pausedByFocus = false
         chunks.clear()
+        paragraphEnds.clear()
         cursor = 0
         label = ""
         bookTitle = ""
         waitingForBuffer = false
+        cloudMode = false
+        cloudUnits.clear()
+        cloudTotalChunks = 0
+        cloudUnitIndex = -1
+        activeCloudUnit = null
+        cloudSentenceIndex = -1
         runId += 1
-        cancelNeuralPrepare()
+        cancelPrepare()
         releasePlayer()
         cancelPendingSynth()
         cleanupTempFiles()
@@ -506,24 +844,26 @@ class TtsService : Service() {
 
     fun setRate(value: Float) {
         rate = value.coerceIn(0.5f, 2.0f)
-        if (!speaking || neuralLoading || !neuralMode || paused) return
+        if (!speaking || paused) return
+        if (cloudMode) {
+            applyPlaybackSpeed()
+            return
+        }
+        if (systemLoading || !systemMode) return
         applyPlaybackSpeed()
     }
 
-    /** 切换音色：所有音色共用 MOSS 模型包，仅用新的参考音色重新合成当前句 */
-    fun setVoice(value: Int) {
-        val requested = TtsModel.normalizeVoice(value)
+    fun setVoice(value: String) {
+        val requested = value.trim()
         if (requested == voiceId) return
         voiceId = requested
-        if (!speaking) return
+        if (!speaking || cloudMode) return
         cancelPendingSynth()
         releasePlayer()
-        val sameEngine = neuralMode && !neuralLoading && ttsEngine != null &&
-            sameEngineModel(loadedVoiceId, requested)
+        val sameEngine = systemMode && !systemLoading && ttsEngine != null && loadedVoiceId == requested
         if (!sameEngine) {
-            // 模型尚未加载或需要重建：释放旧引擎并异步加载，完成后自动从当前句继续
             releaseEngine()
-            prepareNeuralThenPlay()
+            prepareSystemThenPlay()
             return
         }
         if (!paused) {
@@ -533,11 +873,10 @@ class TtsService : Service() {
     }
 
     fun setVolume(value: Float) {
-        volumeGain = value.coerceIn(TtsModel.MIN_VOLUME, TtsModel.MAX_VOLUME)
+        volumeGain = value.coerceIn(MIN_VOLUME, MAX_VOLUME)
         applyVolumeGain()
     }
 
-    /** 定时关闭：seconds <= 0 取消；后台/锁屏时仍由原生计时并停止播放 */
     fun setSleepTimer(seconds: Int) {
         clearSleepTimer()
         if (seconds <= 0) return
@@ -559,10 +898,10 @@ class TtsService : Service() {
         sleepRunnable = null
     }
 
-    /* ---------------- 合成与播放 ---------------- */
+    /* ---------------- 系统语音合成与播放 ---------------- */
 
     private fun playCurrent(suppressBuffering: Boolean = false) {
-        if (!speaking || paused || neuralLoading || !neuralMode) return
+        if (!speaking || paused || systemLoading || !systemMode || cloudMode) return
         while (true) {
             if (cursor >= chunks.size) {
                 onDrained()
@@ -574,7 +913,6 @@ class TtsService : Service() {
                 return
             }
             if (SpeechTextNormalizer.sanitize(text).isBlank()) {
-                // 该句清理后只剩符号/表情等无可朗读内容：直接跳过，避免合成出异常噪声
                 synthClips.remove(cursor)
                 cursor += 1
                 emit("progress")
@@ -585,15 +923,14 @@ class TtsService : Service() {
             if (clip != null) {
                 if (!clip.ready) return
                 if (clip.skipped) {
-                    // 该句没有可发音内容（如纯英文/符号）：直接续读下一句
                     synthClips.remove(cursor)
-                    cursor += 1
+                    cursor = clip.endIndex + 1
                     emit("progress")
                     fillPrefetch()
                     continue
                 }
                 if (waitingForBuffer) {
-                    val hasMore = (cursor + 1 until chunks.size).any {
+                    val hasMore = (clip.endIndex + 1 until chunks.size).any {
                         SpeechTextNormalizer.sanitize(chunks.getOrNull(it)).isNotBlank()
                     }
                     val readyCount = synthClips.values.count { it.ready && !it.skipped }
@@ -601,52 +938,84 @@ class TtsService : Service() {
                     waitingForBuffer = false
                 }
                 synthClips.remove(cursor)
-                startPlayer(clip.file, cursor)
+                startPlayer(clip)
                 return
             }
-            scheduleSynth(cursor)
+            scheduleSynth(cursor, groupEndFor(cursor))
             fillPrefetch()
             if (speaking && !paused && !suppressBuffering) emit("buffering")
             return
         }
     }
 
-    /** 提交一句合成；后续多句会按顺序排在同一个合成线程里提前生成 */
-    private fun scheduleSynth(index: Int) {
-        if (!neuralMode || neuralLoading) return
-        if (synthClips.containsKey(index)) return
-        val text = SpeechTextNormalizer.sanitize(chunks.getOrNull(index))
-        if (text.isBlank()) return
+    private fun groupEndFor(start: Int): Int {
+        if (start >= chunks.size) return start
+        var end = start
+        var total = 0
+        var index = start
+        while (index < chunks.size) {
+            val weight = SpeechTextNormalizer.sanitize(chunks.getOrNull(index)).length.coerceAtLeast(1)
+            if (index > start && total + weight > MAX_SYNTH_GROUP_CHARS) break
+            total += weight
+            end = index
+            if (paragraphEnds.getOrElse(index) { true }) break
+            index += 1
+        }
+        return end.coerceIn(start, chunks.size - 1)
+    }
+
+    private fun scheduleSynth(start: Int, end: Int) {
+        if (!systemMode || systemLoading || cloudMode) return
+        if (synthClips.containsKey(start)) return
+        val texts = (start..end).map { index ->
+            SpeechTextNormalizer.sanitize(chunks.getOrNull(index))
+        }
+        val joined = texts.filter { it.isNotBlank() }.joinToString("")
+        if (joined.isBlank()) return
         val engine = ttsEngine ?: return
-        val file = newSynthFile(index)
-        val clip = SynthClip(index, "jt-n-$runId-$synthEpoch-$synthSeq-$index", file)
-        synthClips[index] = clip
+        val weights = IntArray(end - start + 1) { index ->
+            texts[index].length.coerceAtLeast(1)
+        }
+        val paragraphEnd = paragraphEnds.getOrElse(end) { true }
+        val file = newSynthFile(start)
+        val clip = SynthClip(
+            index = start,
+            endIndex = end,
+            id = "jt-n-$runId-$synthEpoch-$synthSeq-$start",
+            file = file,
+            paragraphEnd = paragraphEnd,
+            sentenceWeights = weights,
+        )
+        synthClips[start] = clip
         val rid = runId
         val epoch = synthEpoch
-        val requestedVoice = TtsModel.voiceName(voiceId)
+        val requestedVoice = voiceId
         val cancelled = clip.cancelled
-        clip.future = neuralExecutor.submit {
+        clip.future = synthExecutor.submit {
             var ok = false
             var skipped = false
+            var errorCode: String? = null
             try {
                 if (rid == runId && epoch == synthEpoch && !cancelled.get()) {
-                    val audio = engine.synthesize(text, requestedVoice) {
+                    val audio = engine.synthesize(joined, requestedVoice) {
                         cancelled.get() || rid != runId || epoch != synthEpoch
                     }
                     if (audio.samples.isEmpty()) {
-                        // 纯符号/表情等无可发音内容：底层返回空音频，标记跳过当前句
                         skipped = true
                         ok = true
                     } else if (rid == runId && epoch == synthEpoch && !cancelled.get()) {
-                        val sampleRate = audio.sampleRate.takeIf { it > 0 } ?: TtsModel.SAMPLE_RATE
-                        ok = saveNormalizedWav(audio.samples, sampleRate, file)
+                        val sampleRate = audio.sampleRate.takeIf { it > 0 } ?: 24000
+                        val trailingPause = if (paragraphEnd) PARAGRAPH_PAUSE_SECONDS else GROUP_PAUSE_SECONDS
+                        ok = saveNormalizedWav(audio.samples, sampleRate, file, trailingPause)
                     }
                 }
             } catch (_: SynthesisCancelledException) {
-                // 切音色/跳句/暂停已放弃这段合成，立刻让出推理线程给新任务
+            } catch (t: TtsUnavailableException) {
+                errorCode = t.code
             } catch (t: Throwable) {
                 if (!cancelled.get() && rid == runId && epoch == synthEpoch) {
-                    Log.e(TAG, "离线语音合成失败", t)
+                    Log.e(TAG, "系统语音合成失败", t)
+                    errorCode = "synth-failed"
                 }
             }
             if (!ok) deleteFile(file)
@@ -657,7 +1026,7 @@ class TtsService : Service() {
                     return@post
                 }
                 if (!ok) {
-                    onNeuralSynthError(clip)
+                    onSynthError(clip, errorCode ?: "synth-failed")
                     return@post
                 }
                 if (skipped) {
@@ -669,32 +1038,41 @@ class TtsService : Service() {
         }
     }
 
-    /** 提前合成当前句之后的一句，填满播放缓冲，减少句子/段落之间等待合成的停顿 */
     private fun fillPrefetch() {
-        if (!speaking || paused || neuralLoading || !neuralMode) return
-        val last = minOf(chunks.size - 1, cursor + PREFETCH_AHEAD)
-        if (last <= cursor) return
-        for (index in (cursor + 1)..last) {
-            if (!synthClips.containsKey(index)) scheduleSynth(index)
+        if (!speaking || paused || systemLoading || !systemMode || cloudMode) return
+        var next = activeClip?.let { it.endIndex + 1 } ?: cursor
+        var scheduled = 0
+        while (next < chunks.size && scheduled < PREFETCH_GROUPS) {
+            val existing = synthClips[next]
+            if (existing != null) {
+                next = existing.endIndex + 1
+                scheduled += 1
+                continue
+            }
+            if (SpeechTextNormalizer.sanitize(chunks.getOrNull(next)).isBlank()) {
+                next += 1
+                continue
+            }
+            val end = groupEndFor(next)
+            scheduleSynth(next, end)
+            next = end + 1
+            scheduled += 1
         }
     }
 
-    /**
-     * 把神经语音 PCM 写成 16-bit WAV：按有效语音帧（忽略静音/气声）做响度归一，
-     * 目标 RMS 约 -19dBFS，峰值限幅 0.97，并加 5ms 淡入淡出，
-     * 避免逐句合成带来的音量忽大忽小和播放边界爆音。
-     */
-    private fun saveNormalizedWav(samples: FloatArray, sampleRate: Int, file: File): Boolean {
+    private fun saveNormalizedWav(
+        samples: FloatArray,
+        sampleRate: Int,
+        file: File,
+        trailingSilenceSeconds: Double = 0.0,
+    ): Boolean {
         if (samples.isEmpty() || sampleRate <= 0) return false
         val frameLen = maxOf(1, sampleRate / 50)
         val frameCount = (samples.size + frameLen - 1) / frameLen
         val frameEnergy = DoubleArray(frameCount)
-        var peak = 0.0
         for (i in samples.indices) {
             val value = samples[i].toDouble()
             frameEnergy[i / frameLen] += value * value
-            val magnitude = kotlin.math.abs(value)
-            if (magnitude > peak) peak = magnitude
         }
         var maxFrameEnergy = 0.0
         for (energy in frameEnergy) {
@@ -713,9 +1091,9 @@ class TtsService : Service() {
             }
         }
         val rms = if (activeSamples > 0) kotlin.math.sqrt(activeSq / activeSamples) else 0.0
-        var gain = if (rms > 1e-4) (0.11 / rms).coerceIn(0.2, 6.0).toFloat() else 1.0f
-        if (peak > 1e-5 && peak * gain > 0.97) gain = (0.97 / peak).toFloat()
-        val dataSize = samples.size * 2
+        val gain = if (rms > 1e-4) (0.11 / rms).coerceIn(0.15, 8.0).toFloat() else 1.0f
+        val trailingSamples = (sampleRate * trailingSilenceSeconds.coerceAtLeast(0.0)).roundToInt()
+        val dataSize = (samples.size + trailingSamples) * 2
         val header = ByteArray(44)
         fun putInt(offset: Int, value: Int) {
             header[offset] = (value and 0xff).toByte()
@@ -770,6 +1148,7 @@ class TtsService : Service() {
                                 value *= (samples.size - 1 - sourceIndex).toFloat() / fade
                             }
                         }
+                        value = softLimit(value)
                         val pcm = (value.coerceIn(-1f, 1f) * 32767f).roundToInt()
                         chunk[index] = (pcm and 0xff).toByte()
                         chunk[index + 1] = ((pcm shr 8) and 0xff).toByte()
@@ -778,20 +1157,36 @@ class TtsService : Service() {
                     out.write(chunk, 0, index)
                     offset += count
                 }
+                val silence = ByteArray(4096 * 2)
+                var remaining = trailingSamples
+                while (remaining > 0) {
+                    val count = minOf(4096, remaining)
+                    out.write(silence, 0, count * 2)
+                    remaining -= count
+                }
             }
             true
         } catch (e: Exception) {
-            Log.w(TAG, "写入离线语音 WAV 失败", e)
+            Log.w(TAG, "写入系统语音 WAV 失败", e)
             deleteFile(file)
             false
         }
     }
 
-    private fun onNeuralSynthError(clip: SynthClip) {
+    private fun softLimit(value: Float): Float {
+        val magnitude = abs(value)
+        if (magnitude <= SOFT_LIMIT_KNEE) return value
+        val sign = if (value < 0f) -1f else 1f
+        val span = SOFT_LIMIT_CEILING - SOFT_LIMIT_KNEE
+        val limited = SOFT_LIMIT_KNEE + span * tanh((magnitude - SOFT_LIMIT_KNEE) / span)
+        return sign * minOf(limited, SOFT_LIMIT_CEILING)
+    }
+
+    private fun onSynthError(clip: SynthClip, event: String) {
         if (synthClips[clip.index] === clip) synthClips.remove(clip.index)
         deleteFile(clip.file)
-        Log.w(TAG, "离线语音合成失败，停止朗读")
-        failNeural("neural-synth-failed")
+        Log.w(TAG, "系统语音合成失败：$event")
+        fail(event)
     }
 
     private fun onSynthDone(clip: SynthClip) {
@@ -807,24 +1202,24 @@ class TtsService : Service() {
         }
     }
 
-    private fun startPlayer(file: File, index: Int) {
+    private fun startPlayer(clip: SynthClip) {
         releasePlayer()
         if (!speaking || paused) {
-            deleteFile(file)
+            deleteFile(clip.file)
             return
         }
         val mp = MediaPlayer()
         player = mp
-        currentPlayFile = file
+        currentPlayFile = clip.file
         try {
             mp.setAudioAttributes(audioAttributes)
-            mp.setDataSource(file.absolutePath)
+            mp.setDataSource(clip.file.absolutePath)
             mp.setOnCompletionListener { completed ->
-                if (completed === mp) main.post { onPlaybackComplete(mp, index) }
+                if (completed === mp) main.post { onPlaybackComplete(mp, clip) }
             }
             mp.setOnErrorListener { _, what, extra ->
                 Log.w(TAG, "MediaPlayer 播放错误 what=$what extra=$extra")
-                main.post { onPlaybackError(mp, index) }
+                main.post { onPlaybackError(mp, clip) }
                 true
             }
             mp.prepare()
@@ -832,8 +1227,12 @@ class TtsService : Service() {
             mp.start()
             applyPlaybackSpeed()
             applyVolumeGain()
-            emit("chunk", index, chunks.getOrNull(index).orEmpty())
+            activeClip = clip
+            activeSentenceIndex = clip.index
+            cursor = clip.index
+            emit("chunk", clip.index, chunks.getOrNull(clip.index).orEmpty())
             updateNotification()
+            startSentenceTicker(clip)
             fillPrefetch()
         } catch (e: Exception) {
             Log.w(TAG, "语音播放失败", e)
@@ -842,19 +1241,72 @@ class TtsService : Service() {
         }
     }
 
-    private fun onPlaybackComplete(mp: MediaPlayer, index: Int) {
-        if (player !== mp) return
+    private fun startSentenceTicker(clip: SynthClip) {
+        stopSentenceTicker()
+        if (clip.endIndex <= clip.index) return
+        val runnable = object : Runnable {
+            override fun run() {
+                val current = activeClip
+                if (current !== clip) return
+                val mp = player
+                if (mp == null || paused || !speaking) return
+                val duration = try {
+                    mp.duration
+                } catch (_: Exception) {
+                    0
+                }
+                val position = try {
+                    mp.currentPosition
+                } catch (_: Exception) {
+                    0
+                }
+                if (duration > 0 && position >= 0) {
+                    val fraction = (position.toDouble() / duration.toDouble()).coerceIn(0.0, 1.0)
+                    val sentence = sentenceAt(current, fraction)
+                    if (sentence != activeSentenceIndex && sentence in current.index..current.endIndex) {
+                        activeSentenceIndex = sentence
+                        cursor = sentence
+                        emit("chunk", sentence, chunks.getOrNull(sentence).orEmpty())
+                        emit("progress")
+                        updateNotification()
+                    }
+                }
+                main.postDelayed(this, SENTENCE_TICK_MS)
+            }
+        }
+        sentenceTicker = runnable
+        main.postDelayed(runnable, SENTENCE_TICK_MS)
+    }
+
+    private fun stopSentenceTicker() {
+        sentenceTicker?.let { main.removeCallbacks(it) }
+        sentenceTicker = null
+    }
+
+    private fun sentenceAt(clip: SynthClip, fraction: Double): Int {
+        val weights = clip.sentenceWeights
+        val total = weights.sum().coerceAtLeast(1)
+        val target = (fraction * total).toInt().coerceIn(0, total - 1)
+        var acc = 0
+        for (index in weights.indices) {
+            acc += weights[index].coerceAtLeast(1)
+            if (target < acc) return clip.index + index
+        }
+        return clip.endIndex
+    }
+
+    private fun onPlaybackComplete(mp: MediaPlayer, clip: SynthClip) {
+        if (player !== mp || activeClip !== clip) return
         releasePlayer()
         if (!speaking || paused) return
-        if (index != cursor) return
-        cursor += 1
+        cursor = clip.endIndex + 1
         emit("progress")
         fillPrefetch()
         if (cursor < chunks.size) playCurrent() else onDrained()
     }
 
-    private fun onPlaybackError(mp: MediaPlayer, index: Int) {
-        if (player !== mp) return
+    private fun onPlaybackError(mp: MediaPlayer, clip: SynthClip) {
+        if (player !== mp || activeClip !== clip) return
         releasePlayer()
         Log.w(TAG, "语音播放中断")
         fail("error")
@@ -879,9 +1331,16 @@ class TtsService : Service() {
         pausedByFocus = false
         waitingForBuffer = false
         chunks.clear()
+        paragraphEnds.clear()
         cursor = 0
+        cloudMode = false
+        cloudUnits.clear()
+        cloudTotalChunks = 0
+        cloudUnitIndex = -1
+        activeCloudUnit = null
+        cloudSentenceIndex = -1
         runId += 1
-        cancelNeuralPrepare()
+        cancelPrepare()
         releasePlayer()
         cancelPendingSynth()
         cleanupTempFiles()
@@ -895,7 +1354,6 @@ class TtsService : Service() {
 
     /* ---------------- 音量与临时文件 ---------------- */
 
-    /** 语速通过 MediaPlayer 的时间拉伸播放参数实现（保持音高，不需要重新合成） */
     private fun applyPlaybackSpeed() {
         val mp = player ?: return
         try {
@@ -909,7 +1367,7 @@ class TtsService : Service() {
 
     private fun applyVolumeGain() {
         val mp = player ?: return
-        if (volumeGain <= TtsModel.MIN_VOLUME + 0.001f) {
+        if (volumeGain <= MIN_VOLUME + 0.001f) {
             try {
                 enhancer?.enabled = false
             } catch (_: Exception) {
@@ -934,6 +1392,11 @@ class TtsService : Service() {
         (20.0 * log10(gain.toDouble()) * 100.0).roundToInt().coerceAtLeast(0)
 
     private fun releasePlayer() {
+        stopSentenceTicker()
+        stopCloudTicker()
+        activeClip = null
+        activeSentenceIndex = -1
+        activeCloudUnit = null
         val mp = player
         player = null
         try {
@@ -973,7 +1436,6 @@ class TtsService : Service() {
         val pending = synthClips.values.toList()
         synthClips.clear()
         pending.forEach { clip ->
-            // 排队中的任务直接取消，正在推理的任务通过协作标记在下一帧中止
             clip.cancelled.set(true)
             clip.future?.cancel(false)
             deleteFile(clip.file)
@@ -1046,7 +1508,6 @@ class TtsService : Service() {
             AudioManager.AUDIOFOCUS_LOSS -> {
                 focusHeld = false
                 if (speaking && !paused) {
-                    // 永久失去焦点：暂停等待用户手动继续，避免自动抢占其他音频
                     pausedByFocus = false
                     pauseInternal()
                 }
@@ -1103,7 +1564,8 @@ class TtsService : Service() {
                 paused = false
                 pausedByFocus = false
                 waitingForBuffer = false
-                cancelNeuralPrepare()
+                cloudMode = false
+                cancelPrepare()
                 releasePlayer()
                 cancelPendingSynth()
                 abandonAudioFocus()
@@ -1173,7 +1635,7 @@ class TtsService : Service() {
         val preview = currentPreview()
         val titleText = label.ifBlank { bookTitle.ifBlank { "听书" } }
         val contentText = when {
-            neuralLoading -> "正在加载离线语音模型…"
+            systemLoading -> "正在准备系统语音…"
             paused -> if (preview.isNotBlank()) "已暂停 · $preview" else "已暂停"
             speaking -> preview.ifBlank { "正在朗读…" }
             waiting -> "已读完本章"
@@ -1208,7 +1670,14 @@ class TtsService : Service() {
     }
 
     private fun currentPreview(): String {
-        val text = chunks.getOrNull(cursor)
+        val raw = if (cloudMode) {
+            val unit = activeCloudUnit ?: cloudUnits.getOrNull(cloudUnitIndex)
+            val sentence = unit?.sentences?.getOrNull(cloudSentenceIndex.coerceAtLeast(0))
+            sentence?.text
+        } else {
+            chunks.getOrNull(cursor)
+        }
+        val text = raw
             ?.replace(Regex("\\s+"), " ")
             ?.trim()
             .orEmpty()

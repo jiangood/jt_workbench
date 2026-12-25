@@ -13,14 +13,10 @@ import BrandLogo from './components/Logo.jsx';
 import MusicMiniBar from './components/MusicMiniBar.jsx';
 import NowPlayingPlayer from './components/NowPlayingPlayer.jsx';
 import {GlobalSpeechMiniBar, SpeechGlobalToast, SpeechPlayerOverlay} from './components/SpeechPlayerUi.jsx';
-import {SpeechModelModal} from './components/SpeechModelModal.jsx';
 import {initMusicPlayer, releaseMusicPlayer, useMusicSelector} from './musicPlayer.js';
 import {setBookProgressAuthorized} from './bookProgress.js';
 import {
-    closeSpeechModelModal,
-    confirmSpeechModelReady,
     initSpeechPlayer,
-    setSpeechModelVoice,
     stopSpeech,
     useSpeechPlayer,
 } from './speechPlayer.js';
@@ -309,15 +305,6 @@ export default function App() {
 
             <SpeechPlayerOverlay/>
             <SpeechGlobalToast/>
-            <SpeechModelModal
-                open={speech.modelModal.open}
-                intent={speech.modelModal.intent}
-                notice={speech.modelModal.notice}
-                voice={speech.modelModal.voice}
-                onVoiceChange={setSpeechModelVoice}
-                onClose={closeSpeechModelModal}
-                onReady={confirmSpeechModelReady}
-            />
         </div>
     );
 }

@@ -1,6 +1,7 @@
 mod ai;
 mod baidu;
 mod book;
+mod book_audio;
 mod cache;
 mod crypto;
 mod http;
@@ -84,6 +85,13 @@ pub fn run() {
                 responder.respond(response);
             });
         })
+        .register_asynchronous_uri_scheme_protocol("jtspeech", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let response = book_audio::handle_speech_protocol(app, request).await;
+                responder.respond(response);
+            });
+        })
         .setup(|app| {
             // 高 DPI / 小屏幕下限制初始窗口不超过屏幕工作区，避免窗口底部超出可见范围。
             #[cfg(desktop)]
@@ -147,6 +155,8 @@ pub fn run() {
             book::book_cache_file,
             book::book_remove_cache,
             book::book_set_finished,
+            book_audio::book_audio_manifest,
+            book_audio::book_audio_chapter,
             music::music_list,
             music::music_cache_file,
             music::music_auto_cache_start,
@@ -174,7 +184,9 @@ pub fn run() {
             music_service::music_service_sync,
             music_service::music_service_stop,
             tts_service::tts_start,
+            tts_service::tts_cloud_start,
             tts_service::tts_append,
+            tts_service::tts_cloud_append,
             tts_service::tts_pause,
             tts_service::tts_resume,
             tts_service::tts_stop,
@@ -184,9 +196,7 @@ pub fn run() {
             tts_service::tts_set_volume,
             tts_service::tts_set_voice,
             tts_service::tts_set_sleep_timer,
-            tts_service::tts_model_status,
-            tts_service::tts_download_model,
-            tts_service::tts_cancel_model_download,
+            tts_service::tts_list_voices,
             update::check_update,
             update::clear_update_cache,
             update::download_android_update,

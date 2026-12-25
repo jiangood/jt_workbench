@@ -39,6 +39,8 @@ export const api = {
         invoke('book_cache_file', {id, path, version, format}),
     bookRemoveCache: (id) => invoke('book_remove_cache', {id}),
     bookSetFinished: (path, finished) => invoke('book_set_finished', {path, finished}),
+    bookAudioManifest: (path, version) => invoke('book_audio_manifest', {path, version: version || null}),
+    bookAudioChapter: (filename, audio, sha256 = '') => invoke('book_audio_chapter', {filename, audio, sha256}),
     musicList: () => invoke('music_list'),
     musicCacheFile: (id, path, version, format, keepIds = []) =>
         invoke('music_cache_file', {id, path, version, format, keepIds}),
@@ -64,9 +66,12 @@ export const api = {
         invoke('music_cached_bytes', {id, filename}),
     musicServiceSync: (payload) => invoke('music_service_sync', payload),
     musicServiceStop: () => invoke('music_service_stop'),
-    ttsStart: (chunks, title, rate, volume, bookTitle = '', sid = 0) =>
-        invoke('tts_start', {chunks, title, rate, volume, bookTitle, sid}),
-    ttsAppend: (chunks, title, bookTitle = '') => invoke('tts_append', {chunks, title, bookTitle}),
+    ttsStart: (chunks, title, rate, volume, bookTitle = '', voice = '', paragraphEnds = []) =>
+        invoke('tts_start', {chunks, title, rate, volume, bookTitle, voice, paragraphEnds}),
+    ttsCloudStart: (payload) => invoke('tts_cloud_start', payload),
+    ttsAppend: (chunks, title, bookTitle = '', paragraphEnds = []) =>
+        invoke('tts_append', {chunks, title, bookTitle, paragraphEnds}),
+    ttsCloudAppend: (payload) => invoke('tts_cloud_append', payload),
     ttsPause: () => invoke('tts_pause'),
     ttsResume: () => invoke('tts_resume'),
     ttsStop: () => invoke('tts_stop'),
@@ -74,11 +79,9 @@ export const api = {
     ttsNext: () => invoke('tts_next'),
     ttsSetRate: (rate) => invoke('tts_set_rate', {rate}),
     ttsSetVolume: (volume) => invoke('tts_set_volume', {volume}),
-    ttsSetVoice: (sid) => invoke('tts_set_voice', {sid}),
+    ttsSetVoice: (voice) => invoke('tts_set_voice', {voice: String(voice ?? '')}),
     ttsSetSleepTimer: (minutes) => invoke('tts_set_sleep_timer', {minutes}),
-    ttsModelStatus: (sid = 0) => invoke('tts_model_status', {sid}),
-    ttsDownloadModel: (sid = 0) => invoke('tts_download_model', {sid}),
-    ttsCancelModelDownload: (sid = 0) => invoke('tts_cancel_model_download', {sid}),
+    ttsListVoices: () => invoke('tts_list_voices'),
     musicAutoLyrics: (id, overwrite = false) =>
         invoke('music_auto_lyrics', {id: id || null, overwrite: !!overwrite}),
     musicAutoMetadata: (id, overwrite = false, writeLyrics = true) =>

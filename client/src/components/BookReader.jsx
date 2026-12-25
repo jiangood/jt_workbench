@@ -991,7 +991,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     keyHandlerRef.current = (event) => {
         if (!event || event.defaultPrevented) return;
         const globalSpeech = getSpeechState();
-        if (globalSpeech.overlayOpen || globalSpeech.modelModal?.open) return;
+        if (globalSpeech.overlayOpen) return;
         if (event.key === 'Escape') {
             if (menuOpen) {
                 event.preventDefault();
@@ -2046,7 +2046,7 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
     keyHandlerRef.current = (event) => {
         if (!event || event.defaultPrevented || event.key === 'Escape') return;
         const globalSpeech = getSpeechState();
-        if (globalSpeech.overlayOpen || globalSpeech.modelModal?.open) return;
+        if (globalSpeech.overlayOpen) return;
         if (loading || error || pageCount <= 0) return;
         if (shouldIgnoreReaderNav(event)) return;
         const stage = stageRef.current;
