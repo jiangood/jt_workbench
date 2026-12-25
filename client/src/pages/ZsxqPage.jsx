@@ -258,8 +258,27 @@ export default function ZsxqPage() {
     }, [showMessage]);
 
     useEffect(() => {
-        void refreshOverview();
-    }, [refreshOverview]);
+        let disposed = false;
+        (async () => {
+            try {
+                const result = await api.zsxqCloudPull();
+                if (disposed) return;
+                if (result?.available) {
+                    if (result?.errors?.length) {
+                        showMessage(result.message || '网盘数据同步部分失败', 'warn');
+                    } else if (result?.updatedTopics > 0 || result?.configChanged) {
+                        showMessage(result.message || '已从网盘同步最新数据');
+                    }
+                }
+            } catch {
+                /* 离线时回退本机缓存 */
+            }
+            if (!disposed) await refreshOverview();
+        })();
+        return () => {
+            disposed = true;
+        };
+    }, [refreshOverview, showMessage]);
 
     useEffect(() => {
         let disposed = false;
@@ -789,7 +808,7 @@ export default function ZsxqPage() {
                         </button>
                     </div>
                     <div className="field-hint zsxq-setup-hint">
-                        如果之前已在其它设备保存过 Cookie 或同步过数据，可点击「从百度网盘恢复」读取 <code>.db/知识星球/config.json</code> 与已同步内容。本页不会自动同步帖子，点击「同步」拉取最新内容，或点击「刷新」拉取网盘共享数据；同步结果会回写百度网盘。同步内置请求间隔与风控冷却保护：命中 1059 风控会自动暂停并在冷却结束后继续。
+                        打开本页时会从百度网盘读取 <code>.db/知识星球/config.json</code> 与已同步内容，也可点击「从百度网盘恢复」重试。本页不会自动同步帖子，点击「同步」拉取最新内容，或点击「刷新」拉取网盘共享数据；同步结果会回写百度网盘。同步内置请求间隔与风控冷却保护：命中 1059 风控会自动暂停并在冷却结束后继续。
                     </div>
                 </div>
             </div>
