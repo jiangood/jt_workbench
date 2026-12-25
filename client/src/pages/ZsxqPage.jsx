@@ -209,6 +209,7 @@ export default function ZsxqPage() {
     const lastDetailIdRef = useRef('');
 
     const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
+    const [cloudPullBusy, setCloudPullBusy] = useState(false);
     const [syncBusy, setSyncBusy] = useState(false);
     const [syncProgress, setSyncProgress] = useState('');
     const [message, setMessage] = useState('');
@@ -527,6 +528,8 @@ export default function ZsxqPage() {
     };
 
     const refreshAll = async () => {
+        if (cloudPullBusy) return;
+        setCloudPullBusy(true);
         try {
             const result = await api.zsxqCloudPull();
             if (result?.available) {
@@ -534,10 +537,16 @@ export default function ZsxqPage() {
                     showMessage(result.message || '网盘数据同步部分失败', 'warn');
                 } else if (result?.updatedTopics > 0 || result?.configChanged) {
                     showMessage(result.message || '已从网盘同步最新数据');
+                } else {
+                    showMessage(result.message || '网盘数据已是最新');
                 }
+            } else {
+                showMessage('百度网盘尚未授权，无法读取网盘数据', 'warn');
             }
         } catch (err) {
             showMessage(`读取网盘数据失败：${errorText(err)}`, 'warn');
+        } finally {
+            setCloudPullBusy(false);
         }
         await refreshOverview();
         if (tab === 'feed') {
@@ -775,9 +784,12 @@ export default function ZsxqPage() {
                         <button className="btn primary" onClick={saveConfig} disabled={configSaving}>
                             {configSaving ? '保存中…' : '保存 Cookie'}
                         </button>
+                        <button className="btn" onClick={refreshAll} disabled={cloudPullBusy || configSaving}>
+                            {cloudPullBusy ? '读取中…' : '从百度网盘恢复'}
+                        </button>
                     </div>
                     <div className="field-hint zsxq-setup-hint">
-                        本页不会自动同步帖子，点击「同步」拉取最新内容，或点击「刷新」拉取网盘共享数据；同步结果会回写百度网盘。同步内置请求间隔与风控冷却保护：命中 1059 风控会自动暂停并在冷却结束后继续。
+                        如果之前已在其它设备保存过 Cookie 或同步过数据，可点击「从百度网盘恢复」读取 <code>.db/知识星球/config.json</code> 与已同步内容。本页不会自动同步帖子，点击「同步」拉取最新内容，或点击「刷新」拉取网盘共享数据；同步结果会回写百度网盘。同步内置请求间隔与风控冷却保护：命中 1059 风控会自动暂停并在冷却结束后继续。
                     </div>
                 </div>
             </div>
@@ -1080,8 +1092,8 @@ export default function ZsxqPage() {
                     </p>
                 </div>
                 <div className="zsxq-header-actions">
-                    <button className="btn" onClick={refreshAll} disabled={syncBusy || listInitial || tocLoading}>
-                        刷新
+                    <button className="btn" onClick={refreshAll} disabled={cloudPullBusy || syncBusy || listInitial || tocLoading}>
+                        {cloudPullBusy ? '读取中…' : '刷新'}
                     </button>
                     {overview?.configured ? (
                         <button className="btn primary" onClick={() => runSync('incremental')} disabled={syncBusy}>
