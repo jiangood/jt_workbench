@@ -2488,14 +2488,13 @@ p {
     min-height: 0;
     display: flex;
     flex-direction: column;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    -webkit-overflow-scrolling: touch;
+    overflow: hidden;
     background: var(--listen-bg);
 }
 
 .listen-content {
-    flex: 1 0 auto;
+    flex: 1;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     padding: calc(6px + env(safe-area-inset-top, 0px)) 20px 0;
@@ -2687,11 +2686,12 @@ p {
 }
 
 .listen-controls {
-    order: 2;
+    flex-shrink: 0;
     display: flex;
     align-items: center;
     gap: 6px;
-    margin-top: clamp(12px, 2.8vh, 24px);
+    margin-top: clamp(8px, 2vh, 18px);
+    padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
 }
 
 .listen-side-btn {
@@ -2780,117 +2780,78 @@ p {
     border-top-color: #fff;
 }
 
-.listen-bottom-gap {
-    order: 3;
-    flex: 1 1 16px;
-    min-height: 16px;
-}
-
-.listen-card {
-    order: 4;
-    flex-shrink: 0;
-    margin: 0 -20px;
-    padding: 8px 20px calc(12px + env(safe-area-inset-bottom, 0px));
-    border-radius: 24px 24px 0 0;
-    background: var(--listen-card);
-    box-shadow: 0 -8px 28px rgba(27, 43, 65, 0.07);
-}
-
-.listen-card-handle {
-    width: 36px;
-    height: 4px;
-    margin: 0 auto 12px;
-    border-radius: 999px;
-    background: #d9e0e7;
-}
-
-.listen-card-copy {
-    flex: 1;
-    min-width: 0;
-}
-
-.listen-card-overline {
-    margin-bottom: 2px;
-    color: var(--listen-accent);
-    font-size: 11.5px;
-    font-weight: 600;
-    line-height: 1.3;
-}
-
-.listen-card-title {
-    color: var(--listen-text);
-    font-size: 15px;
-    font-weight: 700;
-    line-height: 1.35;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.listen-card-text {
-    margin-top: 4px;
+.listen-lyrics {
+    flex: 1 1 0;
+    min-height: 0;
+    margin-top: clamp(8px, 2vh, 20px);
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 26px, #000 calc(100% - 26px), transparent 100%);
+    mask-image: linear-gradient(to bottom, transparent 0, #000 26px, #000 calc(100% - 26px), transparent 100%);
+}
+
+.listen-lyrics::-webkit-scrollbar {
+    display: none;
+}
+
+.listen-lyrics-track {
+    width: 100%;
+    min-height: 100%;
+    margin: auto 0;
+    padding: 26px 4px;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: clamp(14px, 2.4vh, 24px);
+    text-align: center;
+}
+
+.listen-lyric-line {
+    max-width: 100%;
     overflow-wrap: anywhere;
 }
 
-.listen-card-current {
+.listen-lyric-current {
     color: var(--listen-text);
-    font-size: 13.5px;
-    font-weight: 600;
-    line-height: 1.5;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
+    font-size: clamp(18px, 3vh, 23px);
+    font-weight: 700;
+    line-height: 1.65;
+    letter-spacing: 0.01em;
+    transition: color 0.2s ease, opacity 0.2s ease;
 }
 
-.listen-card-current.is-placeholder {
+.listen-lyric-current.is-placeholder {
     color: var(--listen-sub);
+    font-size: clamp(15px, 2.2vh, 17px);
     font-weight: 500;
+    line-height: 1.6;
 }
 
-.listen-card-neighbor {
-    color: var(--listen-sub);
-    font-size: 12px;
-    line-height: 1.45;
+.listen-lyrics.is-paused .listen-lyric-current {
     opacity: 0.72;
+}
+
+.listen-lyric-neighbor {
+    color: var(--listen-sub);
+    font-size: clamp(13px, 1.9vh, 15px);
+    font-weight: 400;
+    line-height: 1.6;
+    opacity: 0.5;
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
+    transition: opacity 0.2s ease;
 }
 
-.listen-card-text.is-expanded .listen-card-current,
-.listen-card-text.is-expanded .listen-card-neighbor {
-    display: block;
-    -webkit-line-clamp: unset;
-    overflow: visible;
-}
-
-.listen-card-more {
-    display: inline-flex;
-    align-items: center;
-    min-height: 48px;
-    margin: 2px 0 -8px -8px;
-    padding: 0 8px;
-    border: 0;
-    border-radius: 10px;
-    background: transparent;
-    color: var(--listen-accent);
-    font-size: 12.5px;
-    font-weight: 600;
-    line-height: 1.2;
-    transition: background-color 0.16s ease, color 0.16s ease;
-}
-
-.listen-card-more:hover {
-    background: rgba(11, 110, 211, 0.08);
-}
-
-.listen-card-more:active {
-    background: rgba(11, 110, 211, 0.14);
+.listen-lyric-neighbor.is-near {
+    opacity: 0.72;
 }
 
 /* 底部设置面板 */
@@ -3156,26 +3117,23 @@ p {
         scroll-padding-bottom: calc(var(--listen-controls-height, 92px) + 16px);
     }
 
-    .listen-card {
-        margin: 12px 0 0;
-        padding: 14px 16px 16px;
-        border-radius: 20px;
-        box-shadow: 0 8px 24px rgba(27, 43, 65, 0.08);
+    .listen-lyrics {
+        margin-top: 10px;
     }
 
-    .listen-card-handle {
-        display: none;
+    .listen-lyrics-track {
+        padding: 16px 2px;
+        gap: 14px;
     }
 
-    .listen-card-current {
-        font-size: 14px;
+    .listen-lyric-current {
+        font-size: clamp(18px, 3.2vh, 21px);
+        line-height: 1.7;
+    }
+
+    .listen-lyric-neighbor {
+        font-size: 13.5px;
         line-height: 1.55;
-        -webkit-line-clamp: 3;
-    }
-
-    .listen-card-neighbor {
-        font-size: 12.5px;
-        line-height: 1.5;
     }
 
     .listen-controls {
@@ -3192,10 +3150,6 @@ p {
         border-top: 1px solid var(--listen-line);
         background: var(--listen-card);
         box-shadow: 0 -8px 24px rgba(27, 43, 65, 0.08);
-    }
-
-    .listen-bottom-gap {
-        display: none;
     }
 }
 
@@ -3221,38 +3175,19 @@ p {
         height: 62px;
     }
 
-    .listen-bottom-gap {
-        flex-basis: 10px;
-        min-height: 10px;
+    .listen-lyrics-track {
+        padding: 18px 2px;
     }
 }
 
 @media (min-width: 721px) and (max-height: 680px) {
     .listen-controls {
-        margin-top: 10px;
-    }
-
-    .listen-card {
-        padding-top: 6px;
-    }
-
-    .listen-card-handle {
-        margin-bottom: 8px;
-    }
-
-    .listen-card-current,
-    .listen-card-neighbor {
-        -webkit-line-clamp: 1;
+        margin-top: 6px;
     }
 }
 
 @media (max-width: 360px) {
     .listen-content {
-        padding-left: 14px;
-        padding-right: 14px;
-    }
-
-    .listen-card {
         padding-left: 14px;
         padding-right: 14px;
     }
@@ -3326,25 +3261,16 @@ p {
         width: 58px;
         height: 58px;
     }
-
-    .listen-bottom-gap {
-        flex-basis: 8px;
-        min-height: 8px;
-    }
 }
 
 @media (min-width: 721px) and (max-height: 600px) {
     .listen-controls {
-        margin-top: 6px;
+        margin-top: 4px;
     }
 
-    .listen-card {
-        padding-top: 4px;
-        padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
-    }
-
-    .listen-card-handle {
-        margin-bottom: 4px;
+    .listen-lyrics-track {
+        padding: 12px 2px;
+        gap: 10px;
     }
 }
 

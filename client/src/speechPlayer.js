@@ -62,6 +62,7 @@ const initialState = {
     text: '',
     prevText: '',
     nextText: '',
+    lines: [],
     book: null,
     coverUrl: '',
     chapterTitle: '',
@@ -212,6 +213,7 @@ function cleanupAfterStop() {
         text: '',
         prevText: '',
         nextText: '',
+        lines: [],
         book: null,
         coverUrl: '',
         chapterTitle: '',
@@ -390,19 +392,22 @@ function persistSpeechProgress({force = false, finished = false} = {}) {
 function handleSpeechChapter(meta) {
     if (!meta) return;
     const current = session;
+    const nextChapterIndex = Number.isFinite(Number(meta.index)) ? Number(meta.index) : state.chapterIndex;
     if (current) {
         current.playingIndex = Number(meta.index);
         current.currentTitle = meta.title || current.currentTitle;
         current.fraction = 0;
         persistSpeechProgress({force: true});
     }
+    const chapterChunks = current?.chapterCache?.get(nextChapterIndex)?.chunks || [];
     setState({
         chapterTitle: meta.title || state.chapterTitle,
-        chapterIndex: Number.isFinite(Number(meta.index)) ? Number(meta.index) : state.chapterIndex,
+        chapterIndex: nextChapterIndex,
         chunkIndex: -1,
         chunkCount: 0,
         prevText: '',
         nextText: '',
+        lines: chapterChunks.map((text) => String(text || '')),
     });
     void preloadAhead(sessionToken);
 }
@@ -428,7 +433,8 @@ function handleSpeechChunk(meta) {
         const nextChunks = session.chapterCache?.get(chapterIndex + 1)?.chunks;
         if (nextChunks?.length) nextText = String(nextChunks[0] || '');
     }
-    setState({chunkIndex, chunkCount: total, prevText, nextText});
+    const lines = chunks.length ? chunks.map((text) => String(text || '')) : state.lines;
+    setState({chunkIndex, chunkCount: total, prevText, nextText, lines});
 }
 
 async function loadBookCover(book, token) {
@@ -753,6 +759,7 @@ async function beginBookSpeech(book, options, voice) {
         text: '',
         prevText: '',
         nextText: '',
+        lines: [],
         book: normalizedBook,
         coverUrl: '',
         chapterTitle: '',

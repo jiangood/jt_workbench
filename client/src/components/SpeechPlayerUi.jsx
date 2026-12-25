@@ -271,10 +271,9 @@ export function SpeechPlayerOverlay() {
     const speech = useSpeechPlayer();
     const [sheet, setSheet] = React.useState('');
     const [controlsHeight, setControlsHeight] = React.useState(0);
-    const [cardExpanded, setCardExpanded] = React.useState(false);
-    const [cardOverflow, setCardOverflow] = React.useState(false);
     const controlsRef = React.useRef(null);
-    const cardTextRef = React.useRef(null);
+    const lyricsRef = React.useRef(null);
+    const currentLyricRef = React.useRef(null);
     const open = speech.overlayOpen && !!speech.book;
 
     useAndroidBack(() => {
@@ -289,10 +288,6 @@ export function SpeechPlayerOverlay() {
     React.useEffect(() => {
         if (!open) setSheet('');
     }, [open]);
-
-    React.useEffect(() => {
-        setCardExpanded(false);
-    }, [open, speech.text, speech.starting, speech.status]);
 
     React.useEffect(() => {
         if (!open) return undefined;
@@ -313,25 +308,27 @@ export function SpeechPlayerOverlay() {
     }, [open]);
 
     React.useEffect(() => {
-        if (!open || cardExpanded) return undefined;
-        const element = cardTextRef.current;
-        if (!element) return undefined;
-        const sync = () => {
-            const lines = element.querySelectorAll('.listen-card-current, .listen-card-neighbor');
-            const overflow = Array.from(lines).some((line) => (
-                line.scrollHeight > line.clientHeight + 1
-            ));
-            setCardOverflow((prev) => (prev === overflow ? prev : overflow));
-        };
-        sync();
-        if (typeof ResizeObserver === 'function') {
-            const observer = new ResizeObserver(sync);
-            observer.observe(element);
-            return () => observer.disconnect();
-        }
-        window.addEventListener('resize', sync);
-        return () => window.removeEventListener('resize', sync);
-    }, [open, cardExpanded, speech.text, speech.prevText, speech.nextText, speech.starting, speech.status, speech.busy]);
+        if (!open) return undefined;
+        const container = lyricsRef.current;
+        const active = currentLyricRef.current;
+        if (!container || !active) return undefined;
+        const frame = window.requestAnimationFrame(() => {
+            const containerRect = container.getBoundingClientRect();
+            const activeRect = active.getBoundingClientRect();
+            const offset = container.scrollTop
+                + (activeRect.top - containerRect.top)
+                - (container.clientHeight - activeRect.height) / 2;
+            const top = Math.max(0, offset);
+            const reduceMotion = typeof window.matchMedia === 'function'
+                && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            if (typeof container.scrollTo === 'function') {
+                container.scrollTo({top, behavior: reduceMotion ? 'auto' : 'smooth'});
+            } else {
+                container.scrollTop = top;
+            }
+        });
+        return () => window.cancelAnimationFrame(frame);
+    }, [open, speech.chapterIndex, speech.chunkIndex, speech.text, speech.prevText, speech.nextText, speech.starting]);
 
     React.useEffect(() => {
         if (!open) return undefined;
@@ -360,12 +357,11 @@ export function SpeechPlayerOverlay() {
     const chapterPercent = hasChapter
         ? Math.round(Math.min(100, Math.max(0, ((Math.min(chapterIndex + 1, chapterCount)) / chapterCount) * 100)))
         : 0;
-    const cardOverline = speech.starting ? '正在准备' : paused ? '已暂停' : (busyLabel || '正在朗读');
-    const cardTitle = speech.chapterTitle || title;
     const cardText = speech.text
         || (speech.starting ? '正在打开书籍并准备语音…' : paused ? '点击播放继续听书' : '正在生成朗读内容…');
     const prevText = String(speech.prevText || '').trim();
     const nextText = String(speech.nextText || '').trim();
+    const lyricLines = Array.isArray(speech.lines) ? speech.lines : [];
     const sheetTitle = LISTEN_SHEET_TITLES[sheet] || '播放设置';
     const quickActions = [
         {
@@ -575,34 +571,38 @@ export function SpeechPlayerOverlay() {
                         ))}
                     </div>
 
-                    <section className="listen-card" aria-label="当前朗读内容">
-                        <div className="listen-card-handle" aria-hidden="true"/>
-                        <div className="listen-card-copy">
-                            <div className="listen-card-overline">{cardOverline}</div>
-                            <div className="listen-card-title" title={cardTitle}>{cardTitle}</div>
-                            <div
-                                id="listen-card-text"
-                                ref={cardTextRef}
-                                className={`listen-card-text${cardExpanded ? ' is-expanded' : ''}`}
-                            >
-                                {prevText ? <div className="listen-card-neighbor">{prevText}</div> : null}
-                                <div
-                                    className={`listen-card-current${speech.text ? '' : ' is-placeholder'}`}
-                                    title={cardText}
-                                >{cardText}</div>
-                                {nextText ? <div className="listen-card-neighbor">{nextText}</div> : null}
-                            </div>
-                            {(cardOverflow || cardExpanded) ? (
-                                <button
-                                    type="button"
-                                    className="listen-card-more"
-                                    onClick={() => setCardExpanded((value) => !value)}
-                                    aria-expanded={cardExpanded}
-                                    aria-controls="listen-card-text"
-                                >
-                                    {cardExpanded ? '收起' : '展开全文'}
-                                </button>
-                            ) : null}
+                    <section
+                        ref={lyricsRef}
+                        className={`listen-lyrics${paused ? ' is-paused' : ''}`}
+                        aria-label="当前朗读内容"
+                    >
+                        <div className="listen-lyrics-track">
+                            {lyricLines.length && speech.chunkIndex >= 0 ? (
+                                lyricLines.map((line, index) => {
+                                    const active = index === speech.chunkIndex;
+                                    const distance = Math.abs(index - speech.chunkIndex);
+                                    return (
+                                        <div
+                                            key={`${speech.chapterIndex}-${index}`}
+                                            ref={active ? currentLyricRef : null}
+                                            className={`listen-lyric-line ${active ? 'listen-lyric-current' : 'listen-lyric-neighbor'}${distance <= 2 ? ' is-near' : ''}`}
+                                        >{line || '…'}</div>
+                                    );
+                                })
+                            ) : (
+                                <>
+                                    {prevText ? (
+                                        <div className="listen-lyric-line listen-lyric-neighbor is-near">{prevText}</div>
+                                    ) : null}
+                                    <div
+                                        ref={currentLyricRef}
+                                        className={`listen-lyric-line listen-lyric-current${speech.text ? '' : ' is-placeholder'}`}
+                                    >{cardText}</div>
+                                    {nextText ? (
+                                        <div className="listen-lyric-line listen-lyric-neighbor is-near">{nextText}</div>
+                                    ) : null}
+                                </>
+                            )}
                         </div>
                     </section>
 
@@ -633,8 +633,6 @@ export function SpeechPlayerOverlay() {
                         </div>
                         <span className="listen-controls-spacer" aria-hidden="true"/>
                     </div>
-
-                    <div className="listen-bottom-gap" aria-hidden="true"/>
                 </div>
             </div>
 
