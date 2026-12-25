@@ -2,9 +2,7 @@ import React from 'react';
 import {
     changeSpeechVoice,
     closeSpeechOverlay,
-    nextSpeechSentence,
     openSpeechOverlay,
-    prevSpeechSentence,
     revealSpeechText,
     setSpeechRate,
     setSpeechSleepTimer,
@@ -51,17 +49,6 @@ export function PlayIcon({size = 20}) {
     );
 }
 
-export function SkipIcon({direction = 1}) {
-    return (
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"
-             style={direction < 0 ? {transform: 'scaleX(-1)'} : undefined}
-             aria-hidden="true">
-            <path d="M6 6l8 6-8 6V6z"/>
-            <rect x="16" y="6" width="2.4" height="12" rx="1"/>
-        </svg>
-    );
-}
-
 export function speechBusyLabel(busy) {
     switch (busy) {
         case 'loading':
@@ -104,9 +91,6 @@ export function ReaderSpeechMiniBar({theme}) {
                     {speech.starting ? '正在准备听书…' : (paused ? '已暂停' : (busyText || '正在朗读…'))}
                 </div>
             </button>
-            <button className="speech-mini-btn" onClick={prevSpeechSentence} aria-label="上一句" title="上一句">
-                <SkipIcon direction={-1}/>
-            </button>
             <button
                 className="speech-mini-btn speech-mini-toggle"
                 onClick={toggleSpeechPlayback}
@@ -115,9 +99,6 @@ export function ReaderSpeechMiniBar({theme}) {
                 title={paused ? '继续听书' : '暂停听书'}
             >
                 {paused ? <PlayIcon size={20}/> : <PauseIcon/>}
-            </button>
-            <button className="speech-mini-btn" onClick={nextSpeechSentence} aria-label="下一句" title="下一句">
-                <SkipIcon direction={1}/>
             </button>
             <button className="speech-mini-btn speech-mini-close" onClick={stopSpeech} aria-label="停止听书" title="停止听书">×</button>
         </div>
@@ -635,15 +616,6 @@ export function SpeechPlayerOverlay() {
                         <div className="listen-transport">
                             <button
                                 type="button"
-                                className="listen-skip"
-                                onClick={prevSpeechSentence}
-                                aria-label="上一句"
-                                title="上一句"
-                            >
-                                <SkipIcon direction={-1}/>
-                            </button>
-                            <button
-                                type="button"
                                 className="listen-play"
                                 onClick={toggleSpeechPlayback}
                                 disabled={speech.starting}
@@ -653,15 +625,6 @@ export function SpeechPlayerOverlay() {
                                 {speech.starting
                                     ? <span className="spinner small" aria-hidden="true"/>
                                     : (paused ? <PlayIcon size={32}/> : <PauseIcon size={30}/>)}
-                            </button>
-                            <button
-                                type="button"
-                                className="listen-skip"
-                                onClick={nextSpeechSentence}
-                                aria-label="下一句"
-                                title="下一句"
-                            >
-                                <SkipIcon direction={1}/>
                             </button>
                         </div>
                         <span className="listen-controls-spacer" aria-hidden="true"/>
