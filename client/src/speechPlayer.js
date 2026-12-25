@@ -7,10 +7,11 @@
  */
 
 import {useRef, useSyncExternalStore} from 'react';
-import ePub from 'epubjs';
+import ePub, {EpubCFI} from 'epubjs';
 import * as pdfjsLib from 'pdfjs-dist';
 import PdfWorker from './pdfWorker.js?worker';
 import {api, errorText} from './api.js';
+import {ensureBookProgressLoaded, getBookProgressFile, updateBookProgress} from './bookProgress.js';
 import {registerSpeechStopper, stopMusicForSpeech} from './playbackBus.js';
 import {
     SPEECH_VOICES,
@@ -148,6 +149,10 @@ let noticeTimer = 0;
 let pendingStart = null;
 let lastStartBook = null;
 let lastStartOptions = null;
+let lastProgressPersistAt = 0;
+
+/** 听书过程中章节内进度（按朗读句子块比例估算）最多每 15 秒写入一次进度文件 */
+const SPEECH_PROGRESS_SAVE_MS = 15000;
 
 function revokeCover() {
     if (!coverUrl) return;
@@ -197,6 +202,9 @@ function disposeSession() {
 }
 
 function cleanupAfterStop() {
+    if (session?.progressReady && !session.finishedSaved) {
+        persistSpeechProgress({force: true});
+    }
     sessionToken += 1;
     disposeSession();
     revokeCover();
@@ -228,6 +236,7 @@ function handlePlayerState(status) {
         return;
     }
     setState({status});
+    if (status === 'paused') persistSpeechProgress({force: true});
 }
 
 function handlePlayerError(message, code) {
@@ -262,6 +271,7 @@ function ensureSpeechPlayer() {
             void continueAfterDrain();
         },
         onChapter: (meta) => handleSpeechChapter(meta),
+        onChunk: (meta) => handleSpeechChunk(meta),
         onNotice: (message) => showNotice(message),
         onSleepTimer: (timerState) => {
             setState({
@@ -279,15 +289,136 @@ export function initSpeechPlayer() {
     return ensureSpeechPlayer();
 }
 
+function epubChapterLocation(current, index, fraction) {
+    const total = Math.max(1, Number(current.total) || 1);
+    const idx = clamp(Math.floor(Number(index) || 0), 0, total - 1);
+    const frac = clamp(Number(fraction) || 0, 0, 1);
+    let start = idx / total;
+    let end = (idx + 1) / total;
+    if (current.locationsReady) {
+        try {
+            const section = current.ebook.spine?.get?.(idx);
+            if (section?.cfiBase) {
+                const startCfi = new EpubCFI(null, section.cfiBase).toString();
+                const startPct = current.ebook.locations?.percentageFromCfi?.(startCfi);
+                if (Number.isFinite(startPct) && startPct >= 0) {
+                    start = clamp(startPct, 0, 1);
+                    const nextSection = current.ebook.spine?.get?.(idx + 1);
+                    if (nextSection?.cfiBase) {
+                        const nextCfi = new EpubCFI(null, nextSection.cfiBase).toString();
+                        const nextPct = current.ebook.locations?.percentageFromCfi?.(nextCfi);
+                        if (Number.isFinite(nextPct) && nextPct > start) {
+                            end = clamp(nextPct, 0, 1);
+                        }
+                    } else if (idx >= total - 1) {
+                        end = 1;
+                    }
+                }
+            }
+        } catch {
+            /* 定位点不可用时回退章节比例 */
+        }
+    }
+    if (end <= start) end = Math.min(1, start + 1 / total);
+    return {percent: Math.round((start + (end - start) * frac) * 100), index: idx};
+}
+
+function epubCfiFor(current, index, percent) {
+    if (current.locationsReady) {
+        try {
+            const cfi = current.ebook.locations?.cfiFromPercentage?.(clamp(percent / 100, 0, 1));
+            if (cfi) return cfi;
+        } catch {
+            /* 回退章节起始 CFI */
+        }
+    }
+    try {
+        const section = current.ebook.spine?.get?.(clamp(Math.floor(Number(index) || 0), 0, current.total - 1));
+        if (section?.cfiBase) return new EpubCFI(null, section.cfiBase).toString();
+    } catch {
+        /* 没有可用 CFI 时仅保存百分比 */
+    }
+    return null;
+}
+
+function speechProgressPatch(current, finished, now) {
+    const book = current.book || {};
+    if (!book.r2Key) return null;
+    let progress;
+    let readCfi = null;
+    let readCfiVersion = null;
+    if (current.type === 'pdf') {
+        const total = Math.max(0, Number(current.total) || 0);
+        const index = clamp(Math.floor(Number(current.playingIndex) || 0), 0, Math.max(0, total - 1));
+        progress = total <= 1 ? 0 : Math.round((index / (total - 1)) * 100);
+    } else {
+        const loc = epubChapterLocation(current, current.playingIndex, current.fraction);
+        progress = loc.percent;
+        readCfi = epubCfiFor(current, loc.index, progress);
+        readCfiVersion = readCfi ? (book.version || null) : null;
+    }
+    progress = clamp(Math.round(progress), 0, 100);
+    const currentItem = getBookProgressFile()?.items?.[book.r2Key] || {};
+    const patch = {
+        bookId: book.id,
+        progress,
+        readCfi,
+        readCfiVersion,
+        readChapter: current.currentTitle || state.chapterTitle || null,
+        lastReadAt: now,
+    };
+    if (finished) {
+        patch.progress = 100;
+        patch.status = 'read';
+        patch.finishedAt = now;
+    } else if (currentItem.status !== 'read') {
+        patch.status = 'reading';
+        patch.finishedAt = null;
+    }
+    return {key: book.r2Key, patch};
+}
+
+/** 将听书当前章节/页位置写回阅读进度（与阅读器共用同一份进度文件） */
+function persistSpeechProgress({force = false, finished = false} = {}) {
+    const current = session;
+    if (!current?.progressReady) return;
+    if (current.finished) finished = true;
+    if (finished && current.finishedSaved) return;
+    const now = Date.now();
+    if (!force && !finished && now - lastProgressPersistAt < SPEECH_PROGRESS_SAVE_MS) return;
+    const data = speechProgressPatch(current, finished, now);
+    if (!data) return;
+    lastProgressPersistAt = now;
+    if (finished) current.finishedSaved = true;
+    updateBookProgress(data.key, data.patch);
+}
+
 function handleSpeechChapter(meta) {
     if (!meta) return;
     const current = session;
-    if (current) current.playingIndex = Number(meta.index);
+    if (current) {
+        current.playingIndex = Number(meta.index);
+        current.currentTitle = meta.title || current.currentTitle;
+        current.fraction = 0;
+        persistSpeechProgress({force: true});
+    }
     setState({
         chapterTitle: meta.title || state.chapterTitle,
         chapterIndex: Number.isFinite(Number(meta.index)) ? Number(meta.index) : state.chapterIndex,
     });
     void preloadAhead(sessionToken);
+}
+
+function handleSpeechChunk(meta) {
+    if (!meta || !session) return;
+    const chapterIndex = Number(meta.index);
+    if (!Number.isFinite(chapterIndex) || chapterIndex !== session.playingIndex) return;
+    const total = Number(meta.chunkCount) || 0;
+    const chunkIndex = Number(meta.chunkIndex) || 0;
+    if (total > 0 && chunkIndex >= 0) {
+        session.fraction = clamp((chunkIndex + 0.5) / total, 0, 1);
+    }
+    persistSpeechProgress({force: false});
 }
 
 async function loadBookCover(book, token) {
@@ -384,6 +515,15 @@ async function loadEpubSession(book, options, token) {
         try { ebook.destroy(); } catch { /* ignore */ }
         throw new Error('书籍没有可朗读的章节');
     }
+    let locationsReady = false;
+    if (Array.isArray(cachedLocations) && cachedLocations.length) {
+        try {
+            ebook.locations.load(cachedLocations);
+            locationsReady = true;
+        } catch {
+            locationsReady = false;
+        }
+    }
     const startIndex = resolveStartIndexEpub(ebook, book, {...options, cachedLocations});
     const chapterCache = new Map();
 
@@ -439,9 +579,15 @@ async function loadEpubSession(book, options, token) {
         book,
         ebook,
         total,
+        locationsReady,
         startIndex,
         playingIndex: startIndex,
         queuedIndex: startIndex,
+        fraction: 0,
+        currentTitle: '',
+        progressReady: false,
+        finished: false,
+        finishedSaved: false,
         preloadChain: Promise.resolve(),
         chapterCache,
         getChapter,
@@ -514,6 +660,11 @@ async function loadPdfSession(book, options, token) {
         startIndex,
         playingIndex: startIndex,
         queuedIndex: startIndex,
+        fraction: 0,
+        currentTitle: '',
+        progressReady: false,
+        finished: false,
+        finishedSaved: false,
         preloadChain: Promise.resolve(),
         chapterCache,
         getChapter,
@@ -557,6 +708,8 @@ async function continueAfterDrain() {
     await preloadAhead(token);
     if (!speech?.active || session !== current || token !== sessionToken) return;
     if (speech.drained && current.queuedIndex >= current.total - 1) {
+        current.finished = true;
+        persistSpeechProgress({force: true, finished: true});
         showNotice('已朗读到最后一章');
         stopSpeech();
     }
@@ -568,6 +721,7 @@ async function beginBookSpeech(book, options, voice) {
         showNotice('当前设备不支持听书');
         return false;
     }
+    await ensureBookProgressLoaded();
     const token = ++sessionToken;
     disposeSession();
     revokeCover();
@@ -627,6 +781,8 @@ async function beginBookSpeech(book, options, voice) {
         player.setVoice(voice);
         nextSession.playingIndex = startIndex;
         nextSession.queuedIndex = startIndex;
+        nextSession.currentTitle = info.title;
+        nextSession.fraction = 0;
         nextSession.preloadChain = Promise.resolve();
         setState({
             starting: false,
@@ -642,6 +798,9 @@ async function beginBookSpeech(book, options, voice) {
             showNotice('无法启动语音朗读');
             return false;
         }
+        nextSession.progressReady = true;
+        lastProgressPersistAt = 0;
+        persistSpeechProgress({force: true});
         void preloadAhead(token);
         return true;
     } catch (err) {

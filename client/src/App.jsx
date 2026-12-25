@@ -15,6 +15,7 @@ import NowPlayingPlayer from './components/NowPlayingPlayer.jsx';
 import {GlobalSpeechMiniBar, SpeechGlobalToast, SpeechPlayerOverlay} from './components/SpeechPlayerUi.jsx';
 import {SpeechModelModal} from './components/SpeechModelModal.jsx';
 import {initMusicPlayer, releaseMusicPlayer, useMusicSelector} from './musicPlayer.js';
+import {setBookProgressAuthorized} from './bookProgress.js';
 import {
     closeSpeechModelModal,
     confirmSpeechModelReady,
@@ -116,6 +117,10 @@ export default function App() {
             }
         };
     }, []);
+
+    useEffect(() => {
+        setBookProgressAuthorized(!!status?.authorized);
+    }, [status?.authorized]);
 
     useEffect(() => {
         if (status && !status.authorized) {

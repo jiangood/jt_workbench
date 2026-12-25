@@ -6,20 +6,27 @@ import {
     BOOK_SORTS,
     BOOKS_DIR,
     BOOKS_LIST_CACHE,
-    BOOKS_PROGRESS_CACHE,
     BOOKS_SIDECAR,
     BOOKS_SIDECAR_LEGACY,
     bookWithProgress,
-    emptyProgressFile,
     formatRelativeTime,
-    mergeBookProgress,
-    mergeProgressFiles,
-    moveBookProgress,
     normalizeBookSort,
-    progressFilesEqual,
     normalizeProgressFile,
     sortBooks,
 } from '../books.js';
+import {
+    ensureBookProgressLoaded,
+    flushBookProgress,
+    getBookProgressFile,
+    mergeRemoteBookProgress,
+    moveBookProgressKey,
+    resetBookProgress,
+    setBookProgressAuthorized,
+    setBookProgressSyncError,
+    updateBookProgress,
+    useBookProgressFile,
+    useBookProgressSyncError,
+} from '../bookProgress.js';
 import {ConfirmModal} from '../components/Modal.jsx';
 import BookReader from '../components/BookReader.jsx';
 import {extractBookCover} from '../bookCovers.js';
@@ -176,11 +183,11 @@ function isSupportedBook(file) {
 
 export default function BooksPage({status}) {
     const [books, setBooks] = useState([]);
-    const [progressFile, setProgressFile] = useState(emptyProgressFile());
+    const progressFile = useBookProgressFile();
+    const syncWarning = useBookProgressSyncError();
     const [loading, setLoading] = useState(false);
     const [offline, setOffline] = useState(false);
     const [error, setError] = useState('');
-    const [syncWarning, setSyncWarning] = useState('');
     const [message, setMessage] = useState('');
     const [keyword, setKeyword] = useState('');
     const [statusFilter, setStatusFilter] = useState('pending');
@@ -198,9 +205,6 @@ export default function BooksPage({status}) {
     const speechActive = !!speech.book && speech.status !== 'idle';
     const speechStarting = speech.starting;
 
-    const progressRef = useRef(emptyProgressFile());
-    const saveTimerRef = useRef(null);
-    const authorizedRef = useRef(!!status?.authorized);
     const inputRef = useRef(null);
     const booksRef = useRef([]);
     const mountedRef = useRef(true);
@@ -213,7 +217,7 @@ export default function BooksPage({status}) {
     const coverTaskRef = useRef(null);
 
     useEffect(() => {
-        authorizedRef.current = !!status?.authorized;
+        setBookProgressAuthorized(!!status?.authorized);
     }, [status?.authorized]);
 
     useEffect(() => {
@@ -241,39 +245,11 @@ export default function BooksPage({status}) {
         return () => window.clearTimeout(timer);
     }, [message]);
 
-    const cacheProgress = useCallback((data) => {
-        api.cacheSet(BOOKS_PROGRESS_CACHE, JSON.stringify(data)).catch(() => {});
-    }, []);
-
-    const writeProgressRemote = useCallback(async () => {
-        if (saveTimerRef.current) {
-            window.clearTimeout(saveTimerRef.current);
-            saveTimerRef.current = null;
-        }
-        if (!authorizedRef.current) return;
-        try {
-            await api.writeText(BOOKS_SIDECAR, JSON.stringify(progressRef.current));
-            setSyncWarning('');
-        } catch (err) {
-            setSyncWarning(`阅读进度已保存在本机，暂时无法同步到网盘：${errorText(err)}`);
-        }
-    }, []);
-
-    const scheduleProgressSave = useCallback(() => {
-        if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = window.setTimeout(() => {
-            saveTimerRef.current = null;
-            void writeProgressRemote();
-        }, 900);
-    }, [writeProgressRemote]);
+    const writeProgressRemote = useCallback(() => flushBookProgress(), []);
 
     const updateProgress = useCallback((key, patch) => {
-        const next = mergeBookProgress(progressRef.current, key, patch);
-        progressRef.current = next;
-        setProgressFile(next);
-        cacheProgress(next);
-        scheduleProgressSave();
-    }, [cacheProgress, scheduleProgressSave]);
+        updateBookProgress(key, patch);
+    }, []);
 
     const coverKeyOf = (book) => `${book?.id || ''}:${book?.version || ''}`;
 
@@ -444,36 +420,31 @@ export default function BooksPage({status}) {
     const applyRelocatedBook = useCallback((oldBook, entry, patch) => {
         const oldKey = oldBook.r2Key;
         const newKey = entry?.r2Key || oldKey;
-        const current = progressRef.current.items?.[oldKey];
+        const current = getBookProgressFile().items?.[oldKey];
         // 移动文件夹会改变书籍版本号（version 含路径 key），同步更新 CFI 版本，
         // 否则再次打开时已保存的阅读位置会被判定为旧版本而丢失。
         const versionPatch = entry?.version && current?.readCfi && current?.readCfiVersion === oldBook.version
             ? {readCfiVersion: entry.version}
             : {};
-        const nextProgress = moveBookProgress(
-            progressRef.current,
+        moveBookProgressKey(
             oldKey,
             newKey,
             {...versionPatch, ...(patch || {})},
             entry?.id || oldBook.id,
         );
-        progressRef.current = nextProgress;
-        setProgressFile(nextProgress);
-        cacheProgress(nextProgress);
-        scheduleProgressSave();
         setBooks((prev) => {
             const next = prev.map((item) => (item.id === oldBook.id ? {...item, ...entry} : item));
             api.cacheSet(BOOKS_LIST_CACHE, JSON.stringify(next)).catch(() => {});
             return next;
         });
-    }, [cacheProgress, scheduleProgressSave]);
+    }, []);
 
     const relocateBook = useCallback(async (book, finished, patch, options = {}) => {
         const oldKey = book.r2Key;
         try {
             const entry = await api.bookSetFinished(book.path, finished);
             applyRelocatedBook(book, entry, patch);
-            setSyncWarning('');
+            setBookProgressSyncError('');
             if (options.successMessage) setMessage(options.successMessage);
             return true;
         } catch (err) {
@@ -483,20 +454,14 @@ export default function BooksPage({status}) {
                 void writeProgressRemote();
             }
             if (options.errorPrefix) {
-                setSyncWarning(`${options.errorPrefix}：${errorText(err)}`);
+                setBookProgressSyncError(`${options.errorPrefix}：${errorText(err)}`);
             }
             return false;
         }
     }, [applyRelocatedBook, updateProgress, writeProgressRemote]);
 
     useEffect(() => () => {
-        if (saveTimerRef.current) {
-            window.clearTimeout(saveTimerRef.current);
-            saveTimerRef.current = null;
-        }
-        if (authorizedRef.current) {
-            api.writeText(BOOKS_SIDECAR, JSON.stringify(progressRef.current)).catch(() => {});
-        }
+        void flushBookProgress();
     }, []);
 
     const load = useCallback(async (forceRemote = false) => {
@@ -518,12 +483,7 @@ export default function BooksPage({status}) {
                 /* 忽略损坏的书架缓存 */
             }
         }
-        const cachedProgress = await api.cacheGet(BOOKS_PROGRESS_CACHE).catch(() => null);
-        if (cachedProgress != null) {
-            const prog = normalizeProgressFile(cachedProgress);
-            progressRef.current = prog;
-            setProgressFile(prog);
-        }
+        await ensureBookProgressLoaded();
         if (!forceRemote && hasCachedList) {
             setOffline(false);
             return;
@@ -541,16 +501,10 @@ export default function BooksPage({status}) {
             try {
                 const text = await readCloudText(BOOKS_SIDECAR, BOOKS_SIDECAR_LEGACY);
                 const remoteProgress = normalizeProgressFile(text);
-                const mergedProgress = mergeProgressFiles(progressRef.current, remoteProgress);
-                progressRef.current = mergedProgress;
-                setProgressFile(mergedProgress);
-                cacheProgress(mergedProgress);
-                setSyncWarning('');
-                if (!progressFilesEqual(mergedProgress, remoteProgress)) {
-                    scheduleProgressSave();
-                }
+                await mergeRemoteBookProgress(remoteProgress);
+                setBookProgressSyncError('');
             } catch (err) {
-                setSyncWarning(`读取网盘阅读进度失败，已使用本机缓存：${errorText(err)}`);
+                setBookProgressSyncError(`读取网盘阅读进度失败，已使用本机缓存：${errorText(err)}`);
             }
         } catch (err) {
             if (hasCachedList) {
@@ -564,7 +518,7 @@ export default function BooksPage({status}) {
         } finally {
             setLoading(false);
         }
-    }, [status?.authorized, cacheProgress, scheduleProgressSave]);
+    }, [status?.authorized]);
 
     useEffect(() => {
         if (status?.authorized) {
@@ -575,14 +529,12 @@ export default function BooksPage({status}) {
             coverQueuedRef.current.clear();
             coverFailedRef.current.clear();
             setBooks([]);
-            setProgressFile(emptyProgressFile());
-            progressRef.current = emptyProgressFile();
+            resetBookProgress();
             setReadingBook(null);
             setCoverBusyId('');
             setCoverUrls({});
             setError('');
             setOffline(false);
-            setSyncWarning('');
             setStatusFilter('pending');
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -660,7 +612,7 @@ export default function BooksPage({status}) {
     const closeReader = () => {
         const closing = readingBook;
         setReadingBook(null);
-        const status = closing ? progressRef.current.items[closing.r2Key]?.status : null;
+        const status = closing ? getBookProgressFile().items?.[closing.r2Key]?.status : null;
         if (closing && status === 'read' && !closing.finishedFolder) {
             void relocateBook(closing, true, null, {
                 successMessage: `《${closing.title}》已读完，已移动到「已读完」文件夹`,

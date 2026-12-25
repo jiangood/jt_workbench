@@ -270,12 +270,13 @@ export function splitSpeechText(text, max = MAX_CHUNK) {
  * 状态：idle / speaking / paused，通过 onState 回传。
  */
 export class SpeechPlayer {
-    constructor({onState, onDrained, onNotice, onError, onChapter, onBusy, onText, onSleepTimer} = {}) {
+    constructor({onState, onDrained, onNotice, onError, onChapter, onChunk, onBusy, onText, onSleepTimer} = {}) {
         this.onState = onState
         this.onDrained = onDrained
         this.onNotice = onNotice
         this.onError = onError
         this.onChapter = onChapter
+        this.onChunk = onChunk
         this.onBusy = onBusy
         this.onText = onText
         this.onSleepTimer = onSleepTimer
@@ -367,6 +368,14 @@ export class SpeechPlayer {
         }
     }
 
+    notifyChunk(meta) {
+        try {
+            this.onChunk?.(meta)
+        } catch {
+            /* 调用方已卸载 */
+        }
+    }
+
     setBusy(value) {
         const next = String(value || '')
         if (this.busy === next) return
@@ -393,7 +402,9 @@ export class SpeechPlayer {
         this.active = true
         this.paused = false
         this.drained = false
-        this.segmentMeta = list.map(() => meta || null)
+        this.segmentMeta = list.map((_, index) => (
+            meta ? {...meta, chunkIndex: index, chunkCount: list.length} : null
+        ))
         this.currentChapterKey = meta?.key ?? null
         this.lastProgressAt = Date.now()
         this.setBusy('')
@@ -414,10 +425,13 @@ export class SpeechPlayer {
         if (!list.length) return false
         // 与原生保持一致：只有“队列已播完且未暂停”时，原生才会清空旧队列并从 0 开始
         const reset = this.drained && !this.paused
+        const metas = list.map((_, index) => (
+            meta ? {...meta, chunkIndex: index, chunkCount: list.length} : null
+        ))
         if (reset) {
-            this.segmentMeta = list.map(() => meta || null)
+            this.segmentMeta = metas
         } else {
-            this.segmentMeta.push(...list.map(() => meta || null))
+            this.segmentMeta.push(...metas)
         }
         this.drained = false
         this.lastProgressAt = Date.now()
@@ -612,6 +626,7 @@ export class SpeechPlayer {
                         this.currentChapterKey = key
                         this.notifyChapter(meta)
                     }
+                    this.notifyChunk(meta)
                 }
                 break
             }
