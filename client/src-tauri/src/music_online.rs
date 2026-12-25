@@ -1485,10 +1485,35 @@ fn netease_song_album(obj: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
+fn level_bitrate_kbps(song: &Value, key: &str) -> Option<u32> {
+    let br = song
+        .get(key)
+        .and_then(|item| item.get("br"))
+        .and_then(Value::as_u64)?;
+    let kbps = (br / 1000) as u32;
+    (kbps > 0).then_some(kbps)
+}
+
+fn netease_quality_hint(song: &Value) -> Option<String> {
+    let mut kbps = ["h", "m", "l"]
+        .iter()
+        .filter_map(|key| level_bitrate_kbps(song, key))
+        .max()
+        .or_else(|| {
+            song.get("privilege")
+                .and_then(|privilege| privilege.get("fl"))
+                .and_then(Value::as_u64)
+                .map(|br| (br / 1000) as u32)
+                .filter(|value| *value > 0)
+        })?;
+    kbps = kbps.min(320);
+    Some(format!("最高 {kbps}kbps"))
+}
+
 async fn search_netease_songs(keyword: &str, limit: usize) -> Result<Vec<OnlineSong>, String> {
     ensure_source_ready("netease")?;
     let payload = get_api_json_with_headers(
-        &format!("{NETEASE_API}/search/get/web"),
+        &format!("{NETEASE_API}/cloudsearch/pc"),
         &[
             ("s", keyword.to_string()),
             ("type", "1".into()),
@@ -1534,6 +1559,7 @@ async fn search_netease_songs(keyword: &str, limit: usize) -> Result<Vec<OnlineS
         let album = netease_song_album(&song);
         let duration = ms_duration_to_seconds(song.get("duration"))
             .or_else(|| ms_duration_to_seconds(song.get("dt")));
+        let quality = netease_quality_hint(&song);
         out.push(OnlineSong {
             source: "netease".into(),
             id,
@@ -1541,7 +1567,7 @@ async fn search_netease_songs(keyword: &str, limit: usize) -> Result<Vec<OnlineS
             artist,
             album,
             duration,
-            quality: None,
+            quality,
             cover: None,
         });
     }
@@ -1594,6 +1620,22 @@ fn join_names(value: Option<&Value>) -> Option<String> {
         None
     } else {
         Some(names.join(" / "))
+    }
+}
+
+fn qq_quality_hint(song: &Value) -> Option<String> {
+    let file = song.get("file")?;
+    let has_size = |key: &str| {
+        file.get(key)
+            .and_then(Value::as_u64)
+            .is_some_and(|value| value > 0)
+    };
+    if has_size("size_320mp3") {
+        Some("最高 320kbps".into())
+    } else if has_size("size_128mp3") {
+        Some("最高 128kbps".into())
+    } else {
+        None
     }
 }
 
@@ -1665,6 +1707,7 @@ async fn search_qq_songs_direct(keyword: &str, limit: usize) -> Result<Vec<Onlin
             .and_then(Value::as_str)
             .filter(|mid| !mid.trim().is_empty())
             .map(|mid| format!("https://y.qq.com/music/photo_new/T002R300x300M000{mid}.jpg"));
+        let quality = qq_quality_hint(&song);
         out.push(OnlineSong {
             source: "qq".into(),
             id: mid,
@@ -1672,7 +1715,7 @@ async fn search_qq_songs_direct(keyword: &str, limit: usize) -> Result<Vec<Onlin
             artist,
             album,
             duration,
-            quality: None,
+            quality,
             cover,
         });
     }
@@ -2553,6 +2596,30 @@ mod tests {
         assert_eq!(kuwo_field(&entries[0], "MUSICRID").as_deref(), Some("MUSIC_51685512"));
         assert_eq!(kuwo_field(&entries[0], "DURATION").as_deref(), Some("269"));
         assert_eq!(kuwo_quality_hint(&entries[0]).as_deref(), Some("最高 320kbps"));
+    }
+
+    #[test]
+    fn search_quality_hints_are_extracted() {
+        let netease = serde_json::json!({
+            "h": {"br": 320000},
+            "m": {"br": 192000},
+            "l": {"br": 128000},
+            "privilege": {"fl": 320000}
+        });
+        assert_eq!(netease_quality_hint(&netease).as_deref(), Some("最高 320kbps"));
+        let netease_low = serde_json::json!({"l": {"br": 128000}});
+        assert_eq!(netease_quality_hint(&netease_low).as_deref(), Some("最高 128kbps"));
+        let netease_none = serde_json::json!({});
+        assert_eq!(netease_quality_hint(&netease_none), None);
+
+        let qq_high = serde_json::json!({
+            "file": {"size_128mp3": 4000000, "size_320mp3": 10000000}
+        });
+        assert_eq!(qq_quality_hint(&qq_high).as_deref(), Some("最高 320kbps"));
+        let qq_standard = serde_json::json!({"file": {"size_128mp3": 4000000}});
+        assert_eq!(qq_quality_hint(&qq_standard).as_deref(), Some("最高 128kbps"));
+        let qq_none = serde_json::json!({"file": {}});
+        assert_eq!(qq_quality_hint(&qq_none), None);
     }
 
     #[test]

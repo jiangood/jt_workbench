@@ -399,7 +399,7 @@ export default function OnlineMusicModal({
                     <div className="online-confirm" role="status">
                         <div>
                             将用「{sourceLabel(pending.song.source)} · {pending.song.title}
-                            {pending.song.quality ? ` · 最高 ${pending.song.quality}` : ''}」替换当前歌曲
+                            {pending.song.quality ? ` · ${pending.song.quality}` : ''}」替换当前歌曲
                             《{replaceTrack?.title || '未命名音乐'}》，替换后旧音频文件会被删除。
                         </div>
                         <div className="online-confirm-actions">
@@ -436,7 +436,6 @@ export default function OnlineMusicModal({
                             song.artist || '未知歌手',
                             song.album,
                             Number(song.duration) > 0 ? formatDurationSeconds(song.duration) : '',
-                            song.quality ? `最高 ${song.quality}` : '',
                         ].filter(Boolean);
                         return (
                             <div

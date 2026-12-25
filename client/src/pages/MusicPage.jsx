@@ -980,7 +980,7 @@ export default function MusicPage({status}) {
                                                 编辑音频标签
                                             </button>
                                             <button onClick={() => openOnlineSearch(track)} disabled={renaming}>
-                                                在线更换更好版本
+                                                重新搜索
                                             </button>
                                             {cached ? (
                                                 <button className="danger" onClick={() => askRemoveCache(track)}>
