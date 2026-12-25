@@ -257,15 +257,6 @@ function BookOpenIcon() {
     );
 }
 
-function StopIcon() {
-    return (
-        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor"
-             strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <rect x="6.5" y="6.5" width="11" height="11" rx="2.2"/>
-        </svg>
-    );
-}
-
 function CheckIcon() {
     return (
         <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor"
@@ -632,36 +623,20 @@ export function SpeechPlayerOverlay() {
                                 <SkipIcon direction={1}/>
                             </button>
                         </div>
-                        <button
-                            type="button"
-                            className="listen-side-btn is-danger"
-                            onClick={stopSpeech}
-                            aria-label="停止听书"
-                            title="停止听书"
-                        >
-                            <StopIcon/>
-                            <span>停止</span>
-                        </button>
+                        <span className="listen-controls-spacer" aria-hidden="true"/>
                     </div>
 
                     <div className="listen-bottom-gap" aria-hidden="true"/>
-                </div>
 
-                <section className="listen-card" aria-label="当前朗读内容">
-                    <div className="listen-card-handle" aria-hidden="true"/>
-                    <div className="listen-card-row">
-                        <div className="listen-card-cover">
-                            {speech.coverUrl ? (
-                                <img src={speech.coverUrl} alt="" draggable={false}/>
-                            ) : coverChar}
-                        </div>
+                    <section className="listen-card" aria-label="当前朗读内容">
+                        <div className="listen-card-handle" aria-hidden="true"/>
                         <div className="listen-card-copy">
                             <div className="listen-card-overline">{cardOverline}</div>
                             <div className="listen-card-title" title={cardTitle}>{cardTitle}</div>
                             <div className="listen-card-sub" title={cardText}>{cardText}</div>
                         </div>
-                    </div>
-                </section>
+                    </section>
+                </div>
             </div>
 
             {sheet ? (
