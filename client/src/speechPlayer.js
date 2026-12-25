@@ -26,7 +26,7 @@ import {
     saveSpeechVolume,
     speechSupported,
     speechTitleInBody,
-    splitSpeechTextDetailed,
+    splitSpeechText,
 } from './speech.js';
 
 function clamp(n, min, max) {
@@ -580,23 +580,12 @@ async function loadEpubSession(book, options, token) {
             }
         }
         const chunks = [];
-        const paragraphEnds = [];
         if (node) {
             const bodyText = domToText(node);
-            if (title && !speechTitleInBody(title, bodyText)) {
-                const titleChunks = splitSpeechTextDetailed(title);
-                for (const item of titleChunks) {
-                    chunks.push(item.text);
-                    paragraphEnds.push(!!item.paragraphEnd);
-                }
-                if (paragraphEnds.length) paragraphEnds[paragraphEnds.length - 1] = true;
-            }
-            for (const item of splitSpeechTextDetailed(bodyText)) {
-                chunks.push(item.text);
-                paragraphEnds.push(!!item.paragraphEnd);
-            }
+            if (title && !speechTitleInBody(title, bodyText)) chunks.push(...splitSpeechText(title));
+            chunks.push(...splitSpeechText(bodyText));
         }
-        const entry = {index, href, title, chunks, paragraphEnds};
+        const entry = {index, href, title, chunks};
         chapterCache.set(index, entry);
         return entry;
     };
@@ -671,10 +660,8 @@ async function loadPdfSession(book, options, token) {
             if (item?.hasEOL) text += '\n';
         }
         const title = `第 ${index + 1} / ${total} 页`;
-        const detailed = splitSpeechTextDetailed(text);
-        const chunks = detailed.map((item) => item.text);
-        const paragraphEnds = detailed.map((item) => !!item.paragraphEnd);
-        const entry = {index, href: String(index), title, chunks, paragraphEnds};
+        const chunks = splitSpeechText(text);
+        const entry = {index, href: String(index), title, chunks};
         chapterCache.set(index, entry);
         return entry;
     };
@@ -716,7 +703,7 @@ async function preloadAhead(token) {
                 if (token !== sessionToken || !speech?.active || session !== active) return;
                 if (info?.chunks?.length) {
                     const meta = {index: nextIndex, href: info.href, title: info.title, key: nextIndex};
-                    speech.append(info.chunks, info.title, active.book.title, meta, info.paragraphEnds);
+                    speech.append(info.chunks, info.title, active.book.title, meta);
                 }
                 active.queuedIndex = Math.max(active.queuedIndex, nextIndex);
             }
@@ -827,7 +814,7 @@ async function beginBookSpeech(book, options, voice) {
             status: 'speaking',
         });
         const meta = {index: startIndex, href: info.href, title: info.title, key: startIndex};
-        if (!player.start(info.chunks, info.title, normalizedBook.title, meta, info.paragraphEnds)) {
+        if (!player.start(info.chunks, info.title, normalizedBook.title, meta)) {
             cleanupAfterStop();
             showNotice('无法启动语音朗读');
             return false;

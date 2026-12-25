@@ -64,11 +64,10 @@ internal class MossTtsEngine(
         val allChunks = ArrayList<FloatArray>()
         var total = 0
         val pauseSamples = (sampleRate * INTER_CHUNK_PAUSE_SECONDS).toInt()
-        val random = Random(SEED)
         for ((index, tokenIds) in tokenChunks.withIndex()) {
             checkCancelled(isCancelled)
             if (tokenIds.isEmpty()) continue
-            val pcm = synthesizeTokens(tokenIds, voice, random, isCancelled)
+            val pcm = synthesizeTokens(tokenIds, voice, isCancelled)
             if (pcm.isEmpty()) continue
             allChunks.add(pcm)
             total += pcm.size
@@ -101,14 +100,13 @@ internal class MossTtsEngine(
     private fun synthesizeTokens(
         textTokenIds: IntArray,
         voice: BuiltinVoice,
-        random: Random,
         isCancelled: () -> Boolean,
     ): FloatArray {
         checkCancelled(isCancelled)
         val inputRows = buildInputRows(textTokenIds, voice)
         checkCancelled(isCancelled)
         val prefillResult = runPrefill(inputRows)
-        val audioTokens = runDecode(prefillResult, manifest.generationDefaults.maxNewFrames, random, isCancelled)
+        val audioTokens = runDecode(prefillResult, manifest.generationDefaults.maxNewFrames, isCancelled)
         checkCancelled(isCancelled)
         val pcm = decodeAudioTokens(audioTokens)
         checkCancelled(isCancelled)
@@ -211,7 +209,6 @@ internal class MossTtsEngine(
     private fun runDecode(
         prefillResult: PrefillResult,
         maxFrames: Int,
-        random: Random,
         isCancelled: () -> Boolean,
     ): List<IntArray> {
         val cfg = manifest.ttsConfig
@@ -221,6 +218,7 @@ internal class MossTtsEngine(
         val previousTokenSets = Array(cfg.nVq) { HashSet<Int>() }
         val decodePastInputNames = ttsMeta.onnx.decodeInputNames.drop(2)
         val decodePresentOutputNames = ttsMeta.onnx.decodeOutputNames.drop(1)
+        val random = Random(SEED)
         var pastValidLengths = prefillResult.pastValidLengths
         var globalHidden = prefillResult.globalHidden
         var pastResult: OrtSession.Result? = prefillResult.pastResult

@@ -52,7 +52,6 @@ pub async fn tts_start(
     volume: Option<f64>,
     book_title: Option<String>,
     sid: Option<i64>,
-    paragraph_ends: Option<Vec<bool>>,
 ) -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
@@ -65,13 +64,12 @@ pub async fn tts_start(
                 "rate": rate.unwrap_or(1.0),
                 "volume": volume.unwrap_or(1.0),
                 "sid": sid.unwrap_or(0),
-                "paragraphEnds": paragraph_ends.unwrap_or_default(),
             }),
         )
         .await?;
     }
     #[cfg(not(target_os = "android"))]
-    let _ = (chunks, title, rate, volume, book_title, sid, paragraph_ends);
+    let _ = (chunks, title, rate, volume, book_title, sid);
     Ok(())
 }
 
@@ -80,7 +78,6 @@ pub async fn tts_append(
     chunks: Vec<String>,
     title: String,
     book_title: Option<String>,
-    paragraph_ends: Option<Vec<bool>>,
 ) -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
@@ -90,13 +87,12 @@ pub async fn tts_append(
                 "chunks": chunks,
                 "title": title,
                 "bookTitle": book_title.unwrap_or_default(),
-                "paragraphEnds": paragraph_ends.unwrap_or_default(),
             }),
         )
         .await?;
     }
     #[cfg(not(target_os = "android"))]
-    let _ = (chunks, title, book_title, paragraph_ends);
+    let _ = (chunks, title, book_title);
     Ok(())
 }
 

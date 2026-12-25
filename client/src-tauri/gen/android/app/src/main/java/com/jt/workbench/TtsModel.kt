@@ -193,11 +193,11 @@ object TtsModel {
     )
 
     /**
-     * MOSS 自回归解码的 CPU 线程数：朗读效果优先，使用设备全部可用核心尽快完成合成，
-     * 让预取缓冲始终领先播放，减少句间与段间等待（不再为控制发热限制线程数）。
+     * MOSS 自回归解码的 CPU 线程数：限制在 3 线程以内，避免 6/8 核全开导致手机持续发烫；
+     * 降低并行核数以压低 CPU 峰值功耗，配合播放缓冲仍可连续朗读。
      */
     fun mossThreadCount(): Int =
-        Runtime.getRuntime().availableProcessors().coerceAtLeast(2)
+        minOf(3, Runtime.getRuntime().availableProcessors().coerceAtLeast(2))
 
     /** 旧版听书模型（MeloTTS / Kokoro / Piper 音色）已不再使用，启动时清理以释放空间。 */
     fun cleanupLegacy(context: Context) {
