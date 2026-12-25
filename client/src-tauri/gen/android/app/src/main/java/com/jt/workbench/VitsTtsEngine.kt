@@ -8,13 +8,14 @@ import java.io.Closeable
 import java.io.File
 
 /**
- * 端侧离线语音 Piper VITS（zh_CN-xiao_ya-medium INT8）推理。
+ * 端侧离线语音 Piper VITS（中文单音色 INT8）推理，按 [modelFile] 加载对应音色模型。
  *
  * <p>使用 sherpa-onnx 运行 VITS 非自回归模型，单音色、22.05kHz 输出，
  * CPU 推理耗时远低于自回归大模型，适合手机长时间听书。</p>
  */
 class VitsTtsEngine(
     modelDir: File,
+    modelFile: String,
     private val cpuThreads: Int = 2,
 ) : Closeable {
     private val tts: OfflineTts
@@ -23,7 +24,7 @@ class VitsTtsEngine(
         val config = OfflineTtsConfig(
             model = OfflineTtsModelConfig(
                 vits = OfflineTtsVitsModelConfig(
-                    model = File(modelDir, MODEL_FILE).absolutePath,
+                    model = File(modelDir, modelFile).absolutePath,
                     lexicon = File(modelDir, "lexicon.txt").absolutePath,
                     tokens = File(modelDir, "tokens.txt").absolutePath,
                 ),
@@ -66,10 +67,6 @@ class VitsTtsEngine(
 
     private fun checkCancelled(isCancelled: () -> Boolean) {
         if (isCancelled()) throw SynthesisCancelledException()
-    }
-
-    companion object {
-        private const val MODEL_FILE = "zh_CN-xiao_ya-medium.onnx"
     }
 }
 

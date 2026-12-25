@@ -101,6 +101,7 @@ class TtsService : Service() {
     }
     @Volatile
     private var ttsEngine: VitsTtsEngine? = null
+    private var loadedVoiceId = TtsModel.DEFAULT_VOICE_INDEX
     private var neuralMode = false
     private var neuralLoading = false
     private var prepareToken = 0
@@ -264,11 +265,13 @@ class TtsService : Service() {
     private fun speechReady(): Boolean = !neuralLoading && neuralMode
 
     private fun playOrPrepare() {
-        if (neuralMode) {
+        if (neuralMode && loadedVoiceId == TtsModel.normalizeVoice(voiceId) && ttsEngine != null) {
             requestAudioFocus()
             playCurrent()
             return
         }
+        // 音色切换后需要重新加载对应模型
+        if (neuralMode || ttsEngine != null) releaseEngine()
         prepareNeuralThenPlay()
     }
 
@@ -290,16 +293,19 @@ class TtsService : Service() {
     private fun loadNeuralAsync(rid: Int, token: Int) {
         neuralLoading = true
         emit("loading")
+        val targetIndex = TtsModel.normalizeVoice(voiceId)
+        val targetVoice = TtsModel.voice(targetIndex)
         neuralExecutor.execute {
             var loaded: VitsTtsEngine? = null
             var missingModel = false
             try {
-                if (!TtsModel.installed(this)) {
+                if (!targetVoice.installed(this)) {
                     missingModel = true
                 } else {
                     if (rid != runId || token != prepareToken) return@execute
                     loaded = VitsTtsEngine(
-                        modelDir = TtsModel.ttsModelDir(this),
+                        modelDir = targetVoice.modelDir(this),
+                        modelFile = targetVoice.modelFile,
                         cpuThreads = 2,
                     )
                 }
@@ -322,6 +328,7 @@ class TtsService : Service() {
                 neuralLoading = false
                 if (loaded != null) {
                     ttsEngine = loaded
+                    loadedVoiceId = targetIndex
                     neuralMode = true
                     updateNotification()
                     if (speaking && !paused) {
@@ -353,6 +360,7 @@ class TtsService : Service() {
     private fun releaseEngine() {
         val engine = ttsEngine
         ttsEngine = null
+        loadedVoiceId = -1
         neuralMode = false
         if (engine == null) return
         try {
@@ -493,15 +501,22 @@ class TtsService : Service() {
         applyPlaybackSpeed()
     }
 
-    /** 切换音色（内置参考音频索引）；播放中立即从当前句按新音色重新合成 */
+    /** 切换音色（不同音色对应不同模型）；播放中立即从当前句按新音色重新加载并合成 */
     fun setVoice(value: Int) {
-        val requested = value.coerceAtLeast(0)
+        val requested = TtsModel.normalizeVoice(value)
         if (requested == voiceId) return
         voiceId = requested
         if (!speaking) return
         cancelPendingSynth()
         releasePlayer()
-        if (!paused && neuralMode && !neuralLoading) {
+        val sameEngine = neuralMode && !neuralLoading && loadedVoiceId == requested
+        if (!sameEngine) {
+            // 音色对应独立模型：释放旧引擎并异步加载新音色模型，完成后自动从当前句继续
+            releaseEngine()
+            prepareNeuralThenPlay()
+            return
+        }
+        if (!paused) {
             emit("voice-switching")
             playCurrent(suppressBuffering = true)
         }

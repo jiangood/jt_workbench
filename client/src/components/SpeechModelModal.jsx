@@ -1,20 +1,28 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {api, errorText} from '../api.js';
 import {formatBytes} from '../notes.js';
-import {listenSpeechModelEvent, normalizeSpeechModelStatus} from '../speech.js';
+import {
+    DEFAULT_SPEECH_VOICE,
+    SPEECH_VOICES,
+    formatSpeechVoice,
+    listenSpeechModelEvent,
+    normalizeSpeechModelStatus,
+} from '../speech.js';
 import {Modal} from './Modal.jsx';
 
 const EMPTY_MODEL = normalizeSpeechModelStatus(null);
 
 /**
- * 离线语音模型下载界面：展示模型体积/进度/当前文件，支持断点续传、取消与失败重试。
- * 模型不随 APK 打包，首次听书按需下载（INT8 量化版）；关闭窗口不会中断下载，
- * 由 Android 前台下载服务继续执行。
+ * 离线语音模型下载界面：展示各音色模型体积/进度/当前文件，支持断点续传、取消与失败重试。
+ * 模型不随 APK 打包，每个音色独立约 20MB（INT8 量化版），首次使用某音色按需下载；
+ * 关闭窗口不会中断下载，由 Android 前台下载服务继续执行。
  */
 export function SpeechModelModal({
     open,
     intent = 'start',
     notice = '',
+    voice = DEFAULT_SPEECH_VOICE,
+    onVoiceChange,
     onClose,
     onReady,
 }) {
@@ -25,12 +33,14 @@ export function SpeechModelModal({
     const [sessionNotice, setSessionNotice] = useState('');
     const [cancelling, setCancelling] = useState(false);
     const eventVersionRef = useRef(0);
+    const selectedVoice = Number(voice);
+    const voiceLabel = formatSpeechVoice(selectedVoice);
 
     const fetchStatus = useCallback(async () => {
         const version = eventVersionRef.current;
         setLoading(true);
         try {
-            const raw = await api.ttsModelStatus();
+            const raw = await api.ttsModelStatus(selectedVoice);
             if (version !== eventVersionRef.current) return;
             setModel(normalizeSpeechModelStatus(raw));
         } catch (err) {
@@ -40,7 +50,7 @@ export function SpeechModelModal({
         } finally {
             if (version === eventVersionRef.current) setLoading(false);
         }
-    }, []);
+    }, [selectedVoice]);
 
     useEffect(() => {
         if (open) return;
@@ -62,8 +72,9 @@ export function SpeechModelModal({
         setSessionNotice(notice || '');
         void fetchStatus();
         const dispose = listenSpeechModelEvent((payload) => {
-            eventVersionRef.current += 1;
             const next = normalizeSpeechModelStatus(payload);
+            if (next.sid >= 0 && next.sid !== selectedVoice) return;
+            eventVersionRef.current += 1;
             setModel(next);
             setLoading(false);
             setActionBusy(false);
@@ -72,7 +83,7 @@ export function SpeechModelModal({
             }
         });
         return dispose;
-    }, [open, notice, fetchStatus]);
+    }, [open, notice, selectedVoice, fetchStatus]);
 
     useEffect(() => {
         if (!open) return undefined;
@@ -89,7 +100,7 @@ export function SpeechModelModal({
         setActionError('');
         setSessionNotice('');
         try {
-            const raw = await api.ttsDownloadModel();
+            const raw = await api.ttsDownloadModel(selectedVoice);
             const next = normalizeSpeechModelStatus(raw);
             setModel((prev) => {
                 if (prev
@@ -105,14 +116,14 @@ export function SpeechModelModal({
         } finally {
             setActionBusy(false);
         }
-    }, [actionBusy]);
+    }, [actionBusy, selectedVoice]);
 
     const cancelDownload = useCallback(async () => {
         if (actionBusy || cancelling) return;
         setCancelling(true);
         setActionError('');
         try {
-            const raw = await api.ttsCancelModelDownload();
+            const raw = await api.ttsCancelModelDownload(selectedVoice);
             const next = normalizeSpeechModelStatus(raw);
             if (next.status !== 'downloading' && next.status !== 'queued') {
                 eventVersionRef.current += 1;
@@ -123,7 +134,7 @@ export function SpeechModelModal({
             setCancelling(false);
             setActionError(`取消下载失败：${errorText(err)}`);
         }
-    }, [actionBusy, cancelling]);
+    }, [actionBusy, cancelling, selectedVoice]);
 
     if (!open) return null;
 
@@ -141,7 +152,7 @@ export function SpeechModelModal({
         ? `${state.fileName}${state.fileIndex >= 0 && state.fileCount > 0 ? `（${state.fileIndex + 1}/${state.fileCount}）` : ''}`
         : '';
     const errorMessage = actionError || (failed ? (state.error || '网络异常或下载服务器不可用') : '');
-    const sizeLabel = state.sizeLabel || '约 180MB';
+    const sizeLabel = state.sizeLabel || '约 20MB';
 
     const progressBar = (value) => (
         <div className="progress-track speech-model-progress" role="progressbar"
@@ -163,7 +174,7 @@ export function SpeechModelModal({
                     </>
                 );
             }
-            return <button className="btn primary" onClick={onClose}>完成</button>;
+            return <button className="btn primary" onClick={onReady}>完成</button>;
         }
         if (activeDownload) {
             return (
@@ -198,15 +209,33 @@ export function SpeechModelModal({
                 <div className="speech-model-hero">
                     <span className="speech-model-badge">端侧离线语音</span>
                     <p className="speech-model-desc">
-                        Piper VITS 端侧离线语音（INT8 量化版，中文单音色），体量小、推理快、功耗低。
-                        下载一次即可离线朗读整本书，不依赖系统 TTS，也不占用百度网盘空间。
+                        Piper VITS 端侧离线语音（INT8 量化版，中文单音色），每个音色约 20MB，
+                        体量小、推理快、功耗低。下载一次即可离线朗读整本书，不依赖系统 TTS，也不占用百度网盘空间。
                     </p>
                     <div className="speech-model-meta">
+                        <span>当前音色 {voiceLabel}</span>
                         <span>模型大小 {sizeLabel}</span>
-                        <span>中文女声</span>
                         <span>支持断点续传</span>
                     </div>
                 </div>
+
+                {SPEECH_VOICES.length > 1 ? (
+                    <div className="speech-model-voices" role="radiogroup" aria-label="选择音色">
+                        {SPEECH_VOICES.map((item) => (
+                            <button
+                                key={item.value}
+                                type="button"
+                                role="radio"
+                                aria-checked={selectedVoice === item.value}
+                                className={`speech-model-voice${selectedVoice === item.value ? ' is-active' : ''}`}
+                                onClick={() => onVoiceChange?.(item.value)}
+                                disabled={selectedVoice === item.value}
+                            >
+                                {item.label}
+                            </button>
+                        ))}
+                    </div>
+                ) : null}
 
                 {sessionNotice && !installed ? (
                     <div className="speech-model-notice" role="status">{sessionNotice}</div>
@@ -230,7 +259,7 @@ export function SpeechModelModal({
                     </div>
                 ) : installed ? (
                     <div className="speech-model-box is-success">
-                        <div className="speech-model-state">离线语音模型已就绪</div>
+                        <div className="speech-model-state">「{voiceLabel}」离线语音模型已就绪</div>
                         <div className="field-hint">
                             已下载并通过文件校验，可以开始听书；锁屏或切到后台会继续朗读。
                         </div>
@@ -243,7 +272,7 @@ export function SpeechModelModal({
                                     ? '正在取消下载…'
                                     : status === 'queued'
                                         ? '等待开始下载…'
-                                        : '正在下载离线语音模型'}
+                                        : `正在下载「${voiceLabel}」离线语音模型`}
                             </span>
                             <strong>{percent}%</strong>
                         </div>
@@ -259,7 +288,7 @@ export function SpeechModelModal({
                 ) : failed ? (
                     <div className="speech-model-box is-error">
                         <div className="speech-model-row">
-                            <span className="speech-model-state">离线语音模型下载失败</span>
+                            <span className="speech-model-state">「{voiceLabel}」离线语音模型下载失败</span>
                             {percent > 0 ? <strong>{percent}%</strong> : null}
                         </div>
                         {percent > 0 ? progressBar(percent) : null}
@@ -278,7 +307,7 @@ export function SpeechModelModal({
                     <div className="speech-model-box">
                         <div className="speech-model-row">
                             <span className="speech-model-state">
-                                {partial ? '已下载部分离线语音模型' : '尚未下载离线语音模型'}
+                                {partial ? '已下载部分离线语音模型' : '尚未下载该音色的离线语音模型'}
                             </span>
                             {partial && percent > 0 ? <strong>{percent}%</strong> : null}
                         </div>
@@ -289,7 +318,7 @@ export function SpeechModelModal({
                             </div>
                         ) : null}
                         <div className="field-hint">
-                            首次听书需下载 {sizeLabel} 模型到本机应用目录，建议在 Wi-Fi 环境下进行；
+                            首次使用「{voiceLabel}」需下载 {sizeLabel} 模型到本机应用目录，建议在 Wi-Fi 环境下进行；
                             下载完成后会逐个文件校验，后续离线可用。
                         </div>
                     </div>
@@ -298,7 +327,7 @@ export function SpeechModelModal({
                 {actionError && !failed ? <div className="speech-model-error">{actionError}</div> : null}
 
                 <p className="field-hint speech-model-tip">
-                    模型文件保存在应用私有目录。下载服务会自动尝试多个镜像，网络中断后重新点击即可续传。
+                    模型文件保存在应用私有目录，每个音色独立一份；下载服务会自动尝试多个镜像，网络中断后重新点击即可续传。
                 </p>
             </div>
         </Modal>

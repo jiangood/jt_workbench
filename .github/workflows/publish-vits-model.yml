@@ -1,12 +1,12 @@
 name: publish-vits-model
 
 # 手动构建并发布固定版本的端侧离线语音模型到独立 prerelease。
-# 模型资产不随普通客户端版本发布；tag 必须与 build-vits-model.mjs 中 VITS_MODEL_RELEASE_TAG 一致。
+# 模型资产不随普通客户端版本发布；tag 必须与 build-vits-model.mjs 中 VOICE_MODELS 的 releaseTag 一致。
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "模型发布 tag（例如 vits-model-v2）"
+        description: "模型发布 tag（例如 vits-model-v2 或 vits-model-v1）"
         required: true
         default: vits-model-v2
         type: string
@@ -43,8 +43,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          expected=$(sed -n "s/.*VITS_MODEL_RELEASE_TAG = '\([^']*\)'.*/\1/p" client/scripts/build-vits-model.mjs | head -1)
-          if [[ -z "$expected" || "$TAG" != "$expected" ]]; then
+          expected=$(grep -o "releaseTag: '[^']*'" client/scripts/build-vits-model.mjs | sed "s/.*'\([^']*\)'/\1/" | sort -u | tr '\n' ' ')
+          if [[ -z "$expected" || " $expected " != *" $TAG "* ]]; then
             echo "::error::tag 与脚本不一致：input=$TAG script=${expected:-none}"
             exit 1
           fi
@@ -53,11 +53,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: client/.vits-model-cache
-          key: vits-piper-xiao_ya-medium-int8-eab027e1
+          key: vits-piper-zh-cn-xiao_ya-eab027e1-chaowen-f5f7c862
 
       - name: Build model assets
         working-directory: client
-        run: node scripts/build-vits-model.mjs --release-dir ../dist/vits
+        run: node scripts/build-vits-model.mjs --tag "$TAG" --release-dir ../dist/vits
 
       - name: Publish fixed prerelease
         shell: bash

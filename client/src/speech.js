@@ -20,9 +20,10 @@ const STALL_MS = 120000
 /** 可选语速，和阅读设置抽屉保持一致 */
 export const SPEECH_RATES = [0.8, 1.0, 1.2, 1.5, 1.8, 2.0]
 
-/** Piper VITS 中文单音色模型（value 对应说话人索引） */
+/** Piper VITS 中文单音色模型（value 对应端侧音色索引/说话人 sid） */
 export const SPEECH_VOICES = [
-    {value: 0, label: '中文女声 · 小雅'},
+    {value: 0, label: '女声 · 小雅'},
+    {value: 1, label: '男声 · 超文'},
 ]
 export const DEFAULT_SPEECH_VOICE = 0
 
@@ -75,7 +76,10 @@ export function normalizeSpeechModelStatus(raw) {
         percent = total > 0 ? Math.round((received * 100) / total) : 0;
     }
     const rawIndex = Number(data.fileIndex);
+    const rawSid = Number(data.sid);
     return {
+        sid: Number.isFinite(rawSid) ? Math.trunc(rawSid) : -1,
+        voiceId: String(data.voiceId || ''),
         status,
         percent: Math.max(0, Math.min(100, Math.round(percent))),
         received,

@@ -63,7 +63,7 @@ pub async fn tts_start(
                 "bookTitle": book_title.unwrap_or_default(),
                 "rate": rate.unwrap_or(1.0),
                 "volume": volume.unwrap_or(1.0),
-                "sid": sid.unwrap_or(2),
+                "sid": sid.unwrap_or(0),
             }),
         )
         .await?;
@@ -168,13 +168,14 @@ pub async fn tts_set_sleep_timer(minutes: i64) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn tts_model_status() -> Result<Value, String> {
+pub async fn tts_model_status(sid: Option<i64>) -> Result<Value, String> {
     #[cfg(target_os = "android")]
     {
-        return invoke_android_value("modelStatus", json!({})).await;
+        return invoke_android_value("modelStatus", json!({ "sid": sid.unwrap_or(0) })).await;
     }
     #[cfg(not(target_os = "android"))]
     {
+        let _ = sid;
         Ok(json!({
             "status": "unsupported",
             "percent": 0,
@@ -191,25 +192,27 @@ pub async fn tts_model_status() -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn tts_download_model() -> Result<Value, String> {
+pub async fn tts_download_model(sid: Option<i64>) -> Result<Value, String> {
     #[cfg(target_os = "android")]
     {
-        return invoke_android_value("downloadModel", json!({})).await;
+        return invoke_android_value("downloadModel", json!({ "sid": sid.unwrap_or(0) })).await;
     }
     #[cfg(not(target_os = "android"))]
     {
+        let _ = sid;
         Err("当前客户端不支持离线语音模型下载".to_string())
     }
 }
 
 #[tauri::command]
-pub async fn tts_cancel_model_download() -> Result<Value, String> {
+pub async fn tts_cancel_model_download(sid: Option<i64>) -> Result<Value, String> {
     #[cfg(target_os = "android")]
     {
-        return invoke_android_value("cancelModelDownload", json!({})).await;
+        return invoke_android_value("cancelModelDownload", json!({ "sid": sid.unwrap_or(0) })).await;
     }
     #[cfg(not(target_os = "android"))]
     {
+        let _ = sid;
         Ok(json!({ "status": "unsupported" }))
     }
 }

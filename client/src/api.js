@@ -64,7 +64,7 @@ export const api = {
         invoke('music_cached_bytes', {id, filename}),
     musicServiceSync: (payload) => invoke('music_service_sync', payload),
     musicServiceStop: () => invoke('music_service_stop'),
-    ttsStart: (chunks, title, rate, volume, bookTitle = '', sid = 2) =>
+    ttsStart: (chunks, title, rate, volume, bookTitle = '', sid = 0) =>
         invoke('tts_start', {chunks, title, rate, volume, bookTitle, sid}),
     ttsAppend: (chunks, title, bookTitle = '') => invoke('tts_append', {chunks, title, bookTitle}),
     ttsPause: () => invoke('tts_pause'),
@@ -76,9 +76,9 @@ export const api = {
     ttsSetVolume: (volume) => invoke('tts_set_volume', {volume}),
     ttsSetVoice: (sid) => invoke('tts_set_voice', {sid}),
     ttsSetSleepTimer: (minutes) => invoke('tts_set_sleep_timer', {minutes}),
-    ttsModelStatus: () => invoke('tts_model_status'),
-    ttsDownloadModel: () => invoke('tts_download_model'),
-    ttsCancelModelDownload: () => invoke('tts_cancel_model_download'),
+    ttsModelStatus: (sid = 0) => invoke('tts_model_status', {sid}),
+    ttsDownloadModel: (sid = 0) => invoke('tts_download_model', {sid}),
+    ttsCancelModelDownload: (sid = 0) => invoke('tts_cancel_model_download', {sid}),
     musicAutoLyrics: (id, overwrite = false) =>
         invoke('music_auto_lyrics', {id: id || null, overwrite: !!overwrite}),
     musicAutoMetadata: (id, overwrite = false, writeLyrics = true) =>

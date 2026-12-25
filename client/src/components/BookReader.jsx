@@ -633,7 +633,7 @@ function SpeechPlayerOverlay({
                     ) : null}
                 </div>
                 <p className="field-hint speech-player-tip">
-                    端侧离线语音（Piper VITS 中文单音色，体积约 20MB），首次使用按需下载模型并校验，之后全程离线；
+                    端侧离线语音（Piper VITS 中文音色可选，每个音色约 20MB），首次使用某音色按需下载模型并校验，之后全程离线；
                     支持锁屏与通知栏控制，语速即时生效。
                 </p>
             </div>
@@ -927,6 +927,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     const [modelModalOpen, setModelModalOpen] = useState(false);
     const [modelModalIntent, setModelModalIntent] = useState('start');
     const [modelModalNotice, setModelModalNotice] = useState('');
+    const [modelModalVoice, setModelModalVoice] = useState(() => loadSpeechVoice());
     const speechActive = speechStatus !== 'idle';
 
     const viewerRef = useRef(null);
@@ -950,6 +951,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     const speechRef = useRef(null);
     const speechRateRef = useRef(speechRate);
     const speechVolumeRef = useRef(speechVolume);
+    const speechVoiceRef = useRef(speechVoice);
     const speechContinueRef = useRef(null);
     const speechSessionRef = useRef(0);
     const speechPlayingSpineRef = useRef(-1);
@@ -960,6 +962,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
 
     useEffect(() => { speechRateRef.current = speechRate; }, [speechRate]);
     useEffect(() => { speechVolumeRef.current = speechVolume; }, [speechVolume]);
+    useEffect(() => { speechVoiceRef.current = speechVoice; }, [speechVoice]);
 
     // 听书时加载书籍封面；离线或尚未抽取封面时回退到书名首字
     useEffect(() => {
@@ -1183,6 +1186,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
             onError: (message, code) => {
                 if (code === 'neural-model-missing' || code === 'neural-model-corrupt') {
                     setSpeechPlayerOpen(false);
+                    setModelModalVoice(speechVoiceRef.current);
                     setModelModalIntent('start');
                     setModelModalNotice(
                         code === 'neural-model-corrupt'
@@ -1259,15 +1263,17 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
             setNotice('当前客户端不支持听书');
             return;
         }
+        const voice = speechVoiceRef.current;
         let state = null;
         try {
-            state = await api.ttsModelStatus();
+            state = await api.ttsModelStatus(voice);
         } catch (err) {
             setNotice(`检查离线语音模型失败：${errorText(err)}`);
             return;
         }
         if (speechRef.current !== player) return;
         if (String(state?.status || '') !== 'installed') {
+            setModelModalVoice(voice);
             setModelModalNotice('');
             setModelModalIntent('start');
             setModelModalOpen(true);
@@ -1337,13 +1343,37 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
         speechRef.current?.setVolume(value);
     }, []);
 
-    const changeSpeechVoice = useCallback((voice) => {
+    const applySpeechVoice = useCallback((voice) => {
         const value = Number(voice);
         if (!Number.isFinite(value)) return;
-        setSpeechVoice(value);
-        saveSpeechVoice(value);
-        speechRef.current?.setVoice(value);
+        const normalized = SPEECH_VOICES.some((item) => item.value === value)
+            ? value
+            : loadSpeechVoice();
+        setSpeechVoice(normalized);
+        speechVoiceRef.current = normalized;
+        saveSpeechVoice(normalized);
+        speechRef.current?.setVoice(normalized);
     }, []);
+
+    const changeSpeechVoice = useCallback(async (voice) => {
+        const value = Number(voice);
+        if (!Number.isFinite(value) || value === speechVoiceRef.current) return;
+        let state = null;
+        try {
+            state = await api.ttsModelStatus(value);
+        } catch (err) {
+            setNotice(`检查离线语音模型失败：${errorText(err)}`);
+            return;
+        }
+        if (String(state?.status || '') !== 'installed') {
+            setModelModalVoice(value);
+            setModelModalIntent('voice');
+            setModelModalNotice(`音色「${formatSpeechVoice(value)}」尚未下载，下载后即可切换。`);
+            setModelModalOpen(true);
+            return;
+        }
+        applySpeechVoice(value);
+    }, [applySpeechVoice]);
 
     /** 查看原文：跳到正在朗读的章节，不打断播放 */
     const showSpeechText = useCallback(() => {
@@ -1947,14 +1977,19 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                     open={modelModalOpen}
                     intent={modelModalIntent}
                     notice={modelModalNotice}
+                    voice={modelModalVoice}
+                    onVoiceChange={setModelModalVoice}
                     onClose={() => {
                         setModelModalOpen(false);
                         setModelModalNotice('');
                     }}
                     onReady={() => {
+                        const target = modelModalVoice;
+                        const shouldStart = modelModalIntent === 'start';
                         setModelModalOpen(false);
                         setModelModalNotice('');
-                        void beginSpeech();
+                        applySpeechVoice(target);
+                        if (shouldStart) void beginSpeech();
                     }}
                 />
             ) : null}
