@@ -8,7 +8,6 @@ import {
     revealSpeechText,
     setSpeechRate,
     setSpeechSleepTimer,
-    setSpeechVolume,
     stopSpeech,
     toggleSpeechPlayback,
     useSpeechPlayer,
@@ -17,11 +16,9 @@ import {
     SPEECH_RATES,
     SPEECH_SLEEP_OPTIONS,
     SPEECH_VOICES,
-    SPEECH_VOLUMES,
     formatSleepRemaining,
     formatSpeechRate,
     formatSpeechVoice,
-    formatSpeechVolume,
 } from '../speech.js';
 import {READER_THEME} from '../books.js';
 import {useAndroidBack} from '../useAndroidBack.js';
@@ -250,16 +247,6 @@ function SpeedIcon() {
     );
 }
 
-function VolumeIcon() {
-    return (
-        <svg viewBox="0 0 24 24" width="25" height="25" fill="none" stroke="currentColor"
-             strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M4 9.6h3.2L12 5.8v12.4l-4.8-3.8H4z"/>
-            <path d="M15.4 9.2a4 4 0 0 1 0 5.6M18.1 6.6a7.7 7.7 0 0 1 0 10.8"/>
-        </svg>
-    );
-}
-
 function BookOpenIcon() {
     return (
         <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor"
@@ -316,18 +303,11 @@ const LISTEN_SHEET_TITLES = {
     timer: '定时关闭',
     voice: '朗读音色',
     rate: '朗读语速',
-    volume: '朗读音量',
     all: '播放设置',
 };
 
 function shortSpeechVoice(voice) {
     return formatSpeechVoice(voice).replace(/\s*·\s*/g, ' ');
-}
-
-function shortSpeechVolume(volume) {
-    const numeric = Number(volume);
-    const item = SPEECH_VOLUMES.find((option) => Math.abs(option.value - numeric) < 0.001) || SPEECH_VOLUMES[0];
-    return item.label;
 }
 
 export function SpeechPlayerOverlay() {
@@ -406,13 +386,6 @@ export function SpeechPlayerOverlay() {
             Icon: SpeedIcon,
             label: `语速 ${formatSpeechRate(speech.rate)}`,
             ariaLabel: `当前语速 ${formatSpeechRate(speech.rate)}，点击调整`,
-            active: false,
-        },
-        {
-            key: 'volume',
-            Icon: VolumeIcon,
-            label: `音量 ${shortSpeechVolume(speech.volume)}`,
-            ariaLabel: `当前音量 ${formatSpeechVolume(speech.volume)}，点击调整`,
             active: false,
         },
     ];
@@ -499,29 +472,6 @@ export function SpeechPlayerOverlay() {
         </>
     );
 
-    const volumeChoices = (
-        <>
-            <div className="listen-choice-grid" role="group" aria-label="朗读音量">
-                {SPEECH_VOLUMES.map((item) => {
-                    const active = Math.abs(Number(speech.volume) - item.value) < 0.001;
-                    return (
-                        <button
-                            key={item.value}
-                            type="button"
-                            className={`listen-choice listen-choice-stack${active ? ' is-active' : ''}`}
-                            aria-pressed={active}
-                            onClick={() => setSpeechVolume(item.value)}
-                        >
-                            <strong>{item.label}</strong>
-                            <small>{item.hint}</small>
-                        </button>
-                    );
-                })}
-            </div>
-            <p className="listen-setting-hint">音量使用系统音频增益，在嘈杂环境或外放时可适当调高。</p>
-        </>
-    );
-
     let sheetBody = null;
     if (sheet === 'all') {
         sheetBody = (
@@ -535,10 +485,6 @@ export function SpeechPlayerOverlay() {
                     {rateChoices}
                 </div>
                 <div className="listen-setting-block">
-                    <h3>音量</h3>
-                    {volumeChoices}
-                </div>
-                <div className="listen-setting-block">
                     <h3>定时关闭</h3>
                     {timerChoices}
                 </div>
@@ -550,8 +496,6 @@ export function SpeechPlayerOverlay() {
         sheetBody = voiceChoices;
     } else if (sheet === 'rate') {
         sheetBody = rateChoices;
-    } else if (sheet === 'volume') {
-        sheetBody = volumeChoices;
     }
 
     return (
@@ -569,15 +513,7 @@ export function SpeechPlayerOverlay() {
                         >
                             <DownIcon/>
                         </button>
-                        <div className="listen-tabs" role="tablist" aria-label="听书视图">
-                            <button type="button" role="tab" aria-selected="true" className="listen-tab is-active">
-                                听书
-                            </button>
-                            <button type="button" role="tab" aria-selected="false" className="listen-tab"
-                                    onClick={() => revealSpeechText()}>
-                                原文
-                            </button>
-                        </div>
+                        <div className="listen-header-center" aria-hidden="true"/>
                         <button
                             type="button"
                             className="listen-icon-btn listen-header-right"
