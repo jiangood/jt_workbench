@@ -60,6 +60,8 @@ const initialState = {
     starting: false,
     busy: '',
     text: '',
+    prevText: '',
+    nextText: '',
     book: null,
     coverUrl: '',
     chapterTitle: '',
@@ -208,6 +210,8 @@ function cleanupAfterStop() {
         starting: false,
         busy: '',
         text: '',
+        prevText: '',
+        nextText: '',
         book: null,
         coverUrl: '',
         chapterTitle: '',
@@ -397,6 +401,8 @@ function handleSpeechChapter(meta) {
         chapterIndex: Number.isFinite(Number(meta.index)) ? Number(meta.index) : state.chapterIndex,
         chunkIndex: -1,
         chunkCount: 0,
+        prevText: '',
+        nextText: '',
     });
     void preloadAhead(sessionToken);
 }
@@ -411,7 +417,18 @@ function handleSpeechChunk(meta) {
         session.fraction = clamp((chunkIndex + 0.5) / total, 0, 1);
     }
     persistSpeechProgress({force: false});
-    setState({chunkIndex, chunkCount: total});
+    const chunks = session.chapterCache?.get(chapterIndex)?.chunks || [];
+    let prevText = chunkIndex > 0 ? String(chunks[chunkIndex - 1] || '') : '';
+    let nextText = chunkIndex + 1 < chunks.length ? String(chunks[chunkIndex + 1] || '') : '';
+    if (!prevText && chunkIndex <= 0) {
+        const prevChunks = session.chapterCache?.get(chapterIndex - 1)?.chunks;
+        if (prevChunks?.length) prevText = String(prevChunks[prevChunks.length - 1] || '');
+    }
+    if (!nextText && chunkIndex >= chunks.length - 1) {
+        const nextChunks = session.chapterCache?.get(chapterIndex + 1)?.chunks;
+        if (nextChunks?.length) nextText = String(nextChunks[0] || '');
+    }
+    setState({chunkIndex, chunkCount: total, prevText, nextText});
 }
 
 async function loadBookCover(book, token) {
@@ -734,6 +751,8 @@ async function beginBookSpeech(book, options, voice) {
         status: 'idle',
         busy: '',
         text: '',
+        prevText: '',
+        nextText: '',
         book: normalizedBook,
         coverUrl: '',
         chapterTitle: '',

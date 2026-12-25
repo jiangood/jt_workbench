@@ -2674,57 +2674,16 @@ p {
     color: var(--listen-accent);
 }
 
-.listen-progress-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-top: clamp(14px, 2.8vh, 26px);
-}
-
-.listen-progress {
-    position: relative;
-    flex: 1;
-    min-width: 0;
-    height: 32px;
-    display: flex;
-    align-items: center;
-}
-
-.listen-progress-track {
-    position: relative;
-    width: 100%;
-    height: 3px;
+.listen-header-progress {
+    justify-self: center;
+    padding: 4px 10px;
     border-radius: 999px;
-    background: #dfe5ec;
-}
-
-.listen-progress-fill {
-    height: 100%;
-    min-width: 6px;
-    border-radius: 999px;
-    background: linear-gradient(90deg, #1687f8, #46a6ff);
-    transition: width 0.3s ease;
-}
-
-.listen-progress-pill {
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    transform: translate(-50%, -50%);
-    max-width: 100%;
-    padding: 5px 13px;
-    border: 1px solid #edf0f4;
-    border-radius: 999px;
-    background: #fff;
-    box-shadow: 0 2px 8px rgba(27, 43, 65, 0.07);
-    color: #3e4a58;
+    background: var(--listen-soft);
+    color: var(--listen-sub);
     font-size: 12px;
-    font-weight: 500;
+    font-weight: 600;
     line-height: 1.2;
     font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
 }
 
 .listen-controls {
@@ -2868,20 +2827,43 @@ p {
     text-overflow: ellipsis;
 }
 
-.listen-card-sub {
-    margin-top: 3px;
-    min-height: calc(1.45em * 2);
-    color: var(--listen-sub);
-    font-size: 12px;
-    line-height: 1.45;
+.listen-card-text {
+    margin-top: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    overflow-wrap: anywhere;
+}
+
+.listen-card-current {
+    color: var(--listen-text);
+    font-size: 13.5px;
+    font-weight: 600;
+    line-height: 1.5;
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
-    overflow-wrap: anywhere;
 }
 
-.listen-card-sub.is-expanded {
+.listen-card-current.is-placeholder {
+    color: var(--listen-sub);
+    font-weight: 500;
+}
+
+.listen-card-neighbor {
+    color: var(--listen-sub);
+    font-size: 12px;
+    line-height: 1.45;
+    opacity: 0.72;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.listen-card-text.is-expanded .listen-card-current,
+.listen-card-text.is-expanded .listen-card-neighbor {
     display: block;
     -webkit-line-clamp: unset;
     overflow: visible;
@@ -3169,10 +3151,6 @@ p {
         margin-top: 10px;
     }
 
-    .listen-progress-row {
-        margin-top: 10px;
-    }
-
     .listen-content {
         padding-bottom: calc(var(--listen-controls-height, 92px) + 16px);
         scroll-padding-bottom: calc(var(--listen-controls-height, 92px) + 16px);
@@ -3189,11 +3167,15 @@ p {
         display: none;
     }
 
-    .listen-card-sub {
-        min-height: calc(1.5em * 3);
-        font-size: 13px;
+    .listen-card-current {
+        font-size: 14px;
+        line-height: 1.55;
+        -webkit-line-clamp: 3;
+    }
+
+    .listen-card-neighbor {
+        font-size: 12.5px;
         line-height: 1.5;
-        -webkit-line-clamp: 4;
     }
 
     .listen-controls {
@@ -3234,10 +3216,6 @@ p {
         margin-top: 12px;
     }
 
-    .listen-progress-row {
-        margin-top: 12px;
-    }
-
     .listen-play {
         width: 62px;
         height: 62px;
@@ -3262,8 +3240,8 @@ p {
         margin-bottom: 8px;
     }
 
-    .listen-card-sub {
-        min-height: 1.45em;
+    .listen-card-current,
+    .listen-card-neighbor {
         -webkit-line-clamp: 1;
     }
 }
@@ -3344,10 +3322,6 @@ p {
         height: 23px;
     }
 
-    .listen-progress-row {
-        margin-top: 8px;
-    }
-
     .listen-play {
         width: 58px;
         height: 58px;
@@ -3381,8 +3355,7 @@ p {
     }
 
     .speech-player-overlay button,
-    .listen-cover,
-    .listen-progress-fill {
+    .listen-cover {
         transition: none;
     }
 }

@@ -317,7 +317,10 @@ export function SpeechPlayerOverlay() {
         const element = cardTextRef.current;
         if (!element) return undefined;
         const sync = () => {
-            const overflow = element.scrollHeight > element.clientHeight + 1;
+            const lines = element.querySelectorAll('.listen-card-current, .listen-card-neighbor');
+            const overflow = Array.from(lines).some((line) => (
+                line.scrollHeight > line.clientHeight + 1
+            ));
             setCardOverflow((prev) => (prev === overflow ? prev : overflow));
         };
         sync();
@@ -328,7 +331,7 @@ export function SpeechPlayerOverlay() {
         }
         window.addEventListener('resize', sync);
         return () => window.removeEventListener('resize', sync);
-    }, [open, cardExpanded, speech.text, speech.starting, speech.status, speech.busy]);
+    }, [open, cardExpanded, speech.text, speech.prevText, speech.nextText, speech.starting, speech.status, speech.busy]);
 
     React.useEffect(() => {
         if (!open) return undefined;
@@ -354,17 +357,15 @@ export function SpeechPlayerOverlay() {
     const chapterIndex = Number(speech.chapterIndex);
     const chapterCount = Math.max(0, Number(speech.chapterCount) || 0);
     const hasChapter = chapterCount > 0 && Number.isFinite(chapterIndex) && chapterIndex >= 0;
-    const unit = String(speech.book?.format || '').toLowerCase() === 'pdf' ? '页' : '章';
-    const progressPercent = hasChapter
-        ? Math.min(100, Math.max(0, ((Math.min(chapterIndex + 1, chapterCount)) / chapterCount) * 100))
+    const chapterPercent = hasChapter
+        ? Math.round(Math.min(100, Math.max(0, ((Math.min(chapterIndex + 1, chapterCount)) / chapterCount) * 100)))
         : 0;
-    const progressLabel = hasChapter
-        ? `第 ${Math.min(chapterIndex + 1, chapterCount)} / ${chapterCount} ${unit}`
-        : (speech.starting ? '正在准备…' : '准备朗读');
     const cardOverline = speech.starting ? '正在准备' : paused ? '已暂停' : (busyLabel || '正在朗读');
     const cardTitle = speech.chapterTitle || title;
     const cardText = speech.text
         || (speech.starting ? '正在打开书籍并准备语音…' : paused ? '点击播放继续听书' : '正在生成朗读内容…');
+    const prevText = String(speech.prevText || '').trim();
+    const nextText = String(speech.nextText || '').trim();
     const sheetTitle = LISTEN_SHEET_TITLES[sheet] || '播放设置';
     const quickActions = [
         {
@@ -518,7 +519,21 @@ export function SpeechPlayerOverlay() {
                         >
                             <DownIcon/>
                         </button>
-                        <div className="listen-header-center" aria-hidden="true"/>
+                        {hasChapter ? (
+                            <div
+                                className="listen-header-progress"
+                                role="progressbar"
+                                aria-label="章节进度"
+                                aria-valuemin="0"
+                                aria-valuemax="100"
+                                aria-valuenow={chapterPercent}
+                                title={`章节进度 ${chapterPercent}%`}
+                            >
+                                {chapterPercent}%
+                            </div>
+                        ) : (
+                            <div className="listen-header-center" aria-hidden="true"/>
+                        )}
                         <button
                             type="button"
                             className="listen-icon-btn listen-header-right"
@@ -560,23 +575,6 @@ export function SpeechPlayerOverlay() {
                         ))}
                     </div>
 
-                    <div className="listen-progress-row">
-                        <div className="listen-progress">
-                            <div
-                                className="listen-progress-track"
-                                role="progressbar"
-                                aria-label={`朗读进度，${progressLabel}`}
-                                aria-valuemin="0"
-                                aria-valuemax={chapterCount || 0}
-                                aria-valuenow={hasChapter ? Math.min(chapterIndex + 1, chapterCount) : 0}
-                                aria-valuetext={progressLabel}
-                            >
-                                <div className="listen-progress-fill" style={{width: `${progressPercent}%`}}/>
-                            </div>
-                            <div className="listen-progress-pill" aria-hidden="true">{progressLabel}</div>
-                        </div>
-                    </div>
-
                     <section className="listen-card" aria-label="当前朗读内容">
                         <div className="listen-card-handle" aria-hidden="true"/>
                         <div className="listen-card-copy">
@@ -585,9 +583,15 @@ export function SpeechPlayerOverlay() {
                             <div
                                 id="listen-card-text"
                                 ref={cardTextRef}
-                                className={`listen-card-sub${cardExpanded ? ' is-expanded' : ''}`}
-                                title={cardText}
-                            >{cardText}</div>
+                                className={`listen-card-text${cardExpanded ? ' is-expanded' : ''}`}
+                            >
+                                {prevText ? <div className="listen-card-neighbor">{prevText}</div> : null}
+                                <div
+                                    className={`listen-card-current${speech.text ? '' : ' is-placeholder'}`}
+                                    title={cardText}
+                                >{cardText}</div>
+                                {nextText ? <div className="listen-card-neighbor">{nextText}</div> : null}
+                            </div>
                             {(cardOverflow || cardExpanded) ? (
                                 <button
                                     type="button"
