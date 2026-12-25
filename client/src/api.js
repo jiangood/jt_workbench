@@ -100,7 +100,7 @@ export const api = {
             title: title || null,
             artist: artist || null,
         }),
-    musicOnlineDownload: ({source, onlineId, title, artist, album, quality, folder}) =>
+    musicOnlineDownload: ({source, onlineId, title, artist, album, quality, folder, duration}) =>
         invoke('music_online_download', {
             source,
             onlineId,
@@ -109,9 +109,10 @@ export const api = {
             album: album || null,
             quality: quality || null,
             folder: folder || null,
+            duration: Number(duration) > 0 ? Number(duration) : null,
         }),
     musicOnlineReplace: ({
-        trackId, path, version, format, source, onlineId, title, artist, album, quality,
+        trackId, path, version, format, source, onlineId, title, artist, album, quality, duration,
     }) =>
         invoke('music_online_replace', {
             trackId,
@@ -124,6 +125,7 @@ export const api = {
             artist: artist || null,
             album: album || null,
             quality: quality || null,
+            duration: Number(duration) > 0 ? Number(duration) : null,
         }),
     musicGetTags: (id, path, version, format) =>
         invoke('music_get_tags', {id, path, version, format}),

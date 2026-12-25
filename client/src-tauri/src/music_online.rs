@@ -2011,6 +2011,40 @@ fn mp3_format_from_url(url: &str) -> Result<String, String> {
     }
 }
 
+fn value_has_trial_marker(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::Number(number)) => number.as_f64().is_some_and(|value| value != 0.0),
+        Some(Value::String(text)) => !text.trim().is_empty(),
+        Some(Value::Array(items)) => !items.is_empty(),
+        Some(Value::Object(map)) => !map.is_empty(),
+    }
+}
+
+fn netease_response_is_trial(item: &Value) -> bool {
+    value_has_trial_marker(item.get("freeTrialInfo"))
+}
+
+fn qq_trial_url(url_or_name: &str) -> bool {
+    let without_query = url_or_name
+        .trim()
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url_or_name);
+    let name = without_query.rsplit('/').next().unwrap_or(without_query);
+    name.to_ascii_lowercase().starts_with("rs02") || name.contains("试听")
+}
+
+fn vkeys_data_looks_trial(data: &Value) -> bool {
+    let label = value_text(data.get("quality")).unwrap_or_default();
+    if label.contains("试听") || label.contains("片段") {
+        return true;
+    }
+    let kbps = value_text(data.get("kbps")).and_then(|value| parse_kbps(&value));
+    kbps.is_some_and(|value| value <= 64)
+}
+
 async fn netease_direct_audio(id: &str, br: u32) -> Result<Option<ResolvedAudio>, String> {
     let payload = get_api_json_with_headers(
         &format!("{NETEASE_API}/song/enhance/player/url"),
@@ -2044,6 +2078,9 @@ async fn netease_direct_audio(id: &str, br: u32) -> Result<Option<ResolvedAudio>
     let Some(url) = url else {
         return Ok(None);
     };
+    if netease_response_is_trial(item) {
+        return Err("网易云音乐仅提供付费歌曲试听片段，请选择其他来源或其他搜索结果".into());
+    }
     let url = url.to_string();
     let actual_br = item
         .get("br")
@@ -2098,7 +2135,11 @@ async fn resolve_netease_audio(id: &str, quality: &str) -> Result<ResolvedAudio,
                 if is_rate_limit_text(&err) {
                     return Err(source_error_message("netease", &err));
                 }
+                let trial = err.contains("试听片段");
                 last_error = Some(err);
+                if trial {
+                    break;
+                }
             }
         }
     }
@@ -2110,20 +2151,23 @@ async fn resolve_netease_audio(id: &str, quality: &str) -> Result<ResolvedAudio,
     )
     .await
     {
-        if let Some(url) = payload
-            .pointer("/data/url")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            if let Ok(format) = mp3_format_from_url(url) {
-                return Ok(ResolvedAudio {
-                    url: upgrade_audio_url(url),
-                    format,
-                    bitrate: None,
-                    size: None,
-                    quality: Some("MP3".into()),
-                });
+        let data = payload.get("data").cloned().unwrap_or(Value::Null);
+        if !vkeys_data_looks_trial(&data) {
+            if let Some(url) = data
+                .get("url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                if let Ok(format) = mp3_format_from_url(url) {
+                    return Ok(ResolvedAudio {
+                        url: upgrade_audio_url(url),
+                        format,
+                        bitrate: None,
+                        size: None,
+                        quality: Some("MP3".into()),
+                    });
+                }
             }
         }
     }
@@ -2235,6 +2279,13 @@ async fn resolve_qq_direct_vkey(song_mid: &str, quality_key: &str) -> Result<Res
     if purl.is_empty() {
         return Err("QQ 音乐未找到可下载音频（可能受版权或会员限制）".into());
     }
+    let returned_filename = info
+        .and_then(|item| item.get("filename"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if qq_trial_url(purl) || qq_trial_url(returned_filename) {
+        return Err("QQ 音乐仅提供付费歌曲试听片段，请选择其他来源或其他搜索结果".into());
+    }
     let url = if purl.starts_with("http") {
         purl.to_string()
     } else {
@@ -2310,8 +2361,8 @@ async fn resolve_qq_from_vkeys(mid: &str, quality_code: &str) -> Result<Resolved
     }
     let label = value_text(data.get("quality")).unwrap_or_default();
     let kbps = value_text(data.get("kbps")).and_then(|value| parse_kbps(&value));
-    if label.contains("试听") || kbps.map(|value| value <= 64).unwrap_or(false) {
-        return Err("QQ 音乐仅提供付费歌曲试听片段，请选择其他来源".into());
+    if vkeys_data_looks_trial(&data) || qq_trial_url(url) {
+        return Err("QQ 音乐仅提供付费歌曲试听片段，请选择其他来源或其他搜索结果".into());
     }
     if label.contains("无损") || label.contains("SQ") || label.contains("母带") {
         return Err("QQ 音乐返回了非 MP3 音质，已重试（仅支持 MP3）".into());
@@ -2620,6 +2671,34 @@ mod tests {
         assert_eq!(qq_quality_hint(&qq_standard).as_deref(), Some("最高 128kbps"));
         let qq_none = serde_json::json!({"file": {}});
         assert_eq!(qq_quality_hint(&qq_none), None);
+    }
+
+    #[test]
+    fn trial_preview_sources_are_detected() {
+        let trial = serde_json::json!({"freeTrialInfo": {"fragmentType": -1, "start": 0, "end": 30}});
+        let full = serde_json::json!({"freeTrialInfo": null});
+        assert!(netease_response_is_trial(&trial));
+        assert!(!netease_response_is_trial(&full));
+        assert!(!netease_response_is_trial(&serde_json::json!({})));
+
+        assert!(qq_trial_url("RS02003Qui1q2u1Zho.mp3?guid=1"));
+        assert!(qq_trial_url(
+            "https://ws.stream.qqmusic.qq.com/RS02003Qui1q2u1Zho.mp3"
+        ));
+        assert!(!qq_trial_url("M5000036s6SN3OzVrH.mp3?guid=1"));
+        assert!(!qq_trial_url(
+            "https://ws.stream.qqmusic.qq.com/M5000036s6SN3OzVrH.mp3"
+        ));
+
+        assert!(vkeys_data_looks_trial(
+            &serde_json::json!({"quality": "试听", "kbps": "128"})
+        ));
+        assert!(vkeys_data_looks_trial(
+            &serde_json::json!({"quality": "标准", "kbps": "64kbps"})
+        ));
+        assert!(!vkeys_data_looks_trial(
+            &serde_json::json!({"quality": "高品质", "kbps": "320kbps"})
+        ));
     }
 
     #[test]

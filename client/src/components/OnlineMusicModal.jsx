@@ -176,6 +176,7 @@ export default function OnlineMusicModal({
                 album: song.album || '',
                 quality,
                 folder: defaultFolder || '',
+                duration: song.duration || null,
             });
             const sizeText = Number(result?.size) > 0 ? ` · ${formatBytes(Number(result.size))}` : '';
             const qualityText = result?.quality ? ` · ${result.quality}` : '';
@@ -216,6 +217,7 @@ export default function OnlineMusicModal({
                 artist: song.artist || replaceTrack.artist || '',
                 album: song.album || replaceTrack.album || '',
                 quality,
+                duration: song.duration || replaceTrack.duration || null,
             });
             replaced = true;
             try {

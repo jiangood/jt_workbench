@@ -3975,6 +3975,17 @@ pub(crate) fn music_forget_remote_paths(app: &AppHandle, paths: &[String]) {
     }
 }
 
+fn online_audio_looks_like_preview(actual: Option<i64>, expected: Option<i64>) -> bool {
+    match (actual, expected) {
+        (Some(actual), Some(expected))
+            if actual > 0 && expected >= 90 && actual.saturating_mul(2) < expected =>
+        {
+            true
+        }
+        _ => false,
+    }
+}
+
 struct PreparedOnlineAudio {
     temp_path: PathBuf,
     size: u64,
@@ -3997,6 +4008,7 @@ async fn prepare_online_audio(
     source: &str,
     online_id: &str,
     quality: &str,
+    expected_duration: Option<i64>,
     title: &str,
     artist: Option<&str>,
     album: Option<&str>,
@@ -4094,6 +4106,14 @@ async fn prepare_online_audio(
         return Err(format!(
             "下载的音频不是 MP3 格式（实际为 {}），已终止",
             if codec.is_empty() { "未知格式" } else { codec }
+        ));
+    }
+    if online_audio_looks_like_preview(probe.duration, expected_duration) {
+        let actual = probe.duration.unwrap_or(0);
+        let expected = expected_duration.unwrap_or(0);
+        let _ = fs::remove_file(&temp);
+        return Err(format!(
+            "下载的音频时长仅 {actual} 秒（原曲约 {expected} 秒），疑似试听片段，已终止。请选择其他来源或其他搜索结果"
         ));
     }
     let title_clean = clean_meta_text_str(title).unwrap_or_else(|| "未命名音乐".to_string());
@@ -4253,6 +4273,7 @@ pub async fn music_online_download(
     album: Option<String>,
     quality: Option<String>,
     folder: Option<String>,
+    duration: Option<i64>,
 ) -> Result<Value, String> {
     let cfg = baidu::ensure_config(&app, false)?;
     let source = source.trim().to_ascii_lowercase();
@@ -4265,6 +4286,7 @@ pub async fn music_online_download(
     let artist_clean = artist.as_deref().and_then(clean_meta_text_str);
     let album_clean = album.as_deref().and_then(clean_meta_text_str);
     let quality = normalize_online_quality(quality.as_deref());
+    let expected_duration = duration.filter(|value| *value > 0);
     let folder = normalize_online_folder(folder.as_deref())?;
     let task = BackgroundTask::start(
         "music-online",
@@ -4280,6 +4302,7 @@ pub async fn music_online_download(
             &source,
             &online_id,
             quality,
+            expected_duration,
             &title_clean,
             artist_clean.as_deref(),
             album_clean.as_deref(),
@@ -4340,6 +4363,7 @@ pub async fn music_online_replace(
     artist: Option<String>,
     album: Option<String>,
     quality: Option<String>,
+    duration: Option<i64>,
 ) -> Result<Value, String> {
     let (old_id, _old_ext) =
         validate_track_request(&track_id, &path, &version, format.as_deref())?;
@@ -4367,6 +4391,7 @@ pub async fn music_online_replace(
         .and_then(|value| clean_meta_text_str(&value));
     let album_clean = album.as_deref().and_then(clean_meta_text_str);
     let quality = normalize_online_quality(quality.as_deref());
+    let expected_duration = duration.filter(|value| *value > 0);
     let task = BackgroundTask::start(
         "music-online",
         &format!("在线替换 {}", title_clean),
@@ -4381,6 +4406,7 @@ pub async fn music_online_replace(
             &source,
             &online_id,
             quality,
+            expected_duration,
             &title_clean,
             artist_clean.as_deref(),
             album_clean.as_deref(),
@@ -4752,6 +4778,17 @@ mod tests {
         );
         assert!(normalize_online_folder(Some("../outside")).is_err());
         assert!(normalize_online_folder(Some(".hidden")).is_err());
+    }
+
+    #[test]
+    fn online_preview_duration_detection() {
+        assert!(online_audio_looks_like_preview(Some(30), Some(143)));
+        assert!(online_audio_looks_like_preview(Some(45), Some(270)));
+        assert!(!online_audio_looks_like_preview(Some(143), Some(143)));
+        assert!(!online_audio_looks_like_preview(Some(120), Some(143)));
+        assert!(!online_audio_looks_like_preview(Some(30), Some(45)));
+        assert!(!online_audio_looks_like_preview(None, Some(143)));
+        assert!(!online_audio_looks_like_preview(Some(30), None));
     }
 
     #[test]
