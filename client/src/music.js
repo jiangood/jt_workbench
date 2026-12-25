@@ -128,11 +128,6 @@ export function qualitySummary(track, info = null) {
     return parts.join(' · ');
 }
 
-export function isLowQuality(track, info = null) {
-    const tier = trackAudioQuality(track, info).tier;
-    return tier === 'low' || tier === 'standard';
-}
-
 export function clampNumber(value, min, max) {
     const n = Number(value);
     if (!Number.isFinite(n)) return min;

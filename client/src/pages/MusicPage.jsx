@@ -8,7 +8,6 @@ import {
     extensionOf,
     formatDurationSeconds,
     formatSupportInfo,
-    isLowQuality,
     normalizeFolderPath,
     orderedTracksForFolderView,
     qualitySummary,
@@ -135,7 +134,6 @@ export default function MusicPage({status}) {
     const [confirm, setConfirm] = useState(null);
     const [tagEditor, setTagEditor] = useState(null);
     const [onlineModal, setOnlineModal] = useState(null);
-    const [lowQualityOnly, setLowQualityOnly] = useState(false);
     const [renameTrack, setRenameTrack] = useState(null);
     const [renaming, setRenaming] = useState(false);
     const messageTimerRef = useRef(null);
@@ -238,7 +236,6 @@ export default function MusicPage({status}) {
             setMenuTrackId('');
             setHeaderMenuOpen(false);
             setOnlineModal(null);
-            setLowQualityOnly(false);
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [status?.authorized]);
@@ -249,18 +246,6 @@ export default function MusicPage({status}) {
             return override ? {...track, ...override} : track;
         }),
         [tracks, cacheInfo],
-    );
-
-    const lowQualityCount = useMemo(
-        () => mergedTracks.filter((track) => isLowQuality(track, trackCacheInfo(track, cacheInfo))).length,
-        [mergedTracks, cacheInfo],
-    );
-
-    const filteredTracks = useMemo(
-        () => (lowQualityOnly
-            ? mergedTracks.filter((track) => isLowQuality(track, trackCacheInfo(track, cacheInfo)))
-            : mergedTracks),
-        [mergedTracks, cacheInfo, lowQualityOnly],
     );
 
     useEffect(() => {
@@ -276,21 +261,21 @@ export default function MusicPage({status}) {
     const searchTracks = useMemo(() => {
         const kw = keyword.trim().toLowerCase();
         if (!kw) return null;
-        return sortTracksByName(filteredTracks.filter((track) => {
+        return sortTracksByName(mergedTracks.filter((track) => {
             const haystack = `${track.title || ''} ${track.artist || ''} ${track.album || ''} ${track.filename || ''} ${track.folder || ''}`.toLowerCase();
             return haystack.includes(kw);
         }));
-    }, [filteredTracks, keyword]);
+    }, [mergedTracks, keyword]);
 
     const folderView = useMemo(
-        () => folderViewData(filteredTracks, folderPath),
-        [filteredTracks, folderPath],
+        () => folderViewData(mergedTracks, folderPath),
+        [mergedTracks, folderPath],
     );
 
     const visibleTracks = useMemo(() => {
         if (searchTracks) return searchTracks;
-        return orderedTracksForFolderView(filteredTracks, folderPath);
-    }, [searchTracks, filteredTracks, folderPath]);
+        return orderedTracksForFolderView(mergedTracks, folderPath);
+    }, [searchTracks, mergedTracks, folderPath]);
 
     const playableTracks = useMemo(() => {
         if (searchTracks) return searchTracks;
@@ -714,16 +699,6 @@ export default function MusicPage({status}) {
                         {headerMenuOpen ? (
                             <div className="music-header-menu">
                                 <button
-                                    className={lowQualityOnly ? 'is-active' : ''}
-                                    onClick={() => {
-                                        setLowQualityOnly((value) => !value);
-                                        setHeaderMenuOpen(false);
-                                    }}
-                                    disabled={!mergedTracks.length || (!lowQualityCount && !lowQualityOnly)}
-                                >
-                                    {lowQualityOnly ? '显示全部歌曲' : `仅显示低音质歌曲（${lowQualityCount}）`}
-                                </button>
-                                <button
                                     className="danger"
                                     onClick={askClearCache}
                                     disabled={!cacheStats.audioCount && !cacheStats.lyricCount && !cachedCount}
@@ -785,15 +760,6 @@ export default function MusicPage({status}) {
                 </div>
                 <div className="music-summary muted small">
                     {searching ? `找到 ${visibleTracks.length} 首` : `共 ${visibleTracks.length} 首`}
-                    {lowQualityOnly ? (
-                        <button
-                            className="music-low-filter-chip"
-                            onClick={() => setLowQualityOnly(false)}
-                            title="清除低音质筛选"
-                        >
-                            低音质 · 清除
-                        </button>
-                    ) : null}
                 </div>
             </div>
 
