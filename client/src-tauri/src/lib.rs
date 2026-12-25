@@ -8,6 +8,7 @@ mod http;
 mod music;
 mod music_online;
 mod music_service;
+mod moss;
 mod reader_selection;
 mod store;
 mod stock;
@@ -183,6 +184,13 @@ pub fn run() {
             music::music_online_replace,
             music_service::music_service_sync,
             music_service::music_service_stop,
+            moss::moss_config_get,
+            moss::moss_config_save,
+            moss::moss_status,
+            moss::moss_task_status,
+            moss::moss_install_runtime,
+            moss::moss_start_generate,
+            moss::moss_cancel,
             tts_service::tts_start,
             tts_service::tts_cloud_start,
             tts_service::tts_append,

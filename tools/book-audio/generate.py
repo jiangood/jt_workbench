@@ -408,6 +408,21 @@ def load_intro(book_path: Path, args: argparse.Namespace) -> tuple[list[dict[str
     raise RuntimeError("仅支持 EPUB 或 PDF 书籍")
 
 
+def resolve_model_dir(model: str) -> str:
+    raw = str(model or "").strip()
+    if not raw:
+        return raw
+    candidate = Path(raw).expanduser()
+    if candidate.is_dir():
+        return str(candidate.resolve())
+    try:
+        from huggingface_hub import snapshot_download
+    except Exception:
+        return raw
+    print(f"[info] 正在下载/校验模型文件（首次可能耗时较长）：{raw}", flush=True)
+    return snapshot_download(repo_id=raw)
+
+
 class MossSynth:
     def __init__(self, args: argparse.Namespace) -> None:
         self.args = args
@@ -456,7 +471,10 @@ class MossSynth:
                     getattr(torch.backends.cuda, name)(True)
                 except Exception:
                     pass
-        self.processor = AutoProcessor.from_pretrained(args.model, trust_remote_code=True)
+        # Windows 下模型代码会把仓库 ID 转成路径（反斜杠）导致 HF 校验失败，
+        # 先解析成本机真实目录再交给 AutoProcessor / AutoModel。
+        local_model_dir = resolve_model_dir(args.model)
+        self.processor = AutoProcessor.from_pretrained(local_model_dir, trust_remote_code=True)
         try:
             self.processor.audio_tokenizer = self.processor.audio_tokenizer.to(device)
         except Exception:
@@ -493,7 +511,7 @@ class MossSynth:
                 load_kwargs["attn_implementation"] = "sdpa"
         else:
             load_kwargs["attn_implementation"] = "eager"
-        self.model = AutoModel.from_pretrained(args.model, **load_kwargs)
+        self.model = AutoModel.from_pretrained(local_model_dir, **load_kwargs)
         try:
             self.model = self.model.to(device)
         except Exception:
@@ -691,25 +709,85 @@ def write_manifest(out_dir: Path, manifest: dict[str, Any]) -> None:
     tmp.replace(manifest_path)
 
 
+def read_existing_manifest(out_dir: Path) -> dict[str, Any]:
+    manifest_path = out_dir / "manifest.json"
+    if not manifest_path.is_file():
+        return {}
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def previous_audio_format(previous: dict[int, dict[str, Any]]) -> str:
+    for entry in previous.values():
+        audio = str(entry.get("audio") or "").strip().lower()
+        if audio.endswith(".mp3"):
+            return "mp3"
+        if audio.endswith(".wav"):
+            return "wav"
+    return ""
+
+
 def generate(args: argparse.Namespace) -> Path:
     import numpy as np
 
+    progress_enabled = bool(getattr(args, "progress", False))
+
+    def progress(phase: str, message: str, percent: float | None = None, **extra: Any) -> None:
+        if not progress_enabled:
+            return
+        payload: dict[str, Any] = {
+            "phase": phase,
+            "message": message,
+        }
+        if percent is not None:
+            payload["percent"] = round(float(percent), 1)
+        payload.update(extra)
+        print("[jt-progress] " + json.dumps(payload, ensure_ascii=False), flush=True)
+
+    progress("prepare", "正在读取书籍文件…", 2)
     book_path = Path(args.book).expanduser().resolve()
     if not book_path.is_file():
         raise RuntimeError(f"书籍不存在：{book_path}")
     if book_path.suffix.lower() not in (".epub", ".pdf"):
         raise RuntimeError("仅支持 EPUB 或 PDF")
+    display_name = str(getattr(args, "book_name", "") or "").strip() or book_path.name
     out_root = Path(args.out).expanduser().resolve()
-    out_dir = out_root / book_path.name
+    out_dir = out_root / display_name
     out_dir.mkdir(parents=True, exist_ok=True)
+    progress("parse", "正在解析章节与句子…", 4)
     chapters, _ = load_intro(book_path, args)
-    previous = existing_chapters(out_dir) if args.resume else {}
+    book_sha256 = sha256_file(book_path)
+    existing_manifest = read_existing_manifest(out_dir)
+    existing_previous = existing_chapters(out_dir)
+    resume_ok = bool(args.resume and existing_previous)
+    if resume_ok:
+        previous_voice = existing_manifest.get("voice") if isinstance(existing_manifest.get("voice"), dict) else {}
+        previous_book = existing_manifest.get("book") if isinstance(existing_manifest.get("book"), dict) else {}
+        previous_format = previous_audio_format(existing_previous)
+        try:
+            same_speed = abs(float(existing_manifest.get("speed", 0)) - float(args.speed)) < 1e-3
+        except Exception:
+            same_speed = False
+        resume_ok = (
+            str(existing_manifest.get("model") or "") == str(args.model)
+            and str(existing_manifest.get("apiUrl") or "") == str(getattr(args, "api_url", "") or "")
+            and str(previous_voice.get("id") or "") == str(args.voice_id)
+            and same_speed
+            and (not previous_format or previous_format == str(args.format).lower())
+            and (not previous_book.get("sha256") or str(previous_book.get("sha256")) == book_sha256)
+        )
+        if not resume_ok:
+            print("[info] 模型、音色、语速或书籍已变化，将重新生成全部章节", flush=True)
+    previous = existing_previous if resume_ok else {}
     manifest: dict[str, Any] = {
         "schema": 1,
         "book": {
-            "filename": book_path.name,
+            "filename": display_name,
             "size": book_path.stat().st_size,
-            "sha256": sha256_file(book_path),
+            "sha256": book_sha256,
             "version": args.book_version,
         },
         "voice": {
@@ -717,24 +795,43 @@ def generate(args: argparse.Namespace) -> Path:
             "label": args.voice_label,
         },
         "model": args.model,
+        "apiUrl": str(getattr(args, "api_url", "") or ""),
         "speed": float(args.speed),
         "sampleRate": 0,
         "chapters": [],
     }
     synth: MossSynth | None = None
-    if args.resume:
+    if resume_ok:
         # 先保留旧 manifest 中章节，稍后按顺序校验复用
         for index, entry in previous.items():
             manifest["chapters"].append(entry)
     total_chapters = len(chapters)
+    countable_chunks = [
+        len([chunk for chunk in (chapter.get("chunks") or []) if str(chunk.get("text") or "").strip()])
+        for chapter in chapters
+    ]
+    total_chunks = sum(countable_chunks)
+    done_chunks = 0
+
+    def synth_percent() -> float:
+        if total_chunks <= 0:
+            return 90.0
+        return 10.0 + 80.0 * min(1.0, done_chunks / total_chunks)
+
+    progress("parse", f"已解析 {total_chapters} 章，共 {total_chunks} 句", 5,
+             chapters=total_chapters, chunks=total_chunks)
     for position, chapter in enumerate(chapters):
         index = int(chapter["index"])
         chunks = chapter.get("chunks") or []
+        chapter_chunks = countable_chunks[position]
         stem = f"{index:04d}"
-        cached = previous.get(index) if args.resume else None
+        cached = previous.get(index) if resume_ok else None
         if chapter_cache_valid(cached, out_dir, chunks):
             print(f"[reuse] 第 {index + 1}/{total_chapters} 章 {chapter.get('title', '')}（{len(chunks)} 句）", flush=True)
             manifest["sampleRate"] = int(cached.get("sampleRate") or manifest.get("sampleRate") or 0)
+            done_chunks += chapter_chunks
+            progress("reuse", f"复用已完成章节：{chapter.get('title') or f'第 {index + 1} 章'}",
+                     synth_percent(), chapterIndex=index, chapterTotal=total_chapters)
             continue
         if not chunks:
             # 无可朗读内容：保留空章节占位（客户端会跳过），不生成音频
@@ -752,8 +849,14 @@ def generate(args: argparse.Namespace) -> Path:
             write_manifest(out_dir, manifest)
             continue
         if synth is None:
+            progress("model", "正在加载 MOSS 模型（首次使用会自动下载模型文件，请耐心等待）…", 8,
+                     chapterIndex=index, chapterTotal=total_chapters)
             synth = MossSynth(args)
+            progress("model", f"模型已加载（device={synth.device}）", 10,
+                     chapterIndex=index, chapterTotal=total_chapters)
         print(f"[synth] 第 {index + 1}/{total_chapters} 章 {chapter.get('title', '')}（{len(chunks)} 句）", flush=True)
+        progress("chapter", f"正在合成第 {position + 1}/{total_chapters} 章：{chapter.get('title') or ''}",
+                 synth_percent(), chapterIndex=index, chapterTotal=total_chapters)
         pieces: list[Any] = []
         sentences: list[dict[str, Any]] = []
         sample_rate = synth.sample_rate
@@ -763,9 +866,14 @@ def generate(args: argparse.Namespace) -> Path:
             text = str(chunk.get("text") or "").strip()
             if not text:
                 continue
+            progress("synth",
+                     f"正在合成第 {position + 1}/{total_chapters} 章：{chapter.get('title') or ''}（第 {chunk_index + 1}/{len(chunks)} 句）",
+                     synth_percent(), chapterIndex=index, chapterTotal=total_chapters,
+                     chunkIndex=chunk_index, chunkTotal=len(chunks))
             waveform, sr = synth.synthesize(text)
             sample_rate = int(sr or sample_rate or 24000)
             if waveform.size == 0:
+                done_chunks += 1
                 continue
             channels = max(channels, int(waveform.shape[0]))
             if waveform.shape[0] < channels:
@@ -786,6 +894,11 @@ def generate(args: argparse.Namespace) -> Path:
             if pause_samples > 0:
                 pieces.append(np.zeros((channels, pause_samples), dtype=np.float32))
                 cursor_samples += pause_samples
+            done_chunks += 1
+            progress("synth",
+                     f"正在合成第 {position + 1}/{total_chapters} 章：{chapter.get('title') or ''}（第 {chunk_index + 1}/{len(chunks)} 句）",
+                     synth_percent(), chapterIndex=index, chapterTotal=total_chapters,
+                     chunkIndex=chunk_index, chunkTotal=len(chunks))
             if (chunk_index + 1) % 20 == 0:
                 print(f"  - 已合成 {chunk_index + 1}/{len(chunks)} 句", flush=True)
         if not pieces:
@@ -841,17 +954,21 @@ def generate(args: argparse.Namespace) -> Path:
     manifest["chapters"] = sorted(manifest["chapters"], key=lambda item: int(item.get("index", 0)))
     write_manifest(out_dir, manifest)
     print(f"[done] manifest 已生成：{out_dir / 'manifest.json'}", flush=True)
+    progress("generated", "音频已生成，准备上传到百度网盘…", 94,
+             chapters=len(manifest["chapters"]), manifest=str(out_dir / "manifest.json"))
     if args.upload:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from upload import upload_directory
 
-        upload_directory(out_dir, book_name=book_path.name, config_dir=args.config_dir)
+        upload_directory(out_dir, book_name=display_name, config_dir=args.config_dir)
+        progress("uploaded", "已上传到百度网盘", 100)
     return out_dir
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="离线生成书籍听书音频（manifest.json + 分章音频）")
     parser.add_argument("--book", required=True, help="EPUB/PDF 文件路径")
+    parser.add_argument("--book-name", default="", help="可选：覆盖输出目录名与 manifest 中的书籍文件名")
     parser.add_argument("--out", default="book-audio-out", help="输出根目录（其下会创建 <书名>/）")
     parser.add_argument("--model", default="OpenMOSS-Team/MOSS-TTS-Local-Transformer",
                         help="MOSS-TTS 模型 ID（如 OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5、OpenMOSS-Team/MOSS-TTS）")
@@ -872,6 +989,7 @@ def main() -> None:
     parser.add_argument("--offload", action="store_true", help="自动 offload 到 CPU 节省显存（需 accelerate）")
     parser.add_argument("--resume", action="store_true", help="复用已完成且校验一致的章节")
     parser.add_argument("--upload", action="store_true", help="生成完成后自动上传到百度网盘 .db/书籍/audio/<书名>/")
+    parser.add_argument("--progress", action="store_true", help="输出供客户端读取的结构化进度（[jt-progress] 行）")
     parser.add_argument("--config-dir", default="", help="百度网盘客户端配置目录（默认自动检测应用数据目录）")
     args = parser.parse_args()
     # 兼容 Windows 路径中的反斜杠与 UTF-8 输出

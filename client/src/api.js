@@ -41,6 +41,13 @@ export const api = {
     bookSetFinished: (path, finished) => invoke('book_set_finished', {path, finished}),
     bookAudioManifest: (path, version) => invoke('book_audio_manifest', {path, version: version || null}),
     bookAudioChapter: (filename, audio, sha256 = '') => invoke('book_audio_chapter', {filename, audio, sha256}),
+    mossConfigGet: () => invoke('moss_config_get'),
+    mossConfigSave: (payload) => invoke('moss_config_save', {payload}),
+    mossStatus: () => invoke('moss_status'),
+    mossTaskStatus: () => invoke('moss_task_status'),
+    mossInstallRuntime: () => invoke('moss_install_runtime'),
+    mossStartGenerate: (payload) => invoke('moss_start_generate', {payload}),
+    mossCancel: () => invoke('moss_cancel'),
     musicList: () => invoke('music_list'),
     musicCacheFile: (id, path, version, format, keepIds = []) =>
         invoke('music_cache_file', {id, path, version, format, keepIds}),

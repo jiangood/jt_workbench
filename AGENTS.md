@@ -8,7 +8,7 @@
 - `python/`：后台任务 worker（`jt-worker` CLI，依赖 `httpx`、`lunar_python`、`SQLAlchemy`；`src/jt_workbench/` 含配置、模型、调度、CLI 与 `services/`）；定时任务为知识星球同步/评论回填/历史回填与提醒邮件扫描
 - `deploy/`：Docker Compose 基座（worker 容器 + Watchtower，无端口、数据卷 `/data`）；仓库根 `Dockerfile` 为 worker 镜像
 - `docs/`：项目与同步说明文档（`docs/zsxq-sync.md`、`docs/notes-netdisk.md`、`docs/book-audio.md` 等）
-- `tools/`：个人研究/辅助脚本（非主程序；`tools/book-audio/` 为高配 Windows 离线生成听书音频并上传网盘的工具）
+- `tools/`：个人研究/辅助脚本（非主程序；`tools/book-audio/` 保留命令行调试与上传脚本，Windows 客户端已内置 MOSS 离线听书生成与管理运行环境）
 - `.github/workflows/`：`release.yml`（worker 检查、构建并推送 `ghcr.io/jiangood/jt_workbench:latest` amd64、创建 GitHub Release，并以 `main` 为触发 ref 调度 `clients.yml` 复用缓存）、`clients.yml`（Windows / Android 客户端安装包、更新签名与 `latest.json`）、`cleanup-releases.yml`（每周清理旧 Release，仅保留最新 3 个版本）
 - 参考旧项目：`D:\ws\workbench`（只读）
 
@@ -32,7 +32,7 @@
 - 知识星球定时任务与客户端手动同步共享网盘数据；服务端导出必须保留合并逻辑（按话题更新时间合并，不覆盖客户端更新），继续使用进程内锁与风控冷却（1059/40001 指数退避）。
 - 提醒邮件任务只读网盘 `.db/提醒/reminders.json`，不回写网盘；发送状态保存在 `/data/reminder-state.json`。邮件/百度令牌等密钥只放本地 `/data` 或环境变量。
 - **上传一律支持分片**：客户端大文件上传继续走百度网盘分片上传实现。
-- **听书朗读**：Android 使用系统 `TextToSpeech`（`synthesizeToFile` + 现有 `MediaPlayer` 队列，保留队列/通知栏/锁屏/定时关闭/暂停继续），Windows 使用 WebView2 `window.speechSynthesis` 系统语音；Android 不再内置 MOSS/ONNX Runtime，历史 `moss-model-*` 与 `vits-model-*` GitHub Release 资产按约定保留不删除（`cleanup-releases.yml` 继续保留这两类 tag）。客户端优先播放百度网盘 `.db/书籍/audio/<书名>/manifest.json` 指向的云端预生成章节音频（逐文件 SHA-256 校验、按句子时间轴高亮），无云端音频或校验失败时回退本地系统 TTS；详见 `docs/book-audio.md`。高配 Windows 离线生成工具位于 `tools/book-audio/generate.py`，模型优先 MOSS-TTS 系列（8B > Local-v1.5 4B > Local 1.7B > Nano）。
+- **听书朗读**：Android 使用系统 `TextToSpeech`（`synthesizeToFile` + 现有 `MediaPlayer` 队列，保留队列/通知栏/锁屏/定时关闭/暂停继续），Windows 使用 WebView2 `window.speechSynthesis` 系统语音；Android 不再内置 MOSS/ONNX Runtime，历史 `moss-model-*` 与 `vits-model-*` GitHub Release 资产按约定保留不删除（`cleanup-releases.yml` 继续保留这两类 tag）。客户端优先播放百度网盘 `.db/书籍/audio/<书名>/manifest.json` 指向的云端预生成章节音频（逐文件 SHA-256 校验、按句子时间轴高亮），无云端音频或校验失败时回退本地系统 TTS；详见 `docs/book-audio.md`。**Windows 客户端内置 MOSS 离线生成**：`MossAudioModal` + Rust `moss.rs` 在应用内选择书籍与模型（MOSS-TTS 系列：8B > Local-v1.5 4B > Local 1.7B），自动管理应用数据目录下的 Python 隔离环境/内置 Python、按需安装 PyTorch/torchaudio/transformers 等依赖（`hf-mirror` 模型源），调用随程序内置的 `generate.py` 合成章节音频并直接分片上传百度网盘 `*.db/书籍/audio/<书名>/`，不要求用户手动运行脚本；`tools/book-audio/` 仅保留命令行调试/备用。
 - **Android R8 混淆红线（曾两次导致听书闪退）**：Release 启用了 R8，任何由 JNI/native 按固定类名、字段名、方法名访问的 Java/Kotlin 类必须在 `client/src-tauri/gen/android/app/proguard-rules.pro` 中显式 `-keep`，否则会正常编译但运行时在加载/推理瞬间闪退。现有规则：已随 ONNX Runtime 移除；新增或升级原生推理/二进制依赖时同步检查 JNI 引用并补 keep 规则，并用 Release APK 实测相关功能，不要只依赖 debug 构建。
 - 原生客户端依赖优先选择 star 多、维护活跃的组件；Tauri 客户端不使用服务端 API。
 - **编码红线**：改文件一律使用 UTF-8；避免使用会破坏编码的 PowerShell 重定向/读写方式，优先用编辑工具或 Node 脚本。

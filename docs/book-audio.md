@@ -36,7 +36,20 @@
 
 `index` 对应客户端 EPUB spine 序号 / PDF 页码（从 0 开始）。客户端逐章要求存在条目；无可朗读内容的空章节 `audio` 为空即可。
 
-## 高配 Windows（RTX 3050 等）离线生成
+## Windows 客户端内置 MOSS 离线生成（推荐）
+
+Windows 客户端书架页顶部提供 **「MOSS 音频」** 按钮，每本书「更多操作」菜单也有 **「生成 MOSS 听书音频」**：
+
+- 在弹窗中选择书籍、MOSS 模型（默认 `OpenMOSS-Team/MOSS-TTS-Local-Transformer` 1.7B，4GB 显存推荐；可选 Local-v1.5 4B / 8B / 自定义模型 ID）、参考音色音频（强烈建议 3~10 秒清晰人声）、语速、音频格式、`4bit 量化` / `自动 offload` / `断点续生成` 等。
+- 应用内自动管理运行环境（保存在应用数据目录 `%APPDATA%\com.jt.workbench\moss\`）：
+  - 优先使用本机 Python ≥ 3.10 创建隔离 `venv`；本机没有 Python 时自动下载内置 Python 运行时并安装 pip。
+  - 按需自动安装固定版本依赖（PyTorch 2.9.1 / torchaudio 2.9.1 CUDA 12.8、transformers 5.0.0、numpy、pypdf、accelerate；4bit 量化时安装 bitsandbytes），首次约需下载数 GB。
+  - 模型文件（含 MOSS-Audio-Tokenizer 等编码器）首次加载会自动下载并缓存在 `moss/hf-home`（1.7B 合计约 12GB），默认通过 `https://hf-mirror.com` 下载（可在高级设置中修改 `HF_ENDPOINT`、pip 源、PyTorch 源、本机 Python 路径）。
+- 生成过程实时显示进度、阶段和运行日志，可取消；章节音频输出到 `moss/out/<书名>/`，校验通过后（默认勾选“生成后自动上传到百度网盘”）自动分片上传到百度网盘 `.db/书籍/audio/<书名>/`，**先上传章节音频，最后上传 `manifest.json`**；也可取消勾选仅生成到本地。完成后可直接点「播放云端音频」在客户端听书播放器中验证。
+- 无需用户手动调用脚本；`tools/book-audio/generate.py` 由程序内置并在运行时展开执行，命令行脚本仅保留用于调试/备用。
+- 高级设置支持 OpenAI 兼容 TTS 接口地址（`/v1/audio/speech`，用于 8B GGUF Q4 等本地服务），此时不要求安装 PyTorch/transformers，只安装 numpy/pypdf。
+
+## 高配 Windows 命令行工具（备用）
 
 脚本位于 `tools/book-audio/`，依赖见 `tools/book-audio/requirements.txt`。模型优先级：
 
@@ -59,7 +72,8 @@ python generate.py `
 ```
 
 - 强烈建议提供 `--reference-audio`（3~10 秒参考音色）以保持整本书音色一致；不提供时使用模型默认音色。
-- `--resume` 复用已生成且散列/文本校验一致的章节；`--format mp3` 需要 ffmpeg。
+- `--resume` 复用已生成且散列/文本校验一致的章节（模型、音色、语速、格式或书籍内容变化时自动重新生成）；`--format mp3` 需要 ffmpeg。
+- `--book-name` 可覆盖输出目录名与 manifest 中的书籍文件名（Windows 客户端调用内置脚本时用于保留真实书名）；`--progress` 输出 `[jt-progress]` 结构化进度行供客户端读取。
 - `--upload` 自动读取客户端本地 `%APPDATA%\com.jt.workbench\baidu-config.json` 与 `baidu-token.json`（或 `--config-dir`/环境变量）上传到 `.db/书籍/audio/<书名>/`，先传章节音频，最后传 `manifest.json`。
 - 低显存（RTX 3050 4GB/6GB）：1.7B 用 `--dtype float16`；4B/8B 尝试 `--load-in-4bit --offload`。可先用单章（`--resume` 中断重跑）验证显存与显存溢出情况。
 - 8B GGUF Q4（3050 8GB 低显存）：可先用 llama.cpp / vLLM 启动 OpenAI 兼容 TTS 服务，再给 `generate.py` 传 `--api-url http://127.0.0.1:8080/v1/audio/speech`（可选 `--api-voice`、环境变量 `MOSS_TTS_API_KEY`），逐句请求合成并按同样流程写 manifest。

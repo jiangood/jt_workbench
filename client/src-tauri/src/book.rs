@@ -921,6 +921,19 @@ async fn ensure_book_cache_file(
     }
 }
 
+/// 确保书籍文件已缓存到本机并返回本地路径（供 MOSS 离线生成读取）。
+pub(crate) async fn ensure_book_file_for_moss(
+    app: &AppHandle,
+    id: &str,
+    path: &str,
+    version: &str,
+    format: Option<String>,
+) -> Result<(PathBuf, String), String> {
+    let (file_path, fmt, _temp) =
+        ensure_book_cache_file(app, id, path, version, format, true, None).await?;
+    Ok((file_path, fmt))
+}
+
 #[tauri::command]
 pub async fn book_get_file(
     app: AppHandle,

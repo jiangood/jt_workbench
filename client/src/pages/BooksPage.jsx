@@ -29,9 +29,10 @@ import {
 } from '../bookProgress.js';
 import {ConfirmModal} from '../components/Modal.jsx';
 import BookReader from '../components/BookReader.jsx';
+import MossAudioModal from '../components/MossAudioModal.jsx';
 import {extractBookCover} from '../bookCovers.js';
 import {useAndroidBack} from '../useAndroidBack.js';
-import {speechSupported} from '../speech.js';
+import {isAndroidClient, speechSupported} from '../speech.js';
 import {startBookSpeech, stopSpeech, useSpeechPlayer} from '../speechPlayer.js';
 
 const BOOKS_SORT_KEY = 'jt.books.sort.v3';
@@ -120,6 +121,15 @@ const SHELF_ICONS = {
     ),
     play: <path d="M8 5l11 7-11 7V5z" fill="currentColor" stroke="none"/>,
     stop: <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>,
+    moss: (
+        <>
+            <path d="M4 10v4"/>
+            <path d="M8 7v10"/>
+            <path d="M12 4v16"/>
+            <path d="M16 7v10"/>
+            <path d="M20 10v4"/>
+        </>
+    ),
 };
 
 function ShelfIcon({name, size = 18, className = ''}) {
@@ -203,6 +213,9 @@ export default function BooksPage({status}) {
     const [confirm, setConfirm] = useState(null);
     const [readingBook, setReadingBook] = useState(null);
     const [speechAvailable] = useState(() => speechSupported());
+    const [mossAvailable] = useState(() => !isAndroidClient());
+    const [mossOpen, setMossOpen] = useState(false);
+    const [mossBookId, setMossBookId] = useState('');
     const speech = useSpeechPlayer();
     const speechActive = !!speech.book && speech.status !== 'idle';
     const speechStarting = speech.starting;
@@ -602,6 +615,19 @@ export default function BooksPage({status}) {
         void startBookSpeech(recentBook);
     }, [recentBook, speechActive, speechAvailable, speechStarting]);
 
+    const openMoss = (book = null) => {
+        setMenuBookId('');
+        setMossBookId(book?.id || recentBook?.id || visibleBooks[0]?.id || books[0]?.id || '');
+        setMossOpen(true);
+    };
+
+    const playMossCloud = (book) => {
+        setMossOpen(false);
+        if (!book) return;
+        stopSpeech();
+        void startBookSpeech(book);
+    };
+
     const openBook = (book) => {
         setMenuBookId('');
         setError('');
@@ -870,6 +896,17 @@ export default function BooksPage({status}) {
                                 <ShelfIcon name={speechActive ? 'stop' : 'play'} size={15}/>
                             )}
                             <span>{speechStarting ? '准备中…' : (speechActive ? '停止' : '播放')}</span>
+                        </button>
+                    ) : null}
+                    {mossAvailable ? (
+                        <button
+                            className="btn books-moss-btn"
+                            onClick={() => openMoss(recentBook)}
+                            disabled={!books.length && !recentBook}
+                            title="内置 MOSS 离线生成高清听书音频并上传百度网盘"
+                        >
+                            <ShelfIcon name="moss" size={15}/>
+                            <span>MOSS 音频</span>
                         </button>
                     ) : null}
                     <button className="btn" onClick={() => load(true)} disabled={loading || uploading}>
@@ -1169,6 +1206,12 @@ export default function BooksPage({status}) {
                                                 <ShelfIcon name="image" size={14}/>
                                                 <span>{extractingCover ? '封面抽取中…' : (book.hasCover ? '重新抽取封面' : '抽取封面')}</span>
                                             </button>
+                                            {mossAvailable ? (
+                                                <button onClick={() => openMoss(book)}>
+                                                    <ShelfIcon name="moss" size={14}/>
+                                                    <span>生成 MOSS 听书音频</span>
+                                                </button>
+                                            ) : null}
                                             {cached && !stale ? (
                                                 <button onClick={() => markBookStatus(book, book.status === 'read' ? 'unread' : 'read')}>
                                                     <ShelfIcon name="checkCircle" size={14}/>
@@ -1212,6 +1255,16 @@ export default function BooksPage({status}) {
                     onProgress={handleReaderProgress}
                     onClose={closeReader}
                     onCacheUpdated={handleCacheUpdated}
+                />
+            ) : null}
+
+            {mossOpen ? (
+                <MossAudioModal
+                    open={mossOpen}
+                    books={books}
+                    initialBookId={mossBookId}
+                    onClose={() => setMossOpen(false)}
+                    onPlayCloud={playMossCloud}
                 />
             ) : null}
         </div>

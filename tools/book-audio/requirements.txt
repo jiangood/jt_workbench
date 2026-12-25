@@ -1,9 +1,10 @@
-torch
-torchaudio
-transformers>=4.48
+# MOSS-TTS Local（Python 3.10~3.12）依赖；Windows 客户端内置流程会自动安装以下固定版本
+# PyTorch 需要 GPU 时请按 https://pytorch.org/get-started/locally/ 从对应 CUDA 源安装
+torch==2.9.1
+torchaudio==2.9.1
+transformers==5.0.0
 numpy
 pypdf
-# 可选：低显存 4bit / offload
-# bitsandbytes
-# accelerate
-# flash-attn
+accelerate
+# 低显存 4bit 量化可选
+bitsandbytes
