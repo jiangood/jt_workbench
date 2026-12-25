@@ -275,21 +275,6 @@ function CloseIcon() {
     );
 }
 
-/** 圆形箭头内带「句」字，表示按句快退/快进，对应参考图里的 15 秒按钮位置 */
-function SentenceSkipIcon({direction = 1}) {
-    return (
-        <svg viewBox="0 0 32 32" width="28" height="28" fill="none" aria-hidden="true">
-            <g transform={direction < 0 ? 'translate(32 0) scale(-1 1)' : undefined}
-               stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M25.5 16a9.5 9.5 0 1 1-2.78-6.72"/>
-                <path d="M17.3 9.3h5.5V3.8"/>
-            </g>
-            <text x="16" y="20.2" textAnchor="middle" fontSize="10.5" fontWeight="600"
-                  fill="currentColor" stroke="none">句</text>
-        </svg>
-    );
-}
-
 const LISTEN_SHEET_TITLES = {
     timer: '定时关闭',
     voice: '朗读音色',
@@ -304,6 +289,11 @@ function shortSpeechVoice(voice) {
 export function SpeechPlayerOverlay() {
     const speech = useSpeechPlayer();
     const [sheet, setSheet] = React.useState('');
+    const [controlsHeight, setControlsHeight] = React.useState(0);
+    const [cardExpanded, setCardExpanded] = React.useState(false);
+    const [cardOverflow, setCardOverflow] = React.useState(false);
+    const controlsRef = React.useRef(null);
+    const cardTextRef = React.useRef(null);
     const open = speech.overlayOpen && !!speech.book;
 
     useAndroidBack(() => {
@@ -318,6 +308,46 @@ export function SpeechPlayerOverlay() {
     React.useEffect(() => {
         if (!open) setSheet('');
     }, [open]);
+
+    React.useEffect(() => {
+        setCardExpanded(false);
+    }, [open, speech.text, speech.starting, speech.status]);
+
+    React.useEffect(() => {
+        if (!open) return undefined;
+        const element = controlsRef.current;
+        if (!element) return undefined;
+        const sync = () => {
+            const height = Math.ceil(element.getBoundingClientRect().height);
+            setControlsHeight((prev) => (prev === height ? prev : height));
+        };
+        sync();
+        if (typeof ResizeObserver === 'function') {
+            const observer = new ResizeObserver(sync);
+            observer.observe(element);
+            return () => observer.disconnect();
+        }
+        window.addEventListener('resize', sync);
+        return () => window.removeEventListener('resize', sync);
+    }, [open]);
+
+    React.useEffect(() => {
+        if (!open || cardExpanded) return undefined;
+        const element = cardTextRef.current;
+        if (!element) return undefined;
+        const sync = () => {
+            const overflow = element.scrollHeight > element.clientHeight + 1;
+            setCardOverflow((prev) => (prev === overflow ? prev : overflow));
+        };
+        sync();
+        if (typeof ResizeObserver === 'function') {
+            const observer = new ResizeObserver(sync);
+            observer.observe(element);
+            return () => observer.disconnect();
+        }
+        window.addEventListener('resize', sync);
+        return () => window.removeEventListener('resize', sync);
+    }, [open, cardExpanded, speech.text, speech.starting, speech.status, speech.busy]);
 
     React.useEffect(() => {
         if (!open) return undefined;
@@ -493,7 +523,8 @@ export function SpeechPlayerOverlay() {
 
     return (
         <div className="speech-player-overlay" role="dialog" aria-modal="true"
-             aria-label={`听书播放器：${title}`}>
+             aria-label={`听书播放器：${title}`}
+             style={controlsHeight > 0 ? {'--listen-controls-height': `${controlsHeight}px`} : undefined}>
             <div className="listen-shell">
                 <div className="listen-content">
                     <header className="listen-header">
@@ -549,15 +580,6 @@ export function SpeechPlayerOverlay() {
                     </div>
 
                     <div className="listen-progress-row">
-                        <button
-                            type="button"
-                            className="listen-step-btn"
-                            onClick={prevSpeechSentence}
-                            aria-label="上一句"
-                            title="上一句"
-                        >
-                            <SentenceSkipIcon direction={-1}/>
-                        </button>
                         <div className="listen-progress">
                             <div
                                 className="listen-progress-track"
@@ -572,18 +594,34 @@ export function SpeechPlayerOverlay() {
                             </div>
                             <div className="listen-progress-pill" aria-hidden="true">{progressLabel}</div>
                         </div>
-                        <button
-                            type="button"
-                            className="listen-step-btn"
-                            onClick={nextSpeechSentence}
-                            aria-label="下一句"
-                            title="下一句"
-                        >
-                            <SentenceSkipIcon direction={1}/>
-                        </button>
                     </div>
 
-                    <div className="listen-controls">
+                    <section className="listen-card" aria-label="当前朗读内容">
+                        <div className="listen-card-handle" aria-hidden="true"/>
+                        <div className="listen-card-copy">
+                            <div className="listen-card-overline">{cardOverline}</div>
+                            <div className="listen-card-title" title={cardTitle}>{cardTitle}</div>
+                            <div
+                                id="listen-card-text"
+                                ref={cardTextRef}
+                                className={`listen-card-sub${cardExpanded ? ' is-expanded' : ''}`}
+                                title={cardText}
+                            >{cardText}</div>
+                            {(cardOverflow || cardExpanded) ? (
+                                <button
+                                    type="button"
+                                    className="listen-card-more"
+                                    onClick={() => setCardExpanded((value) => !value)}
+                                    aria-expanded={cardExpanded}
+                                    aria-controls="listen-card-text"
+                                >
+                                    {cardExpanded ? '收起' : '展开全文'}
+                                </button>
+                            ) : null}
+                        </div>
+                    </section>
+
+                    <div className="listen-controls" ref={controlsRef} role="group" aria-label="播放控制">
                         <button
                             type="button"
                             className="listen-side-btn"
@@ -630,15 +668,6 @@ export function SpeechPlayerOverlay() {
                     </div>
 
                     <div className="listen-bottom-gap" aria-hidden="true"/>
-
-                    <section className="listen-card" aria-label="当前朗读内容">
-                        <div className="listen-card-handle" aria-hidden="true"/>
-                        <div className="listen-card-copy">
-                            <div className="listen-card-overline">{cardOverline}</div>
-                            <div className="listen-card-title" title={cardTitle}>{cardTitle}</div>
-                            <div className="listen-card-sub" title={cardText}>{cardText}</div>
-                        </div>
-                    </section>
                 </div>
             </div>
 
