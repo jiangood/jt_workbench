@@ -8,7 +8,7 @@ import java.io.Closeable
 import java.io.File
 
 /**
- * 端侧离线语音 Piper VITS（zh_CN-chaowen-medium INT8）推理。
+ * 端侧离线语音 Piper VITS（zh_CN-xiao_ya-medium INT8）推理。
  *
  * <p>使用 sherpa-onnx 运行 VITS 非自回归模型，单音色、22.05kHz 输出，
  * CPU 推理耗时远低于自回归大模型，适合手机长时间听书。</p>
@@ -69,7 +69,7 @@ class VitsTtsEngine(
     }
 
     companion object {
-        private const val MODEL_FILE = "zh_CN-chaowen-medium.onnx"
+        private const val MODEL_FILE = "zh_CN-xiao_ya-medium.onnx"
     }
 }
 

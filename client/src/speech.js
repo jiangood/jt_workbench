@@ -22,7 +22,7 @@ export const SPEECH_RATES = [0.8, 1.0, 1.2, 1.5, 1.8, 2.0]
 
 /** Piper VITS 中文单音色模型（value 对应说话人索引） */
 export const SPEECH_VOICES = [
-    {value: 0, label: '中文女声 · 超文'},
+    {value: 0, label: '中文女声 · 小雅'},
 ]
 export const DEFAULT_SPEECH_VOICE = 0
 

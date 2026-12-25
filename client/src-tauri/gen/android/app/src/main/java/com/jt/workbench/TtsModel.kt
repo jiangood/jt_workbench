@@ -5,14 +5,15 @@ import android.os.Build
 import java.io.File
 
 /**
- * 端侧离线听书模型（Piper VITS zh_CN-chaowen-medium INT8）的共享信息与下载任务描述。
+ * 端侧离线听书模型（Piper VITS zh_CN-xiao_ya-medium INT8（中文女声））的共享信息与下载任务描述。
  *
  * <p>模型不随 APK 打包，首次听书时由独立的模型下载界面从 GitHub Release（含镜像）
  * 下载并逐文件校验 SHA-256 到应用私有目录，之后完全离线可用。</p>
  */
 object TtsModel {
-    const val TASK_ID = "tts-vits-chaowen-model"
-    const val MODEL_DIR = "tts/vits-piper-zh_CN-chaowen-medium"
+    const val TASK_ID = "tts-vits-xiaoya-model"
+    const val MODEL_DIR = "tts/vits-piper-zh_CN-xiao_ya-medium"
+    const val LEGACY_CHAOWEN_DIR = "tts/vits-piper-zh_CN-chaowen-medium"
     const val LEGACY_MOSS_DIR = "tts/moss-nano"
     const val LEGACY_KOKORO_DIR = "tts/kokoro-multi-lang-v1_0"
     const val LEGACY_MELO_DIR = "tts/vits-melo-tts-zh_en"
@@ -93,12 +94,13 @@ object TtsModel {
         cleanDestination = true,
     )
 
-    /** 旧版听书模型（MOSS / Kokoro / MeloTTS）已不再使用，启动时清理以释放空间。 */
+    /** 旧版听书模型（MOSS / Kokoro / MeloTTS / 男声超文）已不再使用，启动时清理以释放空间。 */
     fun cleanupLegacy(context: Context) {
         try {
             File(context.filesDir, LEGACY_MOSS_DIR).deleteRecursively()
             File(context.filesDir, LEGACY_KOKORO_DIR).deleteRecursively()
             File(context.filesDir, LEGACY_MELO_DIR).deleteRecursively()
+            File(context.filesDir, LEGACY_CHAOWEN_DIR).deleteRecursively()
         } catch (_: Exception) {
         }
     }

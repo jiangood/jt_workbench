@@ -3,16 +3,16 @@ package com.jt.workbench
 // 由 client/scripts/build-vits-model.mjs 生成，请勿手工修改。
 object TtsModelMeta {
     const val SIZE_LABEL = "约 20MB"
-    val VOICES = listOf("超文")
+    val VOICES = listOf("小雅")
     val URL_BASES = listOf(
-        "https://github.com/jiangood/jt_workbench/releases/download/vits-model-v1/",
-        "https://gh-proxy.com/https://github.com/jiangood/jt_workbench/releases/download/vits-model-v1/",
-        "https://ghfast.top/https://github.com/jiangood/jt_workbench/releases/download/vits-model-v1/",
-        "https://ghproxy.net/https://github.com/jiangood/jt_workbench/releases/download/vits-model-v1/",
-        "https://github.moeyy.xyz/https://github.com/jiangood/jt_workbench/releases/download/vits-model-v1/",
+        "https://github.com/jiangood/jt_workbench/releases/download/vits-model-v2/",
+        "https://gh-proxy.com/https://github.com/jiangood/jt_workbench/releases/download/vits-model-v2/",
+        "https://ghfast.top/https://github.com/jiangood/jt_workbench/releases/download/vits-model-v2/",
+        "https://ghproxy.net/https://github.com/jiangood/jt_workbench/releases/download/vits-model-v2/",
+        "https://github.moeyy.xyz/https://github.com/jiangood/jt_workbench/releases/download/vits-model-v2/",
     )
     val FILES = listOf(
-        TtsModel.ModelFile("zh_CN-chaowen-medium.onnx", 18652796L, "d5ad252f165b26bcecb01759d07cc6cf4cf14045bac8752947a5fb35080c5e6b", "vits-model-zh_CN-chaowen-medium.onnx"),
+        TtsModel.ModelFile("zh_CN-xiao_ya-medium.onnx", 18652795L, "d4145488f47914614116e4f77338532d827cfccf5f5d7a58c15c5e54cc5434ba", "vits-model-zh_CN-xiao_ya-medium.onnx"),
         TtsModel.ModelFile("lexicon.txt", 2064505L, "003e76f89fec389ec109b557f47cc315a1ac31a99091f0cc9d15949f9024416b", "vits-model-lexicon.txt"),
         TtsModel.ModelFile("tokens.txt", 485L, "e9e6d2838a2676749adbf0376c4cf3c3cd28eb27ed953dcc2adcab8db3c33ba7", "vits-model-tokens.txt"),
         TtsModel.ModelFile("date.fst", 59154L, "eb8aa079ae3cb81d8f4404992f39d61a0cb990947512b5b8d1e54d1f6980e718", "vits-model-date.fst"),

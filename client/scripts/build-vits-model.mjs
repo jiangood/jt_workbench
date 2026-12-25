@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 构建 Android 听书离线语音模型（Piper VITS zh_CN-chaowen-medium INT8）。
+ * 构建 Android 听书离线语音模型（Piper VITS zh_CN-xiao_ya-medium INT8）。
  *
  * 流程：
  *   1. 下载固定版本的 Piper 中文单音色 INT8 模型包并校验 SHA-256
@@ -50,10 +50,10 @@ const kotlinMetaPath = join(
     'TtsModelMeta.kt',
 );
 
-const ARCHIVE_NAME = 'vits-piper-zh_CN-chaowen-medium-int8.tar.bz2';
-const ARCHIVE_SIZE = 14011298;
-const ARCHIVE_SHA256 = 'f5f7c8628427fbb259ea4b7ec1a9a822a0c04e3f267071f0abfa0610371d9e0c';
-const ARCHIVE_ROOT = 'vits-piper-zh_CN-chaowen-medium-int8';
+const ARCHIVE_NAME = 'vits-piper-zh_CN-xiao_ya-medium-int8.tar.bz2';
+const ARCHIVE_SIZE = 14016124;
+const ARCHIVE_SHA256 = 'eab027e194e70289233cf12308373611fa4e2e96ef2d97354ef433ab663d831f';
+const ARCHIVE_ROOT = 'vits-piper-zh_CN-xiao_ya-medium-int8';
 const ARCHIVE_URLS = [
     'https://gh-proxy.com/https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/',
     'https://ghfast.top/https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/',
@@ -64,7 +64,7 @@ const ARCHIVE_URLS = [
 
 // 端侧实际使用的文件（相对模型目录）
 const MODEL_FILES = [
-    'zh_CN-chaowen-medium.onnx',
+    'zh_CN-xiao_ya-medium.onnx',
     'lexicon.txt',
     'tokens.txt',
     'date.fst',
@@ -72,7 +72,7 @@ const MODEL_FILES = [
     'phone.fst',
 ];
 
-const VOICES = ['超文'];
+const VOICES = ['小雅'];
 const MIRROR_PREFIXES = [
     'https://gh-proxy.com/',
     'https://ghfast.top/',
@@ -81,7 +81,7 @@ const MIRROR_PREFIXES = [
 ];
 const REPO_SLUG = 'jiangood/jt_workbench';
 // 模型固定发布在一个独立的 prerelease tag 上，不随客户端版本每次发布
-const VITS_MODEL_RELEASE_TAG = 'vits-model-v1';
+const VITS_MODEL_RELEASE_TAG = 'vits-model-v2';
 
 function log(...args) {
     console.log('[vits-model]', ...args);

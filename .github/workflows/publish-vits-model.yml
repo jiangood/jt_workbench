@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "模型发布 tag（例如 vits-model-v1）"
+        description: "模型发布 tag（例如 vits-model-v2）"
         required: true
-        default: vits-model-v1
+        default: vits-model-v2
         type: string
 
 permissions:
@@ -53,7 +53,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: client/.vits-model-cache
-          key: vits-piper-chaowen-medium-int8-f5f7c862
+          key: vits-piper-xiao_ya-medium-int8-eab027e1
 
       - name: Build model assets
         working-directory: client
