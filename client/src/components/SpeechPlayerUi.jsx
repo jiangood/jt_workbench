@@ -440,7 +440,7 @@ export function SpeechPlayerOverlay() {
     const voiceChoices = (
         <>
             <div className="listen-voice-list" role="radiogroup" aria-label="朗读音色">
-                {SPEECH_VOICES.map((item, index) => {
+                {SPEECH_VOICES.map((item) => {
                     const active = speech.voice === item.value;
                     return (
                         <button
@@ -453,12 +453,12 @@ export function SpeechPlayerOverlay() {
                                 if (!active) void changeSpeechVoice(item.value);
                             }}
                         >
-                            <span className={`listen-voice-avatar${index === 0 ? '' : ' is-alt'}`} aria-hidden="true">
+                            <span className={`listen-voice-avatar${item.value % 2 === 0 ? '' : ' is-alt'}`} aria-hidden="true">
                                 <VoiceWaveIcon size={20}/>
                             </span>
                             <span className="listen-voice-copy">
                                 <strong>{item.label}</strong>
-                                <small>{item.hint || (index === 0 ? '清晰自然，适合长时间听书' : '中英双语，声线更丰富')}</small>
+                                <small>{item.hint || 'MOSS 内置音色'}</small>
                             </span>
                             <span className="listen-radio" aria-hidden="true">{active ? <CheckIcon/> : null}</span>
                         </button>
@@ -466,7 +466,7 @@ export function SpeechPlayerOverlay() {
                 })}
             </div>
             <p className="listen-setting-hint">
-                首次切换到未下载的音色时会先下载对应离线模型：轻量音色约 170MB，Kokoro 多音色包约 370MB；下载完成后即可完全离线朗读。
+                MOSS-TTS-Nano 模型约 176MB，所有音色共用同一份离线模型；首次听书前下载并校验，完成后即可完全离线朗读。
             </p>
         </>
     );

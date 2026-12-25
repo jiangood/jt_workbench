@@ -4,7 +4,6 @@ import {formatBytes} from '../notes.js';
 import {
     DEFAULT_SPEECH_VOICE,
     SPEECH_VOICES,
-    formatSpeechVoice,
     listenSpeechModelEvent,
     normalizeSpeechModelStatus,
 } from '../speech.js';
@@ -14,7 +13,7 @@ const EMPTY_MODEL = normalizeSpeechModelStatus(null);
 
 /**
  * 离线语音模型下载界面：展示模型体积/进度/当前文件，支持断点续传、取消与失败重试。
- * 模型不随 APK 打包，MeloTTS 轻量音色约 170MB，Kokoro 多音色包约 370MB，首次使用时按需下载；
+ * 模型不随 APK 打包，MOSS-TTS-Nano 约 176MB，6 个中文音色共用同一份模型包，首次使用时按需下载；
  * 关闭窗口不会中断下载，由 Android 前台下载服务继续执行。
  */
 export function SpeechModelModal({
@@ -34,7 +33,6 @@ export function SpeechModelModal({
     const [cancelling, setCancelling] = useState(false);
     const eventVersionRef = useRef(0);
     const selectedVoice = Number(voice);
-    const voiceLabel = formatSpeechVoice(selectedVoice);
 
     const fetchStatus = useCallback(async () => {
         const version = eventVersionRef.current;
@@ -152,7 +150,7 @@ export function SpeechModelModal({
         ? `${state.fileName}${state.fileIndex >= 0 && state.fileCount > 0 ? `（${state.fileIndex + 1}/${state.fileCount}）` : ''}`
         : '';
     const errorMessage = actionError || (failed ? (state.error || '网络异常或下载服务器不可用') : '');
-    const sizeLabel = state.sizeLabel || '约 170MB';
+    const sizeLabel = state.sizeLabel || '约 176MB';
 
     const progressBar = (value) => (
         <div className="progress-track speech-model-progress" role="progressbar"
@@ -210,12 +208,12 @@ export function SpeechModelModal({
                 <div className="speech-model-hero">
                     <span className="speech-model-badge">端侧离线语音</span>
                     <p className="speech-model-desc">
-                        端侧离线语音支持中英双语：MeloTTS 轻量单音色约 170MB，Kokoro 多音色包约 370MB（包含多组中文女声/男声）。
-                        选择对应音色后按需下载，下载一次即可离线朗读整本书，不依赖系统 TTS，也不占用百度网盘空间。
+                        MOSS-TTS-Nano 端侧神经语音（INT8 量化版），内置 6 个中文参考音色。
+                        所有音色共用同一份模型，下载一次即可离线朗读整本书，不依赖系统 TTS，也不占用百度网盘空间。
                     </p>
                     <div className="speech-model-meta">
-                        <span>当前音色 {voiceLabel}</span>
                         <span>模型大小 {sizeLabel}</span>
+                        <span>6 个中文音色</span>
                         <span>支持断点续传</span>
                     </div>
                 </div>
@@ -260,9 +258,9 @@ export function SpeechModelModal({
                     </div>
                 ) : installed ? (
                     <div className="speech-model-box is-success">
-                        <div className="speech-model-state">「{voiceLabel}」离线语音模型已就绪</div>
+                        <div className="speech-model-state">离线语音模型已就绪</div>
                         <div className="field-hint">
-                            已下载并通过文件校验，可以开始听书；锁屏或切到后台会继续朗读。
+                            已下载并通过文件校验，所有音色均可使用；锁屏或切到后台会继续朗读。
                         </div>
                     </div>
                 ) : activeDownload ? (
@@ -273,7 +271,7 @@ export function SpeechModelModal({
                                     ? '正在取消下载…'
                                     : status === 'queued'
                                         ? '等待开始下载…'
-                                        : `正在下载「${voiceLabel}」离线语音模型`}
+                                        : '正在下载离线语音模型'}
                             </span>
                             <strong>{percent}%</strong>
                         </div>
@@ -289,7 +287,7 @@ export function SpeechModelModal({
                 ) : failed ? (
                     <div className="speech-model-box is-error">
                         <div className="speech-model-row">
-                            <span className="speech-model-state">「{voiceLabel}」离线语音模型下载失败</span>
+                            <span className="speech-model-state">离线语音模型下载失败</span>
                             {percent > 0 ? <strong>{percent}%</strong> : null}
                         </div>
                         {percent > 0 ? progressBar(percent) : null}
@@ -308,7 +306,7 @@ export function SpeechModelModal({
                     <div className="speech-model-box">
                         <div className="speech-model-row">
                             <span className="speech-model-state">
-                                {partial ? '已下载部分离线语音模型' : '尚未下载该音色的离线语音模型'}
+                                {partial ? '已下载部分离线语音模型' : '尚未下载离线语音模型'}
                             </span>
                             {partial && percent > 0 ? <strong>{percent}%</strong> : null}
                         </div>
@@ -319,7 +317,7 @@ export function SpeechModelModal({
                             </div>
                         ) : null}
                         <div className="field-hint">
-                            首次使用「{voiceLabel}」需下载 {sizeLabel} 模型到本机应用目录，建议在 Wi-Fi 环境下进行；
+                            首次听书需下载 {sizeLabel} 模型到本机应用目录，建议在 Wi-Fi 环境下进行；
                             下载完成后会逐个文件校验，后续离线可用。
                         </div>
                     </div>
@@ -328,7 +326,7 @@ export function SpeechModelModal({
                 {actionError && !failed ? <div className="speech-model-error">{actionError}</div> : null}
 
                 <p className="field-hint speech-model-tip">
-                    模型文件保存在应用私有目录，每个音色独立一份；下载服务会自动尝试多个镜像，网络中断后重新点击即可续传。
+                    模型文件保存在应用私有目录，所有音色共用同一份模型；下载服务会自动尝试多个镜像，网络中断后重新点击即可续传。
                 </p>
             </div>
         </Modal>

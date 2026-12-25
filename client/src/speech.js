@@ -20,19 +20,16 @@ const STALL_MS = 120000
 /** 可选语速，和阅读设置抽屉保持一致 */
 export const SPEECH_RATES = [0.8, 1.0, 1.2, 1.5, 1.8, 2.0]
 
-/** 可选音色（value 对应端侧 TtsModelMeta.VOICES 索引；首项为 MeloTTS 轻量音色，其余共用 Kokoro 多音色模型） */
+/** MOSS-TTS-Nano 内置中文参考音色（value 对应模型 manifest 的说话人顺序，所有音色共用同一模型包） */
 export const SPEECH_VOICES = [
-    {value: 0, label: '女声 · 中英双语', hint: 'MeloTTS · 轻量快速 · 约 170MB'},
-    {value: 1, label: '女声 · zf_001', hint: 'Kokoro 多音色包 · 约 370MB'},
-    {value: 2, label: '女声 · zf_002', hint: 'Kokoro 多音色包 · 约 370MB'},
-    {value: 3, label: '女声 · zf_003', hint: 'Kokoro 多音色包 · 约 370MB'},
-    {value: 4, label: '女声 · zf_004', hint: 'Kokoro 多音色包 · 约 370MB'},
-    {value: 5, label: '男声 · zm_009', hint: 'Kokoro 多音色包 · 约 370MB'},
-    {value: 6, label: '男声 · zm_010', hint: 'Kokoro 多音色包 · 约 370MB'},
-    {value: 7, label: '男声 · zm_011', hint: 'Kokoro 多音色包 · 约 370MB'},
-    {value: 8, label: '男声 · zm_012', hint: 'Kokoro 多音色包 · 约 370MB'},
+    {value: 0, label: '中文男声 · 俊豪', hint: 'MOSS 内置音色 · 自然沉稳'},
+    {value: 1, label: '京味闲聊 · 志明', hint: 'MOSS 内置音色 · 轻松随性'},
+    {value: 2, label: '说书 · 卫国', hint: 'MOSS 内置音色 · 沉稳有力'},
+    {value: 3, label: '女声 · 小雨', hint: 'MOSS 内置音色 · 清晰自然'},
+    {value: 4, label: '女声 · 月雯', hint: 'MOSS 内置音色 · 温柔舒缓'},
+    {value: 5, label: '深夜电台 · 灵语', hint: 'MOSS 内置音色 · 低缓陪伴'},
 ]
-export const DEFAULT_SPEECH_VOICE = 0
+export const DEFAULT_SPEECH_VOICE = 2
 
 /** 可选音量档位：原生用 LoudnessEnhancer 做软增益 */
 export const SPEECH_VOLUMES = [

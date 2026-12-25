@@ -39,10 +39,11 @@ import kotlin.math.roundToInt
  * <p>朗读队列放在原生侧，网页只需在开始/续读下一章时把切好的文本发过来；后台播放时
  * WebView 的 JS 定时器可能被节流，但每句读完由原生直接续读，不依赖网页回调。</p>
  *
- * <p>使用端侧离线语音 MeloTTS 轻量中英双语 / Kokoro 多音色（sherpa-onnx，ONNX Runtime CPU 推理，
- * 按引擎输出采样率，模型由下载界面提前安装到应用私有目录，朗读时完全离线、无兜底引擎）。每句合成到临时 WAV 后做
+ * <p>使用端侧离线语音 MOSS-TTS-Nano（ONNX Runtime CPU 推理，6 个中文参考音色，
+ * 模型由下载界面提前安装到应用私有目录，朗读时完全离线、无兜底引擎）。每句合成到临时 WAV 后做
  * 响度归一，用 MediaPlayer + LoudnessEnhancer 播放，语速通过 MediaPlayer 播放参数调整；
- * 后台按顺序提前合成后续多句，尽量消除句子/段落之间的停顿。</p>
+ * 后台按顺序提前合成后续一句，尽量消除句子/段落之间的停顿；同时限制线程数并在机身温度偏高时
+ * 暂停后台预取，降低手机持续推理发热。</p>
  *
  * <p>前台服务 + 常亮锁保证锁屏/切后台后继续朗读，通知栏提供暂停/继续/停止。</p>
  */
@@ -59,8 +60,8 @@ class TtsService : Service() {
         private const val NOTIFICATION_ID = 4101
         private const val TAG = "JtTts"
         private const val TTS_DIR = "tts"
-        /** 当前句之外最多提前合成的句数，避免句子/段落之间断档 */
-        private const val PREFETCH_AHEAD = 2
+        /** 当前句之外最多提前合成的句数：MOSS 自回归推理较耗电，只预取 1 句以降低发热 */
+        private const val PREFETCH_AHEAD = 1
         /** 首个片段就绪即开始播放，避免等待缓冲带来的首句静默 */
         private const val START_BUFFER_READY = 1
     }
@@ -92,8 +93,8 @@ class TtsService : Service() {
     private val neuralExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread({
             try {
-                // 合成属于实时音频链路，提高线程优先级避免被普通后台任务挤压
-                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
+                // 神经语音合成本身已受限线程数，用后台优先级让出 UI/音频线程，避免抢占导致整机功耗抬升
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
             } catch (_: Exception) {
             }
             runnable.run()
@@ -101,6 +102,9 @@ class TtsService : Service() {
     }
     @Volatile
     private var ttsEngine: TtsEngine? = null
+    @Volatile
+    private var thermalReduced = false
+    private var thermalListener: Any? = null
     private var loadedVoiceId = TtsModel.DEFAULT_VOICE_INDEX
     private var neuralMode = false
     private var neuralLoading = false
@@ -160,6 +164,7 @@ class TtsService : Service() {
         TtsModel.cleanupLegacy(this)
         createChannel()
         setupMediaSession()
+        setupThermalListener()
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -183,6 +188,7 @@ class TtsService : Service() {
     override fun onDestroy() {
         runId += 1
         clearSleepTimer()
+        teardownThermalListener()
         cancelNeuralPrepare()
         releasePlayer()
         cancelPendingSynth()
@@ -271,11 +277,11 @@ class TtsService : Service() {
     }
 
     private fun createEngine(voice: TtsModel.Voice): TtsEngine =
-        if (voice.engine == "kokoro") {
-            KokoroTtsEngine(voice.modelDir(this), voice.modelFile, cpuThreads = 4)
-        } else {
-            VitsTtsEngine(voice.modelDir(this), voice.modelFile, cpuThreads = 4)
-        }
+        MossTtsEngine(
+            modelRoot = TtsModel.ttsModelDir(this),
+            tokenizerFile = TtsModel.tokenizerFile(this),
+            cpuThreads = TtsModel.mossThreadCount(),
+        )
 
     private fun playOrPrepare() {
         if (neuralMode && sameEngineModel(loadedVoiceId, voiceId) && ttsEngine != null) {
@@ -283,7 +289,7 @@ class TtsService : Service() {
             playCurrent()
             return
         }
-        // 切换模型家族（MeloTTS / Kokoro）时需要重新加载对应模型
+        // 音色共用同一 MOSS 模型包；只有模型未加载或需要重建引擎时才重新加载
         if (neuralMode || ttsEngine != null) releaseEngine()
         prepareNeuralThenPlay()
     }
@@ -292,7 +298,7 @@ class TtsService : Service() {
         cancelNeuralPrepare()
         val rid = runId
         val token = prepareToken
-        // 仅提供 arm64-v8a 的 ONNX Runtime 与模型
+        // 仅提供 arm64-v8a 的 ONNX Runtime 与 INT8 模型
         if (!TtsModel.abiSupported()) {
             neuralLoading = true
             failNeural("unsupported", rid, token)
@@ -510,7 +516,7 @@ class TtsService : Service() {
         applyPlaybackSpeed()
     }
 
-    /** 切换音色；同模型多音色直接切换说话人，不同模型（MeloTTS / Kokoro）才重新加载 */
+    /** 切换音色：所有音色共用 MOSS 模型包，仅用新的参考音色重新合成当前句 */
     fun setVoice(value: Int) {
         val requested = TtsModel.normalizeVoice(value)
         if (requested == voiceId) return
@@ -521,7 +527,7 @@ class TtsService : Service() {
         val sameEngine = neuralMode && !neuralLoading && ttsEngine != null &&
             sameEngineModel(loadedVoiceId, requested)
         if (!sameEngine) {
-            // 音色对应独立模型：释放旧引擎并异步加载新模型，完成后自动从当前句继续
+            // 模型尚未加载或需要重建：释放旧引擎并异步加载，完成后自动从当前句继续
             releaseEngine()
             prepareNeuralThenPlay()
             return
@@ -628,14 +634,14 @@ class TtsService : Service() {
         synthClips[index] = clip
         val rid = runId
         val epoch = synthEpoch
-        val requestedSpeaker = TtsModel.voice(voiceId).speakerId
+        val requestedVoice = TtsModel.voiceName(voiceId)
         val cancelled = clip.cancelled
         clip.future = neuralExecutor.submit {
             var ok = false
             var skipped = false
             try {
                 if (rid == runId && epoch == synthEpoch && !cancelled.get()) {
-                    val audio = engine.synthesize(text, requestedSpeaker) {
+                    val audio = engine.synthesize(text, requestedVoice) {
                         cancelled.get() || rid != runId || epoch != synthEpoch
                     }
                     if (audio.samples.isEmpty()) {
@@ -674,14 +680,27 @@ class TtsService : Service() {
         }
     }
 
-    /** 提前合成当前句之后的多句，填满播放缓冲，减少句子/段落之间等待合成的停顿 */
+    /** 提前合成当前句之后的一句，填满播放缓冲，减少句子/段落之间等待合成的停顿 */
     private fun fillPrefetch() {
-        if (!speaking || paused || neuralLoading || !neuralMode) return
+        if (thermalReduced || !speaking || paused || neuralLoading || !neuralMode) return
         val last = minOf(chunks.size - 1, cursor + PREFETCH_AHEAD)
         if (last <= cursor) return
         for (index in (cursor + 1)..last) {
             if (!synthClips.containsKey(index)) scheduleSynth(index)
         }
+    }
+
+    /** 机身温度偏高时暂停后台预取，并取消尚未播放的待合成片段，降低持续 CPU 负载 */
+    private fun trimPrefetch() {
+        val pending = synthClips.entries.filter { it.key > cursor }.map { it.value }
+        if (pending.isEmpty()) return
+        for (clip in pending) {
+            if (synthClips[clip.index] === clip) synthClips.remove(clip.index)
+            clip.cancelled.set(true)
+            clip.future?.cancel(false)
+            deleteFile(clip.file)
+        }
+        Log.i(TAG, "机身温度偏高，暂停后台预合成")
     }
 
     /**
@@ -1288,6 +1307,32 @@ class TtsService : Service() {
                 .build()
         )
         session.isActive = state != PlaybackState.STATE_STOPPED
+    }
+
+    /* ---------------- 机身温度 ---------------- */
+
+    private fun setupThermalListener() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val power = getSystemService(PowerManager::class.java) ?: return
+        try {
+            thermalReduced = power.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE
+            val listener = PowerManager.OnThermalStatusChangedListener { status ->
+                thermalReduced = status >= PowerManager.THERMAL_STATUS_MODERATE
+                if (thermalReduced) main.post { trimPrefetch() }
+            }
+            thermalListener = listener
+            power.addThermalStatusListener(listener)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun teardownThermalListener() {
+        val listener = thermalListener as? PowerManager.OnThermalStatusChangedListener ?: return
+        thermalListener = null
+        try {
+            getSystemService(PowerManager::class.java)?.removeThermalStatusListener(listener)
+        } catch (_: Exception) {
+        }
     }
 
     /* ---------------- 常亮 ---------------- */
