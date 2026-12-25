@@ -1,4 +1,4 @@
-use crate::task_service::BackgroundTask;
+use crate::task_service::{transfer_progress_text, BackgroundTask};
 use crate::{http, store};
 use md5::{Digest as Md5Digest, Md5};
 use regex::Regex;
@@ -4161,10 +4161,7 @@ pub async fn zsxq_download_file(
                         .round()
                         .min(100.0) as u32
                 });
-                let message = match total {
-                    Some(value) => format!("已下载 {} / {}", received, value),
-                    None => format!("已下载 {}", received),
-                };
+                let message = transfer_progress_text("已下载", received, total);
                 if task.report(percent, message) {
                     let _ = file_writer.flush();
                     drop(file_writer);

@@ -1,4 +1,4 @@
-use crate::task_service::BackgroundTask;
+use crate::task_service::{transfer_progress_text, BackgroundTask};
 use crate::{baidu, store};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -849,12 +849,7 @@ async fn ensure_book_cache_file(
                                 .round()
                                 .min(100.0) as u32
                         });
-                    let message = match known_total {
-                        Some(value) if value > 0 => {
-                            format!("已下载 {} / {}", received, value)
-                        }
-                        _ => format!("已下载 {}", received),
-                    };
+                    let message = transfer_progress_text("已下载", received, known_total);
                     if task.report(percent, message) {
                         return false;
                     }

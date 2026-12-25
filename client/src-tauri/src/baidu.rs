@@ -1849,7 +1849,7 @@ pub async fn baidu_upload_local_file(
     local_path: String,
     overwrite: Option<bool>,
 ) -> Result<Value, String> {
-    use crate::task_service::BackgroundTask;
+    use crate::task_service::{transfer_progress_text, BackgroundTask};
 
     let cfg = ensure_config(&app, false)?;
     let parent = normalize_rel(&dir, true)?;
@@ -1882,7 +1882,7 @@ pub async fn baidu_upload_local_file(
         } else {
             None
         };
-        let message = format!("已上传 {} / {}", received, total);
+        let message = transfer_progress_text("已上传", received, (total > 0).then_some(total));
         !task.report(percent, message)
     })
     .await;
@@ -1911,7 +1911,7 @@ pub async fn baidu_upload_bytes(
     data_base64: String,
     overwrite: Option<bool>,
 ) -> Result<Value, String> {
-    use crate::task_service::BackgroundTask;
+    use crate::task_service::{transfer_progress_text, BackgroundTask};
     use base64::{engine::general_purpose::STANDARD, Engine as _};
 
     let cfg = ensure_config(&app, false)?;
@@ -1941,7 +1941,7 @@ pub async fn baidu_upload_bytes(
         } else {
             None
         };
-        let message = format!("已上传 {} / {}", received, total);
+        let message = transfer_progress_text("已上传", received, (total > 0).then_some(total));
         !task.report(percent, message)
     })
     .await;
@@ -1968,7 +1968,7 @@ pub async fn baidu_download_to_file(
     path: String,
     target_path: String,
 ) -> Result<Value, String> {
-    use crate::task_service::BackgroundTask;
+    use crate::task_service::{transfer_progress_text, BackgroundTask};
 
     let cfg = ensure_config(&app, false)?;
     let is_content_uri = target_path.starts_with("content://");
@@ -2012,10 +2012,7 @@ pub async fn baidu_download_to_file(
                 .filter(|value| *value > 0)
                 .map(|value| ((received as f64 / value as f64) * 100.0).round().min(100.0) as u32);
             last_percent = percent.or(last_percent);
-            let message = match total {
-                Some(value) if value > 0 => format!("已下载 {} / {}", received, value),
-                _ => format!("已下载 {}", received),
-            };
+            let message = transfer_progress_text("已下载", received, total);
             !task.report(percent, message)
         },
     )

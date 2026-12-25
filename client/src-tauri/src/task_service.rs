@@ -17,6 +17,41 @@ fn frontend_tasks() -> &'static Mutex<HashMap<String, Arc<BackgroundTask>>> {
     FRONTEND_TASKS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// 将字节数格式化为通知栏易读的单位（B/KB/MB/GB/TB）。
+pub fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0usize;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else if value >= 10.0 {
+        format!("{value:.0} {}", UNITS[unit])
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+/// 生成带可读单位和百分比的传输进度文案，例如「已下载 12 MB / 45 MB（27%）」。
+pub fn transfer_progress_text(action: &str, received: u64, total: Option<u64>) -> String {
+    match total.filter(|value| *value > 0) {
+        Some(value) => {
+            let percent = ((received as f64 / value as f64) * 100.0)
+                .round()
+                .clamp(0.0, 100.0) as u32;
+            format!(
+                "{action} {} / {}（{percent}%）",
+                format_bytes(received),
+                format_bytes(value)
+            )
+        }
+        None => format!("{action} {}", format_bytes(received)),
+    }
+}
+
 /// Android 通用后台任务前台服务插件（进度通知、取消与进程保活）。
 pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("task-service")
@@ -366,4 +401,30 @@ pub async fn background_task_finish(
             .await;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_bytes, transfer_progress_text};
+
+    #[test]
+    fn format_bytes_uses_readable_units() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(999), "999 B");
+        assert_eq!(format_bytes(1024), "1.0 KB");
+        assert_eq!(format_bytes(10 * 1024), "10 KB");
+        assert_eq!(format_bytes(1024 * 1024), "1.0 MB");
+        assert_eq!(format_bytes(1_500_000), "1.4 MB");
+        assert_eq!(format_bytes(5 * 1024 * 1024 * 1024), "5.0 GB");
+    }
+
+    #[test]
+    fn transfer_progress_text_includes_units_and_percent() {
+        assert_eq!(
+            transfer_progress_text("已下载", 512, Some(1024)),
+            "已下载 512 B / 1.0 KB（50%）"
+        );
+        assert_eq!(transfer_progress_text("已下载", 512, None), "已下载 512 B");
+        assert_eq!(transfer_progress_text("已上传", 2048, Some(0)), "已上传 2.0 KB");
+    }
 }

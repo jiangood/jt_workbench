@@ -1,4 +1,4 @@
-use crate::task_service::BackgroundTask;
+use crate::task_service::{format_bytes, transfer_progress_text, BackgroundTask};
 use crate::{ai, baidu, music_online, store};
 use encoding_rs::{BIG5, GB18030};
 use lofty::config::WriteOptions;
@@ -1508,6 +1508,8 @@ async fn music_cache_file_core(
     format: Option<String>,
     keep_ids: Option<Vec<String>>,
     task: Option<&BackgroundTask>,
+    message_prefix: Option<String>,
+    batch_progress: Option<(usize, usize)>,
 ) -> Result<Value, String> {
     let (id, ext) = validate_track_request(&id, &path, &version, format.as_deref())?;
     let rel = validate_music_path(&path)?.0;
@@ -1550,7 +1552,7 @@ async fn music_cache_file_core(
             if now.duration_since(last_emit).as_millis() >= 120 {
                 last_emit = now;
                 let known_total = total.or(last_total);
-                let percent = known_total
+                let file_percent = known_total
                     .filter(|t| *t > 0)
                     .map(|t| ((received as f64 / t as f64) * 100.0).round().min(100.0) as u32);
                 let _ = app_for_progress.emit(
@@ -1559,13 +1561,27 @@ async fn music_cache_file_core(
                         "id": id_for_progress.as_str(),
                         "received": received,
                         "total": known_total,
-                        "percent": percent,
+                        "percent": file_percent,
                     }),
                 );
                 if let Some(task) = task {
-                    let message = match known_total {
-                        Some(value) if value > 0 => format!("已缓存 {} / {}", received, value),
-                        _ => format!("已缓存 {}", received),
+                    let percent = match batch_progress {
+                        Some((done, total)) if total > 0 => {
+                            let fraction = file_percent
+                                .map(|value| value as f64 / 100.0)
+                                .unwrap_or(0.0);
+                            Some(
+                                (((done as f64 + fraction) / total as f64) * 100.0)
+                                    .round()
+                                    .min(100.0) as u32,
+                            )
+                        }
+                        _ => file_percent,
+                    };
+                    let progress = transfer_progress_text("已缓存", received, known_total);
+                    let message = match message_prefix.as_deref() {
+                        Some(prefix) => format!("{prefix} · {progress}"),
+                        None => progress,
                     };
                     if task.report(percent, message) {
                         return false;
@@ -1690,22 +1706,26 @@ pub async fn music_cache_file(
         format,
         keep_ids,
         Some(&task),
+        None,
+        None,
     )
     .await;
     match result {
         Ok(value) => {
             let offline = value.get("offline").and_then(Value::as_bool).unwrap_or(false);
-            let cached = value
+            let cached_size = value
                 .get("cachedSize")
                 .and_then(Value::as_u64)
-                .unwrap_or(0)
-                > 0;
+                .unwrap_or(0);
+            let cached = cached_size > 0;
             let message = if offline {
                 value
                     .get("error")
                     .and_then(Value::as_str)
                     .unwrap_or("已使用本机离线缓存")
                     .to_string()
+            } else if cached_size > 0 {
+                format!("音乐已缓存（{}）", format_bytes(cached_size))
             } else {
                 "音乐已缓存".to_string()
             };
@@ -1805,6 +1825,8 @@ async fn run_auto_cache_task(app: AppHandle, tracks: Vec<Value>, current_id: Str
             format,
             Some(keep_ids),
             Some(&task),
+            Some(format!("{}（{}/{}）", label, done + 1, total)),
+            Some((done, total)),
         )
         .await;
         match result {
@@ -3451,7 +3473,10 @@ async fn apply_fix_impl(
                     } else {
                         None
                     };
-                    return !task.report(percent, format!("已上传 {} / {}", received, total));
+                    return !task.report(
+                        percent,
+                        transfer_progress_text("已上传", received, (total > 0).then_some(total)),
+                    );
                 }
                 true
             },
@@ -3690,7 +3715,10 @@ pub async fn music_update_tags(
                 } else {
                     None
                 };
-                !task.report(percent, format!("已上传 {} / {}", received, total))
+                !task.report(
+                    percent,
+                    transfer_progress_text("已上传", received, (total > 0).then_some(total)),
+                )
             },
         )
         .await;
@@ -4025,10 +4053,7 @@ async fn prepare_online_audio(
                         "source": source,
                     }),
                 );
-                let message = match known_total {
-                    Some(value) if value > 0 => format!("已下载 {} / {}", received, value),
-                    _ => format!("已下载 {}", received),
-                };
+                let message = transfer_progress_text("已下载", received, known_total);
                 if task.report(percent, message) {
                     return false;
                 }
@@ -4143,7 +4168,10 @@ async fn save_online_audio(
             } else {
                 None
             };
-            !task.report(percent, format!("已上传 {} / {}", received, total))
+            !task.report(
+                percent,
+                transfer_progress_text("已上传", received, (total > 0).then_some(total)),
+            )
         },
     )
     .await;
