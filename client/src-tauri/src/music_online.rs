@@ -1578,16 +1578,14 @@ fn kuwo_quality_hint(entry: &str) -> Option<String> {
         kuwo_field(entry, "MINFO").unwrap_or_default()
     );
     let lower = minfo.to_ascii_lowercase();
-    if lower.contains("flac") || lower.contains("zpga") {
-        return Some("含无损".into());
-    }
     let max = re
         .captures_iter(&lower)
         .filter_map(|cap| cap.get(1).and_then(|m| m.as_str().parse::<u32>().ok()))
-        .max();
+        .max()
+        .map(|value| value.min(320));
     match max {
         Some(value) if value >= 320 => Some("最高 320kbps".into()),
-        Some(value) if value >= 128 => Some("最高 128kbps".into()),
+        Some(value) if value >= 128 => Some(format!("最高 {value}kbps")),
         _ => None,
     }
 }
@@ -1760,14 +1758,23 @@ fn upgrade_audio_url(url: &str) -> String {
 }
 
 fn quality_label_from_br(br: u32) -> String {
-    if br >= 600 {
-        format!("无损 FLAC · {br}kbps")
-    } else if br >= 192 {
-        format!("高品质 · {br}kbps")
+    if br >= 192 {
+        format!("高品质 MP3 · {br}kbps")
     } else if br > 0 {
-        format!("标准 · {br}kbps")
+        format!("标准 MP3 · {br}kbps")
     } else {
-        "在线音源".into()
+        "MP3".into()
+    }
+}
+
+fn mp3_format_from_url(url: &str) -> Result<String, String> {
+    match extension_from_url(url) {
+        Some(ext) if ext == "mp3" => Ok(ext),
+        Some(ext) => Err(format!(
+            "音源返回 {} 格式，已跳过（仅支持 MP3）",
+            ext.to_ascii_uppercase()
+        )),
+        None => Ok("mp3".into()),
     }
 }
 
@@ -1812,10 +1819,10 @@ async fn gd_netease_url(id: &str, br: &str) -> Result<Value, String> {
 
 async fn resolve_netease_audio(id: &str, quality: &str) -> Result<ResolvedAudio, String> {
     ensure_source_ready("netease")?;
-    let plan: &[&str] = match quality {
-        "lossless" => &["999", "320", "128"],
-        "standard" => &["128"],
-        _ => &["320", "128"],
+    let plan: &[&str] = if quality == "standard" {
+        &["128"]
+    } else {
+        &["320", "128"]
     };
     let mut last_error: Option<String> = None;
     for br in plan {
@@ -1842,13 +1849,17 @@ async fn resolve_netease_audio(id: &str, quality: &str) -> Result<ResolvedAudio,
                     .map(|v| v as u32)
                     .or_else(|| br.parse::<u32>().ok())
                     .unwrap_or(0);
-                let format = extension_from_url(&url).unwrap_or_else(|| {
-                    if actual_br >= 600 {
-                        "flac".into()
-                    } else {
-                        "mp3".into()
+                if actual_br >= 600 {
+                    last_error = Some("网易云音乐返回了非 MP3 音质，已重试（仅支持 MP3）".into());
+                    continue;
+                }
+                let format = match mp3_format_from_url(&url) {
+                    Ok(format) => format,
+                    Err(err) => {
+                        last_error = Some(err);
+                        continue;
                     }
-                });
+                };
                 let size = payload.get("size").and_then(|v| v.as_u64()).filter(|v| *v > 0);
                 return Ok(ResolvedAudio {
                     url: upgrade_audio_url(&url),
@@ -1923,10 +1934,10 @@ async fn fetch_vkeys_qq_url(mid: &str, quality_code: &str) -> Result<Value, Stri
 
 async fn resolve_qq_audio(mid: &str, quality: &str) -> Result<ResolvedAudio, String> {
     ensure_source_ready("qq")?;
-    let plan: &[&str] = match quality {
-        "lossless" => &["10", "8", "4"],
-        "standard" => &["4"],
-        _ => &["8", "4"],
+    let plan: &[&str] = if quality == "standard" {
+        &["4"]
+    } else {
+        &["8", "4"]
     };
     let mut last_error: Option<String> = None;
     for code in plan {
@@ -1947,16 +1958,20 @@ async fn resolve_qq_audio(mid: &str, quality: &str) -> Result<ResolvedAudio, Str
                 if label.contains("试听") || kbps.map(|v| v <= 64).unwrap_or(false) {
                     return Err("QQ 音乐仅提供付费歌曲试听片段，请选择其他来源".into());
                 }
-                let format = extension_from_url(url).unwrap_or_else(|| {
-                    if label.contains("无损") || label.contains("SQ") || label.contains("母带") {
-                        "flac".into()
-                    } else {
-                        "mp3".into()
+                if label.contains("无损") || label.contains("SQ") || label.contains("母带") {
+                    last_error = Some("QQ 音乐返回了非 MP3 音质，已重试（仅支持 MP3）".into());
+                    continue;
+                }
+                let format = match mp3_format_from_url(url) {
+                    Ok(format) => format,
+                    Err(err) => {
+                        last_error = Some(err);
+                        continue;
                     }
-                });
+                };
                 let size = value_text(data.get("size")).and_then(|v| parse_size_text(&v));
                 let quality_label = if label.is_empty() {
-                    kbps.map(|v| format!("高品质 · {v}kbps"))
+                    kbps.map(|v| format!("高品质 MP3 · {v}kbps"))
                 } else {
                     Some(format!(
                         "{}{}",
@@ -2028,14 +2043,20 @@ async fn resolve_kuwo_plan(id: &str, plan: &[&str]) -> Result<ResolvedAudio, Str
                     .map(|v| v.to_ascii_lowercase())
                     .or_else(|| extension_from_url(url))
                     .unwrap_or_else(|| "mp3".into());
+                if format != "mp3" {
+                    last_error = Some(format!(
+                        "酷我音乐返回了 {} 格式，已重试（仅支持 MP3）",
+                        format.to_ascii_uppercase()
+                    ));
+                    continue;
+                }
                 let quality_label = match bitrate {
-                    value if value >= 320 => Some(format!("高品质 · {value}kbps")),
-                    value if value >= 128 => Some(format!("标准 · {value}kbps")),
+                    value if value >= 128 => Some(format!("MP3 · {value}kbps")),
                     _ => None,
                 };
                 return Ok(ResolvedAudio {
                     url: upgrade_audio_url(url),
-                    format,
+                    format: "mp3".into(),
                     bitrate: Some(bitrate),
                     size: None,
                     quality: quality_label,
@@ -2210,6 +2231,9 @@ mod tests {
     fn online_url_helpers_detect_format_and_upgrade_https() {
         assert_eq!(extension_from_url("https://a/b/c.flac?x=1").as_deref(), Some("flac"));
         assert_eq!(extension_from_url("http://a/b/c.mp3").as_deref(), Some("mp3"));
+        assert_eq!(mp3_format_from_url("https://a/b/c.mp3?x=1").unwrap(), "mp3");
+        assert_eq!(mp3_format_from_url("https://a/b/stream").unwrap(), "mp3");
+        assert!(mp3_format_from_url("https://a/b/c.flac").is_err());
         assert_eq!(
             upgrade_audio_url("http://ws.stream.qqmusic.qq.com/a.mp3"),
             "https://ws.stream.qqmusic.qq.com/a.mp3"

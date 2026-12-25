@@ -19,10 +19,11 @@ const SOURCE_OPTIONS = [
 ];
 
 const QUALITY_OPTIONS = [
-    {value: 'standard', label: '标准 128k'},
-    {value: 'high', label: '高品质 320k'},
-    {value: 'lossless', label: '无损优先（无则降级，推荐）'},
+    {value: 'standard', label: '标准 128k MP3'},
+    {value: 'high', label: '高品质 320k MP3（推荐）'},
 ];
+
+const DEFAULT_QUALITY = 'high';
 
 function sourceLabel(value) {
     return SOURCE_LABELS[value] || value || '在线';
@@ -38,7 +39,7 @@ export default function OnlineMusicModal({
 }) {
     const [keyword, setKeyword] = useState('');
     const [source, setSource] = useState('');
-    const [quality, setQuality] = useState('lossless');
+    const [quality, setQuality] = useState(DEFAULT_QUALITY);
     const [results, setResults] = useState([]);
     const [sourceErrors, setSourceErrors] = useState([]);
     const [loading, setLoading] = useState(false);
@@ -97,7 +98,7 @@ export default function OnlineMusicModal({
             : '';
         setKeyword(initialKeyword);
         setSource('');
-        setQuality('lossless');
+        setQuality(DEFAULT_QUALITY);
         api.cacheGet(MUSIC_ONLINE_QUALITY_CACHE).then((raw) => {
             if (QUALITY_OPTIONS.some((option) => option.value === raw)) {
                 setQuality(raw);
@@ -309,7 +310,7 @@ export default function OnlineMusicModal({
                     </div>
                 ) : (
                     <p className="field-hint">
-                        聚合网易云音乐、QQ 音乐、酷我音乐在线搜索，下载后保存到「{targetFolder}」并写入音频标签。
+                        聚合网易云音乐、QQ 音乐、酷我音乐在线搜索，下载为 MP3 格式保存到「{targetFolder}」并写入音频标签。
                     </p>
                 )}
 
@@ -352,7 +353,7 @@ export default function OnlineMusicModal({
                         ))}
                     </div>
                     <label className="online-quality">
-                        <span>下载音质</span>
+                        <span>下载音质（MP3）</span>
                         <select
                             className="select"
                             value={quality}

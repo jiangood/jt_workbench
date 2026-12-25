@@ -3757,9 +3757,8 @@ pub async fn music_update_tags(
 }
 
 fn normalize_online_quality(value: Option<&str>) -> &'static str {
-    match value.unwrap_or("lossless").trim().to_ascii_lowercase().as_str() {
+    match value.unwrap_or("high").trim().to_ascii_lowercase().as_str() {
         "standard" | "128" | "low" => "standard",
-        "lossless" | "flac" | "sq" => "lossless",
         _ => "high",
     }
 }
@@ -3983,9 +3982,9 @@ async fn prepare_online_audio(
     }
     let resolved = music_online::resolve_audio(source, online_id, quality).await?;
     let ext = resolved.format.trim().to_ascii_lowercase();
-    if !is_audio_ext(&ext) {
+    if !is_audio_ext(&ext) || ext != "mp3" {
         return Err(format!(
-            "暂不支持下载 {} 格式音频",
+            "仅支持下载 MP3 格式音频（当前音源返回 {}）",
             ext.to_uppercase()
         ));
     }
@@ -4060,6 +4059,18 @@ async fn prepare_online_audio(
             return Err("下载的文件不是有效音频文件".into());
         }
     };
+    let codec = probe
+        .audio_quality
+        .as_ref()
+        .map(|quality| quality.codec.as_str())
+        .unwrap_or("");
+    if !codec.eq_ignore_ascii_case("MP3") {
+        let _ = fs::remove_file(&temp);
+        return Err(format!(
+            "下载的音频不是 MP3 格式（实际为 {}），已终止",
+            if codec.is_empty() { "未知格式" } else { codec }
+        ));
+    }
     let title_clean = clean_meta_text_str(title).unwrap_or_else(|| "未命名音乐".to_string());
     let artist_clean = artist.and_then(clean_meta_text_str);
     let album_clean = album.and_then(clean_meta_text_str);
@@ -4703,9 +4714,9 @@ mod tests {
         let fitted = fit_music_filename(&long_name, 120);
         assert!(fitted.ends_with(".flac"));
         assert_eq!(fitted.chars().count(), 125);
-        assert_eq!(normalize_online_quality(None), "lossless");
+        assert_eq!(normalize_online_quality(None), "high");
         assert_eq!(normalize_online_quality(Some("standard")), "standard");
-        assert_eq!(normalize_online_quality(Some("lossless")), "lossless");
+        assert_eq!(normalize_online_quality(Some("lossless")), "high");
         assert_eq!(normalize_online_quality(Some("unknown")), "high");
         assert_eq!(
             normalize_online_folder(Some("/周杰伦/叶惠美/")).unwrap(),
