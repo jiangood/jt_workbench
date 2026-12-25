@@ -484,6 +484,28 @@ function SpeechMiniBar({theme, status, busy, title, onOpenPlayer, onToggle, onPr
     );
 }
 
+function SpeechSliderRow({label, options, value, valueText, onChange}) {
+    const index = Math.max(0, options.findIndex((item) => item.value === value));
+    const current = options[index] || options[0];
+    return (
+        <div className="speech-slider-row">
+            <span className="speech-slider-label">{label}</span>
+            <input
+                type="range"
+                className="speech-slider"
+                min={0}
+                max={options.length - 1}
+                step={1}
+                value={index}
+                aria-label={label}
+                aria-valuetext={valueText}
+                onChange={(e) => onChange(options[Number(e.target.value)]?.value)}
+            />
+            <span className="speech-slider-value">{valueText || current?.label}</span>
+        </div>
+    );
+}
+
 function SpeechPlayerOverlay({
     open,
     theme,
@@ -583,25 +605,25 @@ function SpeechPlayerOverlay({
                             onChange={onSpeechVoiceChange}
                         />
                     ) : null}
-                    <ReaderChoiceRow
-                        className="speech-setting-row speech-setting-rates"
+                    <SpeechSliderRow
                         label="语速"
                         options={SPEECH_RATES.map((rate) => ({value: rate, label: formatSpeechRate(rate)}))}
                         value={speechRate}
+                        valueText={formatSpeechRate(speechRate)}
                         onChange={onSpeechRateChange}
                     />
-                    <ReaderChoiceRow
-                        className="speech-setting-row speech-setting-volumes"
+                    <SpeechSliderRow
                         label="音量"
                         options={SPEECH_VOLUMES.map((item) => ({value: item.value, label: item.label}))}
                         value={speechVolume}
+                        valueText={formatSpeechVolume(speechVolume)}
                         onChange={onSpeechVolumeChange}
                     />
-                    <ReaderChoiceRow
-                        className="speech-setting-row speech-setting-sleep"
+                    <SpeechSliderRow
                         label="定时"
                         options={SPEECH_SLEEP_OPTIONS}
                         value={sleepTimerMinutes}
+                        valueText={sleepTimerMinutes > 0 ? `${sleepTimerMinutes} 分钟` : '关闭'}
                         onChange={onSleepTimerChange}
                     />
                     {sleepTimerMinutes > 0 ? (
