@@ -24,6 +24,7 @@ import app.tauri.plugin.Plugin
 @InvokeArg
 class TtsStartArgs {
   var chunks: List<String> = emptyList()
+  var paragraphEnds: List<Boolean> = emptyList()
   var title: String = ""
   var bookTitle: String = ""
   var rate: Float = 1f
@@ -39,6 +40,7 @@ class TtsVoiceArgs {
 @InvokeArg
 class TtsAppendArgs {
   var chunks: List<String> = emptyList()
+  var paragraphEnds: List<Boolean> = emptyList()
   var title: String = ""
   var bookTitle: String = ""
 }
@@ -342,8 +344,12 @@ class TtsServicePlugin(private val activity: Activity) : Plugin(activity) {
   fun start(invoke: Invoke) {
     try {
       val args = invoke.parseArgs(TtsStartArgs::class.java)
-      val chunks = args.chunks.map { it.trim() }.filter { it.isNotEmpty() }
-      if (chunks.isEmpty()) {
+      val ends = args.paragraphEnds
+      val pairs = args.chunks.mapIndexedNotNull { index, value ->
+        val text = value.trim()
+        if (text.isEmpty()) null else text to (ends.getOrNull(index) ?: true)
+      }
+      if (pairs.isEmpty()) {
         invoke.reject("没有可朗读的内容")
         return
       }
@@ -352,7 +358,7 @@ class TtsServicePlugin(private val activity: Activity) : Plugin(activity) {
         svc.setVoice(args.sid)
         svc.setRate(args.rate)
         svc.setVolume(args.volume)
-        svc.startQueue(chunks, args.title, args.bookTitle)
+        svc.startQueue(pairs.map { it.first }, args.title, args.bookTitle, pairs.map { it.second })
       }
     } catch (ex: Exception) {
       val message = ex.message ?: "启动语音朗读失败"
@@ -365,12 +371,18 @@ class TtsServicePlugin(private val activity: Activity) : Plugin(activity) {
   fun append(invoke: Invoke) {
     try {
       val args = invoke.parseArgs(TtsAppendArgs::class.java)
-      val chunks = args.chunks.map { it.trim() }.filter { it.isNotEmpty() }
-      if (chunks.isEmpty()) {
+      val ends = args.paragraphEnds
+      val pairs = args.chunks.mapIndexedNotNull { index, value ->
+        val text = value.trim()
+        if (text.isEmpty()) null else text to (ends.getOrNull(index) ?: true)
+      }
+      if (pairs.isEmpty()) {
         invoke.resolve()
         return
       }
-      withService(invoke) { svc -> svc.appendQueue(chunks, args.title, args.bookTitle) }
+      withService(invoke) { svc ->
+        svc.appendQueue(pairs.map { it.first }, args.title, args.bookTitle, pairs.map { it.second })
+      }
     } catch (ex: Exception) {
       val message = ex.message ?: "追加语音朗读内容失败"
       Logger.error(message)

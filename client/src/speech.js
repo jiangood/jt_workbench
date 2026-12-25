@@ -307,6 +307,7 @@ export function splitSpeechTextDetailed(text, max = MAX_CHUNK) {
                 text: info.text,
                 start: starts[start],
                 end: ends[end - 1],
+                paragraphEnd: false,
             })
         }
         while (rest.length > max) {
@@ -332,19 +333,28 @@ export function splitSpeechTextDetailed(text, max = MAX_CHUNK) {
         const line = lineInfo.text
         if (!line) continue
         const lineStart = lineMatch.index + lineInfo.lead
+        const before = chunks.length
         const sentenceMatches = Array.from(line.matchAll(/[^。！？!?；;…]+[。！？!?；;…]*/g))
         if (!sentenceMatches.length) {
             pushChunk(line, lineStart)
-            continue
+        } else {
+            for (const match of sentenceMatches) {
+                const sentence = match[0]
+                const info = trimSegment(sentence)
+                if (!info.text) continue
+                pushChunk(info.text, lineStart + match.index + info.lead)
+            }
         }
-        for (const match of sentenceMatches) {
-            const sentence = match[0]
-            const info = trimSegment(sentence)
-            if (!info.text) continue
-            pushChunk(info.text, lineStart + match.index + info.lead)
+        if (chunks.length > before && endsWithSentencePunctuation(line)) {
+            chunks[chunks.length - 1].paragraphEnd = true
         }
     }
+    if (chunks.length) chunks[chunks.length - 1].paragraphEnd = true
     return chunks
+}
+
+function endsWithSentencePunctuation(text) {
+    return /[。.!！?？;；…][”’"'）)】》」』]*$/.test(String(text || '').trim())
 }
 
 /** 长文本切块：先按段落、再按句末标点，超长句继续按标点切 */
@@ -357,9 +367,15 @@ export function speechChunksForDom(root, title) {
     const bodyText = domToText(root)
     const chunks = []
     if (title && !speechTitleInBody(title, bodyText)) {
-        for (const part of splitSpeechText(title)) {
-            if (part) chunks.push({text: part, start: null, end: null})
-        }
+        const parts = splitSpeechText(title)
+        parts.forEach((part, index) => {
+            if (part) chunks.push({
+                text: part,
+                start: null,
+                end: null,
+                paragraphEnd: index === parts.length - 1,
+            })
+        })
     }
     for (const item of splitSpeechTextDetailed(bodyText)) {
         chunks.push(item)
@@ -572,9 +588,9 @@ export class SpeechPlayer {
         }
     }
 
-    start(chunks = [], label = '', bookTitle = '', meta = null) {
+    start(chunks = [], label = '', bookTitle = '', meta = null, paragraphEnds = []) {
         if (!speechSupported()) return false
-        const list = this.toChunks(chunks)
+        const {list, ends} = this.toChunkEntries(chunks, paragraphEnds)
         if (!list.length) return false
         this.active = true
         this.paused = false
@@ -589,16 +605,16 @@ export class SpeechPlayer {
         this.startWatchdog()
         this.setupListener()
         this.emit()
-        Promise.resolve(api.ttsStart(list, label || '', this.rate, this.volume, bookTitle || '', this.voice)).catch(() => {
+        Promise.resolve(api.ttsStart(list, label || '', this.rate, this.volume, bookTitle || '', this.voice, ends)).catch(() => {
             this.fail('无法启动语音朗读', 'error')
         })
         return true
     }
 
     /** 追加后续章节；提前追加时与原队列连续播放，当前章节播完后自动续读 */
-    append(chunks = [], label = '', bookTitle = '', meta = null) {
+    append(chunks = [], label = '', bookTitle = '', meta = null, paragraphEnds = []) {
         if (!this.active) return false
-        const list = this.toChunks(chunks)
+        const {list, ends} = this.toChunkEntries(chunks, paragraphEnds)
         if (!list.length) return false
         // 与原生保持一致：只有“队列已播完且未暂停”时，原生才会清空旧队列并从 0 开始
         const reset = this.drained && !this.paused
@@ -612,7 +628,7 @@ export class SpeechPlayer {
         }
         this.drained = false
         this.lastProgressAt = Date.now()
-        Promise.resolve(api.ttsAppend(list, label || '', bookTitle || '')).catch(() => {
+        Promise.resolve(api.ttsAppend(list, label || '', bookTitle || '', ends)).catch(() => {
             this.fail('语音朗读中断', 'error')
         })
         return true
@@ -758,6 +774,20 @@ export class SpeechPlayer {
 
     toChunks(chunks) {
         return (chunks || []).map(text => String(text || '').trim()).filter(Boolean)
+    }
+
+    toChunkEntries(chunks, paragraphEnds) {
+        const raw = Array.isArray(chunks) ? chunks : []
+        const ends = Array.isArray(paragraphEnds) ? paragraphEnds : []
+        const list = []
+        const normalizedEnds = []
+        raw.forEach((value, index) => {
+            const text = String(value || '').trim()
+            if (!text) return
+            list.push(text)
+            normalizedEnds.push(!!ends[index])
+        })
+        return {list, ends: normalizedEnds}
     }
 
     notifyNotice(message) {

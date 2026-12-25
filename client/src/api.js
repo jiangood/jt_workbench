@@ -64,9 +64,10 @@ export const api = {
         invoke('music_cached_bytes', {id, filename}),
     musicServiceSync: (payload) => invoke('music_service_sync', payload),
     musicServiceStop: () => invoke('music_service_stop'),
-    ttsStart: (chunks, title, rate, volume, bookTitle = '', sid = 0) =>
-        invoke('tts_start', {chunks, title, rate, volume, bookTitle, sid}),
-    ttsAppend: (chunks, title, bookTitle = '') => invoke('tts_append', {chunks, title, bookTitle}),
+    ttsStart: (chunks, title, rate, volume, bookTitle = '', sid = 0, paragraphEnds = []) =>
+        invoke('tts_start', {chunks, title, rate, volume, bookTitle, sid, paragraphEnds}),
+    ttsAppend: (chunks, title, bookTitle = '', paragraphEnds = []) =>
+        invoke('tts_append', {chunks, title, bookTitle, paragraphEnds}),
     ttsPause: () => invoke('tts_pause'),
     ttsResume: () => invoke('tts_resume'),
     ttsStop: () => invoke('tts_stop'),
