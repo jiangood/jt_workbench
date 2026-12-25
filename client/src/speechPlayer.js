@@ -11,6 +11,7 @@ import ePub from 'epubjs';
 import * as pdfjsLib from 'pdfjs-dist';
 import PdfWorker from './pdfWorker.js?worker';
 import {api, errorText} from './api.js';
+import {registerSpeechStopper, stopMusicForSpeech} from './playbackBus.js';
 import {
     SPEECH_VOICES,
     SpeechPlayer,
@@ -620,6 +621,7 @@ async function beginBookSpeech(book, options, voice) {
             showNotice('当前章节没有可朗读的内容');
             return false;
         }
+        stopMusicForSpeech();
         player.setRate(state.rate);
         player.setVolume(state.volume);
         player.setVoice(voice);
@@ -837,3 +839,5 @@ export function clearSpeechNotice() {
     }
     if (state.notice) setState({notice: ''});
 }
+
+registerSpeechStopper(() => stopSpeech());

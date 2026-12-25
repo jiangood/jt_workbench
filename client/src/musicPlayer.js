@@ -17,6 +17,7 @@ import {
     loadAudioFx,
     resumeAudioFx,
 } from './audioFx.js';
+import {registerMusicStopper, stopSpeechForMusic} from './playbackBus.js';
 
 const initialState = {
     queue: [],
@@ -871,6 +872,7 @@ async function loadLyrics(track, seq) {
 
 async function startTrack(track, {tracks: nextTracks, restartShuffle = false} = {}) {
     if (!track?.id) return;
+    stopSpeechForMusic();
     initMusicPlayer();
     const seq = ++playSeq;
     const queue = Array.isArray(nextTracks) ? nextTracks : state.queue;
@@ -937,6 +939,7 @@ export function togglePlayPause() {
         return;
     }
     if (audio.paused || audio.ended) {
+        stopSpeechForMusic();
         if (audio.ended || (state.durationMs > 0 && state.positionMs >= state.durationMs - 80)) {
             try {
                 audio.currentTime = 0;
@@ -1111,6 +1114,8 @@ function stopInternal(clearQueue) {
 export function stopAndClear() {
     stopInternal(false);
 }
+
+registerMusicStopper(() => stopAndClear());
 
 export function releaseMusicPlayer() {
     stopInternal(true);
