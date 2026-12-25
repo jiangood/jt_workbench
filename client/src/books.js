@@ -7,27 +7,20 @@ export const BOOKS_LIST_CACHE = 'books_list';
 export const BOOKS_PROGRESS_CACHE = 'books_progress';
 export const READER_PREFS_CACHE = 'reader_prefs';
 
-export const READER_THEMES = [
-    {key: 'bean', label: '豆沙绿', bg: '#CFE6D3', fg: '#1F2D22', sub: '#647B6B', border: '#BBD9C1', panel: '#D9EBDC'},
-    {key: 'green', label: '护眼', bg: '#DFE9DA', fg: '#23321F', sub: '#6D7D66', border: '#CBD8C4', panel: '#E7EFE2'},
-    {key: 'stone', label: '暖灰', bg: '#E9E7E2', fg: '#302E2A', sub: '#7D7A73', border: '#D8D5CE', panel: '#F0EEE9'},
-    {key: 'mist', label: '雾蓝', bg: '#DDE6EF', fg: '#22303D', sub: '#6C7986', border: '#C8D5E2', panel: '#E6EDF5'},
-    {key: 'sepia', label: '米黄', bg: '#F6F0E0', fg: '#38301F', sub: '#8A7D60', border: '#E4DCC6', panel: '#FAF5E6'},
-    {key: 'graphite', label: '石墨', bg: '#26292C', fg: '#C6CBD1', sub: '#8A9096', border: '#34383B', panel: '#2D3033'},
-    {key: 'dark', label: '夜间', bg: '#1C1C1D', fg: '#D0D3D8', sub: '#8A8D92', border: '#2C2C2E', panel: '#242426'},
-    {key: 'paper', label: '白', bg: '#FFFFFF', fg: '#1F1F1F', sub: '#8C8C8C', border: '#EDEDED', panel: '#FFFFFF'},
-];
+export const READER_THEME = {
+    key: 'bean',
+    label: '豆沙绿',
+    bg: '#CFE6D3',
+    fg: '#1F2D22',
+    sub: '#647B6B',
+    border: '#BBD9C1',
+    panel: '#D9EBDC',
+};
 
 export const READER_FONT_FAMILIES = [
     {key: 'default', label: '默认'},
     {key: 'serif', label: '衬线'},
     {key: 'sans', label: '无衬线'},
-];
-
-export const READER_FONT_WEIGHTS = [
-    {value: 400, label: '常规'},
-    {value: 500, label: '中等'},
-    {value: 600, label: '加粗'},
 ];
 
 export const READER_LINE_HEIGHTS = [
@@ -50,17 +43,16 @@ export const READER_AUTO_SCROLL_OPTIONS = [
 ];
 
 export const DEFAULT_READER_PREFS = {
-    theme: 'bean',
+    theme: READER_THEME.key,
     fontSize: 21,
     family: 'default',
-    weight: 400,
     lineHeight: 1.75,
     margin: 'standard',
     autoScrollSpeed: 0,
 };
 
-export function themeByKey(key) {
-    return READER_THEMES.find((item) => item.key === key) || READER_THEMES[0];
+export function themeByKey() {
+    return READER_THEME;
 }
 
 export function marginOf(key) {
@@ -71,11 +63,7 @@ export function marginOf(key) {
 
 export function normalizeReaderPrefs(value) {
     const data = value && typeof value === 'object' ? value : {};
-    const theme = READER_THEMES.some((item) => item.key === data.theme) ? data.theme : DEFAULT_READER_PREFS.theme;
     const family = READER_FONT_FAMILIES.some((item) => item.key === data.family) ? data.family : DEFAULT_READER_PREFS.family;
-    const weight = READER_FONT_WEIGHTS.some((item) => item.value === Number(data.weight))
-        ? Number(data.weight)
-        : DEFAULT_READER_PREFS.weight;
     const lineHeight = READER_LINE_HEIGHTS.some((item) => Math.abs(item.value - Number(data.lineHeight)) < 0.01)
         ? Number(data.lineHeight)
         : DEFAULT_READER_PREFS.lineHeight;
@@ -85,7 +73,7 @@ export function normalizeReaderPrefs(value) {
         ? autoRaw
         : DEFAULT_READER_PREFS.autoScrollSpeed;
     const fontSize = Math.max(14, Math.min(30, Math.round(Number(data.fontSize) || DEFAULT_READER_PREFS.fontSize)));
-    return {theme, fontSize, family, weight, lineHeight, margin, autoScrollSpeed};
+    return {theme: READER_THEME.key, fontSize, family, lineHeight, margin, autoScrollSpeed};
 }
 
 export function emptyProgressFile() {
@@ -324,7 +312,6 @@ export function createReaderCss(prefs) {
         : '"Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", system-ui, -apple-system, sans-serif';
     const size = Number(prefs.fontSize) || 21;
     const lineHeight = Number(prefs.lineHeight) || 1.75;
-    const weight = Number(prefs.weight) || 400;
     return `
         html, body {
             background: ${theme.bg} !important;
@@ -339,7 +326,6 @@ export function createReaderCss(prefs) {
             font-family: ${family} !important;
             font-size: ${size}px !important;
             line-height: ${lineHeight} !important;
-            font-weight: ${weight} !important;
             color: ${theme.fg} !important;
             -webkit-text-size-adjust: 100%;
             word-wrap: break-word;

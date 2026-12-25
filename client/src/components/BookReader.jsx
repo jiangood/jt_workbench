@@ -36,11 +36,9 @@ import {
     DEFAULT_READER_PREFS,
     READER_AUTO_SCROLL_OPTIONS,
     READER_FONT_FAMILIES,
-    READER_FONT_WEIGHTS,
     READER_LINE_HEIGHTS,
     READER_MARGINS,
     READER_PREFS_CACHE,
-    READER_THEMES,
     createReaderCss,
     marginOf,
     normalizeReaderPrefs,
@@ -662,24 +660,6 @@ function ReaderSettingsModal({
             )}
         >
             <div className="reader-settings" style={themeStyle(theme)}>
-                <div className="reader-setting-row reader-setting-row-swatches">
-                    <span className="reader-setting-label">背景</span>
-                    <div className="reader-setting-col">
-                        <div className="reader-swatches">
-                            {READER_THEMES.map((item) => (
-                                <button
-                                    key={item.key}
-                                    className={`reader-swatch ${prefs.theme === item.key ? 'active' : ''}`}
-                                    style={{background: item.bg, borderColor: prefs.theme === item.key ? theme.fg : item.border}}
-                                    title={item.label}
-                                    aria-label={item.label}
-                                    onClick={() => onChange({...prefs, theme: item.key})}
-                                />
-                            ))}
-                        </div>
-                        <span className="reader-swatch-label">{theme.label}</span>
-                    </div>
-                </div>
                 <div className="reader-setting-row">
                     <span className="reader-setting-label">字号</span>
                     <div className="reader-setting-controls">
@@ -707,12 +687,6 @@ function ReaderSettingsModal({
                     onChange={(family) => onChange({...prefs, family})}
                 />
                 <ReaderChoiceRow
-                    label="字重"
-                    options={READER_FONT_WEIGHTS.map((item) => ({value: item.value, label: item.label}))}
-                    value={prefs.weight}
-                    onChange={(weight) => onChange({...prefs, weight})}
-                />
-                <ReaderChoiceRow
                     label="行距"
                     options={READER_LINE_HEIGHTS.map((item) => ({value: item.value, label: item.label}))}
                     value={prefs.lineHeight}
@@ -723,12 +697,6 @@ function ReaderSettingsModal({
                     options={READER_MARGINS.map((item) => ({value: item.key, label: item.label}))}
                     value={prefs.margin}
                     onChange={(margin) => onChange({...prefs, margin})}
-                />
-                <ReaderChoiceRow
-                    label="自动滚动"
-                    options={READER_AUTO_SCROLL_OPTIONS}
-                    value={prefs.autoScrollSpeed}
-                    onChange={(autoScrollSpeed) => onChange({...prefs, autoScrollSpeed})}
                 />
                 <p className="field-hint reader-settings-tip">
                     提示：轻点正文中央显示 / 隐藏工具栏；隐藏后轻点左右两侧可前后翻页。
@@ -814,7 +782,8 @@ function ReaderTopBar({
     onOpenToc,
     onOpenSettings,
     onOpenAi,
-    onCycleTheme,
+    autoScrollSpeed,
+    onAutoScrollChange,
     theme,
     speechAvailable = false,
     speechStatus = 'idle',
@@ -856,7 +825,24 @@ function ReaderTopBar({
                         <div className="reader-menu">
                             <button onClick={() => { onToggleMenu(); onOpenSettings(); }}>阅读设置</button>
                             <button onClick={() => { onToggleMenu(); onOpenAi(); }}>AI 伴读</button>
-                            <button onClick={() => { onToggleMenu(); onCycleTheme(); }}>切换背景</button>
+                            <div className="reader-menu-section">
+                                <span className="reader-menu-label">自动滚动</span>
+                                <div className="reader-menu-options" role="group" aria-label="自动滚动">
+                                    {READER_AUTO_SCROLL_OPTIONS.map((item) => (
+                                        <button
+                                            key={item.value}
+                                            className={`reader-menu-option ${autoScrollSpeed === item.value ? 'active' : ''}`}
+                                            aria-pressed={autoScrollSpeed === item.value}
+                                            onClick={() => {
+                                                onAutoScrollChange?.(item.value);
+                                                onToggleMenu();
+                                            }}
+                                        >
+                                            {item.label}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
                         </div>
                     </>
                 ) : null}
@@ -1839,12 +1825,6 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
         else if (zone === 'right') scrollPage(1);
     };
 
-    const cycleTheme = () => {
-        const index = READER_THEMES.findIndex((item) => item.key === prefs.theme);
-        const next = READER_THEMES[(Math.max(0, index) + 1) % READER_THEMES.length];
-        updatePrefs({...prefs, theme: next.key});
-    };
-
     const handleTocSelect = async (item) => {
         setTocOpen(false);
         stopSpeech();
@@ -1876,7 +1856,8 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                 onOpenToc={() => { setAiSelection(null); setTocOpen(true); }}
                 onOpenSettings={() => { setAiSelection(null); setSettingsOpen(true); }}
                 onOpenAi={() => { setAiSelection(null); setMenuOpen(false); aiRef.current?.open(); }}
-                onCycleTheme={cycleTheme}
+                autoScrollSpeed={prefs.autoScrollSpeed}
+                onAutoScrollChange={(autoScrollSpeed) => updatePrefs({...prefsRef.current, autoScrollSpeed})}
                 theme={theme}
                 speechAvailable={speechAvailable}
                 speechStatus={speechStatus}
