@@ -78,6 +78,8 @@ class TtsService : Service() {
         val id: String,
         val file: File,
         var ready: Boolean = false,
+        /** 文本无可发音内容（纯英文/符号等），跳过该句而不是报合成失败 */
+        var skipped: Boolean = false,
         var future: Future<*>? = null,
         val cancelled: AtomicBoolean = AtomicBoolean(false)
     )
@@ -536,33 +538,44 @@ class TtsService : Service() {
 
     private fun playCurrent(suppressBuffering: Boolean = false) {
         if (!speaking || paused || neuralLoading || !neuralMode) return
-        if (cursor >= chunks.size) {
-            onDrained()
-            return
-        }
-        val text = chunks.getOrNull(cursor)
-        if (text.isNullOrBlank()) {
-            onDrained()
-            return
-        }
-        val clip = synthClips[cursor]
-        if (clip != null) {
-            if (!clip.ready) return
-            if (waitingForBuffer) {
-                val hasMore = (cursor + 1 until chunks.size).any {
-                    sanitizeSpeechText(chunks.getOrNull(it)).isNotBlank()
-                }
-                val readyCount = synthClips.values.count { it.ready }
-                if (hasMore && readyCount < START_BUFFER_READY) return
-                waitingForBuffer = false
+        while (true) {
+            if (cursor >= chunks.size) {
+                onDrained()
+                return
             }
-            synthClips.remove(cursor)
-            startPlayer(clip.file, cursor)
+            val text = chunks.getOrNull(cursor)
+            if (text.isNullOrBlank()) {
+                onDrained()
+                return
+            }
+            val clip = synthClips[cursor]
+            if (clip != null) {
+                if (!clip.ready) return
+                if (clip.skipped) {
+                    // 该句没有可发音内容（如纯英文/符号）：直接续读下一句
+                    synthClips.remove(cursor)
+                    cursor += 1
+                    emit("progress")
+                    fillPrefetch()
+                    continue
+                }
+                if (waitingForBuffer) {
+                    val hasMore = (cursor + 1 until chunks.size).any {
+                        sanitizeSpeechText(chunks.getOrNull(it)).isNotBlank()
+                    }
+                    val readyCount = synthClips.values.count { it.ready && !it.skipped }
+                    if (hasMore && readyCount < START_BUFFER_READY) return
+                    waitingForBuffer = false
+                }
+                synthClips.remove(cursor)
+                startPlayer(clip.file, cursor)
+                return
+            }
+            scheduleSynth(cursor)
+            fillPrefetch()
+            if (speaking && !paused && !suppressBuffering) emit("buffering")
             return
         }
-        scheduleSynth(cursor)
-        fillPrefetch()
-        if (speaking && !paused && !suppressBuffering) emit("buffering")
     }
 
     /**
@@ -594,12 +607,17 @@ class TtsService : Service() {
         val cancelled = clip.cancelled
         clip.future = neuralExecutor.submit {
             var ok = false
+            var skipped = false
             try {
                 if (rid == runId && epoch == synthEpoch && !cancelled.get()) {
                     val samples = engine.synthesize(text, requestedVoice) {
                         cancelled.get() || rid != runId || epoch != synthEpoch
                     }
-                    if (samples.isNotEmpty() && rid == runId && epoch == synthEpoch && !cancelled.get()) {
+                    if (samples.isEmpty()) {
+                        // 纯英文/符号/表情等无可发音内容：底层返回空音频，标记跳过当前句
+                        skipped = true
+                        ok = true
+                    } else if (rid == runId && epoch == synthEpoch && !cancelled.get()) {
                         ok = saveNormalizedWav(samples, TtsModel.SAMPLE_RATE, file)
                     }
                 }
@@ -620,6 +638,10 @@ class TtsService : Service() {
                 if (!ok) {
                     onNeuralSynthError(clip)
                     return@post
+                }
+                if (skipped) {
+                    Log.i(TAG, "跳过无可发音内容的句子")
+                    clip.skipped = true
                 }
                 onSynthDone(clip)
             }

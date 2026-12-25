@@ -42,6 +42,9 @@ class VitsTtsEngine(
     /**
      * 合成一段文本，返回 22.05kHz 单声道 PCM。
      * 当前模型为单说话人，[voiceName] 参数保留用于接口兼容。
+     *
+     * <p>文本不含可发音内容（如纯英文/符号/表情）时，底层可能正常返回空数组，
+     * 由调用方跳过该句，而不是当作引擎失败中断整段朗读。</p>
      */
     fun synthesize(
         text: String,
@@ -51,7 +54,6 @@ class VitsTtsEngine(
         checkCancelled(isCancelled)
         val audio = tts.generate(text, sid = 0, speed = 1.0f)
         checkCancelled(isCancelled)
-        require(audio.samples.isNotEmpty()) { "No audio generated" }
         return audio.samples
     }
 
