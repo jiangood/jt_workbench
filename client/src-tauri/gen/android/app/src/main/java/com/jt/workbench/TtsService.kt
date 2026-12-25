@@ -576,7 +576,7 @@ class TtsService : Service() {
                 }
                 if (waitingForBuffer) {
                     val hasMore = (cursor + 1 until chunks.size).any {
-                        sanitizeSpeechText(chunks.getOrNull(it)).isNotBlank()
+                        SpeechTextNormalizer.sanitize(chunks.getOrNull(it)).isNotBlank()
                     }
                     val readyCount = synthClips.values.count { it.ready && !it.skipped }
                     if (hasMore && readyCount < START_BUFFER_READY) return
@@ -593,24 +593,11 @@ class TtsService : Service() {
         }
     }
 
-    /**
-     * 朗读前的轻量文本清理：去掉零宽字符、脚注编号与 URL（避免把网址逐字符念出来），
-     * 保持正文与高亮映射不变，只影响送给合成引擎的文本。
-     */
-    private fun sanitizeSpeechText(text: String?): String {
-        if (text.isNullOrBlank()) return ""
-        var value = text.replace(Regex("[\\u200B-\\u200F\\uFEFF\\u00AD]"), "")
-        value = value.replace(Regex("(?i)https?://\\S+"), "链接")
-        value = value.replace(Regex("[\\[［【]\\s*(?:\\d{1,3}|注|图|表|插图|链接)\\s*[\\]］】]"), "")
-        value = value.replace(Regex("\\s+"), " ").trim()
-        return value.ifBlank { text.trim() }
-    }
-
     /** 提交一句合成；后续多句会按顺序排在同一个合成线程里提前生成 */
     private fun scheduleSynth(index: Int) {
         if (!neuralMode || neuralLoading) return
         if (synthClips.containsKey(index)) return
-        val text = sanitizeSpeechText(chunks.getOrNull(index))
+        val text = SpeechTextNormalizer.sanitize(chunks.getOrNull(index))
         if (text.isBlank()) return
         val engine = ttsEngine ?: return
         val file = newSynthFile(index)
