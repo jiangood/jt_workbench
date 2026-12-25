@@ -1,25 +1,23 @@
 #!/usr/bin/env node
 /**
- * 构建 Android 听书离线语音模型（Piper VITS 中文单音色 INT8，多音色可选）。
+ * 构建 Android 听书离线语音模型（MeloTTS 中英双语 VITS）。
  *
  * 流程：
- *   1. 下载各音色固定版本的 Piper 中文单音色 INT8 模型包并校验 SHA-256
- *   2. 提取端侧运行所需文件（ONNX、词典、token、文本规则 FST）
- *   3. 生成 TtsModelMeta.kt（端侧下载清单/镜像地址/校验信息，按音色区分）
+ *   1. 下载固定 revision 的 MeloTTS vits-melo-tts-zh_en 端侧文件并校验大小/SHA-256
+ *   2. 复用应用私有目录模型子集（ONNX、词典、token、文本规则 FST）
+ *   3. 生成 TtsModelMeta.kt（端侧下载清单/镜像地址/校验信息）
  *   4. 指定 --release-dir 时把模型文件按 GitHub Release 资产名复制出去
  *
  * 模型不随 APK 打包，APK 构建只需要本脚本生成的 TtsModelMeta.kt；
- * 模型资产按音色上传到各自固定发布的 prerelease，端侧按需下载。
+ * 模型资产固定发布到独立 prerelease，端侧按需下载。
  */
 import {createHash} from 'node:crypto';
-import {spawnSync} from 'node:child_process';
 import {
     copyFileSync,
     createReadStream,
     createWriteStream,
     existsSync,
     mkdirSync,
-    readFileSync,
     renameSync,
     rmSync,
     statSync,
@@ -31,8 +29,7 @@ import {fileURLToPath} from 'node:url';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const clientDir = resolve(scriptDir, '..');
-const cacheRoot = join(clientDir, '.vits-model-cache');
-const outputRoot = join(clientDir, '.vits-model-int8-cache');
+const cacheRoot = join(clientDir, '.vits-model-cache', 'melo-zh-en');
 const kotlinMetaPath = join(
     clientDir,
     'src-tauri',
@@ -48,42 +45,61 @@ const kotlinMetaPath = join(
     'TtsModelMeta.kt',
 );
 
-// 顺序即端侧说话人索引（sid），新增音色请追加在末尾，保持旧索引稳定
-const VOICE_MODELS = [
-    {
-        id: 'xiaoya',
-        label: '女声 · 小雅',
-        taskId: 'tts-vits-xiaoya-model',
-        modelDir: 'tts/vits-piper-zh_CN-xiao_ya-medium',
-        archiveName: 'vits-piper-zh_CN-xiao_ya-medium-int8.tar.bz2',
-        archiveSize: 14016124,
-        archiveSha256: 'eab027e194e70289233cf12308373611fa4e2e96ef2d97354ef433ab663d831f',
-        archiveRoot: 'vits-piper-zh_CN-xiao_ya-medium-int8',
-        modelFile: 'zh_CN-xiao_ya-medium.onnx',
-        releaseTag: 'vits-model-v2',
-    },
-    {
-        id: 'chaowen',
-        label: '男声 · 超文',
-        taskId: 'tts-vits-chaowen-model',
-        modelDir: 'tts/vits-piper-zh_CN-chaowen-medium',
-        archiveName: 'vits-piper-zh_CN-chaowen-medium-int8.tar.bz2',
-        archiveSize: 14011298,
-        archiveSha256: 'f5f7c8628427fbb259ea4b7ec1a9a822a0c04e3f267071f0abfa0610371d9e0c',
-        archiveRoot: 'vits-piper-zh_CN-chaowen-medium-int8',
-        modelFile: 'zh_CN-chaowen-medium.onnx',
-        releaseTag: 'vits-model-v1',
-    },
-];
-
-// 端侧实际使用的共用文本前端文件（相对模型目录）
-const COMMON_MODEL_FILES = [
-    'lexicon.txt',
-    'tokens.txt',
-    'date.fst',
-    'number.fst',
-    'phone.fst',
-];
+// MeloTTS 中文+英文双语模型（44.1kHz 单女声），固定 revision 与文件校验值
+const MODEL = {
+    id: 'melo',
+    label: '女声 · 中英双语',
+    taskId: 'tts-melo-zh-en-model',
+    modelDir: 'tts/vits-melo-tts-zh_en',
+    modelFile: 'model.onnx',
+    releaseTag: 'vits-model-v3',
+    repo: 'csukuangfj/vits-melo-tts-zh_en',
+    revision: 'a0d5c6a264c0ef92d70d8661d8cc502d79627cd6',
+    files: [
+        {
+            path: 'model.onnx',
+            size: 170429550,
+            sha256: 'bf30582eb1b012250a35b1a4a80e7dfbcf8485e7bb9de0d95efbbeef0e4ad86d',
+            assetName: 'vits-model-melo-model.onnx',
+        },
+        {
+            path: 'lexicon.txt',
+            size: 6837671,
+            sha256: '7236884b02435ac5d10cf69b4be40a61b45aa676b5300f0e412f185748fee528',
+            assetName: 'vits-model-melo-lexicon.txt',
+        },
+        {
+            path: 'tokens.txt',
+            size: 655,
+            sha256: 'd18664a7e12bd7ea1022ddaf951e534e136815016c5a809d6b64156bffb4369d',
+            assetName: 'vits-model-melo-tokens.txt',
+        },
+        {
+            path: 'date.fst',
+            size: 59154,
+            sha256: 'eb8aa079ae3cb81d8f4404992f39d61a0cb990947512b5b8d1e54d1f6980e718',
+            assetName: 'vits-model-melo-date.fst',
+        },
+        {
+            path: 'number.fst',
+            size: 64482,
+            sha256: '743f402181fcfebf76cc2f0546b71fa26476e626fbe4e460fb7b4c3a7a8bd5bd',
+            assetName: 'vits-model-melo-number.fst',
+        },
+        {
+            path: 'phone.fst',
+            size: 88630,
+            sha256: '1ac2b6fa56b1442320c4de7db08353bab8963a2b57f365eebcdd3a2d3562f8d7',
+            assetName: 'vits-model-melo-phone.fst',
+        },
+        {
+            path: 'new_heteronym.fst',
+            size: 21974,
+            sha256: 'ca14b2127e27baa571664e4bb791e143e7425f56a6bc29db08d74f97e6aa4e29',
+            assetName: 'vits-model-melo-new_heteronym.fst',
+        },
+    ],
+};
 
 const MIRROR_PREFIXES = [
     'https://gh-proxy.com/',
@@ -102,23 +118,12 @@ function formatBytes(bytes) {
     return `${(bytes / 1024 / 1024).toFixed(1)}MB`;
 }
 
-function archiveUrls(spec) {
-    const base = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/';
+function sourceUrls(entry) {
+    const base = `${MODEL.repo}/resolve/${MODEL.revision}/`;
     return [
-        `https://gh-proxy.com/${base}${spec.archiveName}`,
-        `https://ghfast.top/${base}${spec.archiveName}`,
-        `https://ghproxy.net/${base}${spec.archiveName}`,
-        `https://github.moeyy.xyz/${base}${spec.archiveName}`,
-        `${base}${spec.archiveName}`,
+        `https://huggingface.co/${base}${entry.path}`,
+        `https://hf-mirror.com/${base}${entry.path}`,
     ];
-}
-
-function modelFilesFor(spec) {
-    return [spec.modelFile, ...COMMON_MODEL_FILES];
-}
-
-function modelRootFor(spec) {
-    return join(outputRoot, spec.id, 'model');
 }
 
 function sha256File(file) {
@@ -172,21 +177,21 @@ function downloadOnce(url, dest, redirects = 0) {
     });
 }
 
-async function prepareArchive(spec) {
+async function ensureFile(entry) {
     mkdirSync(cacheRoot, {recursive: true});
-    const dest = join(cacheRoot, spec.archiveName);
+    const dest = join(cacheRoot, entry.path);
     const valid = async () => (
         existsSync(dest)
-        && statSync(dest).size === spec.archiveSize
-        && (await sha256File(dest)) === spec.archiveSha256
+        && statSync(dest).size === entry.size
+        && (await sha256File(dest)) === entry.sha256
     );
     if (await valid()) {
-        log(`✓ 缓存命中 ${spec.archiveName}`);
+        log(`✓ 缓存命中 ${entry.path}`);
         return dest;
     }
     rmSync(dest, {force: true});
     let lastError = null;
-    for (const url of archiveUrls(spec)) {
+    for (const url of sourceUrls(entry)) {
         const temp = `${dest}.part`;
         try {
             rmSync(temp, {force: true});
@@ -194,7 +199,7 @@ async function prepareArchive(spec) {
             await downloadOnce(url, temp);
             renameSync(temp, dest);
             if (!(await valid())) throw new Error('文件校验失败');
-            log(`✓ 已下载 ${spec.archiveName} (${formatBytes(spec.archiveSize)})`);
+            log(`✓ 已下载 ${entry.path} (${formatBytes(entry.size)})`);
             return dest;
         } catch (err) {
             lastError = err;
@@ -202,51 +207,30 @@ async function prepareArchive(spec) {
             log(`失败（${url}）：${err.message}`);
         }
     }
-    throw lastError || new Error(`无法下载模型压缩包：${spec.archiveName}`);
+    throw lastError || new Error(`无法下载模型文件：${entry.path}`);
 }
 
-function prepareModel(spec, archive) {
-    const modelRoot = modelRootFor(spec);
-    mkdirSync(modelRoot, {recursive: true});
-    const extractRoot = join(cacheRoot, 'extract', spec.id);
-    const rootDir = join(extractRoot, spec.archiveRoot);
-    const modelFiles = modelFilesFor(spec);
-    if (!modelFiles.every((name) => existsSync(join(rootDir, name)))) {
-        rmSync(extractRoot, {recursive: true, force: true});
-        mkdirSync(extractRoot, {recursive: true});
-        const result = spawnSync('tar', ['-xjf', archive, '-C', extractRoot], {stdio: 'inherit'});
-        if (result.error) throw result.error;
-        if (result.status !== 0) throw new Error(`解压失败（退出码 ${result.status}）`);
-    }
-    for (const name of modelFiles) {
-        const source = join(rootDir, name);
-        if (!existsSync(source)) throw new Error(`压缩包缺少文件：${name}`);
-        copyFileSync(source, join(modelRoot, name));
-    }
-}
-
-async function collectVoiceMeta(spec) {
-    const modelRoot = modelRootFor(spec);
+async function collectVoiceMeta() {
     const files = [];
     let total = 0;
-    log(`音色 ${spec.label}（${spec.id}，${spec.releaseTag}）`);
-    for (const name of modelFilesFor(spec)) {
-        const source = join(modelRoot, name);
-        const size = statSync(source).size;
-        const sha256 = await sha256File(source);
+    log(`模型 ${MODEL.label}（${MODEL.id}，${MODEL.releaseTag}）`);
+    for (const entry of MODEL.files) {
+        const file = await ensureFile(entry);
+        const size = statSync(file).size;
+        const sha256 = await sha256File(file);
         files.push({
-            path: name,
+            path: entry.path,
             size,
             sha256,
-            assetName: `vits-model-${name}`,
+            assetName: entry.assetName,
         });
         total += size;
-        log(`  ${name}: ${formatBytes(size)}`);
+        log(`  ${entry.path}: ${formatBytes(size)}`);
     }
     const sizeLabel = `约 ${Math.ceil(total / (1024 * 1024))}MB`;
     log(`  模型总大小：${sizeLabel}（${total} 字节）`);
     return {
-        ...spec,
+        ...MODEL,
         total,
         sizeLabel,
         files,
@@ -257,37 +241,35 @@ function kotlinString(value) {
     return JSON.stringify(value);
 }
 
-function writeKotlinMeta(voices) {
+function writeKotlinMeta(voice) {
+    const directRelease = `https://github.com/${REPO_SLUG}/releases/download/${voice.releaseTag}/`;
+    const bases = [
+        directRelease,
+        ...MIRROR_PREFIXES.map((prefix) => `${prefix}${directRelease}`),
+    ];
     const lines = [
         'package com.jt.workbench',
         '',
         '// 由 client/scripts/build-vits-model.mjs 生成，请勿手工修改。',
         'object TtsModelMeta {',
         '    val VOICES = listOf(',
+        '        TtsModel.Voice(',
+        `            id = ${kotlinString(voice.id)},`,
+        `            label = ${kotlinString(voice.label)},`,
+        `            taskId = ${kotlinString(voice.taskId)},`,
+        `            modelDir = ${kotlinString(voice.modelDir)},`,
+        `            modelFile = ${kotlinString(voice.modelFile)},`,
+        `            sizeLabel = ${kotlinString(voice.sizeLabel)},`,
+        '            urlBases = listOf(',
     ];
-    for (const voice of voices) {
-        const directRelease = `https://github.com/${REPO_SLUG}/releases/download/${voice.releaseTag}/`;
-        const bases = [
-            directRelease,
-            ...MIRROR_PREFIXES.map((prefix) => `${prefix}${directRelease}`),
-        ];
-        lines.push('        TtsModel.Voice(');
-        lines.push(`            id = ${kotlinString(voice.id)},`);
-        lines.push(`            label = ${kotlinString(voice.label)},`);
-        lines.push(`            taskId = ${kotlinString(voice.taskId)},`);
-        lines.push(`            modelDir = ${kotlinString(voice.modelDir)},`);
-        lines.push(`            modelFile = ${kotlinString(voice.modelFile)},`);
-        lines.push(`            sizeLabel = ${kotlinString(voice.sizeLabel)},`);
-        lines.push('            urlBases = listOf(');
-        for (const base of bases) lines.push(`                ${kotlinString(base)},`);
-        lines.push('            ),');
-        lines.push('            files = listOf(');
-        for (const entry of voice.files) {
-            lines.push(`                TtsModel.ModelFile(${kotlinString(entry.path)}, ${entry.size}L, ${kotlinString(entry.sha256)}, ${kotlinString(entry.assetName)}),`);
-        }
-        lines.push('            ),');
-        lines.push('        ),');
+    for (const base of bases) lines.push(`                ${kotlinString(base)},`);
+    lines.push('            ),');
+    lines.push('            files = listOf(');
+    for (const entry of voice.files) {
+        lines.push(`                TtsModel.ModelFile(${kotlinString(entry.path)}, ${entry.size}L, ${kotlinString(entry.sha256)}, ${kotlinString(entry.assetName)}),`);
     }
+    lines.push('            ),');
+    lines.push('        ),');
     lines.push('    )');
     lines.push('}');
     lines.push('');
@@ -296,21 +278,17 @@ function writeKotlinMeta(voices) {
     log(`已生成 ${kotlinMetaPath}`);
 }
 
-function exportReleaseAssets(voices, releaseDir) {
+function exportReleaseAssets(voice, releaseDir) {
     if (!releaseDir) return;
     const dir = resolve(releaseDir);
     rmSync(dir, {recursive: true, force: true});
     mkdirSync(dir, {recursive: true});
     let count = 0;
-    for (const voice of voices) {
-        const modelRoot = modelRootFor(voice);
-        for (const entry of voice.files) {
-            copyFileSync(join(modelRoot, entry.path), join(dir, entry.assetName));
-            count += 1;
-        }
+    for (const entry of voice.files) {
+        copyFileSync(join(cacheRoot, entry.path), join(dir, entry.assetName));
+        count += 1;
     }
-    const tags = [...new Set(voices.map((voice) => voice.releaseTag))].join(', ');
-    log(`已导出 ${count} 个 Release 资产到 ${dir}（${tags}）`);
+    log(`已导出 ${count} 个 Release 资产到 ${dir}（${voice.releaseTag}）`);
 }
 
 function parseArgs() {
@@ -335,21 +313,12 @@ function parseArgs() {
 
 async function main() {
     const {releaseDir, tag} = parseArgs();
-    const selected = tag
-        ? VOICE_MODELS.filter((voice) => voice.releaseTag === tag)
-        : VOICE_MODELS;
-    if (!selected.length) {
-        const known = VOICE_MODELS.map((voice) => voice.releaseTag).join(', ');
-        throw new Error(`未知模型 tag：${tag}（可用：${known}）`);
+    if (tag && tag !== MODEL.releaseTag) {
+        throw new Error(`未知模型 tag：${tag}（可用：${MODEL.releaseTag}）`);
     }
-    const voices = [];
-    for (const spec of selected) {
-        const archive = await prepareArchive(spec);
-        prepareModel(spec, archive);
-        voices.push(await collectVoiceMeta(spec));
-    }
-    if (!tag) writeKotlinMeta(voices);
-    exportReleaseAssets(voices, releaseDir);
+    const voice = await collectVoiceMeta();
+    if (!tag) writeKotlinMeta(voice);
+    exportReleaseAssets(voice, releaseDir);
     if (!releaseDir) log('模型构建完成');
 }
 

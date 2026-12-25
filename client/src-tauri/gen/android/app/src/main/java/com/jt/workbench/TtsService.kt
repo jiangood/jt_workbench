@@ -39,7 +39,7 @@ import kotlin.math.roundToInt
  * <p>朗读队列放在原生侧，网页只需在开始/续读下一章时把切好的文本发过来；后台播放时
  * WebView 的 JS 定时器可能被节流，但每句读完由原生直接续读，不依赖网页回调。</p>
  *
- * <p>使用端侧离线语音 Piper VITS（sherpa-onnx，ONNX Runtime CPU 推理，中文单音色，
+ * <p>使用端侧离线语音 MeloTTS 中英双语（sherpa-onnx，ONNX Runtime CPU 推理，44.1kHz，
  * 模型由下载界面提前安装到应用私有目录，朗读时完全离线、无兜底引擎）。每句合成到临时 WAV 后做
  * 响度归一，用 MediaPlayer + LoudnessEnhancer 播放，语速通过 MediaPlayer 播放参数调整；
  * 后台按顺序提前合成后续多句，尽量消除句子/段落之间的停顿。</p>
@@ -279,7 +279,7 @@ class TtsService : Service() {
         cancelNeuralPrepare()
         val rid = runId
         val token = prepareToken
-        // 仅提供 arm64-v8a 的 ONNX Runtime 与 INT8 模型
+        // 仅提供 arm64-v8a 的 ONNX Runtime 与模型
         if (!TtsModel.abiSupported()) {
             neuralLoading = true
             failNeural("unsupported", rid, token)
@@ -306,7 +306,7 @@ class TtsService : Service() {
                     loaded = VitsTtsEngine(
                         modelDir = targetVoice.modelDir(this),
                         modelFile = targetVoice.modelFile,
-                        cpuThreads = 2,
+                        cpuThreads = 4,
                     )
                 }
             } catch (t: Throwable) {
@@ -576,7 +576,7 @@ class TtsService : Service() {
                 }
                 if (waitingForBuffer) {
                     val hasMore = (cursor + 1 until chunks.size).any {
-                        SpeechTextNormalizer.sanitize(chunks.getOrNull(it)).isNotBlank()
+                        sanitizeSpeechText(chunks.getOrNull(it)).isNotBlank()
                     }
                     val readyCount = synthClips.values.count { it.ready && !it.skipped }
                     if (hasMore && readyCount < START_BUFFER_READY) return
@@ -593,11 +593,24 @@ class TtsService : Service() {
         }
     }
 
+    /**
+     * 朗读前的轻量文本清理：去掉零宽字符、脚注编号与 URL（避免把网址逐字符念出来），
+     * 保持正文与高亮映射不变，只影响送给合成引擎的文本。
+     */
+    private fun sanitizeSpeechText(text: String?): String {
+        if (text.isNullOrBlank()) return ""
+        var value = text.replace(Regex("[\\u200B-\\u200F\\uFEFF\\u00AD]"), "")
+        value = value.replace(Regex("(?i)https?://\\S+"), "链接")
+        value = value.replace(Regex("[\\[［【]\\s*(?:\\d{1,3}|注|图|表|插图|链接)\\s*[\\]］】]"), "")
+        value = value.replace(Regex("\\s+"), " ").trim()
+        return value.ifBlank { text.trim() }
+    }
+
     /** 提交一句合成；后续多句会按顺序排在同一个合成线程里提前生成 */
     private fun scheduleSynth(index: Int) {
         if (!neuralMode || neuralLoading) return
         if (synthClips.containsKey(index)) return
-        val text = SpeechTextNormalizer.sanitize(chunks.getOrNull(index))
+        val text = sanitizeSpeechText(chunks.getOrNull(index))
         if (text.isBlank()) return
         val engine = ttsEngine ?: return
         val file = newSynthFile(index)
@@ -612,15 +625,16 @@ class TtsService : Service() {
             var skipped = false
             try {
                 if (rid == runId && epoch == synthEpoch && !cancelled.get()) {
-                    val samples = engine.synthesize(text, requestedVoice) {
+                    val audio = engine.synthesize(text, requestedVoice) {
                         cancelled.get() || rid != runId || epoch != synthEpoch
                     }
-                    if (samples.isEmpty()) {
-                        // 纯英文/符号/表情等无可发音内容：底层返回空音频，标记跳过当前句
+                    if (audio.samples.isEmpty()) {
+                        // 纯符号/表情等无可发音内容：底层返回空音频，标记跳过当前句
                         skipped = true
                         ok = true
                     } else if (rid == runId && epoch == synthEpoch && !cancelled.get()) {
-                        ok = saveNormalizedWav(samples, TtsModel.SAMPLE_RATE, file)
+                        val sampleRate = audio.sampleRate.takeIf { it > 0 } ?: TtsModel.SAMPLE_RATE
+                        ok = saveNormalizedWav(audio.samples, sampleRate, file)
                     }
                 }
             } catch (_: SynthesisCancelledException) {

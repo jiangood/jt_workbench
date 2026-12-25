@@ -5,16 +5,17 @@ import android.os.Build
 import java.io.File
 
 /**
- * 端侧离线听书模型（Piper VITS 中文单音色 INT8，多音色可选）的共享信息与下载任务描述。
+ * 端侧离线听书模型（MeloTTS 中英双语 VITS，sherpa-onnx）的共享信息与下载任务描述。
  *
- * <p>每个音色独立目录与下载任务，模型不随 APK 打包，首次使用某音色时由独立的模型下载界面
- * 从 GitHub Release（含镜像）下载并逐文件校验 SHA-256 到应用私有目录，之后完全离线可用。</p>
+ * <p>模型不随 APK 打包，首次使用由独立模型下载界面从 GitHub Release（含镜像）
+ * 下载并逐文件校验 SHA-256 到应用私有目录，之后完全离线可用。</p>
  */
 object TtsModel {
     const val LEGACY_MOSS_DIR = "tts/moss-nano"
     const val LEGACY_KOKORO_DIR = "tts/kokoro-multi-lang-v1_0"
-    const val LEGACY_MELO_DIR = "tts/vits-melo-tts-zh_en"
-    const val SAMPLE_RATE = 22050
+    const val LEGACY_PIPER_XIAOYA_DIR = "tts/vits-piper-zh_CN-xiao_ya-medium"
+    const val LEGACY_PIPER_CHAOWEN_DIR = "tts/vits-piper-zh_CN-chaowen-medium"
+    const val SAMPLE_RATE = 44100
     const val DEFAULT_VOICE_INDEX = 0
     const val MIN_VOLUME = 1.0f
     const val MAX_VOLUME = 2.0f
@@ -101,12 +102,13 @@ object TtsModel {
     fun voiceName(index: Int): String = voice(index).id
 
     fun cleanupLegacy(context: Context) {
-        // 旧版听书模型（MOSS / Kokoro / MeloTTS）已不再使用，启动时清理以释放空间；
-        // 已下载的超文（男声）仍作为可选音色保留。
+        // 旧版听书模型（MOSS / Kokoro / Piper 音色）已不再使用，启动时清理以释放空间；
+        // 当前 MeloTTS 模型目录（tts/vits-melo-tts-zh_en）保留。
         try {
             File(context.filesDir, LEGACY_MOSS_DIR).deleteRecursively()
             File(context.filesDir, LEGACY_KOKORO_DIR).deleteRecursively()
-            File(context.filesDir, LEGACY_MELO_DIR).deleteRecursively()
+            File(context.filesDir, LEGACY_PIPER_XIAOYA_DIR).deleteRecursively()
+            File(context.filesDir, LEGACY_PIPER_CHAOWEN_DIR).deleteRecursively()
         } catch (_: Exception) {
         }
     }

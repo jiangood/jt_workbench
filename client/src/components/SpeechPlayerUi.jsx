@@ -365,13 +365,13 @@ export function SpeechPlayerOverlay() {
                 : '定时关闭，点击设置',
             active: speech.sleepMinutes > 0,
         },
-        {
+        ...(SPEECH_VOICES.length > 1 ? [{
             key: 'voice',
             Icon: VoiceWaveIcon,
             label: shortSpeechVoice(speech.voice),
             ariaLabel: `当前音色 ${formatSpeechVoice(speech.voice)}，点击切换`,
             active: false,
-        },
+        }] : []),
         {
             key: 'rate',
             Icon: SpeedIcon,
@@ -436,7 +436,7 @@ export function SpeechPlayerOverlay() {
                 })}
             </div>
             <p className="listen-setting-hint">
-                切换未下载的音色时会先下载约 20MB 的离线模型，下载完成后即可完全离线朗读。
+                切换未下载的音色时会先下载约 170MB 的离线模型，下载完成后即可完全离线朗读。
             </p>
         </>
     );
@@ -467,10 +467,12 @@ export function SpeechPlayerOverlay() {
     if (sheet === 'all') {
         sheetBody = (
             <>
-                <div className="listen-setting-block">
-                    <h3>朗读音色</h3>
-                    {voiceChoices}
-                </div>
+                {SPEECH_VOICES.length > 1 ? (
+                    <div className="listen-setting-block">
+                        <h3>朗读音色</h3>
+                        {voiceChoices}
+                    </div>
+                ) : null}
                 <div className="listen-setting-block">
                     <h3>语速</h3>
                     {rateChoices}
@@ -529,7 +531,8 @@ export function SpeechPlayerOverlay() {
                     <h1 className="listen-title" title={title}>{title}</h1>
                     <div className="listen-meta" title={metaText}>{metaText}</div>
 
-                    <div className="listen-quick-row" role="toolbar" aria-label="听书快捷设置">
+                    <div className="listen-quick-row" role="toolbar" aria-label="听书快捷设置"
+                         style={{gridTemplateColumns: `repeat(${quickActions.length}, minmax(0, 1fr))`}}>
                         {quickActions.map(({key, Icon, label, ariaLabel, active}) => (
                             <button
                                 key={key}

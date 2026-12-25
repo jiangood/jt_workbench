@@ -20,10 +20,9 @@ const STALL_MS = 120000
 /** 可选语速，和阅读设置抽屉保持一致 */
 export const SPEECH_RATES = [0.8, 1.0, 1.2, 1.5, 1.8, 2.0]
 
-/** Piper VITS 中文单音色模型（value 对应端侧音色索引/说话人 sid） */
+/** MeloTTS 中英双语 VITS 模型（value 对应端侧音色索引/说话人 sid） */
 export const SPEECH_VOICES = [
-    {value: 0, label: '女声 · 小雅'},
-    {value: 1, label: '男声 · 超文'},
+    {value: 0, label: '女声 · 中英双语'},
 ]
 export const DEFAULT_SPEECH_VOICE = 0
 
