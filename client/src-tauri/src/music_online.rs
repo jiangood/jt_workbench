@@ -11,8 +11,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const LRCLIB_API: &str = "https://lrclib.net/api";
 const NETEASE_API: &str = "https://music.163.com/api";
-const GD_MUSIC_API: &str = "https://music-api.gdstudio.xyz/api.php";
+const NETEASE_WEB_COOKIE: &str = "os=pc; appver=2.9.7; channel=netease; __remember_me=true";
 const VKEYS_API: &str = "https://api.vkeys.cn/v2/music";
+const VKEYS_QQ_LINK_API: &str = "https://api.vkeys.cn/music/tencent/song/link";
+const QQ_SEARCH_API: &str = "https://c.y.qq.com/soso/fcgi-bin/client_search_cp";
+const QQ_MUSICU_API: &str = "https://u.y.qq.com/cgi-bin/musicu.fcg";
+const QQ_SONG_DETAIL_API: &str = "https://c.y.qq.com/v8/fcg-bin/fcg_play_single_song.fcg";
 const KUWO_SEARCH_API: &str = "https://search.kuwo.cn/r.s";
 const KUWO_MOBI_API: &str = "https://mobi.kuwo.cn/mobi.s";
 const ONLINE_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
@@ -31,7 +35,26 @@ fn normalized_source(source: &str) -> &'static str {
     }
 }
 
+fn is_rate_limit_text(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "过于频繁",
+        "请求频繁",
+        "频率限制",
+        "限流",
+        "rate limit",
+        "too many requests",
+        "频繁",
+        "http 429",
+    ]
+    .iter()
+    .any(|keyword| lower.contains(keyword))
+}
+
 fn is_risk_control_text(text: &str) -> bool {
+    if is_rate_limit_text(text) {
+        return true;
+    }
     let lower = text.to_ascii_lowercase();
     [
         "风控",
@@ -40,13 +63,6 @@ fn is_risk_control_text(text: &str) -> bool {
         "cookie失效",
         "cookie已失效",
         "账号被",
-        "过于频繁",
-        "请求频繁",
-        "频率限制",
-        "限流",
-        "rate limit",
-        "too many requests",
-        "频繁",
     ]
     .iter()
     .any(|keyword| lower.contains(keyword))
@@ -147,12 +163,20 @@ fn http_status_error(status: u16) -> String {
 }
 
 fn source_error_message(source: &str, message: &str) -> String {
-    if !is_risk_control_text(message) {
-        return message.to_string();
+    if is_rate_limit_text(message) {
+        let remaining = enter_source_cooldown(source);
+        let minutes = remaining.as_secs().div_ceil(60).max(1);
+        return format!("{message}（已触发上游风控，暂停该来源约 {minutes} 分钟）");
     }
-    let remaining = enter_source_cooldown(source);
-    let minutes = remaining.as_secs().div_ceil(60).max(1);
-    format!("{message}（已触发上游风控，暂停该来源约 {minutes} 分钟）")
+    // 第三方公共解析接口的 Cookie/账号风控错误不应冻结本机直连请求；
+    // 同时避免把上游原始“风控”文案直接抛给用户造成误导。
+    if is_risk_control_text(message) {
+        return format!(
+            "{}公共解析接口暂时受限，请稍后重试或切换来源",
+            source_label(normalized_source(source))
+        );
+    }
+    message.to_string()
 }
 
 fn payload_error_text(payload: &Value) -> Option<String> {
@@ -1182,18 +1206,23 @@ fn download_client() -> &'static reqwest::Client {
     })
 }
 
-async fn get_api_json(
+async fn get_api_json_with_headers(
     url: &str,
     params: &[(&str, String)],
     referer: Option<&str>,
+    extra_headers: &[(&str, &str)],
 ) -> Result<Value, String> {
     wait_online_slot().await;
     let mut request = browser_client()
         .get(url)
         .query(params)
-        .header("Accept", "application/json, text/plain, */*");
+        .header("Accept", "application/json, text/plain, */*")
+        .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
     if let Some(referer) = referer {
         request = request.header("Referer", referer);
+    }
+    for (name, value) in extra_headers {
+        request = request.header(*name, *value);
     }
     let resp = request
         .send()
@@ -1206,6 +1235,14 @@ async fn get_api_json(
     resp.json::<Value>()
         .await
         .map_err(|_| "在线搜索返回数据异常".to_string())
+}
+
+async fn get_api_json(
+    url: &str,
+    params: &[(&str, String)],
+    referer: Option<&str>,
+) -> Result<Value, String> {
+    get_api_json_with_headers(url, params, referer, &[]).await
 }
 
 async fn get_api_text(
@@ -1450,7 +1487,7 @@ fn netease_song_album(obj: &Value) -> Option<String> {
 
 async fn search_netease_songs(keyword: &str, limit: usize) -> Result<Vec<OnlineSong>, String> {
     ensure_source_ready("netease")?;
-    let payload = get_api_json(
+    let payload = get_api_json_with_headers(
         &format!("{NETEASE_API}/search/get/web"),
         &[
             ("s", keyword.to_string()),
@@ -1459,9 +1496,19 @@ async fn search_netease_songs(keyword: &str, limit: usize) -> Result<Vec<OnlineS
             ("offset", "0".into()),
         ],
         Some("https://music.163.com/"),
+        &[
+            ("Origin", "https://music.163.com"),
+            ("Cookie", NETEASE_WEB_COOKIE),
+        ],
     )
     .await
     .map_err(|err| source_error_message("netease", &err))?;
+    let code = payload.get("code").and_then(Value::as_i64);
+    if code.is_some_and(|value| value != 200) {
+        let message = payload_error_text(&payload)
+            .unwrap_or_else(|| format!("网易云音乐搜索失败（code {}）", code.unwrap_or_default()));
+        return Err(source_error_message("netease", &message));
+    }
     let songs = payload
         .get("result")
         .and_then(|r| r.get("songs"))
@@ -1502,7 +1549,150 @@ async fn search_netease_songs(keyword: &str, limit: usize) -> Result<Vec<OnlineS
     Ok(out)
 }
 
+fn qq_media_mid_cache() -> &'static std::sync::Mutex<HashMap<String, String>> {
+    static CACHE: OnceLock<std::sync::Mutex<HashMap<String, String>>> = OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn remember_qq_media_mid(song_mid: &str, media_mid: &str) {
+    let song_mid = song_mid.trim();
+    let media_mid = media_mid.trim();
+    if song_mid.is_empty() || media_mid.is_empty() {
+        return;
+    }
+    let mut cache = qq_media_mid_cache()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    if cache.len() > 512 {
+        cache.clear();
+    }
+    cache.insert(song_mid.to_string(), media_mid.to_string());
+}
+
+fn cached_qq_media_mid(song_mid: &str) -> Option<String> {
+    qq_media_mid_cache()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .get(song_mid.trim())
+        .cloned()
+}
+
+fn join_names(value: Option<&Value>) -> Option<String> {
+    let arr = value?.as_array()?;
+    let names: Vec<String> = arr
+        .iter()
+        .filter_map(|item| {
+            item.get("name")
+                .or_else(|| item.get("title"))
+                .and_then(Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect();
+    if names.is_empty() {
+        None
+    } else {
+        Some(names.join(" / "))
+    }
+}
+
+async fn search_qq_songs_direct(keyword: &str, limit: usize) -> Result<Vec<OnlineSong>, String> {
+    let payload = get_api_json_with_headers(
+        QQ_SEARCH_API,
+        &[
+            ("w", keyword.to_string()),
+            ("format", "json".into()),
+            ("p", "1".into()),
+            ("n", limit.to_string()),
+            ("cr", "1".into()),
+            ("new_json", "1".into()),
+        ],
+        Some("https://y.qq.com/portal/search.html"),
+        &[("Origin", "https://y.qq.com")],
+    )
+    .await?;
+    let code = payload.get("code").and_then(Value::as_i64);
+    if code.is_some_and(|value| value != 0) {
+        let message = payload_error_text(&payload)
+            .unwrap_or_else(|| format!("QQ 音乐搜索失败（code {}）", code.unwrap_or_default()));
+        return Err(message);
+    }
+    let songs = payload
+        .pointer("/data/song/list")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for song in songs {
+        let Some(mid) = value_text(song.get("mid")).or_else(|| value_text(song.get("id"))) else {
+            continue;
+        };
+        if mid.is_empty() {
+            continue;
+        }
+        if let Some(media_mid) = song
+            .pointer("/file/media_mid")
+            .and_then(Value::as_str)
+            .or_else(|| song.pointer("/file/strMediaMid").and_then(Value::as_str))
+        {
+            remember_qq_media_mid(&mid, media_mid);
+        }
+        let title = song
+            .get("name")
+            .or_else(|| song.get("title"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("")
+            .to_string();
+        if title.is_empty() {
+            continue;
+        }
+        let artist = join_names(song.get("singer"))
+            .or_else(|| value_text(song.get("singer")))
+            .filter(|value| !value.is_empty() && value != "[object Object]");
+        let album = song
+            .pointer("/album/name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let duration = duration_seconds(song.get("interval"))
+            .or_else(|| duration_seconds(song.get("duration")));
+        let cover = song
+            .pointer("/album/mid")
+            .and_then(Value::as_str)
+            .filter(|mid| !mid.trim().is_empty())
+            .map(|mid| format!("https://y.qq.com/music/photo_new/T002R300x300M000{mid}.jpg"));
+        out.push(OnlineSong {
+            source: "qq".into(),
+            id: mid,
+            title,
+            artist,
+            album,
+            duration,
+            quality: None,
+            cover,
+        });
+    }
+    out.truncate(limit);
+    Ok(out)
+}
+
 async fn search_qq_songs(keyword: &str, limit: usize) -> Result<Vec<OnlineSong>, String> {
+    ensure_source_ready("qq")?;
+    // 优先走 QQ 网页搜索接口（匿名可用），避免公共解析站搜索配额/风控影响列表。
+    match search_qq_songs_direct(keyword, limit).await {
+        Ok(items) if !items.is_empty() => return Ok(items),
+        Ok(_) => {}
+        Err(err) => {
+            let mapped = source_error_message("qq", &err);
+            if source_is_cooling_down("qq") {
+                return Err(mapped);
+            }
+        }
+    }
     ensure_source_ready("qq")?;
     let payload = get_api_json(
         &format!("{VKEYS_API}/tencent"),
@@ -1778,119 +1968,258 @@ fn mp3_format_from_url(url: &str) -> Result<String, String> {
     }
 }
 
-async fn gd_netease_url(id: &str, br: &str) -> Result<Value, String> {
-    let params = [
-        ("types", "url".to_string()),
-        ("source", "netease".to_string()),
-        ("id", id.to_string()),
-        ("br", br.to_string()),
-    ];
-    let mut last = String::new();
-    for attempt in 0..4 {
-        match get_api_json(GD_MUSIC_API, &params, None).await {
-            Ok(payload) => {
-                if let Some(message) =
-                    payload_error_text(&payload).filter(|text| is_risk_control_text(text))
-                {
-                    return Err(source_error_message("netease", &message));
-                }
-                return Ok(payload);
-            }
-            Err(err) => {
-                let mapped = source_error_message("netease", &err);
-                let risk = is_risk_control_text(&err) || is_risk_control_text(&mapped);
-                last = mapped;
-                if risk {
-                    return Err(last);
-                }
-                if attempt < 3 {
-                    let delay = match attempt {
-                        0 => 250,
-                        1 => 600,
-                        _ => 1000,
-                    };
-                    tokio::time::sleep(Duration::from_millis(delay)).await;
-                }
-            }
-        }
+async fn netease_direct_audio(id: &str, br: u32) -> Result<Option<ResolvedAudio>, String> {
+    let payload = get_api_json_with_headers(
+        &format!("{NETEASE_API}/song/enhance/player/url"),
+        &[
+            ("id", id.to_string()),
+            ("ids", format!("[{id}]")),
+            ("br", br.to_string()),
+        ],
+        Some("https://music.163.com/"),
+        &[
+            ("Origin", "https://music.163.com"),
+            ("Cookie", NETEASE_WEB_COOKIE),
+        ],
+    )
+    .await?;
+    if let Some(message) = payload_error_text(&payload).filter(|text| is_risk_control_text(text)) {
+        return Err(message);
     }
-    Err(last)
+    let Some(item) = payload
+        .get("data")
+        .and_then(Value::as_array)
+        .and_then(|items| items.first())
+    else {
+        return Err("网易云音乐返回数据异常".into());
+    };
+    let url = item
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let Some(url) = url else {
+        return Ok(None);
+    };
+    let url = url.to_string();
+    let actual_br = item
+        .get("br")
+        .and_then(Value::as_u64)
+        .map(|value| value as u32)
+        .unwrap_or(br);
+    // 网易云接口返回的 br 单位是 bps（如 128012 / 320000），无损通常 >= 600000。
+    if actual_br >= 600_000 {
+        return Err("网易云音乐返回了非 MP3 音质，已重试（仅支持 MP3）".into());
+    }
+    let kbps = (actual_br + 500) / 1000;
+    let kind = item
+        .get("type")
+        .and_then(Value::as_str)
+        .map(|value| value.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if !kind.is_empty() && kind != "mp3" {
+        return Err(format!(
+            "网易云音乐返回 {} 格式，已跳过（仅支持 MP3）",
+            kind.to_ascii_uppercase()
+        ));
+    }
+    let format = mp3_format_from_url(&url)?;
+    let size = item
+        .get("size")
+        .and_then(Value::as_u64)
+        .filter(|value| *value > 0);
+    Ok(Some(ResolvedAudio {
+        url: upgrade_audio_url(&url),
+        format,
+        bitrate: if kbps > 0 { Some(kbps) } else { None },
+        size,
+        quality: Some(quality_label_from_br(kbps)),
+    }))
 }
 
 async fn resolve_netease_audio(id: &str, quality: &str) -> Result<ResolvedAudio, String> {
     ensure_source_ready("netease")?;
-    let plan: &[&str] = if quality == "standard" {
-        &["128"]
+    let plan: &[u32] = if quality == "standard" {
+        &[128_000]
     } else {
-        &["320", "128"]
+        &[320_000, 128_000]
     };
     let mut last_error: Option<String> = None;
     for br in plan {
-        match gd_netease_url(id, br).await {
-            Ok(payload) => {
-                let url = payload
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .map(str::to_string);
-                let Some(url) = url else {
-                    if let Some(message) =
-                        payload_error_text(&payload).filter(|text| is_risk_control_text(text))
-                    {
-                        return Err(source_error_message("netease", &message));
-                    }
-                    last_error = Some("网易云音乐未找到可下载音频（可能受版权或会员限制）".into());
-                    continue;
-                };
-                let actual_br = payload
-                    .get("br")
-                    .and_then(|v| v.as_u64())
-                    .map(|v| v as u32)
-                    .or_else(|| br.parse::<u32>().ok())
-                    .unwrap_or(0);
-                if actual_br >= 600 {
-                    last_error = Some("网易云音乐返回了非 MP3 音质，已重试（仅支持 MP3）".into());
-                    continue;
-                }
-                let format = match mp3_format_from_url(&url) {
-                    Ok(format) => format,
-                    Err(err) => {
-                        last_error = Some(err);
-                        continue;
-                    }
-                };
-                let size = payload.get("size").and_then(|v| v.as_u64()).filter(|v| *v > 0);
-                return Ok(ResolvedAudio {
-                    url: upgrade_audio_url(&url),
-                    format,
-                    bitrate: if actual_br > 0 { Some(actual_br) } else { None },
-                    size,
-                    quality: Some(quality_label_from_br(actual_br)),
-                });
+        match netease_direct_audio(id, *br).await {
+            Ok(Some(audio)) => return Ok(audio),
+            Ok(None) => {
+                last_error = Some("网易云音乐未找到可下载音频（可能受版权或会员限制）".into());
             }
             Err(err) => {
-                if is_risk_control_text(&err) || source_is_cooling_down("netease") {
-                    return Err(err);
+                if is_rate_limit_text(&err) {
+                    return Err(source_error_message("netease", &err));
                 }
                 last_error = Some(err);
             }
         }
     }
-    Err(last_error.unwrap_or_else(|| "网易云音乐解析失败".into()))
+    // 最后尝试公共解析站兜底（多数歌曲仍受会员限制，仅作补充）。
+    if let Ok(payload) = get_api_json(
+        &format!("{VKEYS_API}/netease"),
+        &[("id", id.to_string())],
+        None,
+    )
+    .await
+    {
+        if let Some(url) = payload
+            .pointer("/data/url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            if let Ok(format) = mp3_format_from_url(url) {
+                return Ok(ResolvedAudio {
+                    url: upgrade_audio_url(url),
+                    format,
+                    bitrate: None,
+                    size: None,
+                    quality: Some("MP3".into()),
+                });
+            }
+        }
+    }
+    let message = last_error.unwrap_or_else(|| "网易云音乐解析失败".into());
+    Err(source_error_message("netease", &message))
+}
+
+fn random_qq_digits(length: usize) -> String {
+    let mut out = String::with_capacity(length);
+    let mut bytes = [0u8; 8];
+    let _ = getrandom::getrandom(&mut bytes);
+    let mut value = u64::from_le_bytes(bytes);
+    while out.len() < length {
+        if value == 0 {
+            let _ = getrandom::getrandom(&mut bytes);
+            value = u64::from_le_bytes(bytes);
+        }
+        out.push(char::from(b'0' + (value % 10) as u8));
+        value /= 10;
+    }
+    out
+}
+
+async fn qq_media_mid(song_mid: &str) -> Result<String, String> {
+    if let Some(media_mid) = cached_qq_media_mid(song_mid) {
+        return Ok(media_mid);
+    }
+    let payload = get_api_json_with_headers(
+        QQ_SONG_DETAIL_API,
+        &[
+            ("songmid", song_mid.to_string()),
+            ("format", "json".into()),
+            ("platform", "yqq".into()),
+        ],
+        Some("https://y.qq.com/"),
+        &[("Origin", "https://y.qq.com")],
+    )
+    .await?;
+    let media_mid = payload
+        .pointer("/data/0/file/media_mid")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            payload
+                .pointer("/data/0/file/strMediaMid")
+                .and_then(Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "QQ 音乐未找到可下载音频".to_string())?;
+    remember_qq_media_mid(song_mid, &media_mid);
+    Ok(media_mid)
+}
+
+async fn resolve_qq_direct_vkey(song_mid: &str, quality_key: &str) -> Result<ResolvedAudio, String> {
+    let media_mid = qq_media_mid(song_mid).await?;
+    let (prefix, bitrate) = if quality_key == "320" {
+        ("M800", 320u32)
+    } else {
+        ("M500", 128u32)
+    };
+    let filename = format!("{prefix}{media_mid}.mp3");
+    let guid = random_qq_digits(10);
+    let uin = random_qq_digits(10);
+    let data = serde_json::json!({
+        "req_0": {
+            "module": "vkey.GetVkeyServer",
+            "method": "CgiGetVkey",
+            "param": {
+                "guid": guid,
+                "songmid": [song_mid],
+                "songtype": [0],
+                "uin": uin,
+                "loginflag": 1,
+                "platform": "20",
+                "filename": [filename],
+            }
+        },
+        "comm": {
+            "uin": uin,
+            "format": "json",
+            "ct": 24,
+            "cv": 0,
+        }
+    });
+    let payload = get_api_json_with_headers(
+        QQ_MUSICU_API,
+        &[("data", data.to_string())],
+        Some("https://y.qq.com/portal/player.html"),
+        &[("Origin", "https://y.qq.com")],
+    )
+    .await?;
+    if let Some(message) = payload_error_text(&payload).filter(|text| is_risk_control_text(text)) {
+        return Err(message);
+    }
+    let info = payload
+        .pointer("/req_0/data/midurlinfo/0")
+        .or_else(|| {
+            payload
+                .pointer("/req_0/data/midurlinfo")
+                .and_then(Value::as_array)
+                .and_then(|items| items.first())
+        });
+    let purl = info
+        .and_then(|item| item.get("purl"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if purl.is_empty() {
+        return Err("QQ 音乐未找到可下载音频（可能受版权或会员限制）".into());
+    }
+    let url = if purl.starts_with("http") {
+        purl.to_string()
+    } else {
+        format!("https://ws.stream.qqmusic.qq.com/{purl}")
+    };
+    let quality_label = if bitrate >= 192 {
+        format!("高品质 MP3 · {bitrate}kbps")
+    } else {
+        format!("标准 MP3 · {bitrate}kbps")
+    };
+    Ok(ResolvedAudio {
+        url: upgrade_audio_url(&url),
+        format: "mp3".into(),
+        bitrate: Some(bitrate),
+        size: None,
+        quality: Some(quality_label),
+    })
 }
 
 async fn fetch_vkeys_qq_url(mid: &str, quality_code: &str) -> Result<Value, String> {
-    ensure_source_ready("qq")?;
     let params = [
         ("mid", mid.to_string()),
         ("quality", quality_code.to_string()),
     ];
     let mut first_error: Option<String> = None;
     for url in [
-        "https://api.vkeys.cn/music/tencent/song/link".to_string(),
+        VKEYS_QQ_LINK_API.to_string(),
         format!("{VKEYS_API}/tencent/geturl"),
-        format!("{VKEYS_API}/tencent"),
     ] {
         match get_api_json(&url, &params, None).await {
             Ok(payload) => {
@@ -1911,20 +2240,13 @@ async fn fetch_vkeys_qq_url(mid: &str, quality_code: &str) -> Result<Value, Stri
                     .and_then(Value::as_str)
                     .unwrap_or("QQ 音乐解析失败")
                     .to_string();
-                if is_risk_control_text(&message) {
-                    return Err(source_error_message("qq", &message));
-                }
                 if first_error.is_none() {
                     first_error = Some(message);
                 }
             }
             Err(err) => {
-                let mapped = source_error_message("qq", &err);
-                if is_risk_control_text(&err) {
-                    return Err(mapped);
-                }
                 if first_error.is_none() {
-                    first_error = Some(mapped);
+                    first_error = Some(err);
                 }
             }
         }
@@ -1932,70 +2254,76 @@ async fn fetch_vkeys_qq_url(mid: &str, quality_code: &str) -> Result<Value, Stri
     Err(first_error.unwrap_or_else(|| "QQ 音乐解析失败".to_string()))
 }
 
+async fn resolve_qq_from_vkeys(mid: &str, quality_code: &str) -> Result<ResolvedAudio, String> {
+    let data = fetch_vkeys_qq_url(mid, quality_code).await?;
+    let url = data
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("");
+    if url.is_empty() {
+        return Err("QQ 音乐未找到可下载音频".into());
+    }
+    let label = value_text(data.get("quality")).unwrap_or_default();
+    let kbps = value_text(data.get("kbps")).and_then(|value| parse_kbps(&value));
+    if label.contains("试听") || kbps.map(|value| value <= 64).unwrap_or(false) {
+        return Err("QQ 音乐仅提供付费歌曲试听片段，请选择其他来源".into());
+    }
+    if label.contains("无损") || label.contains("SQ") || label.contains("母带") {
+        return Err("QQ 音乐返回了非 MP3 音质，已重试（仅支持 MP3）".into());
+    }
+    let format = mp3_format_from_url(url)?;
+    let size = value_text(data.get("size")).and_then(|value| parse_size_text(&value));
+    let quality_label = if label.is_empty() {
+        kbps.map(|value| {
+            if value >= 192 {
+                format!("高品质 MP3 · {value}kbps")
+            } else {
+                format!("标准 MP3 · {value}kbps")
+            }
+        })
+    } else {
+        Some(format!(
+            "{}{}",
+            label,
+            kbps.map(|value| format!(" · {value}kbps")).unwrap_or_default()
+        ))
+    };
+    Ok(ResolvedAudio {
+        url: upgrade_audio_url(url),
+        format,
+        bitrate: kbps,
+        size,
+        quality: quality_label,
+    })
+}
+
 async fn resolve_qq_audio(mid: &str, quality: &str) -> Result<ResolvedAudio, String> {
     ensure_source_ready("qq")?;
-    let plan: &[&str] = if quality == "standard" {
-        &["4"]
+    // 公共解析站的 QQ 音频优先标准/高品质 MP3 档位（8=320kbps、6=128kbps，均为 .mp3）；
+    // 4 等档位会返回 m4a，不再使用。第三方失败时回退 QQ 直连 vkey（免费歌曲可匿名拿 128k MP3）。
+    let attempts: &[(&str, &str)] = if quality == "standard" {
+        &[("direct", "128"), ("vkeys", "6")]
     } else {
-        &["8", "4"]
+        &[("vkeys", "8"), ("direct", "128"), ("vkeys", "6")]
     };
     let mut last_error: Option<String> = None;
-    for code in plan {
-        match fetch_vkeys_qq_url(mid, code).await {
-            Ok(data) => {
-                let url = data
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty())
-                    .unwrap_or("");
-                if url.is_empty() {
-                    last_error = Some("QQ 音乐未找到可下载音频".into());
-                    continue;
-                }
-                let label = value_text(data.get("quality")).unwrap_or_default();
-                let kbps = value_text(data.get("kbps")).and_then(|v| parse_kbps(&v));
-                if label.contains("试听") || kbps.map(|v| v <= 64).unwrap_or(false) {
-                    return Err("QQ 音乐仅提供付费歌曲试听片段，请选择其他来源".into());
-                }
-                if label.contains("无损") || label.contains("SQ") || label.contains("母带") {
-                    last_error = Some("QQ 音乐返回了非 MP3 音质，已重试（仅支持 MP3）".into());
-                    continue;
-                }
-                let format = match mp3_format_from_url(url) {
-                    Ok(format) => format,
-                    Err(err) => {
-                        last_error = Some(err);
-                        continue;
-                    }
-                };
-                let size = value_text(data.get("size")).and_then(|v| parse_size_text(&v));
-                let quality_label = if label.is_empty() {
-                    kbps.map(|v| format!("高品质 MP3 · {v}kbps"))
-                } else {
-                    Some(format!(
-                        "{}{}",
-                        label,
-                        kbps.map(|v| format!(" · {v}kbps")).unwrap_or_default()
-                    ))
-                };
-                return Ok(ResolvedAudio {
-                    url: upgrade_audio_url(url),
-                    format,
-                    bitrate: kbps,
-                    size,
-                    quality: quality_label,
-                });
-            }
+    for (kind, arg) in attempts {
+        let result = if *kind == "direct" {
+            resolve_qq_direct_vkey(mid, arg).await
+        } else {
+            resolve_qq_from_vkeys(mid, arg).await
+        };
+        match result {
+            Ok(audio) => return Ok(audio),
             Err(err) => {
-                if is_risk_control_text(&err) || source_is_cooling_down("qq") {
-                    return Err(err);
-                }
                 last_error = Some(err);
             }
         }
     }
-    Err(last_error.unwrap_or_else(|| "QQ 音乐解析失败".into()))
+    let message = last_error.unwrap_or_else(|| "QQ 音乐解析失败".into());
+    Err(source_error_message("qq", &message))
 }
 
 async fn resolve_kuwo_audio(id: &str, quality: &str) -> Result<ResolvedAudio, String> {
@@ -2249,11 +2577,17 @@ mod tests {
         clear_online_cooldown("online");
         assert!(!source_is_cooling_down("online"));
         assert!(is_risk_control_text("cookie异常：账号被风控无法获取"));
-        assert!(is_risk_control_text("请求过于频繁，请稍后再试"));
-        assert!(is_risk_control_text("HTTP 429 Too Many Requests"));
+        assert!(is_rate_limit_text("请求过于频繁，请稍后再试"));
+        assert!(is_rate_limit_text("HTTP 429 Too Many Requests"));
         assert!(!is_risk_control_text("未找到可下载音频"));
 
-        let message = source_error_message("online", "cookie异常：账号被风控无法获取");
+        // 第三方公共接口 Cookie 失效不应冻结整个来源，且文案改为友好提示。
+        let cookie_message = source_error_message("online", "cookie异常：账号被风控无法获取");
+        assert!(cookie_message.contains("公共解析接口暂时受限"));
+        assert!(!cookie_message.contains("暂停该来源"));
+        assert!(!source_is_cooling_down("online"));
+
+        let message = source_error_message("online", "请求过于频繁，请稍后再试");
         assert!(message.contains("已触发上游风控"));
         assert!(source_is_cooling_down("online"));
         let cooldown = source_cooldown_message("online").expect("cooldown message");
