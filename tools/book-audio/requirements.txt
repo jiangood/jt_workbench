@@ -1,5 +1,7 @@
 # MOSS-TTS Local（Python 3.10~3.12）依赖；Windows 客户端内置流程会自动安装以下固定版本
-# PyTorch 需要 GPU 时请按 https://pytorch.org/get-started/locally/ 从对应 CUDA 源安装
+# Windows 客户端内置流程会自动安装固定版本与选择合适的 CUDA 源（Pascal/GTX 10 系列用 cu126）。
+# PyTorch 需要 GPU 时可按 https://pytorch.org/get-started/locally/ 从对应 CUDA 源安装
+# （老显卡请注意使用 https://download.pytorch.org/whl/cu126，cu128 不支持 sm_61）。
 torch==2.9.1
 torchaudio==2.9.1
 transformers==5.0.0

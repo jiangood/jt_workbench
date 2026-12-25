@@ -23,6 +23,8 @@ use tauri::{AppHandle, Emitter};
 const GENERATE_SCRIPT: &str = include_str!("../../../tools/book-audio/generate.py");
 const CANCELLED_MSG: &str = "__jt_moss_cancelled__";
 const MAX_LOGS: usize = 120;
+const TORCH_INDEX_CU128: &str = "https://download.pytorch.org/whl/cu128";
+const TORCH_INDEX_CU126: &str = "https://download.pytorch.org/whl/cu126";
 const PROBE_CODE: &str = r#"
 import json, sys, importlib.util, importlib.metadata
 res = {"pythonVersion": "%d.%d.%d" % sys.version_info[:3]}
@@ -46,6 +48,26 @@ if isinstance(res.get("torch"), str) and not res["torch"].startswith("error:"):
         if torch.cuda.is_available():
             res["gpuName"] = torch.cuda.get_device_name(0)
             res["gpuMemoryMb"] = int(torch.cuda.get_device_properties(0).total_memory / 1048576)
+            major, minor = torch.cuda.get_device_capability(0)
+            res["gpuComputeCap"] = "%d.%d" % (major, minor)
+            try:
+                archs = list(torch.cuda.get_arch_list())
+            except Exception:
+                archs = []
+            arch = "sm_%d%d" % (major, minor)
+            supported = (not archs) or (arch in archs)
+            res["torchArchSupported"] = bool(supported)
+            if supported:
+                try:
+                    t = torch.ones((4, 4), device="cuda", dtype=torch.float16)
+                    (t @ t).sum().item()
+                    torch.cuda.synchronize()
+                    res["cudaKernelOk"] = True
+                except Exception as exc:
+                    res["cudaKernelOk"] = False
+                    res["cudaKernelError"] = str(exc)[:160]
+            else:
+                res["cudaKernelOk"] = False
     except Exception as exc:
         res["cudaError"] = str(exc)[:200]
 print("__JT_MOSS_PROBE__" + json.dumps(res))
@@ -88,7 +110,7 @@ impl Default for MossConfig {
             audio_format: "wav".into(),
             device: "auto".into(),
             dtype: "auto".into(),
-            load_in_4bit: false,
+            load_in_4bit: true,
             offload: true,
             resume: true,
             upload: true,
@@ -99,7 +121,7 @@ impl Default for MossConfig {
             api_key: String::new(),
             hf_endpoint: "https://hf-mirror.com".into(),
             pip_index: "https://pypi.tuna.tsinghua.edu.cn/simple".into(),
-            torch_index: "https://download.pytorch.org/whl/cu128".into(),
+            torch_index: String::new(),
             python_path: String::new(),
         }
     }
@@ -151,7 +173,11 @@ impl MossConfig {
         self.api_key = self.api_key.trim().to_string();
         self.hf_endpoint = self.hf_endpoint.trim().trim_end_matches('/').to_string();
         self.pip_index = self.pip_index.trim().to_string();
-        self.torch_index = self.torch_index.trim().to_string();
+        self.torch_index = self.torch_index.trim().trim_end_matches('/').to_string();
+        // 旧版本默认写入的 cu128 源：清空为自动选择，避免 Pascal 等老显卡安装不兼容的 CUDA 12.8 构建。
+        if self.torch_index == TORCH_INDEX_CU128 {
+            self.torch_index.clear();
+        }
         self.python_path = self.python_path.trim().trim_matches('"').to_string();
         self
     }
@@ -602,28 +628,36 @@ fn runtime_interpreter(app: &AppHandle, _config: &MossConfig) -> Result<Option<P
     Ok(None)
 }
 
-fn gpu_info() -> Value {
+fn query_nvidia_smi(fields: &str) -> Option<String> {
+    let query = format!("--query-gpu={fields}");
     let mut cmd = command("nvidia-smi");
-    cmd.args([
-        "--query-gpu=name,memory.total,driver_version",
-        "--format=csv,noheader,nounits",
-    ]);
+    cmd.args([query.as_str(), "--format=csv,noheader,nounits"]);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let output = match cmd.output() {
-        Ok(out) if out.status.success() => out,
-        _ => {
-            return json!({
-                "hasNvidia": false,
-                "name": "",
-                "memoryMb": 0,
-                "driver": "",
-            });
-        }
-    };
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
     let text = String::from_utf8_lossy(&output.stdout);
-    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    text.lines()
+        .find(|line| !line.trim().is_empty())
+        .map(|line| line.trim().to_string())
+}
+
+fn gpu_info() -> Value {
+    let line = query_nvidia_smi("name,memory.total,driver_version,compute_cap")
+        .or_else(|| query_nvidia_smi("name,memory.total,driver_version"))
+        .unwrap_or_default();
+    if line.is_empty() {
+        return json!({
+            "hasNvidia": false,
+            "name": "",
+            "memoryMb": 0,
+            "driver": "",
+            "computeCap": 0.0,
+        });
+    }
     let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
     let name = parts.first().copied().unwrap_or("").to_string();
     let memory = parts
@@ -631,11 +665,16 @@ fn gpu_info() -> Value {
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(0);
     let driver = parts.get(2).copied().unwrap_or("").to_string();
+    let compute_cap = parts
+        .get(3)
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(0.0);
     json!({
         "hasNvidia": !name.is_empty(),
         "name": name,
         "memoryMb": memory,
         "driver": driver,
+        "computeCap": compute_cap,
     })
 }
 
@@ -843,17 +882,53 @@ fn missing_packages(probe: &Value, config: &MossConfig) -> Vec<String> {
     missing
 }
 
-fn pick_torch_index(config: &MossConfig) -> String {
-    let configured = config.torch_index.trim();
-    if !configured.is_empty() {
-        return configured.to_string();
+fn gpu_has_nvidia(gpu: &Value) -> bool {
+    gpu.get("hasNvidia").and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn gpu_compute_cap(gpu: &Value) -> f64 {
+    gpu.get("computeCap").and_then(Value::as_f64).unwrap_or(0.0)
+}
+
+fn torch_cuda_incompatible(probe: &Value) -> bool {
+    if !package_ok(probe, "torch") {
+        return false;
     }
-    let gpu = gpu_info();
-    if gpu.get("hasNvidia").and_then(Value::as_bool).unwrap_or(false) {
-        "https://download.pytorch.org/whl/cu128".into()
+    if probe_str(probe, "cudaVersion").trim().is_empty() {
+        return true;
+    }
+    match probe.get("cudaAvailable").and_then(Value::as_bool) {
+        Some(true) => probe.get("cudaKernelOk").and_then(Value::as_bool) == Some(false),
+        Some(false) => false,
+        None => probe
+            .get("cudaError")
+            .and_then(Value::as_str)
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false),
+    }
+}
+
+fn select_torch_index(configured: &str, gpu: &Value) -> String {
+    let value = configured.trim().trim_end_matches('/');
+    // 兼容旧版本默认保存的 cu128：视为“自动选择”，避免 Pascal 显卡安装不兼容的 CUDA 12.8 构建。
+    let is_legacy_default = value == TORCH_INDEX_CU128;
+    if !value.is_empty() && !is_legacy_default {
+        return value.to_string();
+    }
+    if !gpu_has_nvidia(gpu) {
+        return String::new();
+    }
+    let cap = gpu_compute_cap(gpu);
+    if cap < 7.0 {
+        // 算力 < 7.0（Pascal/Volta 之前，如 GTX 10 系列）或无法读取算力时，选择支持 sm_50+ 的 CUDA 12.6。
+        TORCH_INDEX_CU126.into()
     } else {
-        String::new()
+        TORCH_INDEX_CU128.into()
     }
+}
+
+fn pick_torch_index(config: &MossConfig, gpu: &Value) -> String {
+    select_torch_index(&config.torch_index, gpu)
 }
 
 fn download_file(url: &str, dest: &Path) -> Result<(), String> {
@@ -1141,12 +1216,23 @@ fn ensure_runtime_ready(
     }
     let envs = python_envs(app, config)?;
     report(22.0, "check", "检查 MOSS Python 依赖…");
+    let gpu = gpu_info();
+    let wants_cuda = config.device != "cpu" && gpu_has_nvidia(&gpu);
     let mut probe = probe_env(app, &interp, config);
 
     if config.api_url.trim().is_empty() {
-        let need_torch = !package_ok(&probe, "torch") || !package_ok(&probe, "torchaudio");
-        if need_torch {
-            report(26.0, "install", "正在安装 PyTorch / torchaudio（首次需下载数 GB，请保持网络畅通）…");
+        let torch_missing = !package_ok(&probe, "torch") || !package_ok(&probe, "torchaudio");
+        let torch_incompatible = package_ok(&probe, "torch")
+            && wants_cuda
+            && torch_cuda_incompatible(&probe);
+        let reinstall_torch = torch_incompatible;
+        if torch_missing || reinstall_torch {
+            let torch_index = pick_torch_index(config, &gpu);
+            if reinstall_torch {
+                report(26.0, "install", "检测到当前 PyTorch 与显卡不兼容，正在重新安装适配的 CUDA 版本（首次需下载数 GB）…");
+            } else {
+                report(26.0, "install", "正在安装 PyTorch / torchaudio（首次需下载数 GB，请保持网络畅通）…");
+            }
             let mut args: Vec<String> = vec![
                 "-m".into(),
                 "pip".into(),
@@ -1155,7 +1241,10 @@ fn ensure_runtime_ready(
                 "--no-input".into(),
                 "--prefer-binary".into(),
             ];
-            let torch_index = pick_torch_index(config);
+            if reinstall_torch {
+                args.push("--force-reinstall".into());
+                args.push("--no-deps".into());
+            }
             if !torch_index.is_empty() {
                 args.push("--index-url".into());
                 args.push(torch_index);
@@ -1254,6 +1343,16 @@ fn ensure_runtime_ready(
         }
         return Err(format!("运行环境仍缺少依赖：{}", missing.join("、")));
     }
+    if config.api_url.trim().is_empty() && wants_cuda && torch_cuda_incompatible(&probe) {
+        let cuda_version = probe_str(&probe, "cudaVersion");
+        let cap = gpu_compute_cap(&gpu);
+        let cap_text = if cap > 0.0 { format!("{cap:.1}") } else { "未知".into() };
+        return Err(format!(
+            "当前 PyTorch（CUDA {}）与显卡算力 {} 不兼容，重新安装后仍无法运行 CUDA 内核；请检查高级设置中的 PyTorch 安装源或更新显卡驱动",
+            if cuda_version.is_empty() { "未知" } else { cuda_version.as_str() },
+            cap_text
+        ));
+    }
     report(99.0, "ready", "MOSS 运行环境已就绪");
     Ok((interp, probe))
 }
@@ -1286,9 +1385,24 @@ fn runtime_summary(
     config: &MossConfig,
 ) -> Value {
     let missing = missing_packages(probe, config);
-    let ready = missing.is_empty();
+    let gpu = gpu_info();
+    let cuda_incompatible = config.api_url.trim().is_empty()
+        && config.device != "cpu"
+        && gpu_has_nvidia(&gpu)
+        && torch_cuda_incompatible(probe);
+    let ready = missing.is_empty() && !cuda_incompatible;
     let message = if ready {
         "运行环境已就绪".to_string()
+    } else if cuda_incompatible {
+        let cap = gpu_compute_cap(&gpu);
+        format!(
+            "当前 PyTorch CUDA {}构建与显卡算力 {} 不兼容；点击“重新校验/修复运行环境”或直接生成会自动重装适配版本",
+            {
+                let version = probe_str(probe, "cudaVersion");
+                if version.trim().is_empty() { String::new() } else { format!("{} ", version.trim()) }
+            },
+            if cap > 0.0 { format!("{cap:.1}") } else { "未知".into() }
+        )
     } else {
         format!("缺少依赖：{}", missing.join("、"))
     };
@@ -1296,6 +1410,7 @@ fn runtime_summary(
         "installed": true,
         "ready": ready,
         "missing": missing,
+        "cudaIncompatible": cuda_incompatible,
         "message": message,
         "interpreter": {
             "program": interp.program,
@@ -1346,6 +1461,7 @@ fn status_inner(app: &AppHandle) -> Result<Value, String> {
                 "installed": false,
                 "ready": false,
                 "missing": missing,
+                "cudaIncompatible": false,
                 "message": "尚未准备 MOSS 运行环境（点击“准备运行环境”或直接生成时会自动安装依赖）",
                 "interpreter": Value::Null,
                 "probe": Value::Null,
@@ -1369,6 +1485,7 @@ fn status_inner(app: &AppHandle) -> Result<Value, String> {
             "installed": runtime.get("installed").and_then(Value::as_bool).unwrap_or(false),
             "ready": runtime.get("ready").and_then(Value::as_bool).unwrap_or(false),
             "missing": runtime.get("missing").cloned().unwrap_or_else(|| json!([])),
+            "cudaIncompatible": runtime.get("cudaIncompatible").and_then(Value::as_bool).unwrap_or(false),
             "message": runtime.get("message").cloned().unwrap_or_else(|| json!("")),
             "interpreter": runtime.get("interpreter").cloned().unwrap_or(Value::Null),
             "probe": runtime.get("probe").cloned().unwrap_or(Value::Null),
@@ -1814,6 +1931,7 @@ mod tests {
             speed: 9.0,
             audio_format: "MP3".into(),
             max_chars: 5,
+            torch_index: format!("{TORCH_INDEX_CU128}/"),
             ..MossConfig::default()
         }
         .normalized();
@@ -1822,6 +1940,7 @@ mod tests {
         assert!((cfg.speed - 2.0).abs() < 1e-9);
         assert_eq!(cfg.audio_format, "mp3");
         assert_eq!(cfg.max_chars, 20);
+        assert!(cfg.torch_index.is_empty(), "旧版默认 cu128 配置应迁移为自动选择");
     }
 
     #[test]
@@ -1841,5 +1960,59 @@ mod tests {
     fn log_lines_strip_ansi_and_cr() {
         let line = "\u{1b}[32mCollecting\u{1b}[0m torch\rDownloading torch 10%\r";
         assert_eq!(normalize_log_line(line), "Downloading torch 10%");
+    }
+
+    #[test]
+    fn torch_index_auto_selects_cuda_for_pascal_and_newer() {
+        let cfg = MossConfig::default();
+        assert!(cfg.load_in_4bit, "低显存默认启用 4bit 量化");
+        assert!(cfg.torch_index.is_empty(), "PyTorch 源默认自动选择");
+        let pascal = json!({"hasNvidia": true, "computeCap": 6.1});
+        assert_eq!(select_torch_index(&cfg.torch_index, &pascal), TORCH_INDEX_CU126);
+        // 旧版本默认保存的 cu128 视为自动选择
+        assert_eq!(select_torch_index(TORCH_INDEX_CU128, &pascal), TORCH_INDEX_CU126);
+        let ampere = json!({"hasNvidia": true, "computeCap": 8.6});
+        assert_eq!(select_torch_index(&cfg.torch_index, &ampere), TORCH_INDEX_CU128);
+        assert_eq!(select_torch_index(TORCH_INDEX_CU128, &ampere), TORCH_INDEX_CU128);
+        let unknown_cap = json!({"hasNvidia": true, "computeCap": 0.0});
+        assert_eq!(select_torch_index(&cfg.torch_index, &unknown_cap), TORCH_INDEX_CU126);
+        let no_gpu = json!({"hasNvidia": false});
+        assert_eq!(select_torch_index(&cfg.torch_index, &no_gpu), "");
+        assert_eq!(
+            select_torch_index("https://mirror.example/whl/cu126", &ampere),
+            "https://mirror.example/whl/cu126"
+        );
+    }
+
+    #[test]
+    fn detects_incompatible_torch_cuda_build() {
+        assert!(torch_cuda_incompatible(&json!({
+            "torch": "2.9.1+cu128",
+            "cudaVersion": "12.8",
+            "cudaAvailable": true,
+            "cudaKernelOk": false
+        })));
+        assert!(!torch_cuda_incompatible(&json!({
+            "torch": "2.9.1+cu126",
+            "cudaVersion": "12.6",
+            "cudaAvailable": true,
+            "cudaKernelOk": true
+        })));
+        assert!(torch_cuda_incompatible(&json!({
+            "torch": "2.9.1",
+            "cudaVersion": "",
+            "cudaAvailable": false
+        })));
+        assert!(!torch_cuda_incompatible(&json!({
+            "torch": "2.9.1+cu128",
+            "cudaVersion": "12.8",
+            "cudaAvailable": false
+        })));
+        assert!(torch_cuda_incompatible(&json!({
+            "torch": "2.9.1+cu126",
+            "cudaVersion": "12.6",
+            "cudaError": "CUDA driver initialization failed"
+        })));
+        assert!(!torch_cuda_incompatible(&json!({})));
     }
 }

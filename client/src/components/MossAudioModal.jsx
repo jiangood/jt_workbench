@@ -6,7 +6,7 @@ import {Modal} from './Modal.jsx';
 export const MOSS_MODEL_PRESETS = [
     {
         value: 'OpenMOSS-Team/MOSS-TTS-Local-Transformer',
-        label: 'MOSS-TTS Local 1.7B（4GB 显存推荐）',
+        label: 'MOSS-TTS Local 1.7B（4GB+ 显存推荐，默认 4bit）',
     },
     {
         value: 'OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5',
@@ -27,7 +27,7 @@ const DEFAULT_FORM = {
     audioFormat: 'wav',
     device: 'auto',
     dtype: 'auto',
-    loadIn4Bit: false,
+    loadIn4Bit: true,
     offload: true,
     resume: true,
     upload: true,
@@ -38,7 +38,7 @@ const DEFAULT_FORM = {
     apiKey: '',
     hfEndpoint: 'https://hf-mirror.com',
     pipIndex: 'https://pypi.tuna.tsinghua.edu.cn/simple',
-    torchIndex: 'https://download.pytorch.org/whl/cu128',
+    torchIndex: '',
     pythonPath: '',
 };
 
@@ -216,17 +216,7 @@ export default function MossAudioModal({open, books = [], initialBookId = '', on
             setForm((prev) => ({...prev, model: modelIsPreset ? '' : prev.model}));
             return;
         }
-        setForm((prev) => {
-            const next = {...prev, model: value};
-            if (value === 'OpenMOSS-Team/MOSS-TTS-Local-Transformer') {
-                next.loadIn4Bit = false;
-                next.offload = true;
-            } else {
-                next.loadIn4Bit = true;
-                next.offload = true;
-            }
-            return next;
-        });
+        setForm((prev) => ({...prev, model: value, loadIn4Bit: true, offload: true}));
     };
 
     const pickReferenceAudio = async () => {
@@ -481,7 +471,7 @@ export default function MossAudioModal({open, books = [], initialBookId = '', on
                                 onChange={(e) => update({loadIn4Bit: e.target.checked})}
                                 disabled={taskActive || useApiMode}
                             />
-                            <span>4bit 量化（低显存友好，需要 bitsandbytes）</span>
+                            <span>4bit 量化（推荐，4~6GB 显存低显存友好，需要 bitsandbytes）</span>
                         </label>
                         <label className="moss-check">
                             <input
@@ -577,7 +567,7 @@ export default function MossAudioModal({open, books = [], initialBookId = '', on
                                     className="input"
                                     value={form.torchIndex || ''}
                                     onChange={(e) => update({torchIndex: e.target.value})}
-                                    placeholder="留空自动选择 CUDA 12.8 或 pip 源"
+                                    placeholder="留空自动选择（老显卡用 CUDA 12.6 / 新显卡用 CUDA 12.8 / 无 NVIDIA 用 pip 源）"
                                     disabled={taskActive}
                                     spellCheck={false}
                                 />
@@ -611,7 +601,7 @@ export default function MossAudioModal({open, books = [], initialBookId = '', on
                                     <span className="moss-env-label">显卡</span>
                                     <strong>
                                         {gpu?.hasNvidia
-                                            ? `${gpu.name || 'NVIDIA GPU'}${gpu.memoryMb ? ` · ${Math.round(gpu.memoryMb / 1024 * 10) / 10}GB 显存` : ''}`
+                                            ? `${gpu.name || 'NVIDIA GPU'}${Number(gpu.computeCap) > 0 ? ` · 算力 ${Number(gpu.computeCap).toFixed(1)}` : ''}${gpu.memoryMb ? ` · ${Math.round(gpu.memoryMb / 1024 * 10) / 10}GB 显存` : ''}`
                                             : '未检测到 NVIDIA 显卡'}
                                     </strong>
                                 </div>
@@ -633,11 +623,16 @@ export default function MossAudioModal({open, books = [], initialBookId = '', on
                                 </div>
                             </div>
                             {runtime.message ? <p className="field-hint">{runtime.message}</p> : null}
-                            {probe?.cudaAvailable === false && !useApiMode ? (
-                                <p className="field-hint warn">当前 PyTorch 未检测到可用 CUDA（可能为 CPU 版本或驱动不兼容）；生成会明显变慢，建议重新准备运行环境或更新显卡驱动。</p>
+                            {probe?.cudaAvailable === false && !runtime?.cudaIncompatible && !useApiMode ? (
+                                <p className="field-hint warn">当前 PyTorch 未检测到可用 CUDA（可能为 CPU 版本、显卡驱动不兼容或显存被占用）；如为 CPU 版本，准备运行环境时会自动重装适配的 CUDA 版本，若仍失败请更新显卡驱动。</p>
                             ) : null}
-                            {gpu?.hasNvidia && Number(gpu.memoryMb || 0) > 0 && Number(gpu.memoryMb) < 6000 && !form.loadIn4Bit && !form.offload && !useApiMode ? (
-                                <p className="field-hint warn">当前显存较小，建议勾选“4bit 量化”或“自动 offload 到 CPU”，或改用 1.7B 模型。</p>
+                            {probe?.cudaKernelOk === false && !runtime?.cudaIncompatible && !useApiMode ? (
+                                <p className="field-hint warn">
+                                    当前 PyTorch（CUDA {probe?.cudaVersion || '未知'}）不支持此显卡算力 {gpu?.computeCap ? Number(gpu.computeCap).toFixed(1) : (probe?.gpuComputeCap || '未知')}；生成时会自动重装适配版本（Pascal / GTX 10 系列自动改用 CUDA 12.6）。
+                                </p>
+                            ) : null}
+                            {gpu?.hasNvidia && Number(gpu.memoryMb || 0) > 0 && Number(gpu.memoryMb) < 7000 && !form.loadIn4Bit && !useApiMode ? (
+                                <p className="field-hint warn">当前显存较小，建议勾选“4bit 量化”（6GB 及以下仅开启 offload 可能因多设备推理报错，推荐 4bit）；或改用 1.7B 模型。</p>
                             ) : null}
                             <div className="moss-env-actions">
                                 <button
