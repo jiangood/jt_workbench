@@ -35,6 +35,8 @@ import {speechSupported} from '../speech.js';
 import {startBookSpeech, stopSpeech, useSpeechPlayer} from '../speechPlayer.js';
 
 const BOOKS_SORT_KEY = 'jt.books.sort.v3';
+// 记录已处理的「查看原文」请求，避免页面重新挂载后重复打开阅读器
+let handledSpeechRevealToken = 0;
 
 const SHELF_ICONS = {
     search: (
@@ -608,6 +610,29 @@ export default function BooksPage({status}) {
         updateProgress(book.r2Key, {bookId: book.id, status: nextStatus, lastReadAt: now});
         setReadingBook({...book, status: nextStatus, lastReadAt: now});
     };
+
+    // 响应听书页「查看原文」：打开正在朗读的书籍，章节跳转由 BookReader 处理
+    useEffect(() => {
+        const reveal = speech.reveal;
+        if (!reveal?.token || reveal.token === handledSpeechRevealToken) return;
+        if (!status?.authorized) return;
+        const targetId = reveal.bookId || reveal.book?.id;
+        if (!targetId) return;
+        const targetVersion = reveal.book?.version;
+        if (readingBook?.id === targetId && (!targetVersion || readingBook.version === targetVersion)) {
+            handledSpeechRevealToken = reveal.token;
+            return;
+        }
+        const shelfBook = (books || []).find((item) => (
+            item.id === targetId && (!targetVersion || item.version === targetVersion)
+        )) || (books || []).find((item) => item.id === targetId);
+        const fallback = reveal.book?.path ? reveal.book : (speech.book?.path ? speech.book : null);
+        const targetBook = shelfBook || fallback;
+        if (!targetBook?.r2Key) return;
+        handledSpeechRevealToken = reveal.token;
+        openBook(targetBook);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [speech.reveal?.token, speech.reveal?.bookId, books, readingBook, status?.authorized]);
 
     const closeReader = () => {
         const closing = readingBook;

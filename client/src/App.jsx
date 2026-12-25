@@ -93,6 +93,15 @@ export default function App() {
         initSpeechPlayer();
     }, []);
 
+    // 听书页点击「原文」时切换到书籍页，由 BooksPage 打开对应书籍的阅读器
+    const handledRevealTokenRef = useRef(0);
+    useEffect(() => {
+        const token = speech.reveal?.token || 0;
+        if (!token || token === handledRevealTokenRef.current) return;
+        handledRevealTokenRef.current = token;
+        navigate('books');
+    }, [speech.reveal?.token, navigate]);
+
     useEffect(() => {
         let disposed = false;
         let listener = null;

@@ -150,6 +150,7 @@ let pendingStart = null;
 let lastStartBook = null;
 let lastStartOptions = null;
 let lastProgressPersistAt = 0;
+let revealSeq = 0;
 
 /** 听书过程中章节内进度（按朗读句子块比例估算）最多每 15 秒写入一次进度文件 */
 const SPEECH_PROGRESS_SAVE_MS = 15000;
@@ -894,14 +895,14 @@ export function closeSpeechOverlay() {
     setState({overlayOpen: false});
 }
 
-/** 查看原文：关闭播放器并通知已打开的同书阅读器跳到正在朗读的章节 */
+/** 查看原文：关闭播放器并通知阅读器打开正在朗读的书并跳到当前章节 */
 export function revealSpeechText() {
     const book = state.book;
     const chapterIndex = state.chapterIndex;
     setState({
         overlayOpen: false,
         reveal: book
-            ? {bookId: book.id, chapterIndex, token: Date.now()}
+            ? {bookId: book.id, book: {...book}, chapterIndex, token: ++revealSeq}
             : null,
     });
 }
