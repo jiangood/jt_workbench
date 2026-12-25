@@ -42,8 +42,7 @@ import kotlin.math.roundToInt
  * <p>使用端侧离线语音 MOSS-TTS-Nano（ONNX Runtime CPU 推理，6 个中文参考音色，
  * 模型由下载界面提前安装到应用私有目录，朗读时完全离线、无兜底引擎）。每句合成到临时 WAV 后做
  * 响度归一，用 MediaPlayer + LoudnessEnhancer 播放，语速通过 MediaPlayer 播放参数调整；
- * 后台按顺序提前合成后续一句，尽量消除句子/段落之间的停顿；同时限制线程数并在机身温度偏高时
- * 暂停后台预取，降低手机持续推理发热。</p>
+ * 后台按顺序提前合成后续一句，尽量消除句子/段落之间的停顿；同时限制推理线程数以降低发热。</p>
  *
  * <p>前台服务 + 常亮锁保证锁屏/切后台后继续朗读，通知栏提供暂停/继续/停止。</p>
  */
@@ -102,9 +101,6 @@ class TtsService : Service() {
     }
     @Volatile
     private var ttsEngine: TtsEngine? = null
-    @Volatile
-    private var thermalReduced = false
-    private var thermalListener: Any? = null
     private var loadedVoiceId = TtsModel.DEFAULT_VOICE_INDEX
     private var neuralMode = false
     private var neuralLoading = false
@@ -164,7 +160,6 @@ class TtsService : Service() {
         TtsModel.cleanupLegacy(this)
         createChannel()
         setupMediaSession()
-        setupThermalListener()
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -188,7 +183,6 @@ class TtsService : Service() {
     override fun onDestroy() {
         runId += 1
         clearSleepTimer()
-        teardownThermalListener()
         cancelNeuralPrepare()
         releasePlayer()
         cancelPendingSynth()
@@ -682,25 +676,12 @@ class TtsService : Service() {
 
     /** 提前合成当前句之后的一句，填满播放缓冲，减少句子/段落之间等待合成的停顿 */
     private fun fillPrefetch() {
-        if (thermalReduced || !speaking || paused || neuralLoading || !neuralMode) return
+        if (!speaking || paused || neuralLoading || !neuralMode) return
         val last = minOf(chunks.size - 1, cursor + PREFETCH_AHEAD)
         if (last <= cursor) return
         for (index in (cursor + 1)..last) {
             if (!synthClips.containsKey(index)) scheduleSynth(index)
         }
-    }
-
-    /** 机身温度偏高时暂停后台预取，并取消尚未播放的待合成片段，降低持续 CPU 负载 */
-    private fun trimPrefetch() {
-        val pending = synthClips.entries.filter { it.key > cursor }.map { it.value }
-        if (pending.isEmpty()) return
-        for (clip in pending) {
-            if (synthClips[clip.index] === clip) synthClips.remove(clip.index)
-            clip.cancelled.set(true)
-            clip.future?.cancel(false)
-            deleteFile(clip.file)
-        }
-        Log.i(TAG, "机身温度偏高，暂停后台预合成")
     }
 
     /**
@@ -1307,32 +1288,6 @@ class TtsService : Service() {
                 .build()
         )
         session.isActive = state != PlaybackState.STATE_STOPPED
-    }
-
-    /* ---------------- 机身温度 ---------------- */
-
-    private fun setupThermalListener() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
-        val power = getSystemService(PowerManager::class.java) ?: return
-        try {
-            thermalReduced = power.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE
-            val listener = PowerManager.OnThermalStatusChangedListener { status ->
-                thermalReduced = status >= PowerManager.THERMAL_STATUS_MODERATE
-                if (thermalReduced) main.post { trimPrefetch() }
-            }
-            thermalListener = listener
-            power.addThermalStatusListener(listener)
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun teardownThermalListener() {
-        val listener = thermalListener as? PowerManager.OnThermalStatusChangedListener ?: return
-        thermalListener = null
-        try {
-            getSystemService(PowerManager::class.java)?.removeThermalStatusListener(listener)
-        } catch (_: Exception) {
-        }
     }
 
     /* ---------------- 常亮 ---------------- */
