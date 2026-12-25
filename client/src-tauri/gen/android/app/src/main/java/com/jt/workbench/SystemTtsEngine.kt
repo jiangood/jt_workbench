@@ -79,7 +79,7 @@ internal class SystemTtsEngine(
             false
         }
         if (!ready) errorCode = "tts-unavailable"
-        if (closed) return
+        if (closed) throw TtsUnavailableException("cancelled", "系统语音已关闭")
         val code = errorCode
         if (code != null) {
             close()

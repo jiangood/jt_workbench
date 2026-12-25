@@ -35,8 +35,8 @@ fs.writeFileSync(files.cargo, cargo.replace(/(\[package\][\s\S]*?\nversion\s*=\s
 try {
   const cargoLockPath = path.join(clientDir, 'src-tauri', 'Cargo.lock')
   const cargoLock = fs.readFileSync(cargoLockPath, 'utf8')
-  const nextLock = cargoLock.replace(/(\[\[package\]\]\nname = "jt-workbench-client"\nversion = ")[^"]+(")/, `$1${version}$2`)
-  if (nextLock === cargoLock && !cargoLock.includes(`name = "jt-workbench-client"\nversion = "${version}"`)) {
+  const nextLock = cargoLock.replace(/(\[\[package\]\]\r?\nname = "jt-workbench-client"\r?\nversion = ")[^"]+(")/, `$1${version}$2`)
+  if (nextLock === cargoLock && !new RegExp(`name = "jt-workbench-client"\\r?\\nversion = "${version}"`).test(cargoLock)) {
     throw new Error('package not found')
   }
   fs.writeFileSync(cargoLockPath, nextLock)

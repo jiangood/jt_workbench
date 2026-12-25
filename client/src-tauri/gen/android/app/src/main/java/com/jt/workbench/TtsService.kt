@@ -35,13 +35,13 @@ import kotlin.math.log10
 import kotlin.math.roundToInt
 import kotlin.math.tanh
 
-internal data class CloudSentenceInput(
+data class CloudSentenceInput(
     val text: String,
     val startMs: Long,
     val endMs: Long,
 )
 
-internal data class CloudUnitInput(
+data class CloudUnitInput(
     val file: String,
     val sentences: List<CloudSentenceInput>,
 )
