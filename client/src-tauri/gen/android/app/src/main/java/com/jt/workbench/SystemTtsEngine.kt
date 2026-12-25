@@ -6,6 +6,7 @@ import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import android.util.Log
 import java.io.File
 import java.util.Locale
 import java.util.UUID
@@ -95,24 +96,55 @@ internal class SystemTtsEngine(
             errorCode = "tts-unavailable"
             return
         }
-        val voices = try {
-            val all = target.voices?.toList().orEmpty()
-            fullChineseVoices(all)
-        } catch (_: Throwable) {
-            emptyList()
-        }
+        val voices = readChineseVoices(target)
         val chosen = pickVoice(voices, preferredVoiceName)
-        if (chosen == null) {
+        var configured = false
+        if (chosen != null) {
+            try {
+                val locale = try {
+                    chosen.locale
+                } catch (_: Throwable) {
+                    null
+                } ?: Locale.SIMPLIFIED_CHINESE
+                try {
+                    target.setLanguage(locale)
+                } catch (_: Throwable) {
+                }
+                try {
+                    target.voice = chosen
+                    configured = true
+                } catch (_: Throwable) {
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        // 部分国产系统语音引擎不会返回 voices 列表（或列表中没有中文），
+        // 但 setLanguage / 默认语音仍可正常合成中文，需要按语言可用性兜底。
+        if (!configured) {
+            configured = trySetChineseLanguage(target) != null
+        }
+        if (!configured) {
+            val defaultVoice = try {
+                target.defaultVoice
+            } catch (_: Throwable) {
+                null
+            }
+            if (defaultVoice != null && isChineseVoice(defaultVoice)) {
+                try {
+                    target.voice = defaultVoice
+                    configured = true
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        if (!configured) {
             errorCode = "no-voice"
             return
         }
         try {
-            target.language = Locale.SIMPLIFIED_CHINESE
-            target.voice = chosen
             target.setSpeechRate(1.0f)
             target.setPitch(1.0f)
         } catch (_: Throwable) {
-            errorCode = "no-voice"
         }
     }
 
@@ -238,15 +270,123 @@ internal class SystemTtsEngine(
     }
 
     companion object {
-        fun fullChineseVoices(voices: Collection<Voice>): List<Voice> {
-            return voices.filter { voice ->
-                val language = try {
-                    voice.locale?.language
+        private const val TAG = "JtTts"
+
+        /** 兜底语音标识：引擎未暴露 voices 列表但支持中文语言时使用 */
+        const val DEFAULT_CHINESE_VOICE_ID = "__system_default_zh__"
+
+        private val CHINESE_LOCALES = listOf(
+            Locale.SIMPLIFIED_CHINESE,
+            Locale.CHINESE,
+            Locale.TRADITIONAL_CHINESE,
+            Locale.forLanguageTag("zh-HK"),
+        )
+
+        fun isChineseLocale(locale: Locale?): Boolean {
+            if (locale == null) return false
+            val language = try {
+                locale.language.orEmpty().lowercase(Locale.ROOT)
+            } catch (_: Throwable) {
+                ""
+            }
+            if (language.startsWith("zh") ||
+                language == "cmn" ||
+                language == "yue" ||
+                language == "zho" ||
+                language == "chi"
+            ) {
+                return true
+            }
+            val tag = try {
+                locale.toLanguageTag().lowercase(Locale.ROOT)
+            } catch (_: Throwable) {
+                ""
+            }
+            return tag.startsWith("zh-") ||
+                tag.startsWith("zh_") ||
+                tag.startsWith("cmn-") ||
+                tag.startsWith("yue-")
+        }
+
+        fun isChineseVoice(voice: Voice): Boolean {
+            val locale = try {
+                voice.locale
+            } catch (_: Throwable) {
+                null
+            }
+            return isChineseLocale(locale)
+        }
+
+        fun fullChineseVoices(voices: Collection<Voice>): List<Voice> =
+            voices.filter { isChineseVoice(it) }
+
+        private fun readChineseVoices(engine: TextToSpeech): List<Voice> =
+            try {
+                fullChineseVoices(engine.voices?.toList().orEmpty())
+            } catch (_: Throwable) {
+                emptyList()
+            }
+
+        /** 引擎不支持 voices 列表时，通过切换语言探测中文支持（返回值 >= 0 表示可用/数据已安装） */
+        private fun trySetChineseLanguage(engine: TextToSpeech): Locale? {
+            for (locale in CHINESE_LOCALES) {
+                try {
+                    val result = engine.setLanguage(locale)
+                    if (result >= TextToSpeech.LANG_AVAILABLE) return locale
+                } catch (_: Throwable) {
+                }
+            }
+            return null
+        }
+
+        private fun defaultChineseVoice(engine: TextToSpeech): Voice? =
+            try {
+                engine.defaultVoice?.takeIf { isChineseVoice(it) }
+            } catch (_: Throwable) {
+                null
+            }
+
+        private fun mapVoiceInfos(voices: Collection<Voice>): List<SystemVoiceInfo> =
+            voices.mapNotNull { voice ->
+                val name = voice.name.orEmpty()
+                if (name.isBlank()) return@mapNotNull null
+                val locale = try {
+                    voice.locale
                 } catch (_: Throwable) {
                     null
                 }
-                !language.isNullOrBlank() && language.startsWith("zh", ignoreCase = true)
-            }
+                val local = try {
+                    !voice.isNetworkConnectionRequired
+                } catch (_: Throwable) {
+                    true
+                }
+                SystemVoiceInfo(
+                    id = name,
+                    label = labelOf(voice),
+                    hint = if (local) "中文语音 · 离线" else "中文语音 · 在线",
+                    lang = locale?.toLanguageTag().orEmpty(),
+                    local = local,
+                )
+            }.sortedWith(compareBy({ !it.local }, { it.label }))
+
+        private fun defaultChineseVoiceInfo(locale: Locale): SystemVoiceInfo {
+            val langName = try {
+                locale.getDisplayName(Locale.SIMPLIFIED_CHINESE).takeIf { it.isNotBlank() }
+            } catch (_: Throwable) {
+                null
+            } ?: "中文"
+            val tag = try {
+                locale.toLanguageTag()
+            } catch (_: Throwable) {
+                ""
+            }.ifBlank { "zh-CN" }
+            return SystemVoiceInfo(
+                id = DEFAULT_CHINESE_VOICE_ID,
+                label = "$langName · 系统默认",
+                hint = "中文语音 · 离线",
+                lang = tag,
+                local = true,
+            )
         }
 
         fun pickVoice(voices: List<Voice>, preferredName: String): Voice? {
@@ -285,6 +425,7 @@ internal class SystemTtsEngine(
             main.post {
                 val finished = AtomicBoolean(false)
                 var engine: TextToSpeech? = null
+                var attempts = 0
                 fun finish(available: Boolean, voices: List<SystemVoiceInfo>, message: String) {
                     if (!finished.compareAndSet(false, true)) return
                     try {
@@ -292,6 +433,55 @@ internal class SystemTtsEngine(
                     } catch (_: Throwable) {
                     }
                     onResult(available, voices, message)
+                }
+                fun inspect() {
+                    if (finished.get()) return
+                    val target = engine
+                    if (target == null) {
+                        finish(false, emptyList(), "当前设备系统语音引擎不可用，请在系统设置中开启文字转语音服务。")
+                        return
+                    }
+                    val direct = mapVoiceInfos(readChineseVoices(target))
+                    if (direct.isNotEmpty()) {
+                        val engineName = try {
+                            target.defaultEngine
+                        } catch (_: Throwable) {
+                            ""
+                        }
+                        Log.i(TAG, "检测到中文系统语音 ${direct.size} 个（引擎 $engineName）")
+                        finish(true, direct, "")
+                        return
+                    }
+                    // 部分引擎 getVoices() 返回 null/空列表，或需要先设置语言才暴露语音。
+                    val fallbackLocale = trySetChineseLanguage(target)
+                    Log.i(
+                        TAG,
+                        "引擎 ${try { target.defaultEngine } catch (_: Throwable) { "" }} 未列出中文语音，语言探测=$fallbackLocale",
+                    )
+                    if (fallbackLocale != null) {
+                        val refreshed = mapVoiceInfos(readChineseVoices(target))
+                        finish(
+                            true,
+                            refreshed.ifEmpty { listOf(defaultChineseVoiceInfo(fallbackLocale)) },
+                            "",
+                        )
+                        return
+                    }
+                    val defaultLocale = try {
+                        defaultChineseVoice(target)?.locale
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (defaultLocale != null) {
+                        finish(true, listOf(defaultChineseVoiceInfo(defaultLocale)), "")
+                        return
+                    }
+                    if (attempts < 2) {
+                        attempts += 1
+                        main.postDelayed({ inspect() }, 300)
+                        return
+                    }
+                    finish(true, emptyList(), "未检测到中文系统语音，请在系统设置中下载中文语音包。")
                 }
                 try {
                     engine = TextToSpeech(context.applicationContext) { status ->
@@ -301,33 +491,7 @@ internal class SystemTtsEngine(
                                 finish(false, emptyList(), "当前设备系统语音引擎不可用，请在系统设置中开启文字转语音服务。")
                                 return@post
                             }
-                            val all = try {
-                                engine?.voices?.toList().orEmpty().let { fullChineseVoices(it) }
-                            } catch (_: Throwable) {
-                                emptyList()
-                            }
-                            val voices = all.mapNotNull { voice ->
-                                val name = voice.name.orEmpty()
-                                if (name.isBlank()) return@mapNotNull null
-                                val locale = try {
-                                    voice.locale
-                                } catch (_: Throwable) {
-                                    null
-                                }
-                                val local = !voice.isNetworkConnectionRequired
-                                SystemVoiceInfo(
-                                    id = name,
-                                    label = labelOf(voice),
-                                    hint = if (local) "中文语音 · 离线" else "中文语音 · 在线",
-                                    lang = locale?.toLanguageTag().orEmpty(),
-                                    local = local,
-                                )
-                            }.sortedWith(compareBy({ !it.local }, { it.label }))
-                            if (voices.isEmpty()) {
-                                finish(true, emptyList(), "未检测到中文系统语音，请在系统设置中下载中文语音包。")
-                            } else {
-                                finish(true, voices, "")
-                            }
+                            inspect()
                         }
                     }
                     main.postDelayed({
