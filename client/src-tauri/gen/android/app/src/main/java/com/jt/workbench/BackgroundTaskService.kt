@@ -258,6 +258,7 @@ class BackgroundTaskService : Service() {
 
   private val mainHandler = Handler(Looper.getMainLooper())
   private var foreground = false
+  private var startForegroundPending = false
   private var foregroundTaskId: String? = null
   private var wakeLock: PowerManager.WakeLock? = null
 
@@ -280,7 +281,10 @@ class BackgroundTaskService : Service() {
           if (known) refreshTask(id)
         }
       }
-      else -> syncNotifications()
+      else -> {
+        if (!foreground) startForegroundPending = true
+        syncNotifications()
+      }
     }
     return START_NOT_STICKY
   }
@@ -303,9 +307,47 @@ class BackgroundTaskService : Service() {
     cancelRequested.contains(id)
   }
 
+  private fun placeholderNotification(): Notification {
+    val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      Notification.Builder(this, CHANNEL_ID)
+    } else {
+      @Suppress("DEPRECATION")
+      Notification.Builder(this)
+    }
+    return builder
+      .setSmallIcon(android.R.drawable.stat_sys_download)
+      .setContentTitle("后台任务")
+      .setContentText("正在准备…")
+      .setContentIntent(openAppIntent(this))
+      .setOngoing(true)
+      .setOnlyAlertOnce(true)
+      .setCategory(Notification.CATEGORY_PROGRESS)
+      .setVisibility(Notification.VISIBILITY_PUBLIC)
+      .build()
+  }
+
   private fun syncNotifications() {
     val list = activeSnapshots()
     if (list.isEmpty()) {
+      // 任务可能在服务启动前就已结束；startForegroundService 后仍必须调用一次 startForeground。
+      if (startForegroundPending && !foreground) {
+        try {
+          val notification = placeholderNotification()
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+              FG_NOTIF_ID,
+              notification,
+              ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+            )
+          } else {
+            startForeground(FG_NOTIF_ID, notification)
+          }
+          foreground = true
+        } catch (e: Exception) {
+          Log.w(TAG, "进入后台任务前台服务失败", e)
+        }
+      }
+      startForegroundPending = false
       stopIfIdle()
       return
     }
@@ -335,6 +377,7 @@ class BackgroundTaskService : Service() {
     } else {
       refreshTask(foregroundTaskId!!)
     }
+    startForegroundPending = false
     if (foreground) acquireWakeLock()
     for (task in list) {
       if (task.id == foregroundTaskId) continue
