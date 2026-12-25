@@ -78,8 +78,9 @@ class TtsService : Service() {
         private const val MAX_VOLUME = 2.0f
         /** 当前合成段之外最多提前合成的段数 */
         private const val PREFETCH_GROUPS = 3
-        /** 同一自然段内单次连续合成最多合并的文本字符数 */
-        private const val MAX_SYNTH_GROUP_CHARS = 64
+        /** 同一自然段内单次连续合成最多合并的文本字符数（尽量整段合成，
+         * 仅超过系统引擎单次输入上限时按句边界拆开，避免从句子中间断读） */
+        private const val MAX_SYNTH_GROUP_CHARS = 3800
         /** 自然段结束后的停顿 */
         private const val PARAGRAPH_PAUSE_SECONDS = 0.42
         /** 同一自然段因长度拆段时的段间停顿 */

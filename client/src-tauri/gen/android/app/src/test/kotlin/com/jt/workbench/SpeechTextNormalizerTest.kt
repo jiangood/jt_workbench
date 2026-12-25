@@ -22,6 +22,11 @@ class SpeechTextNormalizerTest {
         assertEquals("3乘4等于12", SpeechTextNormalizer.sanitize("3×4=12"))
         assertEquals("1到3", SpeechTextNormalizer.sanitize("1～3"))
         assertEquals("2026年12月25日", SpeechTextNormalizer.sanitize("2026-12-25"))
+        assertEquals("二分之一", SpeechTextNormalizer.sanitize("1/2"))
+        assertEquals("四分之三", SpeechTextNormalizer.sanitize("3/4"))
+        assertEquals("十二分之五", SpeechTextNormalizer.sanitize("5 / 12"))
+        assertEquals("一百分之五十", SpeechTextNormalizer.sanitize("50/100"))
+        assertEquals("2026年12月25日", SpeechTextNormalizer.sanitize("2026/12/25"))
     }
 
     @Test

@@ -63,6 +63,7 @@ const initialState = {
     prevText: '',
     nextText: '',
     lines: [],
+    paragraphEnds: [],
     book: null,
     coverUrl: '',
     chapterTitle: '',
@@ -210,6 +211,7 @@ function cleanupAfterStop() {
         prevText: '',
         nextText: '',
         lines: [],
+        paragraphEnds: [],
         book: null,
         coverUrl: '',
         chapterTitle: '',
@@ -438,7 +440,9 @@ function handleSpeechChapter(meta) {
         current.fraction = 0;
         persistSpeechProgress({force: true});
     }
-    const chapterChunks = current?.chapterCache?.get(nextChapterIndex)?.chunks || [];
+    const entry = current?.chapterCache?.get(nextChapterIndex);
+    const chapterChunks = entry?.chunks || [];
+    const chapterEnds = entry?.paragraphEnds || [];
     setState({
         chapterTitle: meta.title || state.chapterTitle,
         chapterIndex: nextChapterIndex,
@@ -447,6 +451,9 @@ function handleSpeechChapter(meta) {
         prevText: '',
         nextText: '',
         lines: chapterChunks.map((text) => String(text || '')),
+        paragraphEnds: chapterChunks.map((_, index) => (
+            chapterEnds.length ? !!chapterEnds[index] : index === chapterChunks.length - 1
+        )),
     });
     void preloadAhead(sessionToken);
 }
@@ -461,7 +468,9 @@ function handleSpeechChunk(meta) {
         session.fraction = clamp((chunkIndex + 0.5) / total, 0, 1);
     }
     persistSpeechProgress({force: false});
-    const chunks = session.chapterCache?.get(chapterIndex)?.chunks || [];
+    const entry = session.chapterCache?.get(chapterIndex);
+    const chunks = entry?.chunks || [];
+    const chapterEnds = entry?.paragraphEnds || [];
     let prevText = chunkIndex > 0 ? String(chunks[chunkIndex - 1] || '') : '';
     let nextText = chunkIndex + 1 < chunks.length ? String(chunks[chunkIndex + 1] || '') : '';
     if (!prevText && chunkIndex <= 0) {
@@ -473,7 +482,10 @@ function handleSpeechChunk(meta) {
         if (nextChunks?.length) nextText = String(nextChunks[0] || '');
     }
     const lines = chunks.length ? chunks.map((text) => String(text || '')) : state.lines;
-    setState({chunkIndex, chunkCount: total, prevText, nextText, lines});
+    const paragraphEnds = chunks.length
+        ? chunks.map((_, index) => (chapterEnds.length ? !!chapterEnds[index] : index === chunks.length - 1))
+        : state.paragraphEnds;
+    setState({chunkIndex, chunkCount: total, prevText, nextText, lines, paragraphEnds});
 }
 
 async function loadBookCover(book, token) {
@@ -912,6 +924,7 @@ async function beginBookSpeech(book, options = {}) {
         prevText: '',
         nextText: '',
         lines: [],
+        paragraphEnds: [],
         book: normalizedBook,
         coverUrl: '',
         chapterTitle: '',

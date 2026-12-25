@@ -2819,16 +2819,16 @@ p {
 
 .listen-lyric-current {
     color: var(--listen-text);
-    font-size: clamp(18px, 3vh, 23px);
+    font-size: clamp(16px, 2.3vh, 19px);
     font-weight: 700;
-    line-height: 1.65;
+    line-height: 1.7;
     letter-spacing: 0.01em;
     transition: color 0.2s ease, opacity 0.2s ease;
 }
 
 .listen-lyric-current.is-placeholder {
     color: var(--listen-sub);
-    font-size: clamp(15px, 2.2vh, 17px);
+    font-size: clamp(14px, 2vh, 16px);
     font-weight: 500;
     line-height: 1.6;
 }
@@ -2839,19 +2839,11 @@ p {
 
 .listen-lyric-neighbor {
     color: var(--listen-sub);
-    font-size: clamp(13px, 1.9vh, 15px);
+    font-size: clamp(12.5px, 1.8vh, 14px);
     font-weight: 400;
-    line-height: 1.6;
-    opacity: 0.5;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
+    line-height: 1.65;
+    opacity: 0.45;
     transition: opacity 0.2s ease;
-}
-
-.listen-lyric-neighbor.is-near {
-    opacity: 0.72;
 }
 
 /* 底部设置面板 */
@@ -3127,13 +3119,13 @@ p {
     }
 
     .listen-lyric-current {
-        font-size: clamp(18px, 3.2vh, 21px);
-        line-height: 1.7;
+        font-size: clamp(15px, 2.6vh, 18px);
+        line-height: 1.72;
     }
 
     .listen-lyric-neighbor {
-        font-size: 13.5px;
-        line-height: 1.55;
+        font-size: 12.5px;
+        line-height: 1.62;
     }
 
     .listen-controls {

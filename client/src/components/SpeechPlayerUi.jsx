@@ -265,6 +265,31 @@ function shortSpeechVoice(label) {
     return String(label || '系统语音').replace(/\s*·\s*/g, ' ');
 }
 
+/** 把逐句切块按段落结束标记还原成完整段落，用于听书播放器展示当前段及前后段 */
+function speechParagraphs(lines, paragraphEnds) {
+    const list = Array.isArray(lines) ? lines : [];
+    const ends = Array.isArray(paragraphEnds) ? paragraphEnds : [];
+    if (!list.length) return [];
+    const result = [];
+    let text = '';
+    let start = -1;
+    list.forEach((raw, index) => {
+        const chunk = String(raw || '').trim();
+        if (chunk) {
+            if (start < 0) start = index;
+            text += chunk;
+        }
+        const end = ends.length ? !!ends[index] : index === list.length - 1;
+        if (end) {
+            if (text) result.push({text, start, end: index});
+            text = '';
+            start = -1;
+        }
+    });
+    if (text) result.push({text, start: start < 0 ? list.length - 1 : start, end: list.length - 1});
+    return result;
+}
+
 export function SpeechPlayerOverlay() {
     const speech = useSpeechPlayer();
     const [sheet, setSheet] = React.useState('');
@@ -359,7 +384,21 @@ export function SpeechPlayerOverlay() {
         || (speech.starting ? '正在打开书籍并准备语音…' : paused ? '点击播放继续听书' : '正在生成朗读内容…');
     const prevText = String(speech.prevText || '').trim();
     const nextText = String(speech.nextText || '').trim();
-    const lyricLines = Array.isArray(speech.lines) ? speech.lines : [];
+    const paragraphs = speechParagraphs(speech.lines, speech.paragraphEnds);
+    const chunkIndex = Number(speech.chunkIndex);
+    let activeParagraphIndex = -1;
+    if (paragraphs.length && Number.isFinite(chunkIndex) && chunkIndex >= 0) {
+        activeParagraphIndex = paragraphs.findIndex((item) => chunkIndex >= item.start && chunkIndex <= item.end);
+        if (activeParagraphIndex < 0) {
+            activeParagraphIndex = paragraphs.findIndex((item) => item.start > chunkIndex);
+            if (activeParagraphIndex < 0) activeParagraphIndex = paragraphs.length - 1;
+        }
+    }
+    const activeParagraph = activeParagraphIndex >= 0 ? paragraphs[activeParagraphIndex] : null;
+    const paragraphPrev = activeParagraphIndex > 0 ? paragraphs[activeParagraphIndex - 1].text : '';
+    const paragraphNext = activeParagraphIndex >= 0 && activeParagraphIndex + 1 < paragraphs.length
+        ? paragraphs[activeParagraphIndex + 1].text
+        : '';
     const sheetTitle = LISTEN_SHEET_TITLES[sheet] || '播放设置';
     const voices = Array.isArray(speech.voices) ? speech.voices : [];
     const voiceLabel = speech.cloudActive
@@ -594,18 +633,19 @@ export function SpeechPlayerOverlay() {
                         aria-label="当前朗读内容"
                     >
                         <div className="listen-lyrics-track">
-                            {lyricLines.length && speech.chunkIndex >= 0 ? (
-                                lyricLines.map((line, index) => {
-                                    const active = index === speech.chunkIndex;
-                                    const distance = Math.abs(index - speech.chunkIndex);
-                                    return (
-                                        <div
-                                            key={`${speech.chapterIndex}-${index}`}
-                                            ref={active ? currentLyricRef : null}
-                                            className={`listen-lyric-line ${active ? 'listen-lyric-current' : 'listen-lyric-neighbor'}${distance <= 2 ? ' is-near' : ''}`}
-                                        >{line || '…'}</div>
-                                    );
-                                })
+                            {activeParagraph ? (
+                                <>
+                                    {paragraphPrev ? (
+                                        <div className="listen-lyric-line listen-lyric-neighbor is-prev">{paragraphPrev}</div>
+                                    ) : null}
+                                    <div
+                                        ref={currentLyricRef}
+                                        className="listen-lyric-line listen-lyric-current"
+                                    >{activeParagraph.text}</div>
+                                    {paragraphNext ? (
+                                        <div className="listen-lyric-line listen-lyric-neighbor is-next">{paragraphNext}</div>
+                                    ) : null}
+                                </>
                             ) : (
                                 <>
                                     {prevText ? (
