@@ -5834,6 +5834,17 @@ p {
     color: var(--muted);
 }
 
+.online-paid-badge {
+    flex-shrink: 0;
+    font-size: 10px;
+    line-height: 1.4;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid rgba(166, 106, 0, 0.35);
+    background: var(--warn-soft);
+    color: var(--warn);
+}
+
 .online-result-sub {
     margin-top: 2px;
     overflow: hidden;

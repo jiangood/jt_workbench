@@ -9,6 +9,7 @@ const SOURCE_LABELS = {
     netease: '网易云',
     qq: 'QQ 音乐',
     kuwo: '酷我',
+    kugou: '酷狗',
 };
 
 const SOURCE_OPTIONS = [
@@ -16,6 +17,7 @@ const SOURCE_OPTIONS = [
     {value: 'netease', label: '网易云'},
     {value: 'qq', label: 'QQ 音乐'},
     {value: 'kuwo', label: '酷我'},
+    {value: 'kugou', label: '酷狗'},
 ];
 
 const QUALITY_OPTIONS = [
@@ -452,6 +454,11 @@ export default function OnlineMusicModal({
                                         <span className={`online-source-badge source-${song.source}`}>
                                             {sourceLabel(song.source)}
                                         </span>
+                                        {song.paid ? (
+                                            <span className="online-paid-badge" title="该音源标记为付费，可能仅提供试听，建议优先选择其他来源或其他版本">
+                                                付费
+                                            </span>
+                                        ) : null}
                                     </div>
                                     <div className="online-result-sub muted small" title={subParts.join(' · ')}>
                                         {subParts.join(' · ')}

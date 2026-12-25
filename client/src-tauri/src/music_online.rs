@@ -19,6 +19,8 @@ const QQ_MUSICU_API: &str = "https://u.y.qq.com/cgi-bin/musicu.fcg";
 const QQ_SONG_DETAIL_API: &str = "https://c.y.qq.com/v8/fcg-bin/fcg_play_single_song.fcg";
 const KUWO_SEARCH_API: &str = "https://search.kuwo.cn/r.s";
 const KUWO_MOBI_API: &str = "https://mobi.kuwo.cn/mobi.s";
+const KUGOU_SEARCH_API: &str = "https://msearch.kugou.com/api/v3/search/song";
+const KUGOU_SONG_INFO_API: &str = "https://m.kugou.com/app/i/getSongInfo.php";
 const ONLINE_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 const USER_AGENT: &str = "jt-workbench-client (https://github.com/jiangood/jt_workbench)";
 const SEARCH_TIMEOUT_SECS: u64 = 15;
@@ -31,6 +33,7 @@ fn normalized_source(source: &str) -> &'static str {
         "qq" | "tencent" => "qq",
         "netease" => "netease",
         "kuwo" => "kuwo",
+        "kugou" => "kugou",
         _ => "online",
     }
 }
@@ -955,7 +958,7 @@ async fn search_kugou_metadata(
         None => title.to_string(),
     };
     let payload = get_json(
-        "https://msearch.kugou.com/api/v3/search/song",
+        KUGOU_SEARCH_API,
         &[
             ("format", "json".into()),
             ("keyword", query),
@@ -1159,6 +1162,7 @@ pub struct OnlineSong {
     pub duration: Option<i64>,
     pub quality: Option<String>,
     pub cover: Option<String>,
+    pub paid: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1560,6 +1564,11 @@ async fn search_netease_songs(keyword: &str, limit: usize) -> Result<Vec<OnlineS
         let duration = ms_duration_to_seconds(song.get("duration"))
             .or_else(|| ms_duration_to_seconds(song.get("dt")));
         let quality = netease_quality_hint(&song);
+        let paid = song
+            .get("fee")
+            .or_else(|| song.pointer("/privilege/fee"))
+            .and_then(Value::as_i64)
+            .is_some_and(|value| matches!(value, 1 | 4));
         out.push(OnlineSong {
             source: "netease".into(),
             id,
@@ -1569,6 +1578,7 @@ async fn search_netease_songs(keyword: &str, limit: usize) -> Result<Vec<OnlineS
             duration,
             quality,
             cover: None,
+            paid,
         });
     }
     out.truncate(limit);
@@ -1708,6 +1718,10 @@ async fn search_qq_songs_direct(keyword: &str, limit: usize) -> Result<Vec<Onlin
             .filter(|mid| !mid.trim().is_empty())
             .map(|mid| format!("https://y.qq.com/music/photo_new/T002R300x300M000{mid}.jpg"));
         let quality = qq_quality_hint(&song);
+        let paid = song
+            .pointer("/pay/pay_play")
+            .and_then(Value::as_i64)
+            .is_some_and(|value| value == 1);
         out.push(OnlineSong {
             source: "qq".into(),
             id: mid,
@@ -1717,6 +1731,7 @@ async fn search_qq_songs_direct(keyword: &str, limit: usize) -> Result<Vec<Onlin
             duration,
             quality,
             cover,
+            paid,
         });
     }
     out.truncate(limit);
@@ -1796,6 +1811,7 @@ async fn search_qq_songs(keyword: &str, limit: usize) -> Result<Vec<OnlineSong>,
             duration,
             quality,
             cover,
+            paid: false,
         });
     }
     out.truncate(limit);
@@ -1865,6 +1881,7 @@ async fn search_kuwo_songs(keyword: &str, limit: usize) -> Result<Vec<OnlineSong
         let duration = kuwo_field(&entry, "DURATION")
             .and_then(|value| parse_duration_text(&value));
         let quality = kuwo_quality_hint(&entry);
+        let paid = kuwo_field(&entry, "PAY").as_deref() == Some("1");
         out.push(OnlineSong {
             source: "kuwo".into(),
             id,
@@ -1874,6 +1891,7 @@ async fn search_kuwo_songs(keyword: &str, limit: usize) -> Result<Vec<OnlineSong
             duration,
             quality,
             cover: None,
+            paid,
         });
     }
     out.truncate(limit);
@@ -1885,8 +1903,96 @@ fn source_label(source: &str) -> &'static str {
         "netease" => "网易云音乐",
         "qq" => "QQ 音乐",
         "kuwo" => "酷我音乐",
+        "kugou" => "酷狗音乐",
         _ => "音乐来源",
     }
+}
+
+fn kugou_song_is_paid(song: &Value) -> bool {
+    song.get("privilege")
+        .and_then(Value::as_i64)
+        .is_some_and(|value| value >= 10)
+}
+
+fn kugou_quality_hint(song: &Value) -> Option<String> {
+    let has = |key: &str| {
+        song.get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty())
+    };
+    if has("320hash") {
+        Some("最高 320kbps".into())
+    } else if has("hash") {
+        Some("最高 128kbps".into())
+    } else {
+        None
+    }
+}
+
+fn parse_kugou_song(song: &Value) -> Option<OnlineSong> {
+    let raw_id = ["hash", "128hash", "320hash"]
+        .iter()
+        .find_map(|key| {
+            song.get(*key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        })
+        .unwrap_or("");
+    if raw_id.len() != 32 || !raw_id.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let title = value_text(song.get("songname"))
+        .or_else(|| value_text(song.get("filename")))
+        .unwrap_or_default();
+    if title.is_empty() {
+        return None;
+    }
+    let artist = value_text(song.get("singername")).filter(|value| !value.is_empty());
+    let album = value_text(song.get("album_name")).filter(|value| !value.is_empty());
+    let duration = duration_seconds(song.get("duration"));
+    let quality = kugou_quality_hint(song);
+    Some(OnlineSong {
+        source: "kugou".into(),
+        id: raw_id.to_ascii_lowercase(),
+        title,
+        artist,
+        album,
+        duration,
+        quality,
+        cover: None,
+        paid: kugou_song_is_paid(song),
+    })
+}
+
+async fn search_kugou_songs(keyword: &str, limit: usize) -> Result<Vec<OnlineSong>, String> {
+    ensure_source_ready("kugou")?;
+    let payload = get_api_json(
+        KUGOU_SEARCH_API,
+        &[
+            ("format", "json".into()),
+            ("keyword", keyword.to_string()),
+            ("page", "1".into()),
+            ("pagesize", limit.to_string()),
+        ],
+        Some("https://www.kugou.com/"),
+    )
+    .await
+    .map_err(|err| source_error_message("kugou", &err))?;
+    let status = payload.get("status").and_then(Value::as_i64);
+    if status.is_some_and(|value| value != 1) {
+        let message = payload_error_text(&payload)
+            .unwrap_or_else(|| format!("酷狗音乐搜索失败（status {}）", status.unwrap_or_default()));
+        return Err(source_error_message("kugou", &message));
+    }
+    let songs = payload
+        .pointer("/data/info")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut out: Vec<OnlineSong> = songs.iter().filter_map(parse_kugou_song).collect();
+    out.truncate(limit);
+    Ok(out)
 }
 
 pub async fn search_songs(
@@ -1903,8 +2009,8 @@ pub async fn search_songs(
     let limit = per_source_limit.clamp(1, 30);
     let source = source.trim().to_ascii_lowercase();
     let providers: Vec<&str> = match source.as_str() {
-        "netease" | "qq" | "kuwo" => vec![source.as_str()],
-        _ => vec!["netease", "qq", "kuwo"],
+        "netease" | "qq" | "kuwo" | "kugou" => vec![source.as_str()],
+        _ => vec!["netease", "qq", "kuwo", "kugou"],
     };
     let mut items: Vec<OnlineSong> = Vec::new();
     let mut errors: Vec<OnlineSourceError> = Vec::new();
@@ -1912,6 +2018,7 @@ pub async fn search_songs(
         let result = match *provider {
             "netease" => search_netease_songs(keyword, limit).await,
             "qq" => search_qq_songs(keyword, limit).await,
+            "kugou" => search_kugou_songs(keyword, limit).await,
             _ => search_kuwo_songs(keyword, limit).await,
         };
         match result {
@@ -1948,7 +2055,11 @@ pub async fn search_songs(
             score_b
                 .partial_cmp(&score_a)
                 .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.paid.cmp(&b.paid))
         });
+    } else {
+        // 未指定聚焦歌曲时，把标注为付费的结果稳定排到后面，优先展示可下载版本。
+        items.sort_by_key(|song| song.paid);
     }
     if items.is_empty() && !errors.is_empty() && errors.len() == providers.len() {
         let detail = errors
@@ -2496,6 +2607,71 @@ async fn resolve_kuwo_plan(id: &str, plan: &[&str]) -> Result<ResolvedAudio, Str
     Err(last_error.unwrap_or_else(|| "酷我音乐解析失败".into()))
 }
 
+async fn resolve_kugou_audio(id: &str, _quality: &str) -> Result<ResolvedAudio, String> {
+    ensure_source_ready("kugou")?;
+    let payload = get_api_json(
+        KUGOU_SONG_INFO_API,
+        &[
+            ("cmd", "playInfo".into()),
+            ("hash", id.to_string()),
+        ],
+        Some("https://m.kugou.com/"),
+    )
+    .await
+    .map_err(|err| source_error_message("kugou", &err))?;
+    let error = value_text(payload.get("error")).unwrap_or_default();
+    let status = payload.get("status").and_then(Value::as_i64).unwrap_or(0);
+    let url = payload
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("");
+    if error.contains("付费") || error.contains("试听") || error.contains("会员") {
+        return Err("酷狗音乐仅提供付费歌曲试听片段，请选择其他来源或其他搜索结果".into());
+    }
+    if status != 1 || url.is_empty() {
+        return Err("酷狗音乐未找到可下载音频（可能受版权或会员限制）".into());
+    }
+    let file_name = value_text(payload.get("fileName")).unwrap_or_default();
+    if file_name.contains("试听") || url.contains("/part/") {
+        return Err("酷狗音乐仅提供付费歌曲试听片段，请选择其他来源或其他搜索结果".into());
+    }
+    let format = value_text(payload.get("extName"))
+        .map(|value| value.to_ascii_lowercase())
+        .or_else(|| extension_from_url(url))
+        .unwrap_or_else(|| "mp3".into());
+    if format != "mp3" {
+        return Err(format!(
+            "酷狗音乐返回了 {} 格式，已重试（仅支持 MP3）",
+            format.to_ascii_uppercase()
+        ));
+    }
+    let bitrate = payload
+        .get("bitRate")
+        .and_then(Value::as_u64)
+        .map(|value| value as u32)
+        .filter(|value| *value > 0);
+    let size = payload
+        .get("fileSize")
+        .and_then(Value::as_u64)
+        .filter(|value| *value > 0);
+    let quality_label = bitrate.map(|value| {
+        if value >= 192 {
+            format!("高品质 MP3 · {value}kbps")
+        } else {
+            format!("标准 MP3 · {value}kbps")
+        }
+    });
+    Ok(ResolvedAudio {
+        url: upgrade_audio_url(url),
+        format: "mp3".into(),
+        bitrate,
+        size,
+        quality: quality_label,
+    })
+}
+
 pub async fn resolve_audio(
     source: &str,
     id: &str,
@@ -2509,6 +2685,7 @@ pub async fn resolve_audio(
         "netease" => resolve_netease_audio(id, quality).await,
         "qq" => resolve_qq_audio(id, quality).await,
         "kuwo" => resolve_kuwo_audio(id, quality).await,
+        "kugou" => resolve_kugou_audio(id, quality).await,
         _ => Err("不支持的在线音乐来源".into()),
     }
 }
@@ -2526,6 +2703,7 @@ where
         "netease" => Some("https://music.163.com/"),
         "qq" => Some("https://y.qq.com/"),
         "kuwo" => Some("https://www.kuwo.cn/"),
+        "kugou" => Some("https://www.kugou.com/"),
         _ => None,
     };
     let mut request = download_client()
@@ -2671,6 +2849,40 @@ mod tests {
         assert_eq!(qq_quality_hint(&qq_standard).as_deref(), Some("最高 128kbps"));
         let qq_none = serde_json::json!({"file": {}});
         assert_eq!(qq_quality_hint(&qq_none), None);
+    }
+
+    #[test]
+    fn kugou_search_song_is_parsed() {
+        let song = serde_json::json!({
+            "songname": "光",
+            "singername": "陈粒",
+            "album_name": "如也",
+            "duration": 141,
+            "hash": "3B29B4742B15AEB3706125595222822B",
+            "320hash": "BB34C7EF0CE67ED6C3591FD36E793003",
+            "privilege": 10
+        });
+        let parsed = parse_kugou_song(&song).expect("kugou song");
+        assert_eq!(parsed.source, "kugou");
+        assert_eq!(parsed.id, "3b29b4742b15aeb3706125595222822b");
+        assert_eq!(parsed.title, "光");
+        assert_eq!(parsed.artist.as_deref(), Some("陈粒"));
+        assert_eq!(parsed.album.as_deref(), Some("如也"));
+        assert_eq!(parsed.duration, Some(141));
+        assert_eq!(parsed.quality.as_deref(), Some("最高 320kbps"));
+        assert!(parsed.paid);
+
+        let free = serde_json::json!({
+            "songname": "光",
+            "singername": "陈粒",
+            "duration": 233,
+            "hash": "a6b9a84455ca95c0ce2b74bc4ec3c436",
+            "privilege": 0
+        });
+        let parsed_free = parse_kugou_song(&free).expect("free kugou song");
+        assert!(!parsed_free.paid);
+        assert_eq!(parsed_free.quality.as_deref(), Some("最高 128kbps"));
+        assert!(parse_kugou_song(&serde_json::json!({"hash": "short"})).is_none());
     }
 
     #[test]
