@@ -660,14 +660,6 @@ export function SpeechPlayerOverlay() {
                             <div className="listen-card-title" title={cardTitle}>{cardTitle}</div>
                             <div className="listen-card-sub" title={cardText}>{cardText}</div>
                         </div>
-                        <button
-                            type="button"
-                            className="listen-card-cta"
-                            onClick={() => revealSpeechText()}
-                            aria-label="查看原文"
-                        >
-                            看原文
-                        </button>
                     </div>
                 </section>
             </div>
