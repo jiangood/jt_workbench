@@ -25,6 +25,7 @@ import {
     saveSpeechVoice,
     saveSpeechVolume,
     speechSupported,
+    speechTitleInBody,
     splitSpeechText,
 } from './speech.js';
 
@@ -40,22 +41,6 @@ function safeProgress(n) {
 
 function normalizeHref(href) {
     return String(href || '').split('#')[0].split('?')[0].replace(/^\.\//, '');
-}
-
-function compactSpeechText(text) {
-    return String(text || '')
-        .replace(/[\s\u00a0]+/g, '')
-        .replace(/[“”"'‘’《》〈〉【】\[\]（）()·•\-—–_:：,，.。!！?？;；、]/g, '');
-}
-
-/** 正文里已经出现章节标题（忽略空白、标点及「第X章」序号差异）时不再额外播报标题 */
-function speechTitleInBody(title, bodyText) {
-    const key = compactSpeechText(title);
-    if (!key) return true;
-    const bodyKey = compactSpeechText(bodyText);
-    if (bodyKey.includes(key)) return true;
-    const tail = key.replace(/^第[0-9一二三四五六七八九十百千零〇两]+[章节回卷部篇集]/, '');
-    return tail.length >= 2 && bodyKey.includes(tail);
 }
 
 function flattenToc(items, depth = 0, out = []) {
@@ -79,6 +64,8 @@ const initialState = {
     coverUrl: '',
     chapterTitle: '',
     chapterIndex: -1,
+    chunkIndex: -1,
+    chunkCount: 0,
     chapterCount: 0,
     rate: loadSpeechRate(),
     voice: loadSpeechVoice(),
@@ -225,6 +212,8 @@ function cleanupAfterStop() {
         coverUrl: '',
         chapterTitle: '',
         chapterIndex: -1,
+        chunkIndex: -1,
+        chunkCount: 0,
         chapterCount: 0,
         overlayOpen: false,
         reveal: null,
@@ -406,6 +395,8 @@ function handleSpeechChapter(meta) {
     setState({
         chapterTitle: meta.title || state.chapterTitle,
         chapterIndex: Number.isFinite(Number(meta.index)) ? Number(meta.index) : state.chapterIndex,
+        chunkIndex: -1,
+        chunkCount: 0,
     });
     void preloadAhead(sessionToken);
 }
@@ -420,6 +411,7 @@ function handleSpeechChunk(meta) {
         session.fraction = clamp((chunkIndex + 0.5) / total, 0, 1);
     }
     persistSpeechProgress({force: false});
+    setState({chunkIndex, chunkCount: total});
 }
 
 async function loadBookCover(book, token) {
@@ -746,6 +738,8 @@ async function beginBookSpeech(book, options, voice) {
         coverUrl: '',
         chapterTitle: '',
         chapterIndex: -1,
+        chunkIndex: -1,
+        chunkCount: 0,
         chapterCount: 0,
         overlayOpen: !!options?.openPlayer,
         notice: '',

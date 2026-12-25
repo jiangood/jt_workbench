@@ -12,7 +12,7 @@ import {
     capturePdfPageText,
     normalizeSelectionText,
 } from '../readerAi.js';
-import {speechSupported} from '../speech.js';
+import {domRangeForTextOffsets, speechChunksForDom, speechSupported, splitSpeechTextDetailed} from '../speech.js';
 import {
     getSpeechState,
     startBookSpeech,
@@ -303,6 +303,116 @@ function progressForLocation(rendition, ebook, location, fallback = 0) {
         }
     }
     return safeProgress(((spineIndex + fraction) / total) * 100);
+}
+
+const epubSpeechChunkCache = new WeakMap();
+
+function epubDocumentBody(doc) {
+    return doc?.getElementsByTagName?.('body')?.[0] || doc?.body || doc?.documentElement || doc;
+}
+
+function epubSpeechChunks(doc, title) {
+    const root = epubDocumentBody(doc);
+    if (!root) return [];
+    const cached = epubSpeechChunkCache.get(root);
+    if (cached && cached.title === (title || '')) return cached.chunks;
+    const chunks = speechChunksForDom(root, title || '');
+    epubSpeechChunkCache.set(root, {title: title || '', chunks});
+    return chunks;
+}
+
+function findEpubSpeechView(rendition, index) {
+    const views = rendition?.manager?.views?.all?.() || [];
+    return views.find((view) => {
+        const viewIndex = Number(view?.section?.index ?? view?.index);
+        return Number.isFinite(viewIndex) && viewIndex === index;
+    }) || null;
+}
+
+function applyEpubSpeechHighlight(range, view) {
+    const doc = range.startContainer?.ownerDocument || range.commonAncestorContainer?.ownerDocument;
+    const win = doc?.defaultView;
+    const HighlightCtor = win?.Highlight || globalThis.Highlight;
+    if (win?.CSS?.highlights && typeof HighlightCtor === 'function') {
+        try {
+            const highlight = new HighlightCtor();
+            highlight.add(range);
+            win.CSS.highlights.set('jt-speech', highlight);
+            return () => {
+                try {
+                    if (win.CSS.highlights.get?.('jt-speech') === highlight) {
+                        win.CSS.highlights.delete('jt-speech');
+                    }
+                } catch {
+                    /* 文档已销毁 */
+                }
+            };
+        } catch {
+            /* 不支持时走 DOM 覆盖层回退 */
+        }
+    }
+    const host = view?.element;
+    if (!host) return null;
+    try {
+        const wrapper = document.createElement('div');
+        wrapper.className = 'epub-speech-highlights';
+        wrapper.setAttribute('aria-hidden', 'true');
+        const iframeRect = win?.frameElement?.getBoundingClientRect?.();
+        const hostRect = host.getBoundingClientRect();
+        const offsetLeft = (iframeRect?.left || 0) - hostRect.left;
+        const offsetTop = (iframeRect?.top || 0) - hostRect.top;
+        for (const rect of Array.from(range.getClientRects())) {
+            if (!rect.width || !rect.height) continue;
+            const item = document.createElement('div');
+            item.className = 'epub-speech-highlight';
+            item.style.left = `${offsetLeft + rect.left}px`;
+            item.style.top = `${offsetTop + rect.top}px`;
+            item.style.width = `${rect.width}px`;
+            item.style.height = `${rect.height}px`;
+            wrapper.appendChild(item);
+        }
+        if (!wrapper.firstChild) return null;
+        host.appendChild(wrapper);
+        return () => {
+            try { wrapper.remove(); } catch { /* ignore */ }
+        };
+    } catch {
+        return null;
+    }
+}
+
+function scrollEpubRangeIntoView(rendition, viewer, contents, range, viewElement) {
+    const container = rendition?.manager?.container || viewer;
+    if (!container) return;
+    const containerRect = container.getBoundingClientRect();
+    const viewHeight = container.clientHeight || window.innerHeight || 1;
+    let top = 0;
+    let bottom = 0;
+    if (range) {
+        const rect = range.getBoundingClientRect();
+        if (!rect || (!rect.width && !rect.height)) return;
+        const frame = contents?.document?.defaultView?.frameElement;
+        const frameRect = frame?.getBoundingClientRect?.();
+        const frameTop = frameRect ? frameRect.top - containerRect.top : 0;
+        top = container.scrollTop + frameTop + rect.top;
+        bottom = top + rect.height;
+    } else if (viewElement) {
+        const rect = viewElement.getBoundingClientRect();
+        top = container.scrollTop + (rect.top - containerRect.top);
+        bottom = top + Math.min(32, rect.height || 32);
+    } else {
+        return;
+    }
+    const comfortTop = container.scrollTop + viewHeight * 0.2;
+    const comfortBottom = container.scrollTop + viewHeight * 0.78;
+    if (top >= comfortTop && bottom <= comfortBottom) return;
+    const desired = Math.max(0, top - viewHeight * 0.32);
+    const behavior = Math.abs(desired - container.scrollTop) > viewHeight * 2 ? 'auto' : 'smooth';
+    try {
+        container.scrollTo({top: desired, behavior});
+    } catch {
+        container.scrollTop = desired;
+    }
 }
 
 const LOCATIONS_CHARS = 1200;
@@ -681,6 +791,18 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     const keyHandlerRef = useRef(null);
     const autoScrollRef = useRef(0);
     const chapterIndexRef = useRef(0);
+    const speechHighlightRef = useRef(null);
+
+    const clearSpeechHighlight = useCallback(() => {
+        const current = speechHighlightRef.current;
+        speechHighlightRef.current = null;
+        if (!current) return;
+        try {
+            current.cleanup?.();
+        } catch {
+            /* 文档/视图已销毁时忽略 */
+        }
+    }, []);
 
     useEffect(() => { onProgressRef.current = onProgress; }, [onProgress]);
     useEffect(() => { onCacheUpdatedRef.current = onCacheUpdated; }, [onCacheUpdated]);
@@ -760,16 +882,75 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
         );
     }, [book, progress, speech.status, speechForBook]);
 
+    // 听书跟随：定位到当前朗读句并高亮，随句子/章节切换自动滚动
     useEffect(() => {
-        const reveal = speech.reveal;
-        if (!reveal || reveal.bookId !== book.id || loading) return;
         const rendition = renditionRef.current;
-        if (!rendition || reveal.chapterIndex < 0) return;
-        const href = String(ebookRef.current?.spine?.get?.(reveal.chapterIndex)?.href || reveal.chapterIndex);
-        Promise.resolve(rendition.display(href || reveal.chapterIndex)).catch(() => {});
-        // reveal.token 变化即触发一次跳转
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [speech.reveal?.token, book.id, loading]);
+        const ebook = ebookRef.current;
+        const viewer = viewerRef.current;
+        if (loading || error || !rendition || !ebook || !viewer) return undefined;
+        if (!speechForBook || speechStatus === 'idle') {
+            clearSpeechHighlight();
+            return undefined;
+        }
+        const chapterIndex = Number(speech.chapterIndex);
+        const chunkIndex = Number(speech.chunkIndex);
+        if (!Number.isFinite(chapterIndex) || chapterIndex < 0
+            || !Number.isFinite(chunkIndex) || chunkIndex < 0) {
+            return undefined;
+        }
+        let cancelled = false;
+        const waitFrame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+        const run = async () => {
+            clearSpeechHighlight();
+            let view = findEpubSpeechView(rendition, chapterIndex);
+            if (!view || !view.displayed || !view.contents?.document) {
+                const href = String(ebook.spine?.get?.(chapterIndex)?.href || chapterIndex);
+                try {
+                    await rendition.display(href || chapterIndex);
+                } catch {
+                    return;
+                }
+                if (cancelled) return;
+                for (let attempt = 0; attempt < 12; attempt += 1) {
+                    await waitFrame();
+                    if (cancelled) return;
+                    view = findEpubSpeechView(rendition, chapterIndex);
+                    if (view?.displayed && view.contents?.document) break;
+                }
+            }
+            if (cancelled) return;
+            const contents = view?.contents;
+            const doc = contents?.document;
+            if (!doc) return;
+            const title = speech.chapterTitle || currentTocTitle('', chapterIndex);
+            const chunks = epubSpeechChunks(doc, title);
+            const chunk = chunks[chunkIndex];
+            let range = null;
+            if (chunk && chunk.start != null && chunk.end != null) {
+                range = domRangeForTextOffsets(epubDocumentBody(doc), chunk.start, chunk.end);
+            }
+            if (range) {
+                const cleanup = applyEpubSpeechHighlight(range, view);
+                if (cleanup) speechHighlightRef.current = {cleanup};
+            }
+            scrollEpubRangeIntoView(rendition, viewer, contents, range, view?.element);
+        };
+        void run();
+        return () => {
+            cancelled = true;
+        };
+    }, [
+        speechForBook,
+        speechStatus,
+        speech.chapterIndex,
+        speech.chunkIndex,
+        speech.chapterTitle,
+        speech.reveal?.token,
+        loading,
+        error,
+        clearSpeechHighlight,
+        currentTocTitle,
+    ]);
 
     const updateContentsStyles = useCallback(() => {
         const rendition = renditionRef.current;
@@ -897,6 +1078,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
         viewport?.addEventListener('scroll', hideAiSelection, {passive: true});
         exitingRef.current = false;
         chapterIndexRef.current = 0;
+        clearSpeechHighlight();
         setLoading(true);
         setLoadingText('正在加载书籍…');
         setError('');
@@ -1166,9 +1348,10 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
             renditionRef.current = null;
             ebookRef.current = null;
             locationsRef.current = null;
+            clearSpeechHighlight();
             if (viewerRef.current) viewerRef.current.innerHTML = '';
         };
-    }, [book.id, book.path, book.version, book.format, reloadKey, currentTocTitle, pushProgress]);
+    }, [book.id, book.path, book.version, book.format, reloadKey, currentTocTitle, pushProgress, clearSpeechHighlight]);
 
     // 自动滚动：隐藏工具栏后按设置速度滚动，连续滚动会在接近底部时自动追加下一章
     useEffect(() => {
@@ -1309,8 +1492,50 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     );
 }
 
-function PdfPage({pdf, pageIndex, width, height, pixelRatio, onError}) {
+function segmentTextPoint(segments, offset, isEnd) {
+    if (!segments.length) return null;
+    if (!isEnd) {
+        for (const seg of segments) {
+            if (offset >= seg.start && offset < seg.end) {
+                return {node: seg.node, offset: offset - seg.start};
+            }
+        }
+        const next = segments.find((seg) => seg.start >= offset);
+        if (next) return {node: next.node, offset: 0};
+        return null;
+    }
+    for (const seg of segments) {
+        if (offset > seg.start && offset <= seg.end) {
+            return {node: seg.node, offset: offset - seg.start};
+        }
+    }
+    let prev = null;
+    for (const seg of segments) {
+        if (seg.end <= offset) prev = seg;
+        else break;
+    }
+    if (prev) return {node: prev.node, offset: String(prev.node.nodeValue || '').length};
+    const next = segments.find((seg) => seg.start >= offset);
+    if (next) return {node: next.node, offset: 0};
+    return null;
+}
+
+function PdfPage({
+    pdf,
+    pageIndex,
+    width,
+    height,
+    pixelRatio,
+    onError,
+    speechActive = false,
+    speechChunkIndex = -1,
+}) {
     const canvasRef = useRef(null);
+    const textLayerRef = useRef(null);
+    const textItemsRef = useRef([]);
+    const textSpansRef = useRef([]);
+    const [layerVersion, setLayerVersion] = useState(0);
+    const [highlightRects, setHighlightRects] = useState([]);
 
     useEffect(() => {
         let cancelled = false;
@@ -1342,7 +1567,153 @@ function PdfPage({pdf, pageIndex, width, height, pixelRatio, onError}) {
         };
     }, [pdf, pageIndex, width, height, pixelRatio, onError]);
 
-    return <canvas ref={canvasRef} className="pdf-canvas" style={{width: `${width}px`, height: `${height}px`}}/>;
+    // 透明文本层用于取得逐字坐标，以高亮当前朗读句
+    useEffect(() => {
+        let cancelled = false;
+        let layer = null;
+        const container = textLayerRef.current;
+        if (!pdf || !container) return undefined;
+        container.innerHTML = '';
+        container.style.removeProperty('--scale-factor');
+        textItemsRef.current = [];
+        textSpansRef.current = [];
+        setHighlightRects([]);
+        setLayerVersion((value) => value + 1);
+
+        (async () => {
+            try {
+                const page = await pdf.getPage(pageIndex + 1);
+                if (cancelled) return;
+                const baseViewport = page.getViewport({scale: 1});
+                const cssScale = width / (baseViewport.width || 1);
+                const viewport = page.getViewport({scale: cssScale});
+                const textContent = await page.getTextContent();
+                if (cancelled) return;
+                const TextLayer = pdfjsLib.TextLayer;
+                if (!TextLayer) return;
+                container.style.setProperty('--scale-factor', String(cssScale));
+                layer = new TextLayer({textContentSource: textContent, container, viewport});
+                await layer.render();
+                if (cancelled) {
+                    try { layer.cancel?.(); } catch { /* ignore */ }
+                    return;
+                }
+                textItemsRef.current = textContent.items || [];
+                textSpansRef.current = layer.textDivs || [];
+                setLayerVersion((value) => value + 1);
+            } catch {
+                /* 文本层失败时保持纯图片渲染 */
+            }
+        })();
+
+        return () => {
+            cancelled = true;
+            try { layer?.cancel?.(); } catch { /* ignore */ }
+            container.innerHTML = '';
+        };
+    }, [pdf, pageIndex, width, height]);
+
+    useEffect(() => {
+        const container = textLayerRef.current;
+        if (!container) return;
+        if (!speechActive || speechChunkIndex < 0 || !layerVersion) {
+            setHighlightRects((prev) => (prev.length ? [] : prev));
+            return;
+        }
+        const items = textItemsRef.current;
+        const spans = textSpansRef.current;
+        if (!items.length || !spans.length) return;
+        let raw = '';
+        const segments = [];
+        let spanCursor = 0;
+        for (const item of items) {
+            const str = String(item?.str || '');
+            if (item && item.str !== undefined) {
+                const span = spans[spanCursor];
+                spanCursor += 1;
+                if (str && span?.firstChild) {
+                    segments.push({start: raw.length, end: raw.length + str.length, node: span.firstChild});
+                }
+            }
+            raw += str;
+            if (item?.hasEOL) raw += '\n';
+        }
+        const chunks = splitSpeechTextDetailed(raw);
+        const chunk = chunks[speechChunkIndex];
+        if (!chunk) {
+            setHighlightRects((prev) => (prev.length ? [] : prev));
+            return;
+        }
+        const from = segmentTextPoint(segments, chunk.start, false);
+        const to = segmentTextPoint(segments, chunk.end, true);
+        if (!from || !to) {
+            setHighlightRects((prev) => (prev.length ? [] : prev));
+            return;
+        }
+        const slot = container.closest('.pdf-page-slot');
+        let rects = [];
+        let slotRect = null;
+        try {
+            const doc = container.ownerDocument;
+            const range = doc.createRange();
+            range.setStart(from.node, from.offset);
+            range.setEnd(to.node, to.offset);
+            const rawRects = Array.from(range.getClientRects())
+                .filter((rect) => rect.width > 0 && rect.height > 0);
+            slotRect = slot?.getBoundingClientRect?.() || container.getBoundingClientRect();
+            rects = rawRects.map((rect) => ({
+                left: rect.left - slotRect.left,
+                top: rect.top - slotRect.top,
+                width: rect.width,
+                height: rect.height,
+            }));
+        } catch {
+            rects = [];
+        }
+        setHighlightRects(rects);
+        if (!rects.length) return;
+        const stage = slot?.closest?.('.pdf-stage');
+        if (!stage || !slotRect) return;
+        const stageRect = stage.getBoundingClientRect();
+        const minTop = Math.min(...rects.map((rect) => rect.top));
+        const maxBottom = Math.max(...rects.map((rect) => rect.top + rect.height));
+        const top = stage.scrollTop + (slotRect.top - stageRect.top) + minTop;
+        const bottom = stage.scrollTop + (slotRect.top - stageRect.top) + maxBottom;
+        const viewHeight = stage.clientHeight || window.innerHeight || 1;
+        const comfortTop = stage.scrollTop + viewHeight * 0.2;
+        const comfortBottom = stage.scrollTop + viewHeight * 0.78;
+        if (top >= comfortTop && bottom <= comfortBottom) return;
+        const desired = Math.max(0, top - viewHeight * 0.32);
+        const behavior = Math.abs(desired - stage.scrollTop) > viewHeight * 2 ? 'auto' : 'smooth';
+        try {
+            stage.scrollTo({top: desired, behavior});
+        } catch {
+            stage.scrollTop = desired;
+        }
+    }, [speechActive, speechChunkIndex, layerVersion]);
+
+    return (
+        <>
+            <canvas ref={canvasRef} className="pdf-canvas" style={{width: `${width}px`, height: `${height}px`}}/>
+            <div ref={textLayerRef} className="pdf-text-layer" aria-hidden="true"/>
+            {highlightRects.length ? (
+                <div className="pdf-speech-highlights" aria-hidden="true">
+                    {highlightRects.map((rect, index) => (
+                        <div
+                            key={index}
+                            className="pdf-speech-highlight"
+                            style={{
+                                left: `${rect.left}px`,
+                                top: `${rect.top}px`,
+                                width: `${rect.width}px`,
+                                height: `${rect.height}px`,
+                            }}
+                        />
+                    ))}
+                </div>
+            ) : null}
+        </>
+    );
 }
 
 function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
@@ -1612,18 +1983,25 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
         };
     }, [loading, error, pageSizes, pageCount, stageWidth, pushProgress]);
 
-    const goPage = (nextIndex) => {
+    const goPage = (nextIndex, options = {}) => {
         if (loading || error || pageCount <= 0) return;
         const index = clamp(nextIndex, 0, pageCount - 1);
+        const instant = !!options.instant;
         currentPageRef.current = index;
         setPageIndex(index);
         const pct = pageCount <= 1 ? 100 : (index / (pageCount - 1)) * 100;
         pushProgress(pct, true);
+        if (instant) {
+            setRenderRange({
+                start: Math.max(0, index - 1),
+                end: Math.min(pageCount - 1, index + 1),
+            });
+        }
         const stage = stageRef.current;
         const slot = slotsRef.current[index];
         if (stage && slot) {
             const top = slot.getBoundingClientRect().top - stage.getBoundingClientRect().top + stage.scrollTop - 10;
-            stage.scrollTo({top: Math.max(0, top), behavior: 'smooth'});
+            stage.scrollTo({top: Math.max(0, top), behavior: instant ? 'auto' : 'smooth'});
         }
     };
 
@@ -1647,6 +2025,18 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
         // reveal.token 变化即触发一次页面跳转
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [speech.reveal?.token, book.id, loading]);
+
+    // 听书跟随：朗读页切换时自动翻到对应页面并高亮句子
+    useEffect(() => {
+        if (loading || error || pageCount <= 0) return;
+        if (!speechForBook || speechStatus === 'idle') return;
+        const chapterIndex = Number(speech.chapterIndex);
+        if (!Number.isFinite(chapterIndex) || chapterIndex < 0) return;
+        const target = clamp(chapterIndex, 0, pageCount - 1);
+        if (currentPageRef.current === target) return;
+        goPage(target, {instant: Math.abs(currentPageRef.current - target) > 2});
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [speechForBook, speechStatus, speech.chapterIndex, speech.chunkIndex, loading, error, pageCount]);
 
     const retry = () => {
         if (error && /PDF/.test(error)) api.bookRemoveCache(book.id).catch(() => {});
@@ -1756,6 +2146,13 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
                                             height={height}
                                             pixelRatio={pixelRatio}
                                             onError={handlePageError}
+                                            speechActive={
+                                                speechForBook
+                                                && speechStatus !== 'idle'
+                                                && Number(speech.chapterIndex) === index
+                                                && Number(speech.chunkIndex) >= 0
+                                            }
+                                            speechChunkIndex={Number(speech.chunkIndex)}
                                         />
                                     ) : (
                                         <div className="pdf-page-placeholder">第 {index + 1} 页</div>

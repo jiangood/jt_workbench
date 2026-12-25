@@ -226,40 +226,220 @@ export function domToText(node) {
     return out
 }
 
-function pushChunk(list, text, max) {
-    let rest = text
-    while (rest.length > max) {
-        let cut = max
-        // 尽量在标点 / 空白处断开，避免把词语切成两半
-        for (let i = max; i > max * 0.6; i--) {
-            if (/[。！？!?；;，,、：:\s]/.test(rest[i - 1])) {
-                cut = i
-                break
+export function compactSpeechText(text) {
+    return String(text || '')
+        .replace(/[\s\u00a0]+/g, '')
+        .replace(/[“”"'‘’《》〈〉【】\[\]（）()·•\-—–_:：,，.。!！?？;；、]/g, '')
+}
+
+/** 正文里已经出现章节标题（忽略空白、标点及「第X章」序号差异）时不再额外播报标题 */
+export function speechTitleInBody(title, bodyText) {
+    const key = compactSpeechText(title)
+    if (!key) return true
+    const bodyKey = compactSpeechText(bodyText)
+    if (bodyKey.includes(key)) return true
+    const tail = key.replace(/^第[0-9一二三四五六七八九十百千零〇两]+[章节回卷部篇集]/, '')
+    return tail.length >= 2 && bodyKey.includes(tail)
+}
+
+function normalizeSpeechSource(text) {
+    const raw = String(text || '')
+    let out = ''
+    const starts = []
+    const ends = []
+    for (let i = 0; i < raw.length;) {
+        const code = raw.charCodeAt(i)
+        if (code === 13) { // \r / \r\n -> \n
+            let next = i + 1
+            if (raw.charCodeAt(next) === 10) next += 1
+            out += '\n'
+            starts.push(i)
+            ends.push(next)
+            i = next
+        } else if (code === 32 || code === 9 || code === 160) { // 空格 / tab / nbsp 连续折叠
+            let next = i + 1
+            while (next < raw.length) {
+                const c = raw.charCodeAt(next)
+                if (c === 32 || c === 9 || c === 160) next += 1
+                else break
             }
+            out += ' '
+            starts.push(i)
+            ends.push(next)
+            i = next
+        } else {
+            out += raw[i]
+            starts.push(i)
+            ends.push(i + 1)
+            i += 1
         }
-        list.push(rest.slice(0, cut).trim())
-        rest = rest.slice(cut)
     }
-    const tail = rest.trim()
-    if (tail) list.push(tail)
+    return {text: out, starts, ends}
+}
+
+function trimSegment(text) {
+    const value = String(text || '')
+    const trimmed = value.trim()
+    if (!trimmed) return {text: '', lead: 0, trail: 0}
+    return {
+        text: trimmed,
+        lead: value.length - value.trimStart().length,
+        trail: value.length - value.trimEnd().length,
+    }
+}
+
+/**
+ * 与 splitSpeechText 完全相同的切块结果，并附带每块在原始文本中的字符范围 [start, end)。
+ * start/end 指向原始输入文本（domToText 输出或 PDF 文本拼接结果），用于阅读页高亮定位。
+ */
+export function splitSpeechTextDetailed(text, max = MAX_CHUNK) {
+    const {text: clean, starts, ends} = normalizeSpeechSource(text)
+    const chunks = []
+    const pushChunk = (part, absStart) => {
+        let rest = part
+        let offset = absStart
+        const pushPiece = (pieceText, pieceStart) => {
+            const info = trimSegment(pieceText)
+            if (!info.text) return
+            const start = pieceStart + info.lead
+            const end = pieceStart + pieceText.length - info.trail
+            chunks.push({
+                text: info.text,
+                start: starts[start],
+                end: ends[end - 1],
+            })
+        }
+        while (rest.length > max) {
+            let cut = max
+            // 尽量在标点 / 空白处断开，避免把词语切成两半
+            for (let i = max; i > max * 0.6; i--) {
+                if (/[。！？!?；;，,、：:\s]/.test(rest[i - 1])) {
+                    cut = i
+                    break
+                }
+            }
+            pushPiece(rest.slice(0, cut), offset)
+            rest = rest.slice(cut)
+            offset += cut
+        }
+        pushPiece(rest, offset)
+    }
+    const lineRegex = /[^\n]+/g
+    let lineMatch
+    while ((lineMatch = lineRegex.exec(clean))) {
+        const rawLine = lineMatch[0]
+        const lineInfo = trimSegment(rawLine)
+        const line = lineInfo.text
+        if (!line) continue
+        const lineStart = lineMatch.index + lineInfo.lead
+        const sentenceMatches = Array.from(line.matchAll(/[^。！？!?；;…]+[。！？!?；;…]*/g))
+        if (!sentenceMatches.length) {
+            pushChunk(line, lineStart)
+            continue
+        }
+        for (const match of sentenceMatches) {
+            const sentence = match[0]
+            const info = trimSegment(sentence)
+            if (!info.text) continue
+            pushChunk(info.text, lineStart + match.index + info.lead)
+        }
+    }
+    return chunks
 }
 
 /** 长文本切块：先按段落、再按句末标点，超长句继续按标点切 */
 export function splitSpeechText(text, max = MAX_CHUNK) {
-    const clean = String(text || '')
-        .replace(/\r\n?/g, '\n')
-        .replace(/[ \t\u00a0]+/g, ' ')
+    return splitSpeechTextDetailed(text, max).map((item) => item.text)
+}
+
+/** 阅读页按章节构建与听书一致的切块；标题块没有正文范围（start/end 为 null） */
+export function speechChunksForDom(root, title) {
+    const bodyText = domToText(root)
     const chunks = []
-    for (const para of clean.split(/\n+/)) {
-        const line = para.trim()
-        if (!line) continue
-        const sentences = line.match(/[^。！？!?；;…]+[。！？!?；;…]*/g) || [line]
-        for (const sentence of sentences) {
-            const part = sentence.trim()
-            if (part) pushChunk(chunks, part, max)
+    if (title && !speechTitleInBody(title, bodyText)) {
+        for (const part of splitSpeechText(title)) {
+            if (part) chunks.push({text: part, start: null, end: null})
         }
     }
-    return chunks.filter(Boolean)
+    for (const item of splitSpeechTextDetailed(bodyText)) {
+        chunks.push(item)
+    }
+    return chunks
+}
+
+function collectDomTextSegments(root) {
+    const segments = []
+    let offset = 0
+    const walk = (node) => {
+        for (const child of Array.from(node?.childNodes || [])) {
+            if (child.nodeType === 3) {
+                const value = String(child.nodeValue || '')
+                const len = value.length
+                if (len > 0) segments.push({start: offset, end: offset + len, node: child})
+                offset += len
+                continue
+            }
+            if (child.nodeType !== 1) continue
+            const tag = String(child.tagName || child.nodeName || '').toUpperCase()
+            if (SKIP_TAGS.test(tag)) continue
+            if (tag === 'BR') {
+                offset += 1
+                continue
+            }
+            const block = BLOCK_TAGS.test(tag)
+            if (block) offset += 1
+            walk(child)
+            if (block) offset += 1
+        }
+    }
+    walk(root)
+    return {segments, total: offset}
+}
+
+function domTextPoint(segments, offset, isEnd) {
+    if (!segments.length) return null
+    if (!isEnd) {
+        for (const seg of segments) {
+            if (offset >= seg.start && offset < seg.end) {
+                return {node: seg.node, offset: offset - seg.start}
+            }
+        }
+        const next = segments.find((seg) => seg.start >= offset)
+        if (next) return {node: next.node, offset: 0}
+        return null
+    }
+    for (const seg of segments) {
+        if (offset > seg.start && offset <= seg.end) {
+            return {node: seg.node, offset: offset - seg.start}
+        }
+    }
+    let prev = null
+    for (const seg of segments) {
+        if (seg.end <= offset) prev = seg
+        else break
+    }
+    if (prev) return {node: prev.node, offset: String(prev.node.nodeValue || '').length}
+    const next = segments.find((seg) => seg.start >= offset)
+    if (next) return {node: next.node, offset: 0}
+    return null
+}
+
+/** 用与 domToText 相同的遍历方式，把原始文本范围映射成 DOM Range */
+export function domRangeForTextOffsets(root, start, end) {
+    if (!root) return null
+    const doc = root.ownerDocument || document
+    const {segments} = collectDomTextSegments(root)
+    const from = domTextPoint(segments, Number(start), false)
+    const to = domTextPoint(segments, Number(end), true)
+    if (!from || !to) return null
+    try {
+        const range = doc.createRange()
+        range.setStart(from.node, from.offset)
+        range.setEnd(to.node, to.offset)
+        return range.collapsed ? null : range
+    } catch {
+        return null
+    }
 }
 
 /**

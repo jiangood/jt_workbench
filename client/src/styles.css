@@ -3764,6 +3764,20 @@ p {
     -ms-overflow-style: none;
 }
 
+.epub-speech-highlights {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    pointer-events: none;
+}
+
+.epub-speech-highlight {
+    position: absolute;
+    background: rgba(246, 195, 67, 0.55);
+    mix-blend-mode: multiply;
+    border-radius: 2px;
+}
+
 .reader-viewport::-webkit-scrollbar,
 .reader-viewport .epub-container::-webkit-scrollbar,
 .pdf-stage::-webkit-scrollbar {
@@ -4666,6 +4680,46 @@ p {
     color: var(--muted);
     font-size: 12px;
     background: #fff;
+}
+
+.pdf-text-layer {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    line-height: 1;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-select: none;
+    z-index: 1;
+}
+
+.pdf-text-layer span,
+.pdf-text-layer br {
+    color: transparent;
+}
+
+.pdf-text-layer span {
+    position: absolute;
+    white-space: pre;
+    transform-origin: 0% 0%;
+}
+
+.pdf-speech-highlights {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    pointer-events: none;
+}
+
+.hiddenCanvasElement {
+    display: none !important;
+}
+
+.pdf-speech-highlight {
+    position: absolute;
+    background: rgba(246, 195, 67, 0.45);
+    mix-blend-mode: multiply;
+    border-radius: 2px;
 }
 
 .pdf-reader .reader-state {

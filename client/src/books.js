@@ -367,5 +367,9 @@ export function createReaderCss(prefs) {
         code { padding: 1px 4px !important; }
         table { max-width: 100% !important; border-collapse: collapse !important; }
         td, th { border: 1px solid ${theme.border} !important; padding: 4px 6px !important; }
+        ::highlight(jt-speech) {
+            background-color: rgba(246, 195, 67, 0.55);
+            color: inherit;
+        }
     `;
 }
