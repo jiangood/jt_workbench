@@ -9,7 +9,9 @@ import MusicPage from './pages/MusicPage.jsx';
 import ZsxqPage from './pages/ZsxqPage.jsx';
 import RemindersPage from './pages/RemindersPage.jsx';
 import StockPage from './pages/StockPage.jsx';
+import TasksPage from './pages/TasksPage.jsx';
 import BrandLogo from './components/Logo.jsx';
+import {isAndroidClient} from './speech.js';
 import MusicMiniBar from './components/MusicMiniBar.jsx';
 import NowPlayingPlayer from './components/NowPlayingPlayer.jsx';
 import {GlobalSpeechMiniBar, SpeechGlobalToast, SpeechPlayerOverlay} from './components/SpeechPlayerUi.jsx';
@@ -30,7 +32,7 @@ const PAGES = [
     {key: 'netdisk', label: '网盘', icon: '☁'},
 ];
 
-const MOBILE_PAGES = PAGES;
+const TASK_PAGE = {key: 'tasks', label: '任务', icon: '◷'};
 
 function BellIcon() {
     return (
@@ -63,6 +65,7 @@ export default function App() {
     const speech = useSpeechPlayer();
     const speechActive = !!speech.book && (speech.status !== 'idle' || speech.starting);
     const hasMini = !!activeTrackId || speechActive;
+    const navPages = isAndroidClient() ? PAGES : [...PAGES, TASK_PAGE];
 
     const navigate = useCallback((next) => {
         if (!next || next === pageRef.current) return;
@@ -173,11 +176,12 @@ export default function App() {
     const renderPage = () => {
         if (page === 'settings') return <SettingsPage status={status} onStatus={setStatus} onNavigate={navigate}/>;
         if (page === 'netdisk') return <NetdiskPage status={status}/>;
-        if (page === 'books') return <BooksPage status={status}/>;
+        if (page === 'books') return <BooksPage status={status} onNavigate={navigate}/>;
         if (page === 'music') return <MusicPage status={status} onOpenPlayer={() => setPlayerOpen(true)}/>;
         if (page === 'zsxq') return <ZsxqPage/>;
         if (page === 'reminders') return <RemindersPage status={status} onBack={goBack}/>;
         if (page === 'stock') return <StockPage status={status}/>;
+        if (page === 'tasks') return <TasksPage status={status}/>;
         return <NotesPage status={status}/>;
     };
 
@@ -201,7 +205,7 @@ export default function App() {
                 </div>
 
                 <nav className="nav">
-                    {PAGES.map((item) => (
+                    {navPages.map((item) => (
                         <button
                             key={item.key}
                             className={`nav-item ${page === item.key ? 'active' : ''}`}
@@ -287,7 +291,7 @@ export default function App() {
             />
 
             <nav className="mobile-nav">
-                {MOBILE_PAGES.map((item) => (
+                {navPages.map((item) => (
                     <button
                         key={item.key}
                         className={`mobile-nav-item ${page === item.key ? 'active' : ''}`}

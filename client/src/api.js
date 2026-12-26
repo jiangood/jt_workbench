@@ -56,6 +56,12 @@ export const api = {
     mossInstallRuntime: () => invoke('moss_install_runtime'),
     mossStartGenerate: (payload) => invoke('moss_start_generate', {payload}),
     mossCancel: () => invoke('moss_cancel'),
+    taskManagerList: () => invoke('task_manager_list'),
+    taskManagerCreate: (input) => invoke('task_manager_create', {input}),
+    taskManagerContinue: (id) => invoke('task_manager_continue', {id}),
+    taskManagerCancel: (id) => invoke('task_manager_cancel', {id}),
+    taskManagerRemove: (id) => invoke('task_manager_remove', {id}),
+    taskManagerClear: () => invoke('task_manager_clear'),
     musicList: () => invoke('music_list'),
     musicCacheFile: (id, path, version, format, keepIds = []) =>
         invoke('music_cache_file', {id, path, version, format, keepIds}),

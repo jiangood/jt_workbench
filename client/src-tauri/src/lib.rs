@@ -12,6 +12,7 @@ mod music_service;
 mod moss;
 mod reader_selection;
 mod store;
+mod tasks;
 mod stock;
 mod task_service;
 mod tts_service;
@@ -108,6 +109,7 @@ pub fn run() {
             });
         })
         .setup(|app| {
+            tasks::init(app.handle());
             // Windows 端恢复托盘模式偏好并创建系统托盘图标；开机自启动且开启静默启动时隐藏主窗口。
             desktop::setup(app.handle());
             // 高 DPI / 小屏幕下限制初始窗口不超过屏幕工作区，避免窗口底部超出可见范围。
@@ -210,6 +212,12 @@ pub fn run() {
             moss::moss_install_runtime,
             moss::moss_start_generate,
             moss::moss_cancel,
+            tasks::task_manager_list,
+            tasks::task_manager_create,
+            tasks::task_manager_continue,
+            tasks::task_manager_cancel,
+            tasks::task_manager_remove,
+            tasks::task_manager_clear,
             tts_service::tts_start,
             tts_service::tts_cloud_start,
             tts_service::tts_append,

@@ -46,6 +46,7 @@ Windows 客户端使用**纯 Rust ONNX Runtime** 运行 MOSS-TTS-Nano INT8 模�
 - **生成流程**：内置 EPUB/PDF 解析、按句切分、SentencePiece 分词、按 token 预算分段、ONNX prefill / decode / codec 推理与 48kHz 单声道 WAV 输出；MP3 或非 1.0x 语速需要本机 PATH 中有 `ffmpeg`。章节音频输出到 `moss/out/<书名>/`，进度、阶段和日志实时显示并可取消。
 - **断点续生成**：按模型、音色、语速、格式与书籍 SHA-256 校验已有 manifest 与章节音频，复用校验一致的章节；不匹配时自动重新生成整书。
 - 生成完成后（默认勾选“生成后自动上传到百度网盘”）通过分片上传到百度网盘 `.db/书籍/audio/<书名>/`，**先上传章节音频，最后上传 `manifest.json`**；也可取消勾选仅生成到本地。完成后可直接点「播放云端音频」在客户端听书播放器中验证。
+- **任务中心（仅桌面端）**：左侧导航「任务」页提供本机持久化任务队列，可添加 MOSS 听书音频任务、查看实时进度与运行日志、取消/删除任务，并在失败、取消或客户端退出后点击「继续任务」恢复生成（复用章节断点续生成）。书架弹窗点击开始后会创建任务并跳转到任务页；任务数据保存在本机 `%APPDATA%\com.jt.workbench\tasks\tasks.json`（不同步到百度网盘），任务串行执行；关闭客户端或崩溃后未完成任务在下次启动时标记为「已中断」，可手动继续。
 - 调试/开发时可用环境变量 `JT_MOSS_MODEL_DIR` 指定本地嵌套模型目录、用 `JT_ONNXRUNTIME_DLL` 指定 `onnxruntime.dll` 路径。`tools/book-audio/generate.py` 不再被 Windows 客户端调用，仅作为高配 PC 命令行备用工具保留。
 
 ## 高配 Windows 命令行工具（备用）

@@ -25,7 +25,7 @@ mod model;
 #[cfg(target_os = "windows")]
 mod tokenizer;
 
-const CANCELLED_MSG: &str = "__jt_moss_cancelled__";
+pub(crate) const CANCELLED_MSG: &str = "__jt_moss_cancelled__";
 const MAX_LOGS: usize = 120;
 
 pub struct VoiceOption {
@@ -119,7 +119,7 @@ impl Default for MossConfig {
 }
 
 impl MossConfig {
-    fn normalized(mut self) -> Self {
+    pub(crate) fn normalized(mut self) -> Self {
         let voice = voice_or_default(&self.voice_id);
         self.voice_id = voice.id.to_string();
         self.voice_label = voice.label.to_string();
@@ -139,7 +139,7 @@ impl MossConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MossGeneratePayload {
     pub book_id: String,
@@ -515,6 +515,8 @@ fn ensure_models_with_progress(
     span_percent: f64,
     prefix: &str,
     log_downloads: bool,
+    progress: &mut dyn FnMut(&str, Option<f64>, &str),
+    log: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
     let base = model::models_base(app)?;
     let mut last_rel = String::new();
@@ -522,7 +524,7 @@ fn ensure_models_with_progress(
         if rel != last_rel {
             last_rel = rel.to_string();
             if log_downloads {
-                append_log(app, &format!("模型文件（{index}/{count}）：{rel}"));
+                (*log)(&format!("模型文件（{index}/{count}）：{rel}"));
             }
         }
         let pct = if total > 0 {
@@ -530,8 +532,7 @@ fn ensure_models_with_progress(
         } else {
             start_percent
         };
-        update_task(
-            app,
+        (*progress)(
             "model",
             Some(pct),
             &format!("{prefix} {index}/{count}：{rel}"),
@@ -547,16 +548,26 @@ fn install_models_inner(app: &AppHandle, cancel: &AtomicBool) -> Result<Value, S
     }
     let base = model::models_base(app)?;
     let dll = model::resolve_runtime_dll(app);
-    update_task(app, "model", Some(1.0), "正在校验离线语音模型…");
-    append_log(
+    let mut progress = |phase: &str, percent: Option<f64>, message: &str| {
+        update_task(app, phase, percent, message);
+    };
+    let mut log = |line: &str| append_log(app, line);
+    progress("model", Some(1.0), "正在校验离线语音模型…");
+    log(&format!(
+        "离线模型目录：{}（共约 {:.0} MB）",
+        base.display(),
+        model::total_bytes() as f64 / 1_048_576.0
+    ));
+    ensure_models_with_progress(
         app,
-        &format!(
-            "离线模型目录：{}（共约 {:.0} MB）",
-            base.display(),
-            model::total_bytes() as f64 / 1_048_576.0
-        ),
-    );
-    ensure_models_with_progress(app, cancel, 2.0, 94.0, "正在准备离线模型", true)?;
+        cancel,
+        2.0,
+        94.0,
+        "正在准备离线模型",
+        true,
+        &mut progress,
+        &mut log,
+    )?;
     if is_cancelled(cancel) {
         return Err(CANCELLED_MSG.into());
     }
@@ -568,9 +579,9 @@ fn install_models_inner(app: &AppHandle, cancel: &AtomicBool) -> Result<Value, S
             )
         }
     };
-    update_task(app, "ready", Some(99.0), "离线语音模型与运行库已就绪");
-    append_log(app, &format!("ONNX Runtime：{}", dll.display()));
-    append_log(app, "离线语音模型校验完成，可以开始生成听书音频");
+    progress("ready", Some(99.0), "离线语音模型与运行库已就绪");
+    log(&format!("ONNX Runtime：{}", dll.display()));
+    log("离线语音模型校验完成，可以开始生成听书音频");
     Ok(json!({
         "model": model::summary(&base, false),
         "runtime": runtime_json(app),
@@ -578,12 +589,14 @@ fn install_models_inner(app: &AppHandle, cancel: &AtomicBool) -> Result<Value, S
 }
 
 #[cfg(target_os = "windows")]
-fn generate_inner(
+fn generate_core(
     app: &AppHandle,
     req: &MossGeneratePayload,
     config: &MossConfig,
     cancel: &AtomicBool,
-) -> Result<(), String> {
+    progress: &mut dyn FnMut(&str, Option<f64>, &str),
+    log: &mut dyn FnMut(&str),
+) -> Result<Value, String> {
     use crate::baidu;
     use crate::book;
     use std::time::Instant as StdInstant;
@@ -592,8 +605,8 @@ fn generate_inner(
         return Err(CANCELLED_MSG.into());
     }
     let started = StdInstant::now();
-    update_task(app, "preparing", Some(2.0), "正在准备书籍文件…");
-    append_log(app, "正在读取书籍文件…");
+    (*progress)("preparing", Some(2.0), "正在准备书籍文件…");
+    (*log)("正在读取书籍文件…");
     let (cached_path, detected_format) = tauri::async_runtime::block_on(
         book::ensure_book_file_for_moss(
             app,
@@ -620,28 +633,34 @@ fn generate_inner(
         .map_err(|e| format!("读取书籍文件信息失败：{e}"))?
         .len();
     let book_sha = model::sha256_file(&cached_path)?;
-    append_log(
-        app,
-        &format!(
-            "书籍：{book_filename}（{}，{:.1} KB）",
-            detected_format.to_ascii_uppercase(),
-            book_size as f64 / 1024.0
-        ),
-    );
+    (*log)(&format!(
+        "书籍：{book_filename}（{}，{:.1} KB）",
+        detected_format.to_ascii_uppercase(),
+        book_size as f64 / 1024.0
+    ));
 
     let runtime_dll = model::resolve_runtime_dll(app).ok_or_else(|| {
         "缺少 ONNX Runtime 运行库（onnxruntime.dll），请重新安装 Windows 客户端".to_string()
     })?;
-    update_task(app, "model", Some(3.0), "正在校验离线语音模型…");
-    append_log(app, "正在校验 MOSS-TTS-Nano ONNX 离线模型…");
-    ensure_models_with_progress(app, cancel, 3.0, 14.0, "正在准备离线模型", true)?;
+    (*progress)("model", Some(3.0), "正在校验离线语音模型…");
+    (*log)("正在校验 MOSS-TTS-Nano ONNX 离线模型…");
+    ensure_models_with_progress(
+        app,
+        cancel,
+        3.0,
+        14.0,
+        "正在准备离线模型",
+        true,
+        progress,
+        log,
+    )?;
     if is_cancelled(cancel) {
         return Err(CANCELLED_MSG.into());
     }
     let model_base = model::models_base(app)?;
 
-    update_task(app, "parse", Some(18.0), "正在解析书籍章节与句子…");
-    append_log(app, "正在解析书籍章节与句子…");
+    (*progress)("parse", Some(18.0), "正在解析书籍章节与句子…");
+    (*log)("正在解析书籍章节与句子…");
     let chapters = books::load_chapters(&cached_path, config.max_chars)?;
     let total_chunks: usize = chapters
         .iter()
@@ -653,14 +672,11 @@ fn generate_inner(
                 .count()
         })
         .sum();
-    append_log(
-        app,
-        &format!(
-            "已解析 {} 章，共 {} 句",
-            chapters.len(),
-            total_chunks
-        ),
-    );
+    (*log)(&format!(
+        "已解析 {} 章，共 {} 句",
+        chapters.len(),
+        total_chunks
+    ));
 
     let out_root = moss_root(app)?.join("out");
     fs::create_dir_all(&out_root).map_err(|e| format!("创建 MOSS 输出目录失败：{e}"))?;
@@ -686,10 +702,10 @@ fn generate_inner(
         &out_root,
         cancel,
         &mut |phase, percent, message| {
-            update_task(app, phase, Some(percent), message);
+            (*progress)(phase, Some(percent), message);
         },
         &mut |line| {
-            append_log(app, line);
+            (*log)(line);
         },
     )?;
     if is_cancelled(cancel) {
@@ -710,19 +726,16 @@ fn generate_inner(
         .filter_map(|path| fs::metadata(path).ok().map(|meta| meta.len()))
         .sum();
     let elapsed = started.elapsed().as_secs_f64();
-    append_log(
-        app,
-        &format!(
-            "音频生成完成：{} 章 / {} 句，输出 {} 个文件（{:.1} MB），耗时 {:.0} 秒",
-            outcome.chapters,
-            outcome.chunks,
-            local_files.len(),
-            local_bytes as f64 / 1_048_576.0,
-            elapsed
-        ),
-    );
+    (*log)(&format!(
+        "音频生成完成：{} 章 / {} 句，输出 {} 个文件（{:.1} MB），耗时 {:.0} 秒",
+        outcome.chapters,
+        outcome.chunks,
+        local_files.len(),
+        local_bytes as f64 / 1_048_576.0,
+        elapsed
+    ));
     if !config.upload {
-        update_task(app, "generated", Some(96.0), "音频已生成到本地（未上传百度网盘）");
+        (*progress)("generated", Some(96.0), "音频已生成到本地（未上传百度网盘）");
         let result = json!({
             "bookId": req.book_id,
             "bookPath": req.path,
@@ -739,14 +752,9 @@ fn generate_inner(
             "files": local_files.len(),
             "bytes": local_bytes,
         });
-        finish_success(
-            app,
-            result,
-            &format!("MOSS 音频已生成到本地（{} 个文件，未上传）", local_files.len()),
-        );
-        return Ok(());
+        return Ok(result);
     }
-    update_task(app, "upload", Some(94.0), "正在上传到百度网盘…");
+    (*progress)("upload", Some(94.0), "正在上传到百度网盘…");
     let cfg = baidu::ensure_config(app, false)?;
     let mut files = local_files;
     if files.is_empty() {
@@ -795,8 +803,7 @@ fn generate_inner(
                 } else {
                     97.0
                 };
-                update_task(
-                    app,
+                (*progress)(
                     "upload",
                     Some(pct),
                     &format!(
@@ -822,17 +829,15 @@ fn generate_inner(
         } else {
             97.0
         };
-        update_task(
-            app,
+        (*progress)(
             "upload",
             Some(pct),
             &format!("已上传 {uploaded_files}/{total_files} 个文件"),
         );
     }
-    append_log(
-        app,
-        &format!("已上传 {uploaded_files} 个文件到百度网盘：{remote_root}"),
-    );
+    (*log)(&format!(
+        "已上传 {uploaded_files} 个文件到百度网盘：{remote_root}"
+    ));
     let result = json!({
         "bookId": req.book_id,
         "bookPath": req.path,
@@ -849,22 +854,56 @@ fn generate_inner(
         "files": uploaded_files,
         "bytes": uploaded_bytes,
     });
-    finish_success(
-        app,
-        result,
-        &format!("MOSS 音频已生成并上传到百度网盘（{uploaded_files} 个文件）"),
-    );
-    Ok(())
+    Ok(result)
+}
+
+/// 供任务中心复用的生成入口：不依赖 MOSS 弹窗的全局任务状态与事件。
+#[cfg(target_os = "windows")]
+pub(crate) fn run_generate_task(
+    app: &AppHandle,
+    payload: &MossGeneratePayload,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&str, Option<f64>, &str),
+    log: &mut dyn FnMut(&str),
+) -> Result<Value, String> {
+    let config = payload.options.clone().normalized();
+    generate_core(app, payload, &config, cancel, progress, log)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn generate_result_message(result: &Value) -> String {
+    let files = result.get("files").and_then(Value::as_u64).unwrap_or(0);
+    let uploaded = result
+        .get("uploaded")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if uploaded {
+        format!("MOSS 音频已生成并上传到百度网盘（{files} 个文件）")
+    } else {
+        format!("MOSS 音频已生成到本地（{files} 个文件，未上传）")
+    }
 }
 
 #[cfg(target_os = "windows")]
 fn run_generation_job(app: AppHandle, payload: MossGeneratePayload, cancel: Arc<AtomicBool>) {
-    let config = payload.options.clone().normalized();
-    if let Err(err) = generate_inner(&app, &payload, &config, &cancel) {
-        if is_cancelled(&cancel) || err == CANCELLED_MSG {
-            finish_cancelled(&app);
-        } else {
-            fail_task(&app, &err);
+    let result = {
+        let mut progress = |phase: &str, percent: Option<f64>, message: &str| {
+            update_task(&app, phase, percent, message);
+        };
+        let mut log = |line: &str| append_log(&app, line);
+        run_generate_task(&app, &payload, &cancel, &mut progress, &mut log)
+    };
+    match result {
+        Ok(value) => {
+            let message = generate_result_message(&value);
+            finish_success(&app, value, &message);
+        }
+        Err(err) => {
+            if is_cancelled(&cancel) || err == CANCELLED_MSG {
+                finish_cancelled(&app);
+            } else {
+                fail_task(&app, &err);
+            }
         }
     }
 }

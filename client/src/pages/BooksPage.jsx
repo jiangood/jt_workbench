@@ -193,7 +193,7 @@ function isSupportedBook(file) {
     return lower.endsWith('.epub') || lower.endsWith('.pdf');
 }
 
-export default function BooksPage({status}) {
+export default function BooksPage({status, onNavigate}) {
     const [books, setBooks] = useState([]);
     const progressFile = useBookProgressFile();
     const syncWarning = useBookProgressSyncError();
@@ -1265,6 +1265,10 @@ export default function BooksPage({status}) {
                     initialBookId={mossBookId}
                     onClose={() => setMossOpen(false)}
                     onPlayCloud={playMossCloud}
+                    onOpenTasks={() => {
+                        setMossOpen(false);
+                        onNavigate?.('tasks');
+                    }}
                 />
             ) : null}
         </div>

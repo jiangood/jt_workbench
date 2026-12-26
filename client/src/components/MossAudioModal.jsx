@@ -89,7 +89,7 @@ function groupVoices(voices) {
     return groups;
 }
 
-export default function MossAudioModal({open, books = [], initialBookId = '', onClose, onPlayCloud}) {
+export default function MossAudioModal({open, books = [], initialBookId = '', onClose, onPlayCloud, onOpenTasks}) {
     const [form, setForm] = useState(DEFAULT_FORM);
     const [bookId, setBookId] = useState(initialBookId || '');
     const [status, setStatus] = useState(null);
@@ -264,18 +264,23 @@ export default function MossAudioModal({open, books = [], initialBookId = '', on
             if (!aliveRef.current) return;
             const config = mergeConfig(saved);
             setForm(config);
-            const snapshot = await api.mossStartGenerate({
-                ...config,
-                bookId: selectedBook.id,
-                path: selectedBook.path,
-                version: selectedBook.version,
+            await api.taskManagerCreate({
+                kind: 'moss_audio',
                 title: selectedBook.title || '',
-                format: selectedBook.format || 'epub',
+                payload: {
+                    ...config,
+                    bookId: selectedBook.id,
+                    path: selectedBook.path,
+                    version: selectedBook.version,
+                    title: selectedBook.title || '',
+                    format: selectedBook.format || 'epub',
+                },
             });
             if (!aliveRef.current) return;
-            setTask(snapshot);
-            if (!config.upload) {
-                setNotice('已按本地模式开始生成，完成后不会上传百度网盘');
+            if (onOpenTasks) {
+                onOpenTasks();
+            } else {
+                setNotice('已添加到「任务」页后台队列，可在任务页查看进度、日志与继续任务');
             }
         } catch (err) {
             if (aliveRef.current) setError(errorText(err));
@@ -448,6 +453,7 @@ export default function MossAudioModal({open, books = [], initialBookId = '', on
                     <p className="field-hint">
                         纯 Rust ONNX Runtime 推理，无需 Python / PyTorch / CUDA；首次使用仅下载约 {model ? formatBytes(Number(model.totalBytes)) : '175 MB'} 的 INT8 模型并校验 SHA-256，之后可完全离线生成。
                         {needsFfmpeg ? ' 当前选择的 MP3 或非 1.0x 语速需要本机 PATH 中有 ffmpeg。' : ''}
+                        点击开始后会在「任务」页创建后台任务，可查看进度、日志，失败/取消/退出后可继续任务。
                     </p>
                 </section>
 
