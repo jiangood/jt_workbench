@@ -1,7 +1,7 @@
 //! 本机持久化任务中心（桌面端）：
 //! - 任务队列与日志保存在本机应用数据目录 `tasks/tasks.json`
-//! - 目前支持 MOSS 听书音频生成任务；单任务串行执行
-//! - 失败/取消/中断/退出后可继续（复用 MOSS 章节断点续生成）
+//! - 支持 MOSS 听书音频生成、知识星球历史回填；单任务串行执行
+//! - 失败/取消/中断/退出后可继续（复用 MOSS 章节断点 / 知识星球游标）
 //! - 通过 `task-manager-event` 向桌面端页面推送任务变更
 
 use crate::store;
@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 
 const KIND_MOSS_AUDIO: &str = "moss_audio";
+const KIND_ZSXQ_BACKFILL: &str = "zsxq_backfill";
 const MAX_LOGS: usize = 600;
 const EVENT_MIN_MS: u64 = 180;
 const SAVE_MIN_MS: u64 = 900;
@@ -267,6 +268,7 @@ fn start_next_if_idle(app: &AppHandle) {
     }
     struct Pending {
         id: String,
+        kind: String,
         payload: Value,
         cancel: Arc<AtomicBool>,
     }
@@ -287,13 +289,18 @@ fn start_next_if_idle(app: &AppHandle) {
         };
         let now = now_ms();
         let id = mgr.tasks[idx].id.clone();
+        let kind = mgr.tasks[idx].kind.clone();
         let payload = mgr.tasks[idx].payload.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         {
             let task = &mut mgr.tasks[idx];
             task.status = "running".into();
             task.phase = "starting".into();
-            task.percent = Some(0.0);
+            task.percent = if task.kind == KIND_ZSXQ_BACKFILL {
+                None
+            } else {
+                Some(0.0)
+            };
             task.message = "任务开始执行…".into();
             task.error.clear();
             task.result = Value::Null;
@@ -312,6 +319,7 @@ fn start_next_if_idle(app: &AppHandle) {
         (
             Pending {
                 id,
+                kind,
                 payload,
                 cancel,
             },
@@ -321,62 +329,153 @@ fn start_next_if_idle(app: &AppHandle) {
     emit_task(app, &snapshot);
     let worker_app = app.clone();
     std::thread::spawn(move || {
-        run_task_worker(worker_app, pending.id, pending.payload, pending.cancel);
+        run_task_worker(
+            worker_app,
+            pending.id,
+            pending.kind,
+            pending.payload,
+            pending.cancel,
+        );
     });
 }
 
 #[cfg(target_os = "windows")]
-fn run_task_worker(app: AppHandle, id: String, payload_value: Value, cancel: Arc<AtomicBool>) {
+fn run_moss_task_record(
+    app: &AppHandle,
+    id: &str,
+    payload_value: Value,
+    cancel: &Arc<AtomicBool>,
+) -> Result<Value, String> {
     use crate::moss;
 
-    let result = match serde_json::from_value::<moss::MossGeneratePayload>(payload_value) {
-        Ok(payload) => {
-            let id_progress = id.clone();
-            let cancel_progress = cancel.clone();
-            let mut progress = |phase: &str, percent: Option<f64>, message: &str| {
-                if cancel_progress.load(Ordering::SeqCst) {
-                    return;
-                }
-                let _ = update_task_record(&app, &id_progress, false, |task| {
-                    if task.status != "running" {
-                        return;
-                    }
-                    task.phase = phase.to_string();
-                    if let Some(value) = percent {
-                        if value.is_finite() {
-                            let clamped = value.clamp(0.0, 100.0);
-                            task.percent = Some(match task.percent {
-                                Some(old) => old.max(clamped),
-                                None => clamped,
-                            });
-                        }
-                    }
-                    if !message.trim().is_empty() {
-                        task.message = message.trim().to_string();
-                    }
-                });
-            };
-            let id_log = id.clone();
-            let cancel_log = cancel.clone();
-            let mut log = |line: &str| {
-                if cancel_log.load(Ordering::SeqCst) {
-                    return;
-                }
-                let _ = update_task_record(&app, &id_log, false, |task| {
-                    if task.status != "running" {
-                        return;
-                    }
-                    push_log(task, line);
-                });
-            };
-            moss::run_generate_task(&app, &payload, &cancel, &mut progress, &mut log)
+    let payload = serde_json::from_value::<moss::MossGeneratePayload>(payload_value)
+        .map_err(|err| format!("任务参数无效：{err}"))?;
+    let id_progress = id.to_string();
+    let cancel_progress = cancel.clone();
+    let mut progress = |phase: &str, percent: Option<f64>, message: &str| {
+        if cancel_progress.load(Ordering::SeqCst) {
+            return;
         }
-        Err(err) => Err(format!("任务参数无效：{err}")),
+        let _ = update_task_record(app, &id_progress, false, |task| {
+            if task.status != "running" {
+                return;
+            }
+            task.phase = phase.to_string();
+            if let Some(value) = percent {
+                if value.is_finite() {
+                    let clamped = value.clamp(0.0, 100.0);
+                    task.percent = Some(match task.percent {
+                        Some(old) => old.max(clamped),
+                        None => clamped,
+                    });
+                }
+            }
+            if !message.trim().is_empty() {
+                task.message = message.trim().to_string();
+            }
+        });
+    };
+    let id_log = id.to_string();
+    let cancel_log = cancel.clone();
+    let mut log = |line: &str| {
+        if cancel_log.load(Ordering::SeqCst) {
+            return;
+        }
+        let _ = update_task_record(app, &id_log, false, |task| {
+            if task.status != "running" {
+                return;
+            }
+            push_log(task, line);
+        });
+    };
+    moss::run_generate_task(app, &payload, cancel.as_ref(), &mut progress, &mut log)
+}
+
+fn run_zsxq_backfill_task(
+    app: &AppHandle,
+    id: &str,
+    cancel: &Arc<AtomicBool>,
+) -> Result<Value, String> {
+    let app_for_hook = app.clone();
+    let id_for_hook = id.to_string();
+    let hook: crate::zsxq::SyncProgressHook = Arc::new(move |payload: Value| {
+        let stage = payload
+            .get("stage")
+            .and_then(Value::as_str)
+            .unwrap_or("backfill")
+            .to_string();
+        let message = payload
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if message.is_empty() {
+            return;
+        }
+        let _ = update_task_record(&app_for_hook, &id_for_hook, false, |task| {
+            if task.status != "running" {
+                return;
+            }
+            task.phase = stage.clone();
+            task.message = message.clone();
+            push_log(task, &message);
+        });
+    });
+    tauri::async_runtime::block_on(crate::zsxq::run_backfill_task(
+        app,
+        cancel.clone(),
+        hook,
+    ))
+}
+
+fn task_result_message(kind: &str, value: &Value) -> String {
+    if kind == KIND_ZSXQ_BACKFILL {
+        return value
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|message| !message.is_empty())
+            .unwrap_or("知识星球历史回填完成")
+            .to_string();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        crate::moss::generate_result_message(value)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (kind, value);
+        "任务已完成".to_string()
+    }
+}
+
+fn run_task_worker(
+    app: AppHandle,
+    id: String,
+    kind: String,
+    payload_value: Value,
+    cancel: Arc<AtomicBool>,
+) {
+    let result = match kind.as_str() {
+        KIND_MOSS_AUDIO => {
+            #[cfg(target_os = "windows")]
+            {
+                run_moss_task_record(&app, &id, payload_value, &cancel)
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let _ = (&app, &id, payload_value, &cancel);
+                Err("MOSS 听书音频任务仅支持 Windows 客户端".to_string())
+            }
+        }
+        KIND_ZSXQ_BACKFILL => run_zsxq_backfill_task(&app, &id, &cancel),
+        _ => Err("暂不支持的任务类型".into()),
     };
 
     match result {
         Ok(value) => {
-            let message = moss::generate_result_message(&value);
+            let message = task_result_message(&kind, &value);
             finish_running(
                 &app,
                 &id,
@@ -389,14 +488,22 @@ fn run_task_worker(app: AppHandle, id: String, payload_value: Value, cancel: Arc
             );
         }
         Err(err) => {
-            if cancel.load(Ordering::SeqCst) || err == moss::CANCELLED_MSG {
+            let cancelled = cancel.load(Ordering::SeqCst)
+                || err == crate::moss::CANCELLED_MSG
+                || err == crate::zsxq::TASK_CANCELLED_MSG;
+            if cancelled {
+                let message = if kind == KIND_ZSXQ_BACKFILL {
+                    "已取消，可点击「继续任务」从上次游标恢复"
+                } else {
+                    "已取消，可点击「继续任务」恢复生成"
+                };
                 finish_running(
                     &app,
                     &id,
                     "cancelled",
                     "cancelled",
                     None,
-                    "已取消，可点击「继续任务」恢复生成",
+                    message,
                     "",
                     Value::Null,
                 );
@@ -414,23 +521,6 @@ fn run_task_worker(app: AppHandle, id: String, payload_value: Value, cancel: Arc
             }
         }
     }
-    start_next_if_idle(&app);
-}
-
-#[cfg(not(target_os = "windows"))]
-fn run_task_worker(app: AppHandle, id: String, _payload: Value, cancel: Arc<AtomicBool>) {
-    let _ = cancel;
-    let message = "MOSS 听书音频任务仅支持 Windows 客户端";
-    finish_running(
-        &app,
-        &id,
-        "failed",
-        "error",
-        None,
-        "任务失败，可点击「继续任务」重试",
-        message,
-        Value::Null,
-    );
     start_next_if_idle(&app);
 }
 
@@ -457,48 +547,89 @@ pub fn task_manager_list(app: AppHandle) -> Result<Value, String> {
 #[tauri::command]
 pub fn task_manager_create(app: AppHandle, input: TaskCreateInput) -> Result<Value, String> {
     ensure_loaded(&app)?;
-    if input.kind != KIND_MOSS_AUDIO {
-        return Err("暂不支持的任务类型".into());
-    }
-    if !cfg!(target_os = "windows") {
-        return Err("MOSS 听书音频任务仅支持 Windows 客户端".into());
-    }
-    let mut req: crate::moss::MossGeneratePayload =
-        serde_json::from_value(input.payload).map_err(|e| format!("任务参数无效：{e}"))?;
-    if req.book_id.trim().is_empty() || req.path.trim().is_empty() || req.version.trim().is_empty() {
-        return Err("书籍信息不完整，请刷新书架后重试".into());
-    }
-    req.options = req.options.clone().normalized();
-    let filename = req
-        .path
-        .rsplit('/')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if filename.is_empty() {
-        return Err("无法读取书籍文件名".into());
-    }
-    let base_title = input
-        .title
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            let title = req.title.trim();
-            if title.is_empty() {
-                None
-            } else {
-                Some(title.to_string())
+    let (kind, title, payload, initial_logs, percent): (String, String, Value, Vec<String>, Option<f64>) =
+        match input.kind.as_str() {
+            KIND_MOSS_AUDIO => {
+                if !cfg!(target_os = "windows") {
+                    return Err("MOSS 听书音频任务仅支持 Windows 客户端".into());
+                }
+                let mut req: crate::moss::MossGeneratePayload =
+                    serde_json::from_value(input.payload).map_err(|e| format!("任务参数无效：{e}"))?;
+                if req.book_id.trim().is_empty()
+                    || req.path.trim().is_empty()
+                    || req.version.trim().is_empty()
+                {
+                    return Err("书籍信息不完整，请刷新书架后重试".into());
+                }
+                req.options = req.options.clone().normalized();
+                let filename = req
+                    .path
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if filename.is_empty() {
+                    return Err("无法读取书籍文件名".into());
+                }
+                let base_title = input
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        let title = req.title.trim();
+                        if title.is_empty() {
+                            None
+                        } else {
+                            Some(title.to_string())
+                        }
+                    })
+                    .unwrap_or_else(|| filename.clone());
+                (
+                    KIND_MOSS_AUDIO.to_string(),
+                    format!("听书音频 · {base_title}"),
+                    serde_json::to_value(&req).map_err(|e| e.to_string())?,
+                    vec!["任务已添加，等待开始".into()],
+                    Some(0.0),
+                )
             }
-        })
-        .unwrap_or_else(|| filename.clone());
-    let title = format!("听书音频 · {base_title}");
-    let payload = serde_json::to_value(&req).map_err(|e| e.to_string())?;
+            KIND_ZSXQ_BACKFILL => {
+                if cfg!(target_os = "android") {
+                    return Err("知识星球历史回填任务仅支持桌面端".into());
+                }
+                let title = input
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| "知识星球历史回填".to_string());
+                (
+                    KIND_ZSXQ_BACKFILL.to_string(),
+                    title,
+                    json!({"mode": "backfill"}),
+                    vec!["任务已添加，等待开始（从当前游标继续向前回填）".into()],
+                    None,
+                )
+            }
+            _ => return Err("暂不支持的任务类型".into()),
+        };
 
     let record = {
         let mut mgr = lock_manager();
+        if kind == KIND_ZSXQ_BACKFILL
+            && mgr
+                .tasks
+                .iter()
+                .any(|task| {
+                    task.kind == KIND_ZSXQ_BACKFILL
+                        && (task.status == "queued" || task.status == "running")
+                })
+        {
+            return Err("已有排队或运行中的知识星球历史回填任务".into());
+        }
         let now = now_ms();
         let mut id = format!("task_{now}");
         let mut suffix = 1u32;
@@ -508,15 +639,15 @@ pub fn task_manager_create(app: AppHandle, input: TaskCreateInput) -> Result<Val
         }
         let task = TaskRecord {
             id,
-            kind: KIND_MOSS_AUDIO.into(),
+            kind,
             title,
             status: "queued".into(),
             phase: "queued".into(),
-            percent: Some(0.0),
+            percent,
             message: "已加入队列，等待开始…".into(),
             error: String::new(),
             payload,
-            logs: vec!["任务已添加，等待开始".into()],
+            logs: initial_logs,
             result: Value::Null,
             created_at: now,
             updated_at: now,
@@ -530,13 +661,11 @@ pub fn task_manager_create(app: AppHandle, input: TaskCreateInput) -> Result<Val
         if let Err(err) = persist_locked(&mgr) {
             eprintln!("[tasks] 保存任务数据失败：{err}");
         }
-        let snapshot = mgr
-            .tasks
+        mgr.tasks
             .iter()
             .find(|task| task.id == task_id)
             .cloned()
-            .expect("new task exists");
-        snapshot
+            .expect("new task exists")
     };
     emit_task(&app, &record);
     start_next_if_idle(&app);
@@ -560,14 +689,19 @@ pub fn task_manager_continue(app: AppHandle, id: String) -> Result<Value, String
         let status = mgr.tasks[idx].status.clone();
         match status.as_str() {
             "failed" | "cancelled" | "interrupted" => {
-                if mgr.tasks[idx].kind != KIND_MOSS_AUDIO {
+                let kind = mgr.tasks[idx].kind.clone();
+                if kind != KIND_MOSS_AUDIO && kind != KIND_ZSXQ_BACKFILL {
                     return Err("暂不支持继续该类型任务".into());
                 }
                 let now = now_ms();
                 let task = &mut mgr.tasks[idx];
                 task.status = "queued".into();
                 task.phase = "queued".into();
-                task.percent = Some(0.0);
+                task.percent = if kind == KIND_ZSXQ_BACKFILL {
+                    None
+                } else {
+                    Some(0.0)
+                };
                 task.message = "已重新加入队列，等待开始…".into();
                 task.error.clear();
                 task.result = Value::Null;
@@ -716,6 +850,19 @@ mod tests {
         assert!(task.logs.first().unwrap().starts_with("line 50"));
         push_log(&mut task, &"x".repeat(1500));
         assert_eq!(task.logs.last().unwrap().chars().count(), 1001);
+    }
+
+    #[test]
+    fn zsxq_result_message_prefers_server_message() {
+        let value = json!({"status": "SUCCESS", "message": "历史回填完成：新话题 3 条"});
+        assert_eq!(
+            task_result_message(KIND_ZSXQ_BACKFILL, &value),
+            "历史回填完成：新话题 3 条"
+        );
+        assert_eq!(
+            task_result_message(KIND_ZSXQ_BACKFILL, &json!({"status": "SUCCESS"})),
+            "知识星球历史回填完成"
+        );
     }
 
     #[test]

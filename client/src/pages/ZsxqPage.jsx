@@ -173,7 +173,7 @@ function TopicCard({item, onOpen}) {
     );
 }
 
-export default function ZsxqPage() {
+export default function ZsxqPage({onNavigate}) {
     const [overview, setOverview] = useState(null);
     const [overviewLoading, setOverviewLoading] = useState(true);
     const [tab, setTab] = useState('feed');
@@ -517,13 +517,28 @@ export default function ZsxqPage() {
             openConfigModal();
             return;
         }
+        if (mode === 'backfill') {
+            setMessage('');
+            try {
+                await api.taskManagerCreate({
+                    kind: 'zsxq_backfill',
+                    title: '知识星球历史回填',
+                    payload: {mode: 'backfill'},
+                });
+                showMessage('已添加知识星球历史回填任务，可在「任务」页查看进度与日志');
+                onNavigate?.('tasks');
+            } catch (err) {
+                showMessage(`添加历史回填任务失败：${errorText(err)}`, 'error');
+            }
+            return;
+        }
         setSyncBusy(true);
-        setSyncProgress(mode === 'backfill' ? '正在准备历史回填…' : '正在准备同步…');
+        setSyncProgress('正在准备同步…');
         setMessage('');
         try {
-            const result = await api.zsxqSync(mode);
+            const result = await api.zsxqSync('incremental');
             const status = result?.status;
-            const text = result?.message || (mode === 'backfill' ? '历史回填完成' : '同步完成');
+            const text = result?.message || '同步完成';
             showMessage(text, status === 'FAILED' ? 'error' : (status === 'SKIPPED' || status === 'COOLDOWN' ? 'warn' : 'info'));
             await refreshOverview();
             if (tab === 'feed') {

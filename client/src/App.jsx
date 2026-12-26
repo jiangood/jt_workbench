@@ -178,7 +178,7 @@ export default function App() {
         if (page === 'netdisk') return <NetdiskPage status={status}/>;
         if (page === 'books') return <BooksPage status={status} onNavigate={navigate}/>;
         if (page === 'music') return <MusicPage status={status} onOpenPlayer={() => setPlayerOpen(true)}/>;
-        if (page === 'zsxq') return <ZsxqPage/>;
+        if (page === 'zsxq') return <ZsxqPage onNavigate={navigate}/>;
         if (page === 'reminders') return <RemindersPage status={status} onBack={goBack}/>;
         if (page === 'stock') return <StockPage status={status}/>;
         if (page === 'tasks') return <TasksPage status={status}/>;

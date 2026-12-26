@@ -51,6 +51,26 @@ static SYNC_CANCEL: AtomicBool = AtomicBool::new(false);
 static STORE_LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
 static IMAGE_CLIENT: OnceLock<Client> = OnceLock::new();
 static ACTIVE_TASK: OnceLock<Mutex<Option<Arc<BackgroundTask>>>> = OnceLock::new();
+static PROGRESS_HOOK: OnceLock<Mutex<Option<SyncProgressHook>>> = OnceLock::new();
+
+pub(crate) const TASK_CANCELLED_MSG: &str = "__jt_zsxq_cancelled__";
+
+/// 任务中心接入知识星球同步进度/日志的回调钩子。
+pub(crate) type SyncProgressHook = Arc<dyn Fn(Value) + Send + Sync>;
+
+fn progress_hook_slot() -> &'static Mutex<Option<SyncProgressHook>> {
+    PROGRESS_HOOK.get_or_init(|| Mutex::new(None))
+}
+
+fn set_progress_hook(hook: Option<SyncProgressHook>) {
+    if let Ok(mut slot) = progress_hook_slot().lock() {
+        *slot = hook;
+    }
+}
+
+fn current_progress_hook() -> Option<SyncProgressHook> {
+    progress_hook_slot().lock().ok().and_then(|slot| slot.clone())
+}
 
 fn active_task_slot() -> &'static Mutex<Option<Arc<BackgroundTask>>> {
     ACTIVE_TASK.get_or_init(|| Mutex::new(None))
@@ -2353,6 +2373,9 @@ impl ApiClient {
 
 fn emit_progress(app: &AppHandle, payload: Value) {
     let _ = app.emit("zsxq-sync-progress", payload.clone());
+    if let Some(hook) = current_progress_hook() {
+        hook(payload.clone());
+    }
     if let Some(task) = active_task() {
         let message = payload
             .get("message")
@@ -3704,30 +3727,18 @@ pub fn zsxq_cancel_sync() -> Value {
     }
 }
 
-#[tauri::command]
-pub async fn zsxq_sync(app: AppHandle, mode: Option<String>) -> Result<Value, String> {
-    let Some(_guard) = try_start_sync() else {
-        return Ok(json!({
-            "status": "SKIPPED",
-            "message": "知识星球同步跳过（另一轮同步正在执行）",
-        }));
-    };
-    SYNC_CANCEL.store(false, Ordering::SeqCst);
-    let backfill = mode
-        .as_deref()
-        .map(|m| m.eq_ignore_ascii_case("backfill"))
-        .unwrap_or(false);
-    if baidu_authorized(&app) {
-        let _ = cloud_pull_inner(&app).await;
+async fn sync_core(app: &AppHandle, backfill: bool) -> Result<Value, String> {
+    if baidu_authorized(app) {
+        let _ = cloud_pull_inner(app).await;
     }
-    let cookie = load_cookie(&app)?;
+    let cookie = load_cookie(app)?;
     if cookie.is_empty() {
         return Ok(json!({
             "status": "SKIPPED",
             "message": "未配置知识星球 Cookie，请先配置后再同步",
         }));
     }
-    let mut meta = load_meta(&app)?;
+    let mut meta = load_meta(app)?;
     if let Some(cooling) = cooldown_message(&meta) {
         return Ok(json!({"status": "COOLDOWN", "message": cooling}));
     }
@@ -3740,45 +3751,26 @@ pub async fn zsxq_sync(app: AppHandle, mode: Option<String>) -> Result<Value, St
             }));
         }
     };
-    let task = Arc::new(
-        BackgroundTask::start(
-            "zsxq-sync",
-            if backfill {
-                "知识星球历史回填"
-            } else {
-                "知识星球同步"
-            },
-            if backfill {
-                "正在准备历史回填…"
-            } else {
-                "正在准备同步…"
-            },
-            None,
-        )
-        .await,
-    );
-    set_active_task(Some(task.clone()));
-    let cancel_watcher_stop = spawn_cancel_watcher(task.clone());
-    let images = images_dir(&app)?;
+    let images = images_dir(app)?;
     emit_progress(
-        &app,
+        app,
         json!({"stage": "start", "message": if backfill { "正在准备知识星球历史回填…" } else { "正在准备知识星球同步…" }}),
     );
     let result: Result<SyncStats, SyncError> = async {
         refresh_groups(&mut client, &mut meta).await?;
-        save_meta(&app, &meta).map_err(|e| SyncError::new(-1, e))?;
+        save_meta(app, &meta).map_err(|e| SyncError::new(-1, e))?;
         let mut stats = SyncStats::new();
         if backfill {
-            sync_topics_backfill(&app, &mut client, &mut meta, &images, &mut stats).await?;
-            sync_columns(&app, &mut client, &mut meta, &images, true, &mut stats).await?;
+            sync_topics_backfill(app, &mut client, &mut meta, &images, &mut stats).await?;
+            sync_columns(app, &mut client, &mut meta, &images, true, &mut stats).await?;
         } else {
-            sync_topics_incremental(&app, &mut client, &mut meta, &images, &mut stats).await?;
+            sync_topics_incremental(app, &mut client, &mut meta, &images, &mut stats).await?;
             let now = now_ms();
             if now - meta.columns_last_ok >= COLUMN_SYNC_INTERVAL_MS {
-                sync_columns(&app, &mut client, &mut meta, &images, false, &mut stats).await?;
+                sync_columns(app, &mut client, &mut meta, &images, false, &mut stats).await?;
             } else {
                 emit_progress(
-                    &app,
+                    app,
                     json!({"stage": "done", "message": "专栏未到同步间隔（24 小时），本轮跳过"}),
                 );
             }
@@ -3800,8 +3792,8 @@ pub async fn zsxq_sync(app: AppHandle, mode: Option<String>) -> Result<Value, St
                 stats.columns
             );
             meta.last_sync_message = message.clone();
-            save_meta(&app, &meta)?;
-            emit_progress(&app, json!({"stage": "done", "message": message}));
+            save_meta(app, &meta)?;
+            emit_progress(app, json!({"stage": "done", "message": message}));
             json!({
                 "status": "SUCCESS",
                 "message": message,
@@ -3813,15 +3805,15 @@ pub async fn zsxq_sync(app: AppHandle, mode: Option<String>) -> Result<Value, St
         }
         Err(err) if err.cancelled => {
             meta.last_sync_message = "已取消同步".into();
-            save_meta(&app, &meta)?;
-            emit_progress(&app, json!({"stage": "cancelled", "message": "已取消同步"}));
+            save_meta(app, &meta)?;
+            emit_progress(app, json!({"stage": "cancelled", "message": "已取消同步"}));
             json!({"status": "SKIPPED", "message": "已取消同步"})
         }
         Err(err) if err.is_risk() => {
             let message = enter_cooldown(&mut meta, &err);
             meta.last_sync_message = message.clone();
-            save_meta(&app, &meta)?;
-            emit_progress(&app, json!({"stage": "cooldown", "message": message}));
+            save_meta(app, &meta)?;
+            emit_progress(app, json!({"stage": "cooldown", "message": message}));
             json!({"status": "COOLDOWN", "message": message})
         }
         Err(err) => {
@@ -3831,16 +3823,113 @@ pub async fn zsxq_sync(app: AppHandle, mode: Option<String>) -> Result<Value, St
                 format!("知识星球同步失败（code={}）：{}", err.code, err.message)
             };
             meta.last_sync_message = message.clone();
-            save_meta(&app, &meta)?;
-            emit_progress(&app, json!({"stage": "error", "message": message}));
+            save_meta(app, &meta)?;
+            emit_progress(app, json!({"stage": "error", "message": message}));
             json!({"status": "FAILED", "message": message})
         }
     };
     let include_images = value.get("status").and_then(|v| v.as_str()) == Some("SUCCESS");
-    let push = cloud_push_all(&app, include_images).await;
+    let push = cloud_push_all(app, include_images).await;
     attach_cloud_warning(&mut value, push);
+    Ok(value)
+}
+
+/// 任务中心复用入口：执行知识星球历史回填并转发进度到任务回调。
+pub(crate) async fn run_backfill_task(
+    app: &AppHandle,
+    cancel: Arc<AtomicBool>,
+    hook: SyncProgressHook,
+) -> Result<Value, String> {
+    let Some(_guard) = try_start_sync() else {
+        return Err("知识星球同步/历史回填正在运行，请等待完成后再试".into());
+    };
+    SYNC_CANCEL.store(false, Ordering::SeqCst);
+    set_progress_hook(Some(hook));
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_for_watcher = stop.clone();
+    let cancel_for_watcher = cancel.clone();
+    let watcher = tauri::async_runtime::spawn(async move {
+        while !stop_for_watcher.load(Ordering::SeqCst) {
+            if cancel_for_watcher.load(Ordering::SeqCst) {
+                SYNC_CANCEL.store(true, Ordering::SeqCst);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    });
+    let result = sync_core(app, true).await;
+    stop.store(true, Ordering::SeqCst);
+    let _ = watcher.await;
+    set_progress_hook(None);
+    let value = match result {
+        Ok(value) => value,
+        Err(err) => {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(TASK_CANCELLED_MSG.to_string());
+            }
+            return Err(err);
+        }
+    };
+    let status = value
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if status == "SUCCESS" {
+        return Ok(value);
+    }
+    let message = value
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("知识星球历史回填未完成")
+        .to_string();
+    if cancel.load(Ordering::SeqCst) || (status == "SKIPPED" && message.contains("取消")) {
+        return Err(TASK_CANCELLED_MSG.to_string());
+    }
+    Err(message)
+}
+
+#[tauri::command]
+pub async fn zsxq_sync(app: AppHandle, mode: Option<String>) -> Result<Value, String> {
+    let Some(_guard) = try_start_sync() else {
+        return Ok(json!({
+            "status": "SKIPPED",
+            "message": "知识星球同步跳过（另一轮同步正在执行）",
+        }));
+    };
+    SYNC_CANCEL.store(false, Ordering::SeqCst);
+    let backfill = mode
+        .as_deref()
+        .map(|m| m.eq_ignore_ascii_case("backfill"))
+        .unwrap_or(false);
+    let task = Arc::new(
+        BackgroundTask::start(
+            "zsxq-sync",
+            if backfill {
+                "知识星球历史回填"
+            } else {
+                "知识星球同步"
+            },
+            if backfill {
+                "正在准备历史回填…"
+            } else {
+                "正在准备同步…"
+            },
+            None,
+        )
+        .await,
+    );
+    set_active_task(Some(task.clone()));
+    let cancel_watcher_stop = spawn_cancel_watcher(task.clone());
+    let value = sync_core(&app, backfill).await;
     set_active_task(None);
     cancel_watcher_stop.store(true, Ordering::SeqCst);
+    let value = match value {
+        Ok(value) => value,
+        Err(err) => {
+            task.finish(false, &err).await;
+            return Err(err);
+        }
+    };
     let success = value.get("status").and_then(Value::as_str) == Some("SUCCESS");
     let finish_message = value
         .get("message")

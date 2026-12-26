@@ -55,6 +55,11 @@ const PHASE_LABELS = {
     reuse: '复用已完成章节',
     upload: '上传百度网盘',
     generated: '已生成到本地',
+    start: '准备任务',
+    backfill: '历史回填',
+    columns: '同步专栏',
+    cloud: '同步百度网盘',
+    cooldown: '风控冷却',
     done: '已完成',
     error: '失败',
     cancelled: '已取消',
@@ -101,6 +106,7 @@ function formatTime(ms) {
 
 function taskStatusLabel(task) {
     if (task.kind === 'moss_audio') return 'MOSS 听书音频';
+    if (task.kind === 'zsxq_backfill') return '知识星球历史回填';
     return task.kind || '任务';
 }
 
@@ -115,6 +121,8 @@ export default function TasksPage({status}) {
     const [logsOpenId, setLogsOpenId] = useState('');
     const [editorOpen, setEditorOpen] = useState(false);
     const [editorError, setEditorError] = useState('');
+    const [taskType, setTaskType] = useState('moss_audio');
+    const [zsxqInfo, setZsxqInfo] = useState(null);
     const [books, setBooks] = useState([]);
     const [booksLoading, setBooksLoading] = useState(false);
     const [voices, setVoices] = useState(FALLBACK_VOICES);
@@ -238,11 +246,19 @@ export default function TasksPage({status}) {
                 /* ignore */
             }
         }
+        try {
+            const info = await api.zsxqStatus();
+            if (aliveRef.current) setZsxqInfo(info && typeof info === 'object' ? info : null);
+        } catch {
+            if (aliveRef.current) setZsxqInfo(null);
+        }
     }, []);
 
     const openEditor = () => {
         setEditorOpen(true);
         setEditorError('');
+        setTaskType('moss_audio');
+        setZsxqInfo(null);
         setNotice('');
         setError('');
         void loadEditorData();
@@ -263,29 +279,47 @@ export default function TasksPage({status}) {
 
     const submitTask = async () => {
         if (saving) return;
-        if (!selectedBook) {
+        if (taskType === 'zsxq_backfill') {
+            if (zsxqInfo?.configured === false) {
+                setEditorError('尚未配置知识星球 Cookie，请先到「星球」页完成配置');
+                return;
+            }
+            if (zsxqInfo?.syncRunning) {
+                setEditorError('当前有知识星球同步/回填正在运行，请等待结束后再添加');
+                return;
+            }
+        } else if (!selectedBook) {
             setEditorError('请先选择一本书');
             return;
         }
         setSaving(true);
         setEditorError('');
         try {
-            const saved = await api.mossConfigSave(mergeConfig(form));
-            if (!aliveRef.current) return;
-            const config = mergeConfig(saved);
-            setForm(config);
-            const created = await api.taskManagerCreate({
-                kind: 'moss_audio',
-                title: selectedBook.title || '',
-                payload: {
-                    ...config,
-                    bookId: selectedBook.id,
-                    path: selectedBook.path,
-                    version: selectedBook.version,
+            let created = null;
+            if (taskType === 'zsxq_backfill') {
+                created = await api.taskManagerCreate({
+                    kind: 'zsxq_backfill',
+                    title: '知识星球历史回填',
+                    payload: {mode: 'backfill'},
+                });
+            } else {
+                const saved = await api.mossConfigSave(mergeConfig(form));
+                if (!aliveRef.current) return;
+                const config = mergeConfig(saved);
+                setForm(config);
+                created = await api.taskManagerCreate({
+                    kind: 'moss_audio',
                     title: selectedBook.title || '',
-                    format: selectedBook.format || 'epub',
-                },
-            });
+                    payload: {
+                        ...config,
+                        bookId: selectedBook.id,
+                        path: selectedBook.path,
+                        version: selectedBook.version,
+                        title: selectedBook.title || '',
+                        format: selectedBook.format || 'epub',
+                    },
+                });
+            }
             if (!aliveRef.current) return;
             if (created?.id) applyTask(created);
             setEditorOpen(false);
@@ -424,7 +458,7 @@ export default function TasksPage({status}) {
                 <div className="card tasks-empty">
                     <h3>还没有任务</h3>
                     <p className="muted">
-                        可添加 MOSS 听书音频生成任务，使用 Windows 内置 ONNX 模型离线合成并上传到百度网盘。
+                        可添加 MOSS 听书音频生成任务或知识星球历史回填任务，任务队列与日志保存在本机，失败/取消/中断后可继续。
                     </p>
                     <button className="btn primary" onClick={openEditor}>＋ 添加任务</button>
                 </div>
@@ -432,7 +466,11 @@ export default function TasksPage({status}) {
 
             <div className="tasks-list">
                 {tasks.map((task) => {
-                    const percent = Number.isFinite(Number(task.percent))
+                    const hasPercent = task.percent !== null
+                        && task.percent !== undefined
+                        && task.percent !== ''
+                        && Number.isFinite(Number(task.percent));
+                    const percent = hasPercent
                         ? Math.max(0, Math.min(100, Number(task.percent)))
                         : null;
                     const active = task.status === 'running' || task.status === 'queued';
@@ -449,10 +487,16 @@ export default function TasksPage({status}) {
                                     <h3>{task.title || '未命名任务'}</h3>
                                     <div className="tasks-item-meta">
                                         <span>{taskStatusLabel(task)}</span>
-                                        {payload.voiceLabel ? <span>音色：{payload.voiceLabel}</span> : null}
-                                        {payload.speed ? <span>{Number(payload.speed)}x</span> : null}
-                                        {payload.audioFormat ? <span>{String(payload.audioFormat).toUpperCase()}</span> : null}
-                                        {payload.upload === false ? <span>仅本地</span> : <span>自动上传</span>}
+                                        {task.kind === 'zsxq_backfill' ? (
+                                            <span>历史话题 + 评论 + 专栏</span>
+                                        ) : (
+                                            <>
+                                                {payload.voiceLabel ? <span>音色：{payload.voiceLabel}</span> : null}
+                                                {payload.speed ? <span>{Number(payload.speed)}x</span> : null}
+                                                {payload.audioFormat ? <span>{String(payload.audioFormat).toUpperCase()}</span> : null}
+                                                {payload.upload === false ? <span>仅本地</span> : <span>自动上传</span>}
+                                            </>
+                                        )}
                                         {task.createdAt ? <span>创建于 {formatTime(task.createdAt)}</span> : null}
                                     </div>
                                 </div>
@@ -480,11 +524,22 @@ export default function TasksPage({status}) {
                             {task.status === 'success' && result ? (
                                 <div className="tasks-result">
                                     <div>
-                                        <strong>{result.uploaded === false ? '已生成到本地' : '已上传到百度网盘'}</strong>
+                                        <strong>
+                                            {task.kind === 'zsxq_backfill'
+                                                ? '历史回填已完成'
+                                                : (result.uploaded === false ? '已生成到本地' : '已上传到百度网盘')}
+                                        </strong>
                                         <p className="field-hint">
-                                            {result.uploaded === false ? (result.localDir || '') : (result.remoteDir || '')}
-                                            {result.files ? ` · ${result.files} 个文件` : ''}
-                                            {result.bytes ? ` · ${formatBytes(Number(result.bytes))}` : ''}
+                                            {task.kind === 'zsxq_backfill'
+                                                ? (result.message
+                                                    || `新话题 ${Number(result.addedTopics || 0)} 条 · 新评论 ${Number(result.addedComments || 0)} 条 · 专栏 ${Number(result.columns || 0)} 个`)
+                                                : (
+                                                    <>
+                                                        {result.uploaded === false ? (result.localDir || '') : (result.remoteDir || '')}
+                                                        {result.files ? ` · ${result.files} 个文件` : ''}
+                                                        {result.bytes ? ` · ${formatBytes(Number(result.bytes))}` : ''}
+                                                    </>
+                                                )}
                                         </p>
                                     </div>
                                 </div>
@@ -540,13 +595,19 @@ export default function TasksPage({status}) {
 
             <Modal
                 open={editorOpen}
-                title="添加任务 · MOSS 听书音频"
+                title={taskType === 'zsxq_backfill' ? '添加任务 · 知识星球历史回填' : '添加任务 · MOSS 听书音频'}
                 onClose={saving ? undefined : () => setEditorOpen(false)}
                 width={620}
                 footer={(
                     <>
                         <button className="btn" onClick={() => setEditorOpen(false)} disabled={saving}>取消</button>
-                        <button className="btn primary" onClick={submitTask} disabled={saving || booksLoading || !selectedBook}>
+                        <button
+                            className="btn primary"
+                            onClick={submitTask}
+                            disabled={saving || (taskType === 'moss_audio'
+                                ? (booksLoading || !selectedBook)
+                                : (zsxqInfo?.configured === false || !!zsxqInfo?.syncRunning))}
+                        >
                             {saving ? '添加中…' : '添加并开始'}
                         </button>
                     </>
@@ -555,122 +616,173 @@ export default function TasksPage({status}) {
                 <div className="moss-modal">
                     <section className="moss-section">
                         <div className="moss-section-head">
-                            <h3>选择书籍</h3>
-                            <span className="muted small">任务会按书籍断点续生成，完成后上传到百度网盘云端听书目录</span>
+                            <h3>任务类型</h3>
                         </div>
-                        {booksLoading ? (
-                            <p className="field-hint">正在读取书架…</p>
-                        ) : books.length ? (
-                            <select
-                                className="select moss-grow"
-                                value={bookId}
-                                onChange={(e) => setBookId(e.target.value)}
-                                disabled={saving}
-                                aria-label="选择要生成 MOSS 音频的书籍"
-                            >
-                                {books.map((book) => (
-                                    <option key={book.id} value={book.id}>
-                                        {book.title || '未命名书籍'}（{String(book.format || 'epub').toUpperCase()}）
-                                    </option>
-                                ))}
-                            </select>
-                        ) : (
-                            <p className="field-hint">书架为空或无法读取，请先在「书籍」页刷新书架。</p>
-                        )}
-                        {selectedBook ? (
-                            <p className="field-hint">
-                                输出目录：<code>.db/书籍/audio/{String(selectedBook.path || '').split('/').pop() || selectedBook.title}</code>
-                                {Number(selectedBook.size) > 0 ? ` · 书籍 ${formatBytes(Number(selectedBook.size))}` : ''}
-                            </p>
-                        ) : null}
+                        <select
+                            className="select moss-grow"
+                            value={taskType}
+                            onChange={(e) => {
+                                setTaskType(e.target.value);
+                                setEditorError('');
+                            }}
+                            disabled={saving}
+                            aria-label="选择任务类型"
+                        >
+                            <option value="moss_audio">MOSS 听书音频（Windows ONNX 离线生成）</option>
+                            <option value="zsxq_backfill">知识星球历史回填（话题 / 评论 / 专栏）</option>
+                        </select>
                     </section>
 
-                    <section className="moss-section">
-                        <div className="moss-section-head">
-                            <h3>任务设置</h3>
-                        </div>
-                        <div className="moss-form-grid">
-                            <label>
-                                <span>内置音色（18 个）</span>
-                                <select
-                                    className="select"
-                                    value={form.voiceId}
-                                    onChange={(e) => chooseVoice(e.target.value)}
-                                    disabled={saving}
-                                >
-                                    {voiceGroups.map(({group, items}) => (
-                                        <optgroup key={group} label={group}>
-                                            {items.map((voice) => (
-                                                <option key={voice.id} value={voice.id}>{voice.label}</option>
+                    {taskType === 'moss_audio' ? (
+                        <>
+                            <section className="moss-section">
+                                <div className="moss-section-head">
+                                    <h3>选择书籍</h3>
+                                    <span className="muted small">任务会按书籍断点续生成，完成后上传到百度网盘云端听书目录</span>
+                                </div>
+                                {booksLoading ? (
+                                    <p className="field-hint">正在读取书架…</p>
+                                ) : books.length ? (
+                                    <select
+                                        className="select moss-grow"
+                                        value={bookId}
+                                        onChange={(e) => setBookId(e.target.value)}
+                                        disabled={saving}
+                                        aria-label="选择要生成 MOSS 音频的书籍"
+                                    >
+                                        {books.map((book) => (
+                                            <option key={book.id} value={book.id}>
+                                                {book.title || '未命名书籍'}（{String(book.format || 'epub').toUpperCase()}）
+                                            </option>
+                                        ))}
+                                    </select>
+                                ) : (
+                                    <p className="field-hint">书架为空或无法读取，请先在「书籍」页刷新书架。</p>
+                                )}
+                                {selectedBook ? (
+                                    <p className="field-hint">
+                                        输出目录：<code>.db/书籍/audio/{String(selectedBook.path || '').split('/').pop() || selectedBook.title}</code>
+                                        {Number(selectedBook.size) > 0 ? ` · 书籍 ${formatBytes(Number(selectedBook.size))}` : ''}
+                                    </p>
+                                ) : null}
+                            </section>
+
+                            <section className="moss-section">
+                                <div className="moss-section-head">
+                                    <h3>任务设置</h3>
+                                </div>
+                                <div className="moss-form-grid">
+                                    <label>
+                                        <span>内置音色（18 个）</span>
+                                        <select
+                                            className="select"
+                                            value={form.voiceId}
+                                            onChange={(e) => chooseVoice(e.target.value)}
+                                            disabled={saving}
+                                        >
+                                            {voiceGroups.map(({group, items}) => (
+                                                <optgroup key={group} label={group}>
+                                                    {items.map((voice) => (
+                                                        <option key={voice.id} value={voice.id}>{voice.label}</option>
+                                                    ))}
+                                                </optgroup>
                                             ))}
-                                        </optgroup>
-                                    ))}
-                                </select>
-                            </label>
-                            <label>
-                                <span>语速</span>
-                                <select
-                                    className="select"
-                                    value={String(speedValue)}
-                                    onChange={(e) => updateForm({speed: Number(e.target.value)})}
-                                    disabled={saving}
-                                >
-                                    {SPEED_OPTIONS.map((value) => (
-                                        <option key={value} value={String(value)}>{value}x</option>
-                                    ))}
-                                    {!SPEED_OPTIONS.includes(speedValue) ? (
-                                        <option value={String(speedValue)}>{speedValue}x</option>
-                                    ) : null}
-                                </select>
-                            </label>
-                            <label>
-                                <span>音频格式</span>
-                                <select
-                                    className="select"
-                                    value={form.audioFormat}
-                                    onChange={(e) => updateForm({audioFormat: e.target.value})}
-                                    disabled={saving}
-                                >
-                                    <option value="wav">WAV（推荐，无需外部工具）</option>
-                                    <option value="mp3">MP3（需要本机 ffmpeg）</option>
-                                </select>
-                            </label>
-                            <label>
-                                <span>音色说明</span>
-                                <input
-                                    className="input"
-                                    value={form.voiceLabel}
-                                    readOnly
-                                    tabIndex={-1}
-                                    aria-label="当前音色说明"
-                                />
-                            </label>
-                        </div>
-                        <div className="moss-checks">
-                            <label className="moss-check">
-                                <input
-                                    type="checkbox"
-                                    checked={form.resume !== false}
-                                    onChange={(e) => updateForm({resume: e.target.checked})}
-                                    disabled={saving}
-                                />
-                                <span>断点续生成（复用校验一致的章节）</span>
-                            </label>
-                            <label className="moss-check">
-                                <input
-                                    type="checkbox"
-                                    checked={form.upload !== false}
-                                    onChange={(e) => updateForm({upload: e.target.checked})}
-                                    disabled={saving}
-                                />
-                                <span>生成后自动上传到百度网盘</span>
-                            </label>
-                        </div>
-                        <p className="field-hint">
-                            纯 Rust ONNX Runtime 推理，无需 Python / PyTorch / CUDA；模型缺失时会自动下载并校验约 175 MB 的 INT8 模型。
-                            {needsFfmpeg ? ' 当前选择的 MP3 或非 1.0x 语速需要本机 PATH 中有 ffmpeg。' : ''}
-                        </p>
-                    </section>
+                                        </select>
+                                    </label>
+                                    <label>
+                                        <span>语速</span>
+                                        <select
+                                            className="select"
+                                            value={String(speedValue)}
+                                            onChange={(e) => updateForm({speed: Number(e.target.value)})}
+                                            disabled={saving}
+                                        >
+                                            {SPEED_OPTIONS.map((value) => (
+                                                <option key={value} value={String(value)}>{value}x</option>
+                                            ))}
+                                            {!SPEED_OPTIONS.includes(speedValue) ? (
+                                                <option value={String(speedValue)}>{speedValue}x</option>
+                                            ) : null}
+                                        </select>
+                                    </label>
+                                    <label>
+                                        <span>音频格式</span>
+                                        <select
+                                            className="select"
+                                            value={form.audioFormat}
+                                            onChange={(e) => updateForm({audioFormat: e.target.value})}
+                                            disabled={saving}
+                                        >
+                                            <option value="wav">WAV（推荐，无需外部工具）</option>
+                                            <option value="mp3">MP3（需要本机 ffmpeg）</option>
+                                        </select>
+                                    </label>
+                                    <label>
+                                        <span>音色说明</span>
+                                        <input
+                                            className="input"
+                                            value={form.voiceLabel}
+                                            readOnly
+                                            tabIndex={-1}
+                                            aria-label="当前音色说明"
+                                        />
+                                    </label>
+                                </div>
+                                <div className="moss-checks">
+                                    <label className="moss-check">
+                                        <input
+                                            type="checkbox"
+                                            checked={form.resume !== false}
+                                            onChange={(e) => updateForm({resume: e.target.checked})}
+                                            disabled={saving}
+                                        />
+                                        <span>断点续生成（复用校验一致的章节）</span>
+                                    </label>
+                                    <label className="moss-check">
+                                        <input
+                                            type="checkbox"
+                                            checked={form.upload !== false}
+                                            onChange={(e) => updateForm({upload: e.target.checked})}
+                                            disabled={saving}
+                                        />
+                                        <span>生成后自动上传到百度网盘</span>
+                                    </label>
+                                </div>
+                                <p className="field-hint">
+                                    纯 Rust ONNX Runtime 推理，无需 Python / PyTorch / CUDA；模型缺失时会自动下载并校验约 175 MB 的 INT8 模型。
+                                    {needsFfmpeg ? ' 当前选择的 MP3 或非 1.0x 语速需要本机 PATH 中有 ffmpeg。' : ''}
+                                </p>
+                            </section>
+                        </>
+                    ) : (
+                        <section className="moss-section">
+                            <div className="moss-section-head">
+                                <h3>历史回填说明</h3>
+                                <span className="muted small">从当前游标继续向前回填全部已启用星球，完成后同步百度网盘</span>
+                            </div>
+                            <p className="field-hint">
+                                回填历史话题、评论与专栏；已存在话题会自动跳过，遇到风控（1059/40001）会进入冷却并停止本轮，冷却结束后可点击「继续任务」从上次游标恢复。任务可能持续较长时间，运行日志会实时记录到本机。
+                            </p>
+                            {zsxqInfo?.configured === false ? (
+                                <div className="banner warn">尚未配置知识星球 Cookie，请先到「星球」页完成配置后再添加。</div>
+                            ) : null}
+                            {zsxqInfo?.syncRunning ? (
+                                <div className="banner warn">当前有知识星球同步/回填正在运行，请等待结束后再添加。</div>
+                            ) : null}
+                            {Number(zsxqInfo?.cooldownMinutes || 0) > 0 ? (
+                                <div className="banner warn">
+                                    知识星球风控冷却中，约 {Number(zsxqInfo.cooldownMinutes)} 分钟后恢复；也可以先添加任务，再点「继续任务」。
+                                </div>
+                            ) : null}
+                            {zsxqInfo ? (
+                                <p className="field-hint">
+                                    当前已有话题 {Number(zsxqInfo.totalTopics || 0)} 条 · {Array.isArray(zsxqInfo.groups) ? zsxqInfo.groups.length : 0} 个星球 · {Number(zsxqInfo.totalColumns || 0)} 个专栏
+                                    {zsxqInfo.lastSyncAt ? ` · 上次同步 ${formatTime(zsxqInfo.lastSyncAt)}` : ''}
+                                    {zsxqInfo.lastSyncMessage ? ` · ${zsxqInfo.lastSyncMessage}` : ''}
+                                </p>
+                            ) : null}
+                        </section>
+                    )}
 
                     {editorError ? <div className="banner error" role="alert">{editorError}</div> : null}
                 </div>
