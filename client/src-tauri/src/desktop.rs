@@ -181,6 +181,7 @@ pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
 pub fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
+        #[cfg(desktop)]
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
