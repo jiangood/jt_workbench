@@ -2,9 +2,10 @@
 
 ## 客户端播放
 
-- **Windows**：使用 WebView2 的 `window.speechSynthesis` 调用系统语音；有云端音频时优先播放云端音频。
-- **Android**：`TtsService` 使用系统 `TextToSpeech.synthesizeToFile` 按整段（超长时按句边界拆段）生成 WAV 再交给 `MediaPlayer` 队列播放，保留通知栏/锁屏控制/后台播放/定时关闭；送入系统 TTS 前会规范化数字/分数/日期等读法（如 `1/2` 读作“二分之一”）；有云端音频时直接播放本地缓存的章节音频。
-- **云端音频**：位于百度网盘 `.db/书籍/audio/<书名.epub>/manifest.json`，章节音频位于同目录 `chapters/`。客户端按书籍文件名、大小和内容 SHA-256 校验 manifest，章节音频逐文件按 SHA-256 校验后缓存到本机再播放；校验不通过或网盘不可用时回退本地系统 TTS。
+- **Windows**：使用 Web Audio 播放本机缓存的云端章节音频，按句子时间轴高亮当前句。
+- **Android**：`TtsService` 原生前台服务使用 `MediaPlayer` 队列播放本机缓存的云端章节音频，按 manifest 句子时间轴回传高亮进度，保留通知栏/锁屏控制/后台播放/定时关闭/暂停继续；不再使用系统 `TextToSpeech`。
+- **云端音频**：位于百度网盘 `.db/书籍/audio/<书名.epub>/manifest.json`，章节音频位于同目录 `chapters/`。客户端按书籍文件名、大小和内容 SHA-256 校验 manifest，章节音频逐文件按 SHA-256 校验后缓存到本机再播放；没有云端音频、校验不通过或网盘不可用时直接提示重新生成上传，不回退本机系统 TTS。
+- 客户端不再提供系统语音音色选择；音色由 Windows 客户端生成 MOSS 音频时选择并写入 manifest。
 - Android 不再内置 MOSS/ONNX Runtime 模型；历史 `moss-model-*` GitHub Release 资产按约定保留，不删除。
 
 ### manifest.json

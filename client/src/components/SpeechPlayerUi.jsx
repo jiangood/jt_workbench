@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-    changeSpeechVoice,
     closeSpeechOverlay,
     openSpeechOverlay,
     revealSpeechText,
@@ -49,14 +48,8 @@ export function PlayIcon({size = 20}) {
 
 export function speechBusyLabel(busy) {
     switch (busy) {
-        case 'loading':
-            return '正在准备系统语音…';
         case 'buffering':
-            return '正在准备朗读…';
-        case 'rate':
-            return '正在调整语速…';
-        case 'buffering':
-            return '正在合成语音…';
+            return '正在准备音频…';
         default:
             return '';
     }
@@ -158,7 +151,7 @@ export function GlobalSpeechMiniBar({className = '', hidden = false}) {
                     title={paused ? '继续听书' : '暂停听书'}
                     disabled={speech.starting}
                 >
-                    {speech.starting || speech.busy === 'loading' || speech.busy === 'buffering'
+                    {speech.starting || speech.busy === 'buffering'
                         ? <span className="spinner small"/>
                         : <>{paused ? <PlayIcon size={18}/> : <PauseIcon size={18}/>}</>}
                 </button>
@@ -205,16 +198,6 @@ function AlarmIcon() {
     );
 }
 
-function VoiceWaveIcon({size = 25}) {
-    return (
-        <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor"
-             strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="9"/>
-            <path d="M8 10.2v3.6M11 7.8v8.4M14 9.2v5.6M17 10.6v2.8"/>
-        </svg>
-    );
-}
-
 function SpeedIcon() {
     return (
         <svg viewBox="0 0 24 24" width="25" height="25" fill="none" stroke="currentColor"
@@ -236,15 +219,6 @@ function BookOpenIcon() {
     );
 }
 
-function CheckIcon() {
-    return (
-        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor"
-             strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M3.2 8.2l3.1 3.1 6.5-6.6"/>
-        </svg>
-    );
-}
-
 function CloseIcon() {
     return (
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
@@ -256,14 +230,9 @@ function CloseIcon() {
 
 const LISTEN_SHEET_TITLES = {
     timer: '定时关闭',
-    voice: '朗读音色',
     rate: '朗读语速',
     all: '播放设置',
 };
-
-function shortSpeechVoice(label) {
-    return String(label || '系统语音').replace(/\s*·\s*/g, ' ');
-}
 
 /** 把逐句切块按段落结束标记还原成完整段落，用于听书播放器展示当前段及前后段 */
 function speechParagraphs(lines, paragraphEnds) {
@@ -373,7 +342,8 @@ export function SpeechPlayerOverlay() {
     const title = String(speech.book?.title || '听书');
     const coverChar = title.trim().slice(0, 1) || '听';
     const statusLabel = speech.starting ? '正在准备听书…' : paused ? '已暂停' : (busyLabel || '正在朗读');
-    const metaText = `${statusLabel}${speech.chapterTitle ? ` · ${speech.chapterTitle}` : ''}`;
+    const voiceSuffix = speech.cloudVoiceLabel ? ` · ${speech.cloudVoiceLabel}` : '';
+    const metaText = `${statusLabel}${speech.chapterTitle ? ` · ${speech.chapterTitle}` : ''}${voiceSuffix}`;
     const chapterIndex = Number(speech.chapterIndex);
     const chapterCount = Math.max(0, Number(speech.chapterCount) || 0);
     const hasChapter = chapterCount > 0 && Number.isFinite(chapterIndex) && chapterIndex >= 0;
@@ -400,11 +370,6 @@ export function SpeechPlayerOverlay() {
         ? paragraphs[activeParagraphIndex + 1].text
         : '';
     const sheetTitle = LISTEN_SHEET_TITLES[sheet] || '播放设置';
-    const voices = Array.isArray(speech.voices) ? speech.voices : [];
-    const voiceLabel = speech.cloudActive
-        ? (speech.cloudVoiceLabel || '云端预生成音色')
-        : (speech.voiceLabel || voices.find((item) => item.value === speech.voice)?.label || '系统语音');
-    const showVoiceAction = speech.cloudActive || voices.length > 0;
     const quickActions = [
         {
             key: 'timer',
@@ -415,13 +380,6 @@ export function SpeechPlayerOverlay() {
                 : '定时关闭，点击设置',
             active: speech.sleepMinutes > 0,
         },
-        ...(showVoiceAction ? [{
-            key: 'voice',
-            Icon: VoiceWaveIcon,
-            label: shortSpeechVoice(voiceLabel),
-            ariaLabel: `当前音色 ${voiceLabel}，点击切换`,
-            active: false,
-        }] : []),
         {
             key: 'rate',
             Icon: SpeedIcon,
@@ -457,54 +415,6 @@ export function SpeechPlayerOverlay() {
         </>
     );
 
-    const voiceChoices = (
-        <>
-            <div className="listen-voice-list" role="radiogroup" aria-label="朗读音色">
-                {speech.cloudActive ? (
-                    <div className="listen-voice-option is-active">
-                        <span className="listen-voice-avatar" aria-hidden="true">
-                            <VoiceWaveIcon size={20}/>
-                        </span>
-                        <span className="listen-voice-copy">
-                            <strong>{speech.cloudVoiceLabel || '云端预生成音色'}</strong>
-                            <small>云端音频 · {speech.cloudModel || 'MOSS-TTS'}</small>
-                        </span>
-                        <span className="listen-radio" aria-hidden="true"><CheckIcon/></span>
-                    </div>
-                ) : null}
-                {voices.map((item, index) => {
-                    const active = !speech.cloudActive && speech.voice === item.value;
-                    return (
-                        <button
-                            key={item.value}
-                            type="button"
-                            role="radio"
-                            aria-checked={active}
-                            className={`listen-voice-option${active ? ' is-active' : ''}`}
-                            onClick={() => {
-                                if (!active) void changeSpeechVoice(item.value);
-                            }}
-                        >
-                            <span className={`listen-voice-avatar${index % 2 === 0 ? '' : ' is-alt'}`} aria-hidden="true">
-                                <VoiceWaveIcon size={20}/>
-                            </span>
-                            <span className="listen-voice-copy">
-                                <strong>{item.label}</strong>
-                                <small>{item.hint || '系统语音'}</small>
-                            </span>
-                            <span className="listen-radio" aria-hidden="true">{active ? <CheckIcon/> : null}</span>
-                        </button>
-                    );
-                })}
-            </div>
-            <p className="listen-setting-hint">
-                {speech.cloudActive
-                    ? '当前书籍优先播放百度网盘中的云端预生成音频；选择下方系统语音可切换为本地系统朗读。'
-                    : '使用系统语音朗读：Android 调用系统文字转语音，Windows 调用 WebView2 系统语音。'}
-            </p>
-        </>
-    );
-
     const rateChoices = (
         <>
             <div className="listen-choice-grid" role="group" aria-label="朗读语速">
@@ -531,12 +441,17 @@ export function SpeechPlayerOverlay() {
     if (sheet === 'all') {
         sheetBody = (
             <>
-                {showVoiceAction ? (
-                    <div className="listen-setting-block">
-                        <h3>朗读音色</h3>
-                        {voiceChoices}
-                    </div>
-                ) : null}
+                <div className="listen-setting-block">
+                    <h3>云端音频</h3>
+                    <p className="listen-setting-hint">
+                        {speech.cloudVoiceLabel
+                            ? `音色：${speech.cloudVoiceLabel}${speech.cloudModel ? ` · ${speech.cloudModel}` : ''}`
+                            : '播放百度网盘中的 MOSS 预生成章节音频'}
+                    </p>
+                    <p className="listen-setting-hint">
+                        如需更换音色，请在 Windows 客户端使用「MOSS 音频」重新生成并上传。
+                    </p>
+                </div>
                 <div className="listen-setting-block">
                     <h3>语速</h3>
                     {rateChoices}
@@ -549,8 +464,6 @@ export function SpeechPlayerOverlay() {
         );
     } else if (sheet === 'timer') {
         sheetBody = timerChoices;
-    } else if (sheet === 'voice') {
-        sheetBody = voiceChoices;
     } else if (sheet === 'rate') {
         sheetBody = rateChoices;
     }

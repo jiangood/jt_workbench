@@ -20,5 +20,5 @@
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
 
-# 听书已改为系统 TTS 与云端音频，不再依赖 ONNX Runtime。
+# 听书仅播放云端预生成音频，不再依赖 ONNX Runtime 或本机系统 TTS。
 # 若后续重新引入 JNI 访问的 Java/Kotlin 类，请在此补充 -keep 规则。

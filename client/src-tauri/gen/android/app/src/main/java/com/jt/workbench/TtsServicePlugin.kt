@@ -17,33 +17,8 @@ import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
-import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
-
-@InvokeArg
-class TtsStartArgs {
-  var chunks: List<String> = emptyList()
-  var paragraphEnds: List<Boolean> = emptyList()
-  var title: String = ""
-  var bookTitle: String = ""
-  var rate: Float = 1f
-  var volume: Float = 1f
-  var voice: String = ""
-}
-
-@InvokeArg
-class TtsVoiceArgs {
-  var voice: String = ""
-}
-
-@InvokeArg
-class TtsAppendArgs {
-  var chunks: List<String> = emptyList()
-  var paragraphEnds: List<Boolean> = emptyList()
-  var title: String = ""
-  var bookTitle: String = ""
-}
 
 @InvokeArg
 class TtsCloudSentenceArgs {
@@ -90,7 +65,7 @@ class TtsSleepTimerArgs {
 }
 
 /**
- * 桥接 Rust 侧命令与 Android 原生听书（TTS）服务。
+ * 桥接 Rust 侧命令与 Android 原生听书服务。
  * 朗读队列与进度在原生服务侧维护，事件通过 `tts-event` 回传给前端。
  */
 @TauriPlugin
@@ -160,7 +135,7 @@ class TtsServicePlugin(private val activity: Activity) : Plugin(activity) {
         if (attempt < 15) {
           main.postDelayed({ withService(invoke, attempt + 1, action) }, 100)
         } else {
-          invoke.reject("语音服务尚未就绪，请稍后重试")
+          invoke.reject("听书服务尚未就绪，请稍后重试")
         }
         return@post
       }
@@ -168,90 +143,10 @@ class TtsServicePlugin(private val activity: Activity) : Plugin(activity) {
         action(svc)
         invoke.resolve()
       } catch (ex: Exception) {
-        val message = ex.message ?: "语音朗读操作失败"
+        val message = ex.message ?: "听书播放操作失败"
         Logger.error(message)
         invoke.reject(message)
       }
-    }
-  }
-
-  /** 查询系统 TTS 引擎与中文语音（离线优先） */
-  @Command
-  fun listVoices(invoke: Invoke) {
-    main.post {
-      try {
-        SystemTtsEngine.queryVoices(context) { engineAvailable, voices, message ->
-          val array = JSArray()
-          for (voice in voices) {
-            val item = JSObject()
-            item.put("id", voice.id)
-            item.put("label", voice.label)
-            item.put("hint", voice.hint)
-            item.put("lang", voice.lang)
-            item.put("local", voice.local)
-            array.put(item)
-          }
-          val ret = JSObject()
-          ret.put("engineAvailable", engineAvailable)
-          ret.put("voices", array)
-          ret.put("hasChinese", voices.isNotEmpty())
-          ret.put("hasOfflineChinese", voices.any { it.local })
-          ret.put("message", message)
-          invoke.resolve(ret)
-        }
-      } catch (ex: Exception) {
-        val message = ex.message ?: "读取系统语音列表失败"
-        Logger.error(message)
-        invoke.reject(message)
-      }
-    }
-  }
-
-  private fun parseChunks(chunks: List<String>, ends: List<Boolean>): List<Pair<String, Boolean>> =
-    chunks.mapIndexedNotNull { index, value ->
-      val text = value.trim()
-      if (text.isEmpty()) null else text to (ends.getOrNull(index) ?: true)
-    }
-
-  @Command
-  fun start(invoke: Invoke) {
-    try {
-      val args = invoke.parseArgs(TtsStartArgs::class.java)
-      val pairs = parseChunks(args.chunks, args.paragraphEnds)
-      if (pairs.isEmpty()) {
-        invoke.reject("没有可朗读的内容")
-        return
-      }
-      requestNotificationPermission()
-      withService(invoke) { svc ->
-        svc.setVoice(args.voice)
-        svc.setRate(args.rate)
-        svc.setVolume(args.volume)
-        svc.startQueue(pairs.map { it.first }, args.title, args.bookTitle, pairs.map { it.second })
-      }
-    } catch (ex: Exception) {
-      val message = ex.message ?: "启动语音朗读失败"
-      Logger.error(message)
-      invoke.reject(message)
-    }
-  }
-
-  @Command
-  fun append(invoke: Invoke) {
-    try {
-      val args = invoke.parseArgs(TtsAppendArgs::class.java)
-      val pairs = parseChunks(args.chunks, args.paragraphEnds)
-      if (pairs.isEmpty()) {
-        invoke.resolve()
-        return
-      }
-      withService(invoke) { svc ->
-        svc.appendQueue(pairs.map { it.first }, args.title, args.bookTitle, pairs.map { it.second })
-      }
-    } catch (ex: Exception) {
-      val message = ex.message ?: "追加语音朗读内容失败"
-      Logger.error(message)
-      invoke.reject(message)
     }
   }
 
@@ -354,18 +249,6 @@ class TtsServicePlugin(private val activity: Activity) : Plugin(activity) {
       withService(invoke) { svc -> svc.setVolume(args.volume) }
     } catch (ex: Exception) {
       val message = ex.message ?: "设置音量失败"
-      Logger.error(message)
-      invoke.reject(message)
-    }
-  }
-
-  @Command
-  fun setVoice(invoke: Invoke) {
-    try {
-      val args = invoke.parseArgs(TtsVoiceArgs::class.java)
-      withService(invoke) { svc -> svc.setVoice(args.voice) }
-    } catch (ex: Exception) {
-      val message = ex.message ?: "设置听书音色失败"
       Logger.error(message)
       invoke.reject(message)
     }

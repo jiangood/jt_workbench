@@ -1,9 +1,10 @@
 /**
- * 听书（语音朗读）。
+ * 听书（云端音频朗读）。
  *
- * <p>Android 客户端使用原生前台服务播放系统 TTS（同步到文件后走 MediaPlayer 队列）
- * 或云端已生成的章节音频；Windows 客户端使用 WebView2 的系统语音 speechSynthesis，
- * 有云端预生成音频时优先播放云端音频。长文本按句子切块，保证高亮与进度稳定。</p>
+ * <p>Android 客户端使用原生前台服务播放百度网盘预生成的章节音频；
+ * Windows 客户端使用 Web Audio 播放本地缓存的章节音频。
+ * 不再使用本机系统语音（Android TextToSpeech / WebView2 speechSynthesis）。
+ * 长文本按句子切块，保证高亮与进度稳定。</p>
  */
 
 import {api} from './api.js';
@@ -11,7 +12,6 @@ import {api} from './api.js';
 const MAX_CHUNK = 80
 const RATE_KEY = 'reader:speech:rate'
 const VOLUME_KEY = 'reader:speech:volume'
-const VOICE_KEY = 'reader:speech:voice'
 const WATCHDOG_MS = 5000
 /** 原生引擎/网页语音正常会持续回调 progress；长时间没有任何进度视为卡死 */
 const STALL_MS = 120000
@@ -54,132 +54,10 @@ export function isAndroidClient() {
     return /Android/i.test(String(navigator.userAgent || '')) && isTauriClient()
 }
 
-/** 只有 Android 客户端（原生系统 TTS）和桌面客户端（WebView2 系统语音）支持听书 */
+/** 只有 Tauri 客户端支持听书（播放云端预生成音频） */
 export function speechSupported() {
     if (typeof window === 'undefined' || typeof navigator === 'undefined') return false
-    if (!isTauriClient()) return false
-    if (isAndroidClient()) return true
-    return typeof window.speechSynthesis !== 'undefined'
-        && typeof window.SpeechSynthesisUtterance === 'function'
-}
-
-export function formatSpeechVoice(voice, voices = []) {
-    const value = String(voice ?? '')
-    const found = (Array.isArray(voices) ? voices : []).find((item) => String(item.value) === value)
-    return found?.label || value || '系统语音'
-}
-
-/** 查询可用系统语音（Android 原生系统 TTS / 桌面 WebView2 speechSynthesis） */
-export async function listSpeechVoices() {
-    if (!speechSupported()) {
-        return {available: false, voices: [], message: '当前设备不支持听书朗读'}
-    }
-    if (isAndroidClient()) {
-        let raw = null
-        try {
-            raw = await api.ttsListVoices()
-        } catch (err) {
-            const message = typeof err === 'string' ? err : (err?.message || String(err || ''))
-            return {available: false, voices: [], message: `读取系统语音失败：${message || '未知错误'}`}
-        }
-        const engineAvailable = raw?.engineAvailable !== false
-        const voices = (Array.isArray(raw?.voices) ? raw.voices : [])
-            .map((item) => ({
-                value: String(item?.id || item?.value || ''),
-                label: String(item?.label || item?.name || item?.id || '系统语音'),
-                hint: String(item?.hint || ''),
-                lang: String(item?.lang || ''),
-                local: item?.local !== false,
-            }))
-            .filter((item) => item.value)
-        if (!engineAvailable) {
-            return {
-                available: false,
-                voices: [],
-                message: raw?.message || '当前设备系统语音引擎不可用，请在系统设置中开启文字转语音服务。',
-            }
-        }
-        if (!voices.length) {
-            return {
-                available: false,
-                voices: [],
-                message: raw?.message || '未检测到中文系统语音，请在系统设置中安装中文语音包。',
-            }
-        }
-        const hasOffline = raw?.hasOfflineChinese === true || voices.some((item) => item.local)
-        return {
-            available: true,
-            voices,
-            message: hasOffline ? '' : '未检测到中文离线语音，当前将使用系统在线语音，离线时可能无法朗读。',
-        }
-    }
-    return listWebSpeechVoices()
-}
-
-let webVoicesCache = []
-
-function listWebSpeechVoices() {
-    const synth = window.speechSynthesis
-    return new Promise((resolve) => {
-        const finish = () => {
-            let raw = []
-            try {
-                raw = synth.getVoices() || []
-            } catch {
-                raw = []
-            }
-            const mapped = raw.map((voice) => ({
-                value: String(voice.voiceURI || voice.name || ''),
-                label: String(voice.name || voice.voiceURI || '系统语音'),
-                hint: `${voice.lang || ''}${voice.localService ? ' · 离线' : ''}`.replace(/^ · /, ''),
-                lang: String(voice.lang || ''),
-                local: !!voice.localService,
-                raw: voice,
-            })).filter((item) => item.value)
-            const isZh = (item) => /^zh/i.test(item.lang) || /chinese|中文|普通话|xiaoxiao|huihui|kangkang|yaoyao/i.test(item.label)
-            mapped.sort((a, b) => {
-                const az = isZh(a) ? 0 : 1
-                const bz = isZh(b) ? 0 : 1
-                if (az !== bz) return az - bz
-                if (a.local !== b.local) return a.local ? -1 : 1
-                return a.label.localeCompare(b.label)
-            })
-            webVoicesCache = mapped
-            if (!mapped.length) {
-                resolve({available: false, voices: [], message: '未检测到系统语音，请检查系统语音设置。'})
-                return
-            }
-            const hasZh = mapped.some(isZh)
-            resolve({
-                available: true,
-                voices: mapped,
-                message: hasZh ? '' : '未检测到中文系统语音，朗读效果可能不理想；请在系统设置中添加中文语音。',
-            })
-        }
-        let done = false
-        const settle = () => {
-            if (done) return
-            done = true
-            finish()
-        }
-        try {
-            if ((synth.getVoices() || []).length) {
-                settle()
-                return
-            }
-        } catch {
-            /* ignore */
-        }
-        const timer = window.setTimeout(settle, 1500)
-        try {
-            synth.addEventListener?.('voiceschanged', () => {
-                window.clearTimeout(timer)
-                settle()
-            }, {once: true})
-        } catch {
-            /* ignore */
-        }
-    })
+    return isTauriClient()
 }
 
 export function formatSpeechRate(rate) {
@@ -227,22 +105,6 @@ export function loadSpeechVolume() {
 export function saveSpeechVolume(volume) {
     try {
         localStorage.setItem(VOLUME_KEY, String(volumeOption(volume).value))
-    } catch {
-        /* 隐私模式：只影响记忆 */
-    }
-}
-
-export function loadSpeechVoice() {
-    try {
-        return String(localStorage.getItem(VOICE_KEY) || '')
-    } catch {
-        return ''
-    }
-}
-
-export function saveSpeechVoice(voice) {
-    try {
-        localStorage.setItem(VOICE_KEY, String(voice ?? ''))
     } catch {
         /* 隐私模式：只影响记忆 */
     }
@@ -559,28 +421,22 @@ function normalizedCloudSentences(cloud, texts, base) {
 }
 
 /**
- * 网页/Windows 端播放引擎：
- * - 云端音频：Audio 元素播放章节文件，按句子时间轴回传当前句；
- * - 本地系统语音：speechSynthesis 逐句朗读。
+ * 网页/Windows 端播放引擎：Audio 元素播放云端章节音频，按句子时间轴回传当前句。
  */
 class WebSpeechEngine {
-    constructor({emit, getRate, getVolume, getVoice}) {
+    constructor({emit, getRate, getVolume}) {
         this.emit = emit
         this.getRate = getRate
         this.getVolume = getVolume
-        this.getVoice = getVoice
         this.gen = 0
         this.queue = []
         this.current = null
-        this.currentTextIndex = 0
         this.currentSentenceIndex = -1
         this.playing = false
         this.drained = false
         this.paused = false
         this.audio = null
-        this.utterance = null
         this.cloudTimer = 0
-        this.progressTimer = 0
     }
 
     start(chapter) {
@@ -610,18 +466,11 @@ class WebSpeechEngine {
         this.gen += 1
         this._clearTimers()
         this._destroyAudio()
-        try {
-            window.speechSynthesis?.cancel?.()
-        } catch {
-            /* ignore */
-        }
-        this.utterance = null
         this.current = null
         this.queue = []
         this.playing = false
         this.paused = false
         this.drained = false
-        this.currentTextIndex = 0
         this.currentSentenceIndex = -1
     }
 
@@ -630,8 +479,6 @@ class WebSpeechEngine {
         this.paused = true
         if (this.audio) {
             try { this.audio.pause() } catch { /* ignore */ }
-        } else {
-            try { window.speechSynthesis?.pause?.() } catch { /* ignore */ }
         }
         this.emit('paused', -1, '')
     }
@@ -646,8 +493,6 @@ class WebSpeechEngine {
             } catch {
                 this.emit('error', -1, '')
             }
-        } else {
-            try { window.speechSynthesis?.resume?.() } catch { /* ignore */ }
         }
         this.emit('resumed', -1, '')
     }
@@ -656,22 +501,12 @@ class WebSpeechEngine {
         const rate = clamp(Number(this.getRate()) || 1, 0.5, 2)
         if (this.audio) {
             try { this.audio.playbackRate = rate } catch { /* ignore */ }
-        } else if (this.current && this.playing && !this.paused) {
-            this._restartLocal()
         }
     }
 
     setVolume() {
         if (this.audio) {
             try { this.audio.volume = clamp(Number(this.getVolume()) || 1, 0, 1) } catch { /* ignore */ }
-        } else if (this.current && this.playing && !this.paused) {
-            this._restartLocal()
-        }
-    }
-
-    setVoice() {
-        if (!this.audio && this.current && this.playing && !this.paused) {
-            this._restartLocal()
         }
     }
 
@@ -680,11 +515,6 @@ class WebSpeechEngine {
         if (this.audio) {
             const idx = Math.max(0, this.currentSentenceIndex - 1)
             this._seekCloud(idx)
-            return
-        }
-        if (this.currentTextIndex > 0) {
-            this.currentTextIndex -= 1
-            this._restartLocal()
         }
     }
 
@@ -694,24 +524,13 @@ class WebSpeechEngine {
             const sentences = this.current.sentences || []
             const idx = Math.min(sentences.length - 1, this.currentSentenceIndex + 1)
             this._seekCloud(idx)
-            return
         }
-        this.currentTextIndex += 1
-        if (this.currentTextIndex >= (this.current.texts?.length || 0)) {
-            this._finishChapter()
-            return
-        }
-        this._restartLocal()
     }
 
     _clearTimers() {
         if (this.cloudTimer) {
             window.clearInterval(this.cloudTimer)
             this.cloudTimer = 0
-        }
-        if (this.progressTimer) {
-            window.clearInterval(this.progressTimer)
-            this.progressTimer = 0
         }
     }
 
@@ -743,15 +562,14 @@ class WebSpeechEngine {
             return
         }
         this.current = chapter
-        this.currentTextIndex = 0
         this.currentSentenceIndex = -1
         this.gen += 1
         const gen = this.gen
-        if (chapter.cloud?.src) {
-            this._playCloudChapter(chapter, gen)
-        } else {
-            this._speakLocalSentence(chapter, 0, gen)
+        if (!chapter.cloud?.src) {
+            this.emit('error', -1, '')
+            return
         }
+        this._playCloudChapter(chapter, gen)
     }
 
     _playCloudChapter(chapter, gen) {
@@ -781,7 +599,6 @@ class WebSpeechEngine {
             idx = clamp(idx, 0, Math.max(0, sentences.length - 1))
             if (force || idx !== this.currentSentenceIndex) {
                 this.currentSentenceIndex = idx
-                this.currentTextIndex = idx
                 const item = sentences[idx]
                 if (item) this.emit('chunk', item.index, item.text)
             }
@@ -831,108 +648,12 @@ class WebSpeechEngine {
             /* ignore */
         }
         this.currentSentenceIndex = idx
-        this.currentTextIndex = idx
         this.emit('chunk', item.index, item.text)
-    }
-
-    _findWebVoice(voiceId) {
-        const id = String(voiceId || '')
-        if (!id) return null
-        const list = webVoicesCache.length ? webVoicesCache : []
-        const found = list.find((item) => item.value === id)
-        return found?.raw || null
-    }
-
-    _speakLocalSentence(chapter, index, gen) {
-        this._clearTimers()
-        if (this.gen !== gen) return
-        const texts = chapter.texts || []
-        if (index >= texts.length) {
-            this._finishChapter()
-            return
-        }
-        const text = String(texts[index] || '').trim()
-        if (!text) {
-            this._speakLocalSentence(chapter, index + 1, gen)
-            return
-        }
-        this.currentTextIndex = index
-        const voice = this._findWebVoice(this.getVoice())
-        const utterance = new SpeechSynthesisUtterance(text)
-        this.utterance = utterance
-        try {
-            utterance.lang = voice?.lang || 'zh-CN'
-            utterance.rate = clamp(Number(this.getRate()) || 1, 0.5, 2)
-            utterance.volume = clamp(Number(this.getVolume()) || 1, 0, 1)
-            if (voice) utterance.voice = voice
-        } catch {
-            /* ignore */
-        }
-        utterance.onstart = () => {
-            if (this.gen !== gen || this.utterance !== utterance) return
-            this.playing = true
-            this.drained = false
-            this.currentSentenceIndex = index
-            this.emit('chunk', (chapter.base || 0) + index, text)
-            this._startProgressTicker(gen)
-        }
-        utterance.onboundary = () => {
-            if (this.gen === gen && this.utterance === utterance) this.emit('progress', -1, '')
-        }
-        utterance.onend = () => {
-            if (this.gen !== gen || this.utterance !== utterance) return
-            this._clearTimers()
-            this.utterance = null
-            this._speakLocalSentence(chapter, index + 1, gen)
-        }
-        utterance.onerror = (event) => {
-            if (this.gen !== gen || this.utterance !== utterance) return
-            const code = String(event?.error || '')
-            if (code === 'interrupted' || code === 'canceled') return
-            this.emit('error', -1, '')
-        }
-        try {
-            window.speechSynthesis.speak(utterance)
-        } catch {
-            this.emit('error', -1, '')
-        }
-    }
-
-    _startProgressTicker(gen) {
-        if (this.progressTimer) window.clearInterval(this.progressTimer)
-        this.progressTimer = window.setInterval(() => {
-            if (this.gen === gen && this.utterance && !this.paused) {
-                if (window.speechSynthesis?.paused) return
-                this.emit('progress', -1, '')
-            }
-        }, 1500)
-    }
-
-    _restartLocal() {
-        const chapter = this.current
-        const index = this.currentTextIndex
-        if (!chapter) return
-        this.gen += 1
-        const gen = this.gen
-        this.utterance = null
-        this._clearTimers()
-        try {
-            window.speechSynthesis?.cancel?.()
-        } catch {
-            /* ignore */
-        }
-        if (this.paused) return
-        window.setTimeout(() => {
-            if (this.gen === gen && this.current === chapter && !this.paused) {
-                this._speakLocalSentence(chapter, index, gen)
-            }
-        }, 40)
     }
 
     _finishChapter() {
         this._clearTimers()
         this._destroyAudio()
-        this.utterance = null
         this.current = null
         this.playing = false
         this._playNext()
@@ -967,7 +688,6 @@ export class SpeechPlayer {
         this.onSleepTimer = onSleepTimer
         this.rate = loadSpeechRate()
         this.volume = loadSpeechVolume()
-        this.voice = loadSpeechVoice()
         this.active = false
         this.paused = false
         this.drained = false
@@ -983,7 +703,6 @@ export class SpeechPlayer {
         this.watchdog = 0
         this.listener = null
         this.listenerPromise = null
-        this.cloudMode = false
         this.web = null
         this.android = isAndroidClient()
         this.setupListener()
@@ -1090,7 +809,6 @@ export class SpeechPlayer {
                 emit: (event, index, text) => this.handleEvent(event, index, text),
                 getRate: () => this.rate,
                 getVolume: () => this.volume,
-                getVoice: () => this.voice,
             })
         }
         return this.web
@@ -1099,11 +817,10 @@ export class SpeechPlayer {
     start(chunks = [], label = '', bookTitle = '', meta = null, paragraphEnds = [], cloud = null) {
         if (!speechSupported()) return false
         const {list, ends} = this.toChunkEntries(chunks, paragraphEnds)
-        if (!list.length) return false
+        if (!list.length || !cloud?.src || !cloud?.localPath) return false
         this.active = true
         this.paused = false
         this.drained = false
-        this.cloudMode = !!cloud
         this.segmentMeta = list.map((_, index) => (
             meta ? {...meta, chunkIndex: index, chunkCount: list.length} : null
         ))
@@ -1116,23 +833,21 @@ export class SpeechPlayer {
         this.setupListener()
         this.emit()
         if (this.android) {
-            const request = this.cloudMode
-                ? api.ttsCloudStart({
-                    title: label || '',
-                    bookTitle: bookTitle || '',
-                    rate: this.rate,
-                    volume: this.volume,
-                    units: [cloudUnitPayload(cloud)],
-                })
-                : api.ttsStart(list, label || '', this.rate, this.volume, bookTitle || '', this.voice || '', ends)
+            const request = api.ttsCloudStart({
+                title: label || '',
+                bookTitle: bookTitle || '',
+                rate: this.rate,
+                volume: this.volume,
+                units: [cloudUnitPayload(cloud)],
+            })
             Promise.resolve(request).catch(() => {
-                this.fail('无法启动语音朗读', 'error')
+                this.fail('无法启动听书播放', 'error')
             })
         } else {
             this.ensureWebEngine().start({
                 texts: list,
                 ends,
-                cloud: cloud || null,
+                cloud,
                 base: 0,
             })
         }
@@ -1143,7 +858,7 @@ export class SpeechPlayer {
     append(chunks = [], label = '', bookTitle = '', meta = null, paragraphEnds = [], cloud = null) {
         if (!this.active) return false
         const {list, ends} = this.toChunkEntries(chunks, paragraphEnds)
-        if (!list.length) return false
+        if (!list.length || !cloud?.src || !cloud?.localPath) return false
         // 与原生保持一致：只有“队列已播完且未暂停”时才会清空旧队列并从 0 开始
         const reset = this.drained && !this.paused
         const base = reset ? 0 : this.totalChunks
@@ -1160,21 +875,19 @@ export class SpeechPlayer {
         this.drained = false
         this.lastProgressAt = Date.now()
         if (this.android) {
-            const request = this.cloudMode
-                ? api.ttsCloudAppend({
-                    title: label || '',
-                    bookTitle: bookTitle || '',
-                    units: [cloudUnitPayload(cloud)],
-                })
-                : api.ttsAppend(list, label || '', bookTitle || '', ends)
+            const request = api.ttsCloudAppend({
+                title: label || '',
+                bookTitle: bookTitle || '',
+                units: [cloudUnitPayload(cloud)],
+            })
             Promise.resolve(request).catch(() => {
-                this.fail('语音朗读中断', 'error')
+                this.fail('听书播放中断', 'error')
             })
         } else {
             this.ensureWebEngine().append({
                 texts: list,
                 ends,
-                cloud: cloud || null,
+                cloud,
                 base,
             }, reset)
         }
@@ -1224,7 +937,6 @@ export class SpeechPlayer {
         this.active = false
         this.paused = false
         this.drained = false
-        this.cloudMode = false
         this.segmentMeta = []
         this.totalChunks = 0
         this.currentChapterKey = null
@@ -1330,13 +1042,6 @@ export class SpeechPlayer {
         else this.web?.setVolume()
     }
 
-    setVoice(voice) {
-        this.voice = String(voice ?? '')
-        saveSpeechVoice(this.voice)
-        if (this.android) Promise.resolve(api.ttsSetVoice(this.voice)).catch(() => {})
-        else this.web?.setVoice()
-    }
-
     toChunks(chunks) {
         return (chunks || []).map(text => String(text || '').trim()).filter(Boolean)
     }
@@ -1371,21 +1076,9 @@ export class SpeechPlayer {
                 this.lastProgressAt = Date.now()
                 this.emit()
                 break
-            case 'loading':
-                this.lastProgressAt = Date.now()
-                this.setBusy('loading')
-                break
             case 'buffering':
                 this.lastProgressAt = Date.now()
                 this.setBusy('buffering')
-                break
-            case 'voice-switching':
-                this.lastProgressAt = Date.now()
-                this.setBusy('voice')
-                break
-            case 'rate-switching':
-                this.lastProgressAt = Date.now()
-                this.setBusy('rate')
                 break
             case 'chunk': {
                 this.lastProgressAt = Date.now()
@@ -1445,17 +1138,8 @@ export class SpeechPlayer {
                 this.resetSleepTimer()
                 this.notifyNotice('定时关闭已停止朗读')
                 break
-            case 'no-voice':
-                this.fail('未检测到可用的中文系统语音，请在系统设置中安装语音包。', 'no-voice')
-                break
-            case 'tts-unavailable':
-                this.fail('当前设备系统语音引擎不可用，请在系统设置中检查文字转语音服务。', 'tts-unavailable')
-                break
-            case 'synth-failed':
-                this.fail('系统语音合成失败，请重试。', 'synth-failed')
-                break
             case 'error':
-                this.fail('语音朗读失败，请重试', 'error')
+                this.fail('听书播放失败，请重试', 'error')
                 break
             default:
                 break
@@ -1466,7 +1150,6 @@ export class SpeechPlayer {
         this.active = false
         this.paused = false
         this.drained = false
-        this.cloudMode = false
         this.segmentMeta = []
         this.totalChunks = 0
         this.currentChapterKey = null
@@ -1499,7 +1182,7 @@ export class SpeechPlayer {
     tick() {
         if (!this.active || this.paused || this.drained) return
         if (Date.now() - this.lastProgressAt > STALL_MS) {
-            this.fail('语音朗读长时间没有响应，请重试', 'error')
+            this.fail('听书播放长时间没有响应，请重试', 'error')
         }
     }
 }

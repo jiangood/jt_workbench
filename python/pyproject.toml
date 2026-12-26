@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "jt-workbench-worker"
-version = "2.52.0"
+version = "2.53.0"
 description = "jt_workbench 后台任务 worker（提醒邮件扫描）"
 requires-python = ">=3.11"
 dependencies = [

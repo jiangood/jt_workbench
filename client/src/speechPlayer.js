@@ -1,7 +1,7 @@
 /**
  * 全局听书播放器（跨页面保持播放）。
  *
- * 原生 Android TTS 队列由 SpeechPlayer 驱动；本模块负责在应用层面持有当前书籍、
+ * 原生 Android 听书队列由 SpeechPlayer 驱动；本模块负责在应用层面持有当前书籍、
  * 章节加载与预读、封面、模型弹窗与播放状态，供书籍页、阅读器和顶部状态栏共享。
  * 切换页面不会销毁本模块，因此听书会像音乐一样继续播放。
  */
@@ -16,12 +16,9 @@ import {registerSpeechStopper, stopMusicForSpeech} from './playbackBus.js';
 import {
     SpeechPlayer,
     domToText,
-    listSpeechVoices,
     loadSpeechRate,
-    loadSpeechVoice,
     loadSpeechVolume,
     saveSpeechRate,
-    saveSpeechVoice,
     saveSpeechVolume,
     speechProtocolUrl,
     speechSupported,
@@ -72,16 +69,12 @@ const initialState = {
     chunkCount: 0,
     chapterCount: 0,
     rate: loadSpeechRate(),
-    voice: loadSpeechVoice(),
-    voiceLabel: '',
-    voices: [],
     volume: loadSpeechVolume(),
     sleepMinutes: 0,
     sleepRemainingMs: 0,
     notice: '',
     overlayOpen: false,
     reveal: null,
-    cloudActive: false,
     cloudVoiceLabel: '',
     cloudModel: '',
 };
@@ -221,7 +214,6 @@ function cleanupAfterStop() {
         chapterCount: 0,
         overlayOpen: false,
         reveal: null,
-        cloudActive: false,
         cloudVoiceLabel: '',
         cloudModel: '',
     });
@@ -237,62 +229,7 @@ function handlePlayerState(status) {
 }
 
 function handlePlayerError(message, code) {
-    showNotice(message || '语音朗读失败，请重试');
-}
-
-function normalizeVoiceList(raw) {
-    return (Array.isArray(raw?.voices) ? raw.voices : [])
-        .map((item) => ({
-            value: String(item?.value ?? item?.id ?? ''),
-            label: String(item?.label || item?.value || '系统语音'),
-            hint: String(item?.hint || ''),
-            lang: String(item?.lang || ''),
-        }))
-        .filter((item) => item.value);
-}
-
-let voicesPromise = null;
-
-/** 读取/刷新系统语音列表，返回 {available, voices, message} */
-export async function ensureSpeechVoices() {
-    if (voicesPromise) return voicesPromise;
-    voicesPromise = (async () => {
-        try {
-            const info = await listSpeechVoices();
-            const voices = normalizeVoiceList(info);
-            let voice = state.voice;
-            if (!voices.some((item) => item.value === voice)) {
-                voice = voices[0]?.value || '';
-            }
-            const voiceLabel = voices.find((item) => item.value === voice)?.label || '';
-            setState({voices, voice, voiceLabel});
-            if (speech) speech.setVoice(voice);
-            return {
-                available: !!info?.available && voices.length > 0,
-                voices,
-                message: String(info?.message || ''),
-            };
-        } catch (err) {
-            return {
-                available: false,
-                voices: [],
-                message: `读取系统语音失败：${errorText(err)}`,
-            };
-        } finally {
-            voicesPromise = null;
-        }
-    })();
-    return voicesPromise;
-}
-
-function applySpeechVoice(voice) {
-    const value = String(voice ?? '');
-    const found = state.voices.find((item) => item.value === value);
-    if (!found) return false;
-    setState({voice: found.value, voiceLabel: found.label || ''});
-    saveSpeechVoice(found.value);
-    speech?.setVoice(found.value);
-    return true;
+    showNotice(message || '听书播放失败，请重试');
 }
 
 function ensureSpeechPlayer() {
@@ -321,9 +258,7 @@ function ensureSpeechPlayer() {
 
 export function initSpeechPlayer() {
     if (!speechSupported()) return null;
-    const player = ensureSpeechPlayer();
-    void ensureSpeechVoices();
-    return player;
+    return ensureSpeechPlayer();
 }
 
 function epubChapterLocation(current, index, fraction) {
@@ -935,7 +870,6 @@ async function beginBookSpeech(book, options = {}) {
         overlayOpen: !!options?.openPlayer,
         notice: '',
         reveal: null,
-        cloudActive: false,
         cloudVoiceLabel: '',
         cloudModel: '',
     });
@@ -964,42 +898,29 @@ async function beginBookSpeech(book, options = {}) {
             showNotice('当前章节没有可朗读的内容');
             return false;
         }
-        let cloudReady = null;
-        let cloudSession = null;
-        if (!options?.forceLocal) {
-            const cloud = await loadCloudManifest(book, nextSession.total);
-            if (token !== sessionToken) return false;
-            if (cloud) {
-                nextSession.cloud = cloud;
-                try {
-                    cloudReady = await prepareCloudChapter(nextSession, info);
-                } catch {
-                    cloudReady = null;
-                }
-                if (token !== sessionToken) return false;
-                if (cloudReady) {
-                    cloudSession = cloud;
-                } else {
-                    nextSession.cloud = null;
-                }
-            }
+        const cloud = await loadCloudManifest(book, nextSession.total);
+        if (token !== sessionToken) return false;
+        if (!cloud) {
+            cleanupAfterStop();
+            showNotice('该书暂无云端听书音频，请先在 Windows 客户端「MOSS 音频」中生成并上传。');
+            return false;
         }
+        nextSession.cloud = cloud;
+        let cloudReady = null;
+        try {
+            cloudReady = await prepareCloudChapter(nextSession, info);
+        } catch {
+            cloudReady = null;
+        }
+        if (token !== sessionToken) return false;
         if (!cloudReady) {
-            const availability = await ensureSpeechVoices();
-            if (token !== sessionToken) return false;
-            if (!availability.available) {
-                cleanupAfterStop();
-                showNotice(availability.message || '当前设备不支持听书');
-                return false;
-            }
-        } else {
-            // 云端正播放时也异步加载系统语音列表，便于用户切回本地系统语音
-            void ensureSpeechVoices();
+            cleanupAfterStop();
+            showNotice('云端听书音频加载失败或与书籍不匹配，请重新生成并上传。');
+            return false;
         }
         stopMusicForSpeech();
         player.setRate(state.rate);
         player.setVolume(state.volume);
-        player.setVoice(state.voice);
         nextSession.playingIndex = startIndex;
         nextSession.queuedIndex = startIndex;
         nextSession.currentTitle = info.title;
@@ -1012,14 +933,13 @@ async function beginBookSpeech(book, options = {}) {
             chapterCount: nextSession.total,
             overlayOpen: !!options?.openPlayer,
             status: 'speaking',
-            cloudActive: !!cloudReady,
-            cloudVoiceLabel: cloudReady ? String(cloudSession?.manifest?.voice?.label || cloudSession?.manifest?.voice?.id || '') : '',
-            cloudModel: cloudReady ? String(cloudSession?.manifest?.model || '') : '',
+            cloudVoiceLabel: String(cloud.manifest?.voice?.label || cloud.manifest?.voice?.id || ''),
+            cloudModel: String(cloud.manifest?.model || ''),
         });
         const meta = {index: startIndex, href: info.href, title: info.title, key: startIndex};
         if (!player.start(info.chunks, info.title, normalizedBook.title, meta, info.paragraphEnds, cloudReady)) {
             cleanupAfterStop();
-            showNotice('无法启动语音朗读');
+            showNotice('无法启动听书播放');
             return false;
         }
         nextSession.progressReady = true;
@@ -1121,26 +1041,6 @@ export function setSpeechVolume(volume) {
     setState({volume: value});
     saveSpeechVolume(value);
     speech?.setVolume(value);
-}
-
-export async function changeSpeechVoice(voice) {
-    const value = String(voice ?? '');
-    if (!value) return;
-    const found = state.voices.find((item) => item.value === value);
-    if (!found) return;
-    if (value === state.voice && !state.cloudActive) return;
-    if (state.cloudActive && state.book) {
-        applySpeechVoice(value);
-        showNotice(`已切换为系统语音：${found.label}`);
-        const currentBook = {...state.book};
-        await startBookSpeech(currentBook, {
-            startIndex: state.chapterIndex,
-            openPlayer: !!state.overlayOpen,
-            forceLocal: true,
-        });
-        return;
-    }
-    applySpeechVoice(value);
 }
 
 export function setSpeechSleepTimer(minutes) {

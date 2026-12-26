@@ -331,7 +331,7 @@ export default function MossAudioModal({open, books = [], initialBookId = '', on
         >
             <div className="moss-modal">
                 {!platformSupported ? (
-                    <div className="banner warn">MOSS 离线生成仅支持 Windows 客户端；Android 请直接使用系统语音或已上传的云端音频。</div>
+                    <div className="banner warn">MOSS 离线生成仅支持 Windows 客户端；Android 请直接播放已上传的云端音频。</div>
                 ) : null}
 
                 <section className="moss-section">
