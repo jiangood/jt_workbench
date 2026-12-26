@@ -86,13 +86,15 @@ export function PromptModal({open, title, label, initialValue = '', confirmText 
                 className="jt-input"
                 fill="outline"
                 value={value}
+                aria-label={label || title || '输入内容'}
+                aria-invalid={error ? 'true' : undefined}
                 onIonInput={(event) => setValue(event.detail.value || '')}
                 onKeyDown={(event) => {
-                    if (event.key === 'Enter') submit();
+                    if (event.key === 'Enter' && !event.nativeEvent?.isComposing) submit();
                 }}
                 disabled={busy}
             />
-            {error ? <div className="form-error">{error}</div> : null}
+            {error ? <div className="form-error" role="alert">{error}</div> : null}
         </Modal>
     );
 }
@@ -155,14 +157,16 @@ export function PasswordModal({open, title, message, busy = false, onCancel, onC
                 fill="outline"
                 type="password"
                 value={password}
+                aria-label={title || '输入密码'}
+                aria-invalid={error ? 'true' : undefined}
                 onIonInput={(event) => setPassword(event.detail.value || '')}
                 onKeyDown={(event) => {
-                    if (event.key === 'Enter') submit();
+                    if (event.key === 'Enter' && !event.nativeEvent?.isComposing) submit();
                 }}
                 disabled={busy}
                 placeholder="输入密码"
             />
-            {error ? <div className="form-error">{error}</div> : null}
+            {error ? <div className="form-error" role="alert">{error}</div> : null}
         </Modal>
     );
 }

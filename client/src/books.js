@@ -12,7 +12,7 @@ export const READER_THEME = {
     label: '豆沙绿',
     bg: '#CFE6D3',
     fg: '#1F2D22',
-    sub: '#647B6B',
+    sub: '#4A6154',
     border: '#BBD9C1',
     panel: '#D9EBDC',
 };

@@ -611,19 +611,19 @@ export default function NotesPage({status}) {
         <div className={`notes-layout ${draft ? 'editing' : ''}`}>
             <aside className="notes-sidebar">
                 <div className="side-title">笔记</div>
-                <IonButton fill="clear" className={`side-item ${view === VIEW_ALL ? 'active' : ''}`} onClick={() => setView(VIEW_ALL)}>
+                <IonButton fill="clear" className={`side-item ${view === VIEW_ALL ? 'active' : ''}`} aria-pressed={view === VIEW_ALL} onClick={() => setView(VIEW_ALL)}>
                     <span className="side-item-inner">
                         <span>全部笔记</span>
                         <IonBadge color="light" className="side-count">{activeCount}</IonBadge>
                     </span>
                 </IonButton>
-                <IonButton fill="clear" className={`side-item ${view === VIEW_STARRED ? 'active' : ''}`} onClick={() => setView(VIEW_STARRED)}>
+                <IonButton fill="clear" className={`side-item ${view === VIEW_STARRED ? 'active' : ''}`} aria-pressed={view === VIEW_STARRED} onClick={() => setView(VIEW_STARRED)}>
                     <span className="side-item-inner">
                         <span>加星</span>
                         <IonBadge color="light" className="side-count">{starredCount}</IonBadge>
                     </span>
                 </IonButton>
-                <IonButton fill="clear" className={`side-item ${view === VIEW_TRASH ? 'active' : ''}`} onClick={() => setView(VIEW_TRASH)}>
+                <IonButton fill="clear" className={`side-item ${view === VIEW_TRASH ? 'active' : ''}`} aria-pressed={view === VIEW_TRASH} onClick={() => setView(VIEW_TRASH)}>
                     <span className="side-item-inner">
                         <span>回收站</span>
                         <IonBadge color="light" className="side-count">{trashCount}</IonBadge>
@@ -654,6 +654,7 @@ export default function NotesPage({status}) {
                                 className={`side-item folder ${view === folder.id ? 'active' : ''}`}
                                 role="button"
                                 tabIndex={0}
+                                aria-current={view === folder.id ? 'true' : undefined}
                                 onClick={() => setView(folder.id)}
                                 onKeyDown={(e) => {
                                     if (e.key === 'Enter') setView(folder.id);

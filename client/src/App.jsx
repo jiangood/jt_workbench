@@ -241,6 +241,7 @@ export default function App() {
                                     button
                                     detail={false}
                                     className={`jt-nav-item ${page === item.key ? 'is-active' : ''}`.trim()}
+                                    aria-current={page === item.key ? 'page' : undefined}
                                     onClick={() => navigate(item.key)}
                                 >
                                     <IonIcon slot="start" icon={item.icon}/>
@@ -256,6 +257,7 @@ export default function App() {
                                 button
                                 detail={false}
                                 className={`jt-nav-item ${page === 'settings' ? 'is-active' : ''}`.trim()}
+                                aria-current={page === 'settings' ? 'page' : undefined}
                                 onClick={openSettings}
                             >
                                 <IonIcon slot="start" icon={settingsOutline}/>
@@ -325,6 +327,7 @@ export default function App() {
                                         key={item.key}
                                         tab={item.key}
                                         selected={page === item.key}
+                                        aria-current={page === item.key ? 'page' : undefined}
                                         onClick={() => navigate(item.key)}
                                         aria-label={item.label}
                                     >

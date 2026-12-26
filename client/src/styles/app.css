@@ -10,7 +10,7 @@
     --accent-soft: #e7f3ed;
     --danger: var(--ion-color-danger);
     --danger-soft: #fdecea;
-    --warn: #a66a00;
+    --warn: #8a5a00;
     --warn-soft: #fff5dc;
 }
 
@@ -29,6 +29,16 @@ code {
 .small { font-size: 12px; }
 .hidden-file-input { display: none; }
 .link-btn { --padding-start: 0; --padding-end: 0; text-transform: none; }
+.confirm-text { font-size: 14px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* 自定义交互元素（非 Ionic 组件）的可见键盘焦点 */
+.book-card:focus-visible,
+.folder:focus-visible,
+.music-mini-body:focus-visible,
+.speech-model-voice:focus-visible,
+[role="button"]:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
 
 /* Ionic 控件轻量修正 */
 ion-card { margin-inline: 0; }
@@ -62,15 +72,15 @@ ion-modal.jt-modal-md { --width: min(560px, 94vw); }
 /* 通用页面骨架 */
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
 .jt-icon-btn {
-    width: 34px;
-    height: 34px;
+    width: 40px;
+    height: 40px;
     margin: 0;
     --padding-start: 0;
     --padding-end: 0;
 }
 .jt-more-btn {
-    width: 36px;
-    height: 36px;
+    width: 40px;
+    height: 40px;
     margin: 0;
     --padding-start: 0;
     --padding-end: 0;
@@ -637,7 +647,7 @@ ion-button.music-fx-preset { margin: 0; text-transform: none; font-size: 12px; }
 .stock-price { display: inline-flex; flex-direction: column; align-items: flex-end; line-height: 1.15; }
 .stock-price b { font-size: 15px; }
 .up { color: #dc2626; }
-.down { color: #16a34a; }
+.down { color: #15803d; }
 .neutral, .stock-nodata { color: var(--muted); }
 .stock-tags { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .stock-row-actions { display: inline-flex; gap: 4px; }
@@ -810,6 +820,7 @@ ion-button.music-fx-preset { margin: 0; text-transform: none; font-size: 12px; }
 .speech-model-voice {
     flex: 1;
     min-width: 120px;
+    min-height: 44px;
     padding: 8px 12px;
     border: 1px solid var(--border);
     border-radius: 10px;
@@ -821,9 +832,9 @@ ion-button.music-fx-preset { margin: 0; text-transform: none; font-size: 12px; }
 }
 
 .speech-model-voice.is-active {
-    border-color: rgba(44, 143, 109, 0.65);
-    background: rgba(44, 143, 109, 0.14);
-    color: #2c8f6d;
+    border-color: rgba(31, 111, 84, 0.65);
+    background: rgba(31, 111, 84, 0.14);
+    color: #1b624a;
 }
 
 .speech-model-voice:disabled {
@@ -911,4 +922,21 @@ ion-button.music-fx-preset { margin: 0; text-transform: none; font-size: 12px; }
 
 .speech-model-tip {
     margin: 12px 0 0;
+}
+
+/* 触控目标与动效偏好 */
+.book-tool-btn { width: 32px; height: 32px; }
+.stock-tag-chip.is-small { height: 30px; }
+.reader-icon-btn { width: 40px; height: 40px; }
+ion-button.reader-toc-item { min-height: 44px; }
+.speech-mini-btn { width: 38px; height: 38px; }
+ion-button.music-mini-btn { width: 34px; height: 34px; }
+@media (pointer: coarse) {
+    .book-tool-btn { width: 40px; height: 40px; }
+    ion-button.music-mini-btn { width: 40px; height: 40px; }
+    .jt-header-btn { width: 44px; height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .progress-fill, .music-mini-progress > div { transition: none; }
+    .spinner { animation-duration: 2.4s; }
 }

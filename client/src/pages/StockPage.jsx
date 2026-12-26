@@ -630,6 +630,7 @@ export default function StockPage({status}) {
                         className="stock-tag-chip"
                         role="button"
                         tabIndex={0}
+                        aria-pressed={!activeTag}
                         onClick={() => setActiveTag('')}
                         onKeyDown={triggerOnKey(() => setActiveTag(''))}
                     >
@@ -646,6 +647,7 @@ export default function StockPage({status}) {
                                 className="stock-tag-chip"
                                 role="button"
                                 tabIndex={0}
+                                aria-pressed={active}
                                 onClick={toggle}
                                 onKeyDown={triggerOnKey(toggle)}
                             >

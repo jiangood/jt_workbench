@@ -96,6 +96,11 @@ ion-content {
 .jt-splash-card { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 28px 34px; background: var(--ion-card-background); border-radius: 18px; text-align: center; }
 .jt-splash-card .brand-mark { width: 56px; height: 56px; border-radius: 14px; }
 
+.jt-tabbar {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    background: var(--ion-tab-bar-background);
+}
+
 @media (max-width: 899px) {
     .jt-chrome { display: none; }
     .jt-shell.app-shell { flex-direction: column; }
