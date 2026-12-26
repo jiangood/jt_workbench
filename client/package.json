@@ -10,10 +10,13 @@
     "tauri": "tauri"
   },
   "dependencies": {
+    "@ionic/core": "^9.1.2",
+    "@ionic/react": "^9.1.2",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "^2.9.0",
     "@tauri-apps/plugin-updater": "^2.14.1",
     "epubjs": "^0.3.93",
+    "ionicons": "^8.1.1",
     "lunar-javascript": "^1.7.9",
     "pdfjs-dist": "^4.10.38",
     "react": "^19.3.1",

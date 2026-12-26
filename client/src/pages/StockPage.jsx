@@ -1,4 +1,21 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {
+    IonActionSheet,
+    IonBadge,
+    IonButton,
+    IonCard,
+    IonChip,
+    IonIcon,
+    IonInput,
+    IonItem,
+    IonLabel,
+    IonList,
+    IonSearchbar,
+    IonSpinner,
+    IonTextarea,
+    IonToggle,
+} from '@ionic/react';
+import {ellipsisHorizontal, trendingUpOutline} from 'ionicons/icons';
 import {api, errorText} from '../api.js';
 import {readCloudText} from '../cloudData.js';
 import {newId} from '../notes.js';
@@ -55,6 +72,16 @@ function numOrNull(value) {
     const num = Number(value);
     return Number.isFinite(num) ? num : null;
 }
+
+function triggerOnKey(action) {
+    return (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        action();
+    };
+}
+
+const SIGNAL_COLORS = ['success', 'success', 'medium', 'warning', 'primary'];
 
 function StockEditorModal({open, item, existingTags, onClose, onSave}) {
     const [form, setForm] = useState(() => draftFromItem(item));
@@ -130,121 +157,111 @@ function StockEditorModal({open, item, existingTags, onClose, onSave}) {
             width={640}
             footer={(
                 <>
-                    <button className="btn" onClick={onClose} disabled={saving}>取消</button>
-                    <button className="btn primary" onClick={submit} disabled={saving}>
+                    <IonButton fill="clear" color="medium" onClick={onClose} disabled={saving}>取消</IonButton>
+                    <IonButton onClick={submit} disabled={saving}>
                         {saving ? '保存中…' : '保存'}
-                    </button>
+                    </IonButton>
                 </>
             )}
         >
             <div className="stock-form">
                 <div className="stock-form-grid">
-                    <label className="stock-field">
-                        <span>代码</span>
-                        <input
-                            className="input"
-                            value={form.code}
-                            onChange={(e) => patch({code: e.target.value})}
-                            placeholder="sh600000（可留空=待确认）"
-                            disabled={saving}
-                        />
-                    </label>
-                    <label className="stock-field">
-                        <span>名称</span>
-                        <input
-                            className="input"
-                            value={form.name}
-                            onChange={(e) => patch({name: e.target.value})}
-                            placeholder="股票名称"
-                            maxLength={80}
-                            disabled={saving}
-                        />
-                    </label>
-                </div>
-                <label className="stock-field">
-                    <span>标签</span>
-                    <input
-                        className="input"
-                        value={form.tag}
-                        onChange={(e) => patch({tag: e.target.value})}
-                        placeholder="多个标签用逗号分隔，如：银行, 蓝筹"
-                        list="stock-tag-options"
+                    <IonInput
+                        className="jt-input"
+                        fill="outline"
+                        label="代码"
+                        labelPlacement="stacked"
+                        value={form.code}
+                        onIonInput={(e) => patch({code: e.detail.value || ''})}
+                        placeholder="sh600000（可留空=待确认）"
                         disabled={saving}
                     />
-                    <datalist id="stock-tag-options">
-                        {(existingTags || []).map((tag) => <option key={tag} value={tag}/>)}
-                    </datalist>
-                </label>
+                    <IonInput
+                        className="jt-input"
+                        fill="outline"
+                        label="名称"
+                        labelPlacement="stacked"
+                        value={form.name}
+                        onIonInput={(e) => patch({name: e.detail.value || ''})}
+                        placeholder="股票名称"
+                        maxlength={80}
+                        disabled={saving}
+                    />
+                </div>
+                <IonInput
+                    className="jt-input"
+                    fill="outline"
+                    label="标签"
+                    labelPlacement="stacked"
+                    value={form.tag}
+                    onIonInput={(e) => patch({tag: e.detail.value || ''})}
+                    placeholder="多个标签用逗号分隔，如：银行, 蓝筹"
+                    disabled={saving}
+                />
                 <div className="stock-form-grid">
-                    <label className="stock-field">
-                        <span>控股股东</span>
-                        <textarea
-                            className="input stock-textarea"
-                            value={form.controllingShareholder}
-                            onChange={(e) => patch({controllingShareholder: e.target.value})}
-                            rows={2}
-                            disabled={saving}
-                        />
-                    </label>
-                    <label className="stock-field">
-                        <span>实际控制人</span>
-                        <textarea
-                            className="input stock-textarea"
-                            value={form.actualController}
-                            onChange={(e) => patch({actualController: e.target.value})}
-                            rows={2}
-                            disabled={saving}
-                        />
-                    </label>
+                    <IonTextarea
+                        className="jt-input stock-textarea"
+                        fill="outline"
+                        label="控股股东"
+                        labelPlacement="stacked"
+                        autoGrow
+                        value={form.controllingShareholder}
+                        onIonInput={(e) => patch({controllingShareholder: e.detail.value || ''})}
+                        rows={2}
+                        disabled={saving}
+                    />
+                    <IonTextarea
+                        className="jt-input stock-textarea"
+                        fill="outline"
+                        label="实际控制人"
+                        labelPlacement="stacked"
+                        autoGrow
+                        value={form.actualController}
+                        onIonInput={(e) => patch({actualController: e.detail.value || ''})}
+                        rows={2}
+                        disabled={saving}
+                    />
                 </div>
                 <div className="stock-form-grid three">
-                    <label className="stock-field">
-                        <span>入场价</span>
-                        <input className="input" type="number" step="0.01" min="0" value={form.entryPrice}
-                               onChange={(e) => patch({entryPrice: e.target.value})} disabled={saving}/>
-                    </label>
-                    <label className="stock-field">
-                        <span>重仓价</span>
-                        <input className="input" type="number" step="0.01" min="0" value={form.heavyPrice}
-                               onChange={(e) => patch({heavyPrice: e.target.value})} disabled={saving}/>
-                    </label>
-                    <label className="stock-field">
-                        <span>年初价</span>
-                        <input className="input" type="number" step="0.01" min="0" value={form.yearInit}
-                               onChange={(e) => patch({yearInit: e.target.value})} disabled={saving}/>
-                    </label>
-                    <label className="stock-field">
-                        <span>止盈 1</span>
-                        <input className="input" type="number" step="0.01" min="0" value={form.tp1}
-                               onChange={(e) => patch({tp1: e.target.value})} disabled={saving}/>
-                    </label>
-                    <label className="stock-field">
-                        <span>止盈 2</span>
-                        <input className="input" type="number" step="0.01" min="0" value={form.tp2}
-                               onChange={(e) => patch({tp2: e.target.value})} disabled={saving}/>
-                    </label>
-                    <label className="stock-field">
-                        <span>股息率(%)</span>
-                        <input className="input" type="number" step="0.01" min="0" value={form.dividendYield}
-                               placeholder="留空自动获取"
-                               onChange={(e) => patch({dividendYield: e.target.value})} disabled={saving}/>
-                    </label>
-                    <label className="stock-field">
-                        <span>昨日涨跌(%)</span>
-                        <input className="input" type="number" step="0.01" value={form.prevChg}
-                               onChange={(e) => patch({prevChg: e.target.value})} disabled={saving}/>
-                    </label>
-                    <label className="stock-field">
-                        <span>更新日期</span>
-                        <input className="input" value={form.updDate} placeholder="YYYY-MM-DD"
-                               onChange={(e) => patch({updDate: e.target.value})} disabled={saving}/>
-                    </label>
+                    {[
+                        ['entryPrice', '入场价', {step: 0.01, min: 0}],
+                        ['heavyPrice', '重仓价', {step: 0.01, min: 0}],
+                        ['yearInit', '年初价', {step: 0.01, min: 0}],
+                        ['tp1', '止盈 1', {step: 0.01, min: 0}],
+                        ['tp2', '止盈 2', {step: 0.01, min: 0}],
+                        ['dividendYield', '股息率(%)', {step: 0.01, min: 0, placeholder: '留空自动获取'}],
+                        ['prevChg', '昨日涨跌(%)', {step: 0.01}],
+                        ['updDate', '更新日期', {placeholder: 'YYYY-MM-DD'}],
+                    ].map(([key, label, props]) => (
+                        <IonInput
+                            key={key}
+                            className="jt-input"
+                            fill="outline"
+                            label={label}
+                            labelPlacement="stacked"
+                            type={key === 'updDate' ? 'text' : 'number'}
+                            {...props}
+                            value={form[key]}
+                            onIonInput={(e) => patch({[key]: e.detail.value || ''})}
+                            disabled={saving}
+                        />
+                    ))}
                 </div>
-                <label className="stock-check">
-                    <input type="checkbox" checked={!!form.enabled}
-                           onChange={(e) => patch({enabled: e.target.checked})} disabled={saving}/>
-                    <span>启用（停用后不抓取行情）</span>
-                </label>
+                <IonList lines="none" className="stock-enable-list">
+                    <IonItem>
+                        <IonLabel className="ion-text-wrap">
+                            <h3>启用</h3>
+                            <p>停用后不抓取行情</p>
+                        </IonLabel>
+                        <IonToggle
+                            slot="end"
+                            checked={!!form.enabled}
+                            onIonChange={(e) => patch({enabled: e.detail.checked})}
+                            disabled={saving}
+                            aria-label="启用自选股"
+                        />
+                    </IonItem>
+                </IonList>
                 {error ? <div className="form-error">{error}</div> : null}
             </div>
         </Modal>
@@ -511,11 +528,15 @@ export default function StockPage({status}) {
         const pd = priceOf(item);
         const rank = getSignalRank(item, item.code ? pd?.price : null);
         if (rank == null) return <span className="stock-nodata">—</span>;
-        return <span className={SIGNAL_CFG[rank].cls}>{SIGNAL_CFG[rank].label}</span>;
+        return (
+            <IonBadge color={SIGNAL_COLORS[rank] || 'medium'} className="stock-signal">
+                {SIGNAL_CFG[rank].label}
+            </IonBadge>
+        );
     };
 
     const renderPrice = (item) => {
-        if (!item.code) return <span className="stock-pill pending">代码待确认</span>;
+        if (!item.code) return <IonBadge color="medium">代码待确认</IonBadge>;
         const pd = priceOf(item);
         const price = pd?.price;
         if (price == null || price === 0) return <span className="stock-nodata">加载中…</span>;
@@ -569,6 +590,9 @@ export default function StockPage({status}) {
         ? `${pad(lastUpdate.getHours())}:${pad(lastUpdate.getMinutes())}:${pad(lastUpdate.getSeconds())}`
         : '—';
     const marketOpen = isMarketOpen(clock);
+    const actionItem = actionMenu
+        ? (file.items.find((row) => row.id === actionMenu.id) || null)
+        : null;
 
     return (
         <div className="page-pad stock-page">
@@ -582,46 +606,53 @@ export default function StockPage({status}) {
                     </div>
                 </div>
                 <div className="stock-header-actions">
-                    <button className="btn" onClick={refresh} disabled={loading}>
+                    <IonButton fill="outline" size="small" onClick={refresh} disabled={loading}>
                         {loading ? '刷新中…' : '刷新'}
-                    </button>
-                    <button className="btn" onClick={exportCsv} disabled={!visibleItems.length}>导出</button>
-                    <button className="btn primary" onClick={() => setEditor({item: null})}>添加</button>
+                    </IonButton>
+                    <IonButton fill="outline" size="small" onClick={exportCsv} disabled={!visibleItems.length}>导出</IonButton>
+                    <IonButton size="small" onClick={() => setEditor({item: null})}>添加</IonButton>
                 </div>
             </div>
 
             <div className="stock-toolbar">
-                <div className="stock-search">
-                    <span className="stock-search-icon" aria-hidden="true">⌕</span>
-                    <input
-                        className="input"
-                        value={keyword}
-                        onChange={(e) => setKeyword(e.target.value)}
-                        placeholder="搜索名称或代码"
-                        aria-label="搜索名称或代码"
-                    />
-                    {keyword ? (
-                        <button className="stock-search-clear" onClick={() => setKeyword('')} aria-label="清空搜索">×</button>
-                    ) : null}
-                </div>
+                <IonSearchbar
+                    className="jt-searchbar stock-search"
+                    value={keyword}
+                    onIonInput={(event) => setKeyword(event.detail.value || '')}
+                    placeholder="搜索名称或代码"
+                    debounce={0}
+                    aria-label="搜索名称或代码"
+                />
                 <div className="stock-tag-filter">
-                    <button
-                        type="button"
-                        className={`stock-tag-chip${activeTag ? '' : ' active'}`}
+                    <IonChip
+                        outline={!!activeTag}
+                        color={activeTag ? undefined : 'primary'}
+                        className="stock-tag-chip"
+                        role="button"
+                        tabIndex={0}
                         onClick={() => setActiveTag('')}
+                        onKeyDown={triggerOnKey(() => setActiveTag(''))}
                     >
-                        全部<span>{file.items.length}</span>
-                    </button>
-                    {tags.list.map((tag) => (
-                        <button
-                            key={tag}
-                            type="button"
-                            className={`stock-tag-chip${activeTag === tag ? ' active' : ''}`}
-                            onClick={() => setActiveTag(activeTag === tag ? '' : tag)}
-                        >
-                            {tag}<span>{tags.counts[tag] || 0}</span>
-                        </button>
-                    ))}
+                        全部<span className="stock-chip-count">{file.items.length}</span>
+                    </IonChip>
+                    {tags.list.map((tag) => {
+                        const active = activeTag === tag;
+                        const toggle = () => setActiveTag(active ? '' : tag);
+                        return (
+                            <IonChip
+                                key={tag}
+                                outline={!active}
+                                color={active ? 'primary' : undefined}
+                                className="stock-tag-chip"
+                                role="button"
+                                tabIndex={0}
+                                onClick={toggle}
+                                onKeyDown={triggerOnKey(toggle)}
+                            >
+                                {tag}<span className="stock-chip-count">{tags.counts[tag] || 0}</span>
+                            </IonChip>
+                        );
+                    })}
                 </div>
             </div>
 
@@ -637,26 +668,26 @@ export default function StockPage({status}) {
             {message ? <div className="banner info">{message}</div> : null}
 
             {loading && file.items.length === 0 ? (
-                <div className="stock-empty card">
-                    <span className="spinner"/>
-                    <div>正在加载鱼池…</div>
+                <div className="list-state list-state-card">
+                    <IonSpinner name="crescent"/>
+                    <span>正在加载鱼池…</span>
                 </div>
             ) : visibleItems.length === 0 ? (
-                <div className="stock-empty card">
-                    <div className="stock-empty-icon">📈</div>
-                    <div>{file.items.length ? '没有符合条件的自选股' : '还没有自选股'}</div>
+                <div className="list-state list-state-card">
+                    <IonIcon icon={trendingUpOutline} className="list-state-icon" aria-hidden="true"/>
+                    <div className="list-state-title">{file.items.length ? '没有符合条件的自选股' : '还没有自选股'}</div>
                     <div className="muted small">
                         {file.items.length ? '更换搜索关键词或清空标签筛选' : '添加股票后可在交易时段查看实时行情与信号'}
                     </div>
                     {file.items.length ? (
-                        <button className="btn" onClick={() => { setKeyword(''); setActiveTag(''); }}>清空筛选</button>
+                        <IonButton fill="outline" size="small" onClick={() => { setKeyword(''); setActiveTag(''); }}>清空筛选</IonButton>
                     ) : (
-                        <button className="btn primary" onClick={() => setEditor({item: null})}>添加自选股</button>
+                        <IonButton size="small" onClick={() => setEditor({item: null})}>添加自选股</IonButton>
                     )}
                 </div>
             ) : (
                 <>
-                    <div className="stock-table-wrap card">
+                    <IonCard className="stock-table-wrap jt-stock-card">
                         <table className="stock-table">
                             <thead>
                             <tr>
@@ -689,21 +720,25 @@ export default function StockPage({status}) {
                                     <tr key={item.id} className={disabled ? 'is-disabled' : ''}>
                                         <td>
                                             <div className="stock-name">{item.name || '—'}</div>
-                                            {disabled ? <span className="stock-pill">停用</span> : null}
+                                            {disabled ? <IonBadge color="medium">停用</IonBadge> : null}
                                         </td>
-                                        <td className="mono">{item.code ? item.code.replace(/^(sh|sz|bj)/i, '') : <span className="stock-pill pending">待确认</span>}</td>
+                                        <td className="mono">{item.code ? item.code.replace(/^(sh|sz|bj)/i, '') : <IonBadge color="warning">待确认</IonBadge>}</td>
                                         <td>{renderSignal(item)}</td>
                                         <td>
                                             <div className="stock-tags">
                                                 {splitTags(item.tag).map((tag) => (
-                                                    <button
+                                                    <IonChip
                                                         key={tag}
-                                                        type="button"
-                                                        className={`stock-tag-btn${activeTag === tag ? ' active' : ''}`}
+                                                        outline={activeTag !== tag}
+                                                        color={activeTag === tag ? 'primary' : undefined}
+                                                        className="stock-tag-chip is-small"
+                                                        role="button"
+                                                        tabIndex={0}
                                                         onClick={() => setActiveTag(tag)}
+                                                        onKeyDown={triggerOnKey(() => setActiveTag(tag))}
                                                     >
                                                         {tag}
-                                                    </button>
+                                                    </IonChip>
                                                 ))}
                                             </div>
                                         </td>
@@ -724,21 +759,19 @@ export default function StockPage({status}) {
                                         <td className="small-cell">{item.updDate || '—'}</td>
                                         <td>
                                             <div className="stock-row-actions">
-                                                <button
-                                                    className="link-btn row-more-btn"
+                                                <IonButton
+                                                    fill="clear"
+                                                    color="medium"
+                                                    size="small"
+                                                    className="jt-more-btn"
                                                     aria-label={`${item.name || item.code || '自选股'} 的更多操作`}
-                                                    onClick={(event) => {
-                                                        const rect = event.currentTarget.getBoundingClientRect();
+                                                    onClick={() => {
                                                         const id = item.id;
-                                                        setActionMenu((prev) => prev?.id === id ? null : {
-                                                            id,
-                                                            top: rect.bottom + 4,
-                                                            right: Math.max(8, window.innerWidth - rect.right),
-                                                        });
+                                                        setActionMenu((prev) => prev?.id === id ? null : {id});
                                                     }}
                                                 >
-                                                    ⋯
-                                                </button>
+                                                    <IonIcon slot="icon-only" icon={ellipsisHorizontal}/>
+                                                </IonButton>
                                             </div>
                                         </td>
                                     </tr>
@@ -746,13 +779,13 @@ export default function StockPage({status}) {
                             })}
                             </tbody>
                         </table>
-                    </div>
+                    </IonCard>
                     <div className="stock-cards">
                         {visibleItems.map((item) => {
                             const pd = priceOf(item);
                             const div = dividendOf(item);
                             return (
-                                <div key={item.id} className={`stock-card card${item.enabled === false ? ' is-disabled' : ''}`}>
+                                <IonCard key={item.id} className={`stock-card jt-stock-card${item.enabled === false ? ' is-disabled' : ''}`}>
                                     <div className="stock-card-head">
                                         <div>
                                             <div className="stock-name">{item.name || '—'}</div>
@@ -765,14 +798,18 @@ export default function StockPage({status}) {
                                     <div className="stock-card-tags">
                                         {renderSignal(item)}
                                         {splitTags(item.tag).map((tag) => (
-                                            <button
+                                            <IonChip
                                                 key={tag}
-                                                type="button"
-                                                className={`stock-tag-btn${activeTag === tag ? ' active' : ''}`}
+                                                outline={activeTag !== tag}
+                                                color={activeTag === tag ? 'primary' : undefined}
+                                                className="stock-tag-chip is-small"
+                                                role="button"
+                                                tabIndex={0}
                                                 onClick={() => setActiveTag(tag)}
+                                                onKeyDown={triggerOnKey(() => setActiveTag(tag))}
                                             >
                                                 {tag}
-                                            </button>
+                                            </IonChip>
                                         ))}
                                     </div>
                                     <div className="stock-card-grid">
@@ -794,46 +831,52 @@ export default function StockPage({status}) {
                                         <div className="stock-card-text"><span>实控人</span>{item.actualController}</div>
                                     ) : null}
                                     <div className="stock-card-actions">
-                                        <button
-                                            className="link-btn row-more-btn"
+                                        <IonButton
+                                            fill="clear"
+                                            color="medium"
+                                            size="small"
+                                            className="jt-more-btn"
                                             aria-label={`${item.name || item.code || '自选股'} 的更多操作`}
-                                            onClick={(event) => {
-                                                const rect = event.currentTarget.getBoundingClientRect();
+                                            onClick={() => {
                                                 const id = item.id;
-                                                setActionMenu((prev) => prev?.id === id ? null : {
-                                                    id,
-                                                    top: rect.bottom + 4,
-                                                    right: Math.max(8, window.innerWidth - rect.right),
-                                                });
+                                                setActionMenu((prev) => prev?.id === id ? null : {id});
                                             }}
                                         >
-                                            ⋯
-                                        </button>
+                                            <IonIcon slot="icon-only" icon={ellipsisHorizontal}/>
+                                        </IonButton>
                                     </div>
-                                </div>
+                                </IonCard>
                             );
                         })}
                     </div>
                 </>
             )}
 
-            {actionMenu ? (
-                <>
-                    <div className="row-menu-mask" onClick={() => setActionMenu(null)}/>
-                    <div className="row-menu stock-action-menu" style={{top: actionMenu.top, right: actionMenu.right}}>
-                        <button onClick={() => {
-                            const item = file.items.find((row) => row.id === actionMenu.id);
+            <IonActionSheet
+                isOpen={!!actionItem}
+                header={actionItem ? (actionItem.name || actionItem.code || '自选股') : ''}
+                buttons={actionItem ? [
+                    {
+                        text: '编辑',
+                        handler: () => {
+                            const item = actionItem;
                             setActionMenu(null);
                             if (item) setEditor({item});
-                        }}>编辑</button>
-                        <button className="danger" onClick={() => {
-                            const item = file.items.find((row) => row.id === actionMenu.id);
+                        },
+                    },
+                    {
+                        text: '删除',
+                        role: 'destructive',
+                        handler: () => {
+                            const item = actionItem;
                             setActionMenu(null);
                             if (item) setConfirm({item});
-                        }}>删除</button>
-                    </div>
-                </>
-            ) : null}
+                        },
+                    },
+                    {text: '取消', role: 'cancel'},
+                ] : []}
+                onDidDismiss={() => setActionMenu(null)}
+            />
 
             <div className="stock-footer muted small">
                 交易时段（09:15–11:30 / 13:00–15:00）自动刷新行情，非交易时段显示收盘价。本页面仅供个人持仓记录参考，不构成任何投资建议。

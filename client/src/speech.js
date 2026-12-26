@@ -1,25 +1,34 @@
 /**
- * 听书（云端音频朗读）。
+ * 听书（Kokoro 端侧实时语音朗读）。
  *
- * <p>Android 客户端使用原生前台服务播放百度网盘预生成的章节音频；
- * Windows 客户端使用 Web Audio 播放本地缓存的章节音频。
- * 不再使用本机系统语音（Android TextToSpeech / WebView2 speechSynthesis）。
+ * <p>Android 客户端由原生前台服务调用 Kokoro v1.1（sherpa-onnx）合成并播放；
+ * Windows 客户端由 Rust 端 sherpa-onnx 按句实时合成 WAV，前端使用 Web Audio 播放。
  * 长文本按句子切块，保证高亮与进度稳定。</p>
  */
 
 import {api} from './api.js';
 
 const MAX_CHUNK = 80
-const RATE_KEY = 'reader:speech:rate'
 const VOLUME_KEY = 'reader:speech:volume'
+const VOICE_KEY = 'reader:speech:voice'
 const WATCHDOG_MS = 5000
-/** 原生引擎/网页语音正常会持续回调 progress；长时间没有任何进度视为卡死 */
+/** 原生/网页引擎正常会持续回调 progress；长时间没有任何进度视为卡死 */
 const STALL_MS = 120000
 
-/** 可选语速，和阅读设置抽屉保持一致 */
-export const SPEECH_RATES = [0.8, 1.0, 1.2, 1.5, 1.8, 2.0]
+/** Kokoro v1.1 内置中文参考音色（value 对应端侧 TtsModelMeta.VOICES 索引，所有音色共用同一模型包） */
+export const SPEECH_VOICES = [
+    {value: 0, label: '女声 · zf_001', hint: 'Kokoro 内置音色 · 清晰自然'},
+    {value: 1, label: '女声 · zf_002', hint: 'Kokoro 内置音色 · 温柔舒缓'},
+    {value: 2, label: '女声 · zf_003', hint: 'Kokoro 内置音色 · 明亮轻快'},
+    {value: 3, label: '女声 · zf_004', hint: 'Kokoro 内置音色 · 沉稳亲切'},
+    {value: 4, label: '男声 · zm_009', hint: 'Kokoro 内置音色 · 自然沉稳'},
+    {value: 5, label: '男声 · zm_010', hint: 'Kokoro 内置音色 · 轻松随意'},
+    {value: 6, label: '男声 · zm_011', hint: 'Kokoro 内置音色 · 浑厚有力'},
+    {value: 7, label: '男声 · zm_012', hint: 'Kokoro 内置音色 · 低缓陪伴'},
+]
+export const DEFAULT_SPEECH_VOICE = 0
 
-/** 可选音量档位：Android 原生用 LoudnessEnhancer 做软增益 */
+/** 可选音量档位：原生用 LoudnessEnhancer / 前端用 Web Audio 增益 */
 export const SPEECH_VOLUMES = [
     {value: 1, label: '标准', hint: '1.0x'},
     {value: 1.5, label: '增强', hint: '1.5x'},
@@ -54,30 +63,130 @@ export function isAndroidClient() {
     return /Android/i.test(String(navigator.userAgent || '')) && isTauriClient()
 }
 
-/** 只有 Tauri 客户端支持听书（播放云端预生成音频） */
+function isWindowsClient() {
+    if (typeof window === 'undefined' || typeof navigator === 'undefined') return false
+    if (!isTauriClient() || isAndroidClient()) return false
+    if (!/Windows/i.test(String(navigator.userAgent || ''))) return false
+    return typeof window.AudioContext !== 'undefined' || typeof window.webkitAudioContext !== 'undefined'
+}
+
+/** Android 原生 Kokoro 服务与 Windows 端 sherpa-onnx Kokoro 实时合成均支持听书 */
 export function speechSupported() {
     if (typeof window === 'undefined' || typeof navigator === 'undefined') return false
-    return isTauriClient()
+    if (!isTauriClient()) return false
+    return isAndroidClient() || isWindowsClient()
 }
 
-export function formatSpeechRate(rate) {
-    const value = Number(rate)
-    if (!Number.isFinite(value)) return '1x'
-    return `${String(value).replace(/\.0$/, '')}x`
+function voiceOption(value) {
+    const numeric = Number(value)
+    if (!Number.isFinite(numeric)) {
+        return SPEECH_VOICES.find(item => item.value === DEFAULT_SPEECH_VOICE) || SPEECH_VOICES[0]
+    }
+    return SPEECH_VOICES.find(item => item.value === numeric)
+        || SPEECH_VOICES.find(item => item.value === DEFAULT_SPEECH_VOICE)
+        || SPEECH_VOICES[0]
 }
 
-export function loadSpeechRate() {
-    try {
-        const value = Number(localStorage.getItem(RATE_KEY))
-        return SPEECH_RATES.includes(value) ? value : 1
-    } catch {
-        return 1
+export function formatSpeechVoice(voice) {
+    return voiceOption(voice).label
+}
+
+/** 在线/已下载的离线语音模型状态统一成前端可用的字段 */
+export function normalizeSpeechModelStatus(raw) {
+    const data = raw && typeof raw === 'object' ? raw : {};
+    const status = String(data.status || 'missing');
+    const total = Math.max(0, Number(data.total) || 0);
+    const received = Math.max(0, Number(data.received) || 0);
+    let percent = Number(data.percent);
+    if (!Number.isFinite(percent)) {
+        percent = total > 0 ? Math.round((received * 100) / total) : 0;
+    }
+    const rawIndex = Number(data.fileIndex);
+    const rawSid = Number(data.sid);
+    return {
+        sid: Number.isFinite(rawSid) ? Math.trunc(rawSid) : -1,
+        voiceId: String(data.voiceId || ''),
+        status,
+        percent: Math.max(0, Math.min(100, Math.round(percent))),
+        received,
+        total,
+        fileIndex: Number.isFinite(rawIndex) ? Math.trunc(rawIndex) : -1,
+        fileCount: Math.max(0, Number(data.fileCount) || 0),
+        fileName: String(data.fileName || ''),
+        error: String(data.error || ''),
+        sizeLabel: String(data.sizeLabel || ''),
+        abiSupported: data.abiSupported !== false,
     }
 }
 
-export function saveSpeechRate(rate) {
+/** 订阅离线语音模型下载进度事件，返回取消订阅函数 */
+export function listenSpeechModelEvent(handler) {
+    if (!speechSupported()) return () => {}
+    let disposed = false
+    let cleanup = null
+    const unregister = (target) => {
+        try {
+            const result = target?.unregister?.()
+            if (result && typeof result.catch === 'function') result.catch(() => {})
+        } catch {
+            /* ignore */
+        }
+    }
+    if (isAndroidClient()) {
+        import('@tauri-apps/api/core')
+            .then(({addPluginListener}) => addPluginListener('tts-service', 'tts-model-event', (payload) => {
+                if (disposed) return
+                try {
+                    handler?.(payload)
+                } catch {
+                    /* 调用方已卸载 */
+                }
+            }))
+            .then((registered) => {
+                if (disposed) unregister(registered)
+                else cleanup = () => unregister(registered)
+            })
+            .catch(() => {})
+    } else {
+        import('@tauri-apps/api/event')
+            .then(({listen}) => listen('tts-model-event', (event) => {
+                if (disposed) return
+                try {
+                    handler?.(event?.payload)
+                } catch {
+                    /* 调用方已卸载 */
+                }
+            }))
+            .then((unlisten) => {
+                if (disposed) {
+                    try { unlisten?.() } catch { /* ignore */ }
+                } else {
+                    cleanup = unlisten
+                }
+            })
+            .catch(() => {})
+    }
+    return () => {
+        disposed = true
+        try {
+            cleanup?.()
+        } catch {
+            /* ignore */
+        }
+    }
+}
+
+export function loadSpeechVoice() {
     try {
-        localStorage.setItem(RATE_KEY, String(rate))
+        return voiceOption(localStorage.getItem(VOICE_KEY)).value
+    } catch {
+        return DEFAULT_SPEECH_VOICE
+    }
+}
+
+export function saveSpeechVoice(voice) {
+    try {
+        localStorage.setItem(VOICE_KEY, String(voiceOption(voice).value))
     } catch {
         /* 隐私模式：只影响记忆 */
     }
@@ -209,6 +318,13 @@ export function splitSpeechTextDetailed(text, max = MAX_CHUNK) {
             if (!info.text) return
             const start = pieceStart + info.lead
             const end = pieceStart + pieceText.length - info.trail
+            if (!/[\p{L}\p{N}]/u.test(info.text)) {
+                const prev = chunks[chunks.length - 1]
+                if (!prev) return
+                prev.text += info.text
+                prev.end = Math.max(prev.end, ends[end - 1])
+                return
+            }
             chunks.push({
                 text: info.text,
                 start: starts[start],
@@ -240,7 +356,7 @@ export function splitSpeechTextDetailed(text, max = MAX_CHUNK) {
         if (!line) continue
         const lineStart = lineMatch.index + lineInfo.lead
         const before = chunks.length
-        const sentenceMatches = Array.from(line.matchAll(/[^。！？!?；;…]+[。！？!?；;…]*/g))
+        const sentenceMatches = Array.from(line.matchAll(/[^。！？!?；;…]+[。！？!?；;…]*[”’"'）)】》」』]*/g))
         if (!sentenceMatches.length) {
             pushChunk(line, lineStart)
         } else {
@@ -364,310 +480,361 @@ export function domRangeForTextOffsets(root, start, end) {
     }
 }
 
-/** 本机缓存音频走 jtspeech 自定义协议供 WebView Audio 播放 */
-export function speechProtocolUrl(cacheName) {
-    const clean = String(cacheName || '').trim().replace(/^\/+/, '')
-    if (!clean) return null
-    try {
-        const internals = window.__TAURI_INTERNALS__
-        if (internals && typeof internals.convertFileSrc === 'function') {
-            return internals.convertFileSrc(clean, 'jtspeech')
-        }
-    } catch {
-        /* ignore */
-    }
-    return null
+function clampVolume(value) {
+    const numeric = Number(value)
+    if (!Number.isFinite(numeric)) return 1
+    return Math.max(0, Math.min(2, numeric))
 }
 
-function clamp(n, min, max) {
-    return Math.max(min, Math.min(max, n))
-}
-
-function normalizedCloudSentences(cloud, texts, base) {
-    const list = Array.isArray(cloud?.sentences) ? cloud.sentences : []
-    const durationMs = Math.max(0, Number(cloud?.durationMs) || 0)
-    const result = []
-    const count = texts.length
-    if (!count) return result
-    if (list.length === count) {
-        for (let i = 0; i < count; i++) {
-            const item = list[i] || {}
-            result.push({
-                text: texts[i] || String(item.text || ''),
-                startMs: Math.max(0, Number(item.startMs) || 0),
-                endMs: Math.max(0, Number(item.endMs) || 0),
-                index: base + i,
-            })
-        }
-        return result
+function base64ToArrayBuffer(base64) {
+    const binary = atob(String(base64 || ''))
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i += 1) {
+        bytes[i] = binary.charCodeAt(i)
     }
-    const weights = texts.map((text) => Math.max(1, String(text || '').length))
-    const totalWeight = weights.reduce((sum, value) => sum + value, 0) || count
-    const totalDuration = durationMs > 0
-        ? durationMs
-        : (list.reduce((max, item) => Math.max(max, Number(item?.endMs) || 0), 0) || totalWeight * 220)
-    let cursor = 0
-    for (let i = 0; i < count; i++) {
-        const span = (weights[i] / totalWeight) * totalDuration
-        result.push({
-            text: texts[i],
-            startMs: Math.round(cursor),
-            endMs: Math.round(cursor + span),
-            index: base + i,
-        })
-        cursor += span
-    }
-    return result
+    return bytes.buffer
 }
 
 /**
- * 网页/Windows 端播放引擎：Audio 元素播放云端章节音频，按句子时间轴回传当前句。
+ * Windows 端播放引擎：调用 Rust 端 sherpa-onnx Kokoro 推理按句合成 WAV，再用 Web Audio 播放。
  */
-class WebSpeechEngine {
-    constructor({emit, getRate, getVolume}) {
+class KokoroWebEngine {
+    constructor({emit, getVolume, getVoice}) {
         this.emit = emit
-        this.getRate = getRate
         this.getVolume = getVolume
+        this.getVoice = getVoice
         this.gen = 0
-        this.queue = []
-        this.current = null
-        this.currentSentenceIndex = -1
+        this.playToken = 0
+        this.items = []
+        this.cursor = -1
         this.playing = false
-        this.drained = false
         this.paused = false
-        this.audio = null
-        this.cloudTimer = 0
+        this.drained = false
+        this.currentSource = null
+        this.currentBuffer = null
+        this.currentStartedAt = 0
+        this.currentOffset = 0
+        this.progressTimer = 0
+        this.audioCtx = null
+        this.gainNode = null
+        this.synthCache = new Map()
+        this.synthChain = Promise.resolve()
     }
 
     start(chapter) {
         this.stop()
-        this.drained = false
         this.paused = false
-        this.queue = [chapter]
-        this._playNext()
+        this.drained = false
+        this.items = this._itemsFromChapter(chapter)
+        this.cursor = -1
+        void this._playIndex(0)
     }
 
     append(chapter, reset) {
-        if (this.drained && reset) {
+        const items = this._itemsFromChapter(chapter)
+        if (reset) {
+            const wasPaused = this.paused
             this.stop()
-            this.drained = false
-            this.paused = false
-            this.queue = [chapter]
-            this._playNext()
+            this.paused = wasPaused
+            this.items = items
+            this.cursor = -1
+            if (!this.paused) void this._playIndex(0)
             return
         }
-        this.queue.push(chapter)
-        if (!this.current && !this.playing && !this.paused) {
-            this._playNext()
-        }
+        if (!items.length) return
+        this.items.push(...items)
     }
 
     stop() {
         this.gen += 1
-        this._clearTimers()
-        this._destroyAudio()
-        this.current = null
-        this.queue = []
+        this.playToken += 1
+        this._detachSource()
+        this._stopProgress()
+        this.currentBuffer = null
+        this.items = []
+        this.cursor = -1
         this.playing = false
         this.paused = false
         this.drained = false
-        this.currentSentenceIndex = -1
+        this.currentStartedAt = 0
+        this.currentOffset = 0
+        this.synthCache.clear()
+        this.synthChain = Promise.resolve()
     }
 
     pause() {
-        if (!this.current || this.paused) return
+        if (this.paused) return
         this.paused = true
-        if (this.audio) {
-            try { this.audio.pause() } catch { /* ignore */ }
+        this.playToken += 1
+        if (this.currentSource && this.audioCtx) {
+            const duration = Number(this.currentBuffer?.duration) || 0
+            const elapsed = Math.max(0, this.audioCtx.currentTime - this.currentStartedAt)
+            this.currentOffset = Math.max(0, Math.min(duration, elapsed))
         }
+        this._detachSource()
+        this._stopProgress()
+        this.playing = false
         this.emit('paused', -1, '')
     }
 
     resume() {
         if (!this.paused) return
         this.paused = false
-        if (this.audio) {
-            try {
-                const promise = this.audio.play()
-                if (promise?.catch) promise.catch(() => {})
-            } catch {
-                this.emit('error', -1, '')
-            }
-        }
         this.emit('resumed', -1, '')
-    }
-
-    setRate() {
-        const rate = clamp(Number(this.getRate()) || 1, 0.5, 2)
-        if (this.audio) {
-            try { this.audio.playbackRate = rate } catch { /* ignore */ }
-        }
-    }
-
-    setVolume() {
-        if (this.audio) {
-            try { this.audio.volume = clamp(Number(this.getVolume()) || 1, 0, 1) } catch { /* ignore */ }
+        if (this.cursor < 0) {
+            void this._playIndex(0)
+        } else {
+            void this._playIndex(this.cursor, {fromOffset: this.currentOffset || 0})
         }
     }
 
     prev() {
-        if (!this.current) return
-        if (this.audio) {
-            const idx = Math.max(0, this.currentSentenceIndex - 1)
-            this._seekCloud(idx)
+        if (!this.items.length) return
+        if (this.cursor > 0) {
+            void this._playIndex(this.cursor - 1)
+        } else if (this.cursor >= 0) {
+            void this._playIndex(this.cursor, {fromOffset: 0})
         }
     }
 
     next() {
-        if (!this.current) return
-        if (this.audio) {
-            const sentences = this.current.sentences || []
-            const idx = Math.min(sentences.length - 1, this.currentSentenceIndex + 1)
-            this._seekCloud(idx)
+        if (!this.items.length) return
+        const nextIndex = this.cursor + 1
+        if (nextIndex >= this.items.length) {
+            this._finish()
+        } else {
+            void this._playIndex(nextIndex)
         }
     }
 
-    _clearTimers() {
-        if (this.cloudTimer) {
-            window.clearInterval(this.cloudTimer)
-            this.cloudTimer = 0
-        }
+    setVolume() {
+        this._applyVolume()
     }
 
-    _destroyAudio() {
-        const audio = this.audio
-        this.audio = null
-        if (!audio) return
+    setVoice() {
+        if (!this.items.length || this.cursor < 0) return
+        if (this.paused) {
+            this.currentBuffer = null
+            return
+        }
+        this.emit('voice-switching', -1, '')
+        void this._playIndex(this.cursor, {fromOffset: 0})
+    }
+
+    _itemsFromChapter(chapter) {
+        const texts = Array.isArray(chapter?.texts) ? chapter.texts : []
+        const base = Number(chapter?.base) || 0
+        return texts.map((text, index) => ({
+            text: String(text || ''),
+            index: base + index,
+        }))
+    }
+
+    _ensureAudio() {
+        if (this.audioCtx) return this.audioCtx
+        const Ctx = window.AudioContext || window.webkitAudioContext
+        if (!Ctx) return null
+        this.audioCtx = new Ctx()
+        this.gainNode = this.audioCtx.createGain()
+        this.gainNode.gain.value = clampVolume(this.getVolume())
+        this.gainNode.connect(this.audioCtx.destination)
+        return this.audioCtx
+    }
+
+    _applyVolume() {
+        if (this.gainNode) this.gainNode.gain.value = clampVolume(this.getVolume())
+    }
+
+    _detachSource() {
+        const source = this.currentSource
+        this.currentSource = null
+        if (!source) return
         try {
-            audio.onended = null
-            audio.onerror = null
-            audio.onplaying = null
-            audio.pause()
-            audio.removeAttribute('src')
-            audio.load()
+            source.onended = null
+            source.stop()
+        } catch {
+            /* ignore */
+        }
+        try {
+            source.disconnect()
         } catch {
             /* ignore */
         }
     }
 
-    _playNext() {
-        if (this.paused) return
-        const chapter = this.queue.shift()
-        if (!chapter) {
-            this.current = null
-            this.playing = false
-            this.drained = true
-            this._clearTimers()
-            this.emit('done', -1, '')
+    _stopProgress() {
+        if (this.progressTimer) {
+            window.clearInterval(this.progressTimer)
+            this.progressTimer = 0
+        }
+    }
+
+    _startProgress(gen) {
+        this._stopProgress()
+        this.progressTimer = window.setInterval(() => {
+            if (this.gen === gen && this.playing && !this.paused) {
+                this.emit('progress', -1, '')
+            }
+        }, 1500)
+    }
+
+    _fetchBuffer(text, sid) {
+        const key = `${sid}|${text}`
+        if (this.synthCache.has(key)) return this.synthCache.get(key)
+        const ctx = this._ensureAudio()
+        const task = this.synthChain.then(async () => {
+            const res = await api.ttsKokoroSynth(text, sid)
+            const wav = String(res?.wav || '')
+            if (!wav || !ctx) return null
+            const arrayBuffer = base64ToArrayBuffer(wav)
+            return await new Promise((resolve, reject) => {
+                try {
+                    const maybe = ctx.decodeAudioData(arrayBuffer.slice(0), resolve, reject)
+                    if (maybe && typeof maybe.then === 'function') maybe.then(resolve, reject)
+                } catch (err) {
+                    reject(err)
+                }
+            })
+        })
+        this.synthChain = task.catch(() => null)
+        const cached = task.catch((err) => {
+            this.synthCache.delete(key)
+            throw err
+        })
+        this.synthCache.set(key, cached)
+        if (this.synthCache.size > 12) {
+            const firstKey = this.synthCache.keys().next().value
+            if (firstKey !== key) this.synthCache.delete(firstKey)
+        }
+        return cached
+    }
+
+    _prefetchNext(index, gen) {
+        const next = this.items[index + 1]
+        if (!next) return
+        const sid = this.getVoice()
+        const key = `${sid}|${next.text}`
+        if (this.synthCache.has(key)) return
+        void this._fetchBuffer(next.text, sid).catch(() => {
+            if (this.gen !== gen) return
+        })
+    }
+
+    async _playIndex(index, {fromOffset = 0} = {}) {
+        if (!this.items.length) return
+        if (index < 0) index = 0
+        if (index >= this.items.length) {
+            this._finish()
             return
         }
-        this.current = chapter
-        this.currentSentenceIndex = -1
-        this.gen += 1
+        this.playToken += 1
+        const token = this.playToken
         const gen = this.gen
-        if (!chapter.cloud?.src) {
+        this._detachSource()
+        this._stopProgress()
+        this.playing = false
+        this.cursor = index
+        this.currentBuffer = null
+        this.currentStartedAt = 0
+        this.currentOffset = fromOffset
+        const item = this.items[index]
+        if (!item) return
+        if (this.paused) {
+            this.emit('chunk', item.index, item.text)
+            void this._fetchBuffer(item.text, this.getVoice()).then((buffer) => {
+                if (token === this.playToken && gen === this.gen) this.currentBuffer = buffer
+            }).catch(() => {})
+            return
+        }
+        this.emit('buffering', -1, '')
+        let buffer = null
+        try {
+            buffer = await this._fetchBuffer(item.text, this.getVoice())
+        } catch (err) {
+            if (token !== this.playToken || gen !== this.gen) return
+            const message = typeof err === 'string' ? err : (err?.message || String(err || ''))
+            let lower = message.toLowerCase()
+            if (message.includes('neural-model')
+                || message.includes('缺少模型')
+                || message.includes('模型清单')
+                || message.includes('模型文件')) {
+                this.emit('neural-model-missing', -1, '')
+            } else if (lower.includes('onnx') || message.includes('运行库') || message.includes('neural-load')) {
+                this.emit('neural-load-failed', -1, '')
+            } else {
+                this.emit('neural-synth-failed', -1, '')
+            }
+            return
+        }
+        if (token !== this.playToken || gen !== this.gen) return
+        if (!buffer) {
+            void this._playIndex(index + 1)
+            return
+        }
+        this.currentBuffer = buffer
+        this.currentOffset = fromOffset
+        this._prefetchNext(index, gen)
+        await this._startBuffer(buffer, fromOffset, token, gen, item)
+    }
+
+    async _startBuffer(buffer, offset, token, gen, item) {
+        const ctx = this._ensureAudio()
+        if (!ctx) {
             this.emit('error', -1, '')
             return
         }
-        this._playCloudChapter(chapter, gen)
-    }
-
-    _playCloudChapter(chapter, gen) {
-        this._clearTimers()
-        this._destroyAudio()
-        const texts = chapter.texts || []
-        const sentences = normalizedCloudSentences(chapter.cloud, texts, chapter.base || 0)
-        chapter.sentences = sentences
-        const audio = new Audio(chapter.cloud.src)
-        this.audio = audio
         try {
-            audio.preload = 'auto'
-            audio.playbackRate = clamp(Number(this.getRate()) || 1, 0.5, 2)
-            audio.volume = clamp(Number(this.getVolume()) || 1, 0, 1)
+            if (ctx.state === 'suspended') await ctx.resume()
         } catch {
             /* ignore */
         }
-        let started = false
-        const emitSentence = (force = false) => {
-            if (this.gen !== gen || this.audio !== audio) return
-            const ms = (Number(audio.currentTime) || 0) * 1000
-            let idx = 0
-            for (let i = 0; i < sentences.length; i++) {
-                if (sentences[i].startMs <= ms) idx = i
-                else break
+        if (token !== this.playToken || gen !== this.gen || this.paused) return
+        const duration = Number(buffer.duration) || 0
+        const startOffset = Math.max(0, Math.min(offset, Math.max(0, duration - 0.01)))
+        const source = ctx.createBufferSource()
+        source.buffer = buffer
+        source.connect(this.gainNode)
+        this._applyVolume()
+        this.currentSource = source
+        this.playing = true
+        this.drained = false
+        this.currentStartedAt = ctx.currentTime - startOffset
+        this.currentOffset = startOffset
+        source.onended = () => {
+            if (token !== this.playToken || gen !== this.gen || this.currentSource !== source) return
+            this.currentSource = null
+            this.playing = false
+            this._stopProgress()
+            this.currentOffset = 0
+            const nextIndex = this.cursor + 1
+            if (nextIndex < this.items.length) {
+                void this._playIndex(nextIndex)
+            } else {
+                this._finish()
             }
-            idx = clamp(idx, 0, Math.max(0, sentences.length - 1))
-            if (force || idx !== this.currentSentenceIndex) {
-                this.currentSentenceIndex = idx
-                const item = sentences[idx]
-                if (item) this.emit('chunk', item.index, item.text)
-            }
         }
-        audio.onplaying = () => {
-            if (this.gen !== gen || this.audio !== audio) return
-            this.playing = true
-            this.drained = false
-            if (!started) {
-                started = true
-                emitSentence(true)
-            }
-        }
-        audio.onended = () => {
-            if (this.gen !== gen || this.audio !== audio) return
-            this._finishChapter()
-        }
-        audio.onerror = () => {
-            if (this.gen !== gen || this.audio !== audio) return
-            this.emit('error', -1, '')
-        }
-        this.cloudTimer = window.setInterval(() => {
-            if (this.gen !== gen || this.audio !== audio || this.paused) return
-            emitSentence(false)
-            this.emit('progress', -1, '')
-        }, 120)
         try {
-            const promise = audio.play()
-            if (promise?.catch) {
-                promise.catch(() => {
-                    if (this.gen === gen && !this.paused) this.emit('error', -1, '')
-                })
-            }
+            source.start(0, startOffset)
         } catch {
+            this.currentSource = null
+            this.playing = false
             this.emit('error', -1, '')
+            return
         }
-    }
-
-    _seekCloud(idx) {
-        const audio = this.audio
-        const sentences = this.current?.sentences || []
-        const item = sentences[clamp(idx, 0, Math.max(0, sentences.length - 1))]
-        if (!audio || !item) return
-        try {
-            audio.currentTime = Math.max(0, item.startMs / 1000)
-        } catch {
-            /* ignore */
-        }
-        this.currentSentenceIndex = idx
         this.emit('chunk', item.index, item.text)
+        this._startProgress(gen)
     }
 
-    _finishChapter() {
-        this._clearTimers()
-        this._destroyAudio()
-        this.current = null
+    _finish() {
+        this.playToken += 1
+        this._detachSource()
+        this._stopProgress()
         this.playing = false
-        this._playNext()
-    }
-}
-
-export function cloudUnitPayload(cloud) {
-    return {
-        file: String(cloud?.localPath || ''),
-        sentences: (Array.isArray(cloud?.sentences) ? cloud.sentences : []).map((item) => ({
-            text: String(item?.text || ''),
-            startMs: Math.max(0, Math.round(Number(item?.startMs) || 0)),
-            endMs: Math.max(0, Math.round(Number(item?.endMs) || 0)),
-        })),
+        this.paused = false
+        this.drained = true
+        this.currentBuffer = null
+        this.currentOffset = 0
+        this.emit('done', -1, '')
     }
 }
 
@@ -686,8 +853,8 @@ export class SpeechPlayer {
         this.onBusy = onBusy
         this.onText = onText
         this.onSleepTimer = onSleepTimer
-        this.rate = loadSpeechRate()
         this.volume = loadSpeechVolume()
+        this.voice = loadSpeechVoice()
         this.active = false
         this.paused = false
         this.drained = false
@@ -703,7 +870,7 @@ export class SpeechPlayer {
         this.watchdog = 0
         this.listener = null
         this.listenerPromise = null
-        this.web = null
+        this.kokoro = null
         this.android = isAndroidClient()
         this.setupListener()
     }
@@ -803,21 +970,21 @@ export class SpeechPlayer {
         }
     }
 
-    ensureWebEngine() {
-        if (!this.web) {
-            this.web = new WebSpeechEngine({
+    ensureKokoroEngine() {
+        if (!this.kokoro) {
+            this.kokoro = new KokoroWebEngine({
                 emit: (event, index, text) => this.handleEvent(event, index, text),
-                getRate: () => this.rate,
                 getVolume: () => this.volume,
+                getVoice: () => this.voice,
             })
         }
-        return this.web
+        return this.kokoro
     }
 
-    start(chunks = [], label = '', bookTitle = '', meta = null, paragraphEnds = [], cloud = null) {
+    start(chunks = [], label = '', bookTitle = '', meta = null, paragraphEnds = []) {
         if (!speechSupported()) return false
-        const {list, ends} = this.toChunkEntries(chunks, paragraphEnds)
-        if (!list.length || !cloud?.src || !cloud?.localPath) return false
+        const {list} = this.toChunkEntries(chunks, paragraphEnds)
+        if (!list.length) return false
         this.active = true
         this.paused = false
         this.drained = false
@@ -833,21 +1000,19 @@ export class SpeechPlayer {
         this.setupListener()
         this.emit()
         if (this.android) {
-            const request = api.ttsCloudStart({
-                title: label || '',
-                bookTitle: bookTitle || '',
-                rate: this.rate,
-                volume: this.volume,
-                units: [cloudUnitPayload(cloud)],
-            })
+            const request = api.ttsStart(
+                list,
+                label || '',
+                this.volume,
+                bookTitle || '',
+                this.voice,
+            )
             Promise.resolve(request).catch(() => {
-                this.fail('无法启动听书播放', 'error')
+                this.fail('无法启动语音朗读', 'error')
             })
         } else {
-            this.ensureWebEngine().start({
+            this.ensureKokoroEngine().start({
                 texts: list,
-                ends,
-                cloud,
                 base: 0,
             })
         }
@@ -855,11 +1020,11 @@ export class SpeechPlayer {
     }
 
     /** 追加后续章节；提前追加时与原队列连续播放，当前章节播完后自动续读 */
-    append(chunks = [], label = '', bookTitle = '', meta = null, paragraphEnds = [], cloud = null) {
+    append(chunks = [], label = '', bookTitle = '', meta = null, paragraphEnds = []) {
         if (!this.active) return false
-        const {list, ends} = this.toChunkEntries(chunks, paragraphEnds)
-        if (!list.length || !cloud?.src || !cloud?.localPath) return false
-        // 与原生保持一致：只有“队列已播完且未暂停”时才会清空旧队列并从 0 开始
+        const {list} = this.toChunkEntries(chunks, paragraphEnds)
+        if (!list.length) return false
+        // 只有“队列已播完且未暂停”时才会清空旧队列并从 0 开始
         const reset = this.drained && !this.paused
         const base = reset ? 0 : this.totalChunks
         const metas = list.map((_, index) => (
@@ -875,19 +1040,13 @@ export class SpeechPlayer {
         this.drained = false
         this.lastProgressAt = Date.now()
         if (this.android) {
-            const request = api.ttsCloudAppend({
-                title: label || '',
-                bookTitle: bookTitle || '',
-                units: [cloudUnitPayload(cloud)],
-            })
+            const request = api.ttsAppend(list, label || '', bookTitle || '')
             Promise.resolve(request).catch(() => {
-                this.fail('听书播放中断', 'error')
+                this.fail('语音朗读中断', 'error')
             })
         } else {
-            this.ensureWebEngine().append({
+            this.ensureKokoroEngine().append({
                 texts: list,
-                ends,
-                cloud,
                 base,
             }, reset)
         }
@@ -899,7 +1058,7 @@ export class SpeechPlayer {
         this.paused = true
         this.emit()
         if (this.android) Promise.resolve(api.ttsPause()).catch(() => {})
-        else this.web?.pause()
+        else this.kokoro?.pause()
     }
 
     resume() {
@@ -908,7 +1067,7 @@ export class SpeechPlayer {
         this.lastProgressAt = Date.now()
         this.emit()
         if (this.android) Promise.resolve(api.ttsResume()).catch(() => {})
-        else this.web?.resume()
+        else this.kokoro?.resume()
     }
 
     toggle() {
@@ -921,14 +1080,14 @@ export class SpeechPlayer {
     prev() {
         if (!this.active) return false
         if (this.android) Promise.resolve(api.ttsPrev()).catch(() => {})
-        else this.web?.prev()
+        else this.kokoro?.prev()
         return true
     }
 
     next() {
         if (!this.active) return false
         if (this.android) Promise.resolve(api.ttsNext()).catch(() => {})
-        else this.web?.next()
+        else this.kokoro?.next()
         return true
     }
 
@@ -946,7 +1105,7 @@ export class SpeechPlayer {
         this.resetSleepTimer()
         if (wasActive) this.emit()
         if (this.android) Promise.resolve(api.ttsStop()).catch(() => {})
-        else this.web?.stop()
+        else this.kokoro?.stop()
         return wasActive
     }
 
@@ -1026,20 +1185,18 @@ export class SpeechPlayer {
         }
     }
 
-    setRate(rate) {
-        const value = Number(rate)
-        if (!Number.isFinite(value)) return
-        this.rate = Math.max(0.5, Math.min(2, value))
-        saveSpeechRate(this.rate)
-        if (this.android) Promise.resolve(api.ttsSetRate(this.rate)).catch(() => {})
-        else this.web?.setRate()
-    }
-
     setVolume(volume) {
         this.volume = volumeOption(volume).value
         saveSpeechVolume(this.volume)
         if (this.android) Promise.resolve(api.ttsSetVolume(this.volume)).catch(() => {})
-        else this.web?.setVolume()
+        else this.kokoro?.setVolume()
+    }
+
+    setVoice(voice) {
+        this.voice = voiceOption(voice).value
+        saveSpeechVoice(this.voice)
+        if (this.android) Promise.resolve(api.ttsSetVoice(this.voice)).catch(() => {})
+        else this.kokoro?.setVoice()
     }
 
     toChunks(chunks) {
@@ -1076,9 +1233,17 @@ export class SpeechPlayer {
                 this.lastProgressAt = Date.now()
                 this.emit()
                 break
+            case 'loading':
+                this.lastProgressAt = Date.now()
+                this.setBusy('loading')
+                break
             case 'buffering':
                 this.lastProgressAt = Date.now()
                 this.setBusy('buffering')
+                break
+            case 'voice-switching':
+                this.lastProgressAt = Date.now()
+                this.setBusy('voice')
                 break
             case 'chunk': {
                 this.lastProgressAt = Date.now()
@@ -1138,8 +1303,23 @@ export class SpeechPlayer {
                 this.resetSleepTimer()
                 this.notifyNotice('定时关闭已停止朗读')
                 break
+            case 'neural-model-missing':
+                this.fail('离线语音模型尚未下载，请先下载。', 'neural-model-missing')
+                break
+            case 'neural-model-corrupt':
+                this.fail('离线语音模型文件校验失败，请重新下载。', 'neural-model-corrupt')
+                break
+            case 'neural-load-failed':
+                this.fail('离线语音模型加载失败，请重试。', 'neural-load-failed')
+                break
+            case 'neural-synth-failed':
+                this.fail('离线语音合成失败，请重试。', 'neural-synth-failed')
+                break
+            case 'unsupported':
+                this.fail('当前设备不支持离线语音朗读（需要 arm64 设备）。', 'unsupported')
+                break
             case 'error':
-                this.fail('听书播放失败，请重试', 'error')
+                this.fail('语音朗读失败，请重试', 'error')
                 break
             default:
                 break
@@ -1159,7 +1339,7 @@ export class SpeechPlayer {
         this.resetSleepTimer()
         this.emit()
         if (this.android) Promise.resolve(api.ttsStop()).catch(() => {})
-        else this.web?.stop()
+        else this.kokoro?.stop()
         try {
             this.onError?.(message, code || 'error')
         } catch {
@@ -1182,7 +1362,7 @@ export class SpeechPlayer {
     tick() {
         if (!this.active || this.paused || this.drained) return
         if (Date.now() - this.lastProgressAt > STALL_MS) {
-            this.fail('听书播放长时间没有响应，请重试', 'error')
+            this.fail('语音朗读长时间没有响应，请重试', 'error')
         }
     }
 }

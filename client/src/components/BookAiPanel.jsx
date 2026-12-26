@@ -6,6 +6,7 @@ import React, {
     useRef,
     useState,
 } from 'react';
+import {IonButton, IonTextarea} from '@ionic/react';
 import {api, errorText} from '../api.js';
 import {useAndroidBack} from '../useAndroidBack.js';
 import {normalizeBookContext, normalizeSelectionText} from '../readerAi.js';
@@ -57,9 +58,9 @@ export function ReaderSelectionBar({selection, onExplain, onTranslate, onAttach}
             style={{left: `${selection.x}px`, top: `${selection.y}px`}}
             onMouseDown={(event) => event.preventDefault()}
         >
-            <button onClick={onExplain}>解释</button>
-            <button onClick={onTranslate}>翻译</button>
-            <button className="is-primary" onClick={onAttach}>问伴读</button>
+            <IonButton fill="clear" size="small" className="reader-selection-btn" onClick={onExplain}>解释</IonButton>
+            <IonButton fill="clear" size="small" className="reader-selection-btn" onClick={onTranslate}>翻译</IonButton>
+            <IonButton fill="clear" size="small" className="reader-selection-btn is-primary" onClick={onAttach}>问伴读</IonButton>
         </div>
     );
 }
@@ -214,7 +215,10 @@ const BookAiPanel = forwardRef(function BookAiPanel({book, chapterTitle, getCont
         supersedePending();
         setPendingQuote(clean);
         setOpen(true);
-        window.setTimeout(() => inputRef.current?.focus(), 80);
+        window.setTimeout(() => {
+            inputRef.current?.setFocus?.();
+            inputRef.current?.focus?.();
+        }, 80);
     }, [supersedePending]);
 
     const runAction = useCallback((mode, text) => {
@@ -260,21 +264,25 @@ const BookAiPanel = forwardRef(function BookAiPanel({book, chapterTitle, getCont
                         <div className="reader-ai-title">AI 伴读</div>
                         <div className="reader-ai-sub">{subtitle || '当前书籍'}</div>
                     </div>
-                    <button
+                    <IonButton
+                        fill="clear"
+                        size="small"
                         className="reader-ai-head-btn"
                         onClick={clearChat}
                         disabled={!messages.length && !loading && !pendingQuote}
                         title="清空对话"
                     >
                         清空
-                    </button>
-                    <button
+                    </IonButton>
+                    <IonButton
+                        fill="clear"
+                        size="small"
                         className="reader-ai-close"
                         onClick={() => setOpen(false)}
                         aria-label="关闭伴读"
                     >
                         ×
-                    </button>
+                    </IonButton>
                 </div>
 
                 <div className="reader-ai-messages" ref={listRef}>
@@ -286,9 +294,9 @@ const BookAiPanel = forwardRef(function BookAiPanel({book, chapterTitle, getCont
                                 我会结合当前{isPdf ? '页面' : '章节'}内容回答。
                             </p>
                             <div className="reader-ai-quick">
-                                <button onClick={() => send({mode: 'summarize'})}>总结{scopeLabel}</button>
-                                <button onClick={() => send({mode: 'explain'})}>解释{scopeLabel}</button>
-                                <button onClick={() => send({mode: 'translate'})}>翻译{scopeLabel}</button>
+                                <IonButton fill="clear" size="small" className="reader-ai-quick-btn" onClick={() => send({mode: 'summarize'})}>总结{scopeLabel}</IonButton>
+                                <IonButton fill="clear" size="small" className="reader-ai-quick-btn" onClick={() => send({mode: 'explain'})}>解释{scopeLabel}</IonButton>
+                                <IonButton fill="clear" size="small" className="reader-ai-quick-btn" onClick={() => send({mode: 'translate'})}>翻译{scopeLabel}</IonButton>
                             </div>
                         </div>
                     ) : null}
@@ -305,12 +313,14 @@ const BookAiPanel = forwardRef(function BookAiPanel({book, chapterTitle, getCont
                             ) : null}
                             <div className="reader-ai-text">{message.content}</div>
                             {message.role === 'assistant' && !message.error ? (
-                                <button
+                                <IonButton
+                                    fill="clear"
+                                    size="small"
                                     className="reader-ai-copy"
                                     onClick={() => copyMessage(message)}
                                 >
                                     {copiedId === message.id ? '已复制' : '复制'}
-                                </button>
+                                </IonButton>
                             ) : null}
                         </div>
                     ))}
@@ -326,9 +336,9 @@ const BookAiPanel = forwardRef(function BookAiPanel({book, chapterTitle, getCont
                 <div className="reader-ai-compose">
                     {pendingQuote && !loading ? (
                         <div className="reader-ai-quick reader-ai-quick-attached">
-                            <button onClick={() => send({mode: 'explain'})}>解释这段</button>
-                            <button onClick={() => send({mode: 'translate'})}>翻译这段</button>
-                            <button onClick={() => send({mode: 'summarize'})}>总结这段</button>
+                            <IonButton fill="clear" size="small" className="reader-ai-quick-btn" onClick={() => send({mode: 'explain'})}>解释这段</IonButton>
+                            <IonButton fill="clear" size="small" className="reader-ai-quick-btn" onClick={() => send({mode: 'translate'})}>翻译这段</IonButton>
+                            <IonButton fill="clear" size="small" className="reader-ai-quick-btn" onClick={() => send({mode: 'summarize'})}>总结这段</IonButton>
                         </div>
                     ) : null}
                     {pendingQuote ? (
@@ -336,22 +346,26 @@ const BookAiPanel = forwardRef(function BookAiPanel({book, chapterTitle, getCont
                             <div className="reader-ai-attachment-text" title={pendingQuote}>
                                 选中：{pendingQuote}
                             </div>
-                            <button
+                            <IonButton
+                                fill="clear"
+                                size="small"
                                 className="reader-ai-attachment-clear"
                                 onClick={() => setPendingQuote('')}
                                 aria-label="移除选中文字"
                             >
                                 ×
-                            </button>
+                            </IonButton>
                         </div>
                     ) : null}
                     <div className="reader-ai-input-row">
-                        <textarea
+                        <IonTextarea
                             ref={inputRef}
-                            className="reader-ai-input"
+                            className="jt-input reader-ai-input"
+                            fill="outline"
+                            autoGrow
                             rows={2}
                             value={input}
-                            onChange={(event) => setInput(event.target.value)}
+                            onIonInput={(event) => setInput(event.detail.value || '')}
                             onKeyDown={(event) => {
                                 if (event.key !== 'Enter' || event.shiftKey) return;
                                 if (event.nativeEvent?.isComposing) return;
@@ -365,7 +379,7 @@ const BookAiPanel = forwardRef(function BookAiPanel({book, chapterTitle, getCont
                             aria-label="向 AI 伴读提问"
                             disabled={loading}
                         />
-                        <button
+                        <IonButton
                             className="reader-ai-send"
                             disabled={loading || !input.trim()}
                             onClick={() => {
@@ -376,7 +390,7 @@ const BookAiPanel = forwardRef(function BookAiPanel({book, chapterTitle, getCont
                             }}
                         >
                             发送
-                        </button>
+                        </IonButton>
                     </div>
                 </div>
             </aside>

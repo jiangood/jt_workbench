@@ -1,7 +1,6 @@
 mod ai;
 mod baidu;
 mod book;
-mod book_audio;
 mod cache;
 mod crypto;
 mod desktop;
@@ -9,13 +8,14 @@ mod http;
 mod music;
 mod music_online;
 mod music_service;
-mod moss;
 mod reader_selection;
 mod store;
 mod tasks;
 mod stock;
 mod task_service;
 mod tts_service;
+#[cfg(target_os = "windows")]
+mod tts_kokoro;
 mod update;
 mod update_service;
 mod zsxq;
@@ -101,13 +101,6 @@ pub fn run() {
                 responder.respond(response);
             });
         })
-        .register_asynchronous_uri_scheme_protocol("jtspeech", |ctx, request, responder| {
-            let app = ctx.app_handle().clone();
-            tauri::async_runtime::spawn(async move {
-                let response = book_audio::handle_speech_protocol(app, request).await;
-                responder.respond(response);
-            });
-        })
         .setup(|app| {
             tasks::init(app.handle());
             // Windows 端恢复托盘模式偏好并创建系统托盘图标；开机自启动且开启静默启动时隐藏主窗口。
@@ -177,8 +170,6 @@ pub fn run() {
             book::book_cache_file,
             book::book_remove_cache,
             book::book_set_finished,
-            book_audio::book_audio_manifest,
-            book_audio::book_audio_chapter,
             music::music_list,
             music::music_cache_file,
             music::music_auto_cache_start,
@@ -205,29 +196,26 @@ pub fn run() {
             music::music_online_replace,
             music_service::music_service_sync,
             music_service::music_service_stop,
-            moss::moss_config_get,
-            moss::moss_config_save,
-            moss::moss_status,
-            moss::moss_task_status,
-            moss::moss_install_runtime,
-            moss::moss_start_generate,
-            moss::moss_cancel,
             tasks::task_manager_list,
             tasks::task_manager_create,
             tasks::task_manager_continue,
             tasks::task_manager_cancel,
             tasks::task_manager_remove,
             tasks::task_manager_clear,
-            tts_service::tts_cloud_start,
-            tts_service::tts_cloud_append,
+            tts_service::tts_start,
+            tts_service::tts_append,
             tts_service::tts_pause,
             tts_service::tts_resume,
             tts_service::tts_stop,
             tts_service::tts_prev,
             tts_service::tts_next,
-            tts_service::tts_set_rate,
             tts_service::tts_set_volume,
+            tts_service::tts_set_voice,
             tts_service::tts_set_sleep_timer,
+            tts_service::tts_model_status,
+            tts_service::tts_download_model,
+            tts_service::tts_cancel_model_download,
+            tts_service::tts_kokoro_synth,
             update::check_update,
             update::clear_update_cache,
             update::download_android_update,

@@ -1,4 +1,29 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {
+    IonActionSheet,
+    IonBreadcrumb,
+    IonBreadcrumbs,
+    IonButton,
+    IonIcon,
+    IonItem,
+    IonLabel,
+    IonList,
+    IonSelect,
+    IonSelectOption,
+    IonSpinner,
+} from '@ionic/react';
+import {
+    arrowBackOutline,
+    arrowDownOutline,
+    arrowUpOutline,
+    cloudUploadOutline,
+    createOutline,
+    documentOutline,
+    ellipsisHorizontal,
+    folderOpenOutline,
+    folderOutline,
+    refreshOutline,
+} from 'ionicons/icons';
 import {save} from '@tauri-apps/plugin-dialog';
 import {api, errorText} from '../api.js';
 import {formatBytes} from '../notes.js';
@@ -324,55 +349,81 @@ export default function NetdiskPage({status}) {
             {error ? <div className="banner error">{error}</div> : null}
             {message ? <div className="banner info">{message}</div> : null}
 
-            <div className="toolbar">
-                <div className="breadcrumb">
-                    <button className="crumb" onClick={() => go('')}>全部文件</button>
-                    {segments.map((segment, index) => (
-                        <React.Fragment key={`${segment}-${index}`}>
-                            <span className="crumb-sep">/</span>
-                            <button
-                                className="crumb"
-                                onClick={() => go(segments.slice(0, index + 1).join('/'))}
+            <div className="netdisk-toolbar">
+                <IonBreadcrumbs className="netdisk-breadcrumb" aria-label="当前路径">
+                    <IonBreadcrumb
+                        active={segments.length === 0}
+                        href="#"
+                        onClick={(event) => {
+                            event.preventDefault();
+                            go('');
+                        }}
+                    >
+                        全部文件
+                    </IonBreadcrumb>
+                    {segments.map((segment, index) => {
+                        const last = index === segments.length - 1;
+                        const path = segments.slice(0, index + 1).join('/');
+                        return (
+                            <IonBreadcrumb
+                                key={`${segment}-${index}`}
+                                active={last}
+                                href={last ? undefined : '#'}
+                                onClick={last ? undefined : (event) => {
+                                    event.preventDefault();
+                                    go(path);
+                                }}
                             >
                                 {segment}
-                            </button>
-                        </React.Fragment>
-                    ))}
-                </div>
+                            </IonBreadcrumb>
+                        );
+                    })}
+                </IonBreadcrumbs>
                 <div className="toolbar-actions">
                     <div className="netdisk-sort">
-                        <div className="netdisk-sort-select-wrap">
-                            <select
-                                className="select netdisk-sort-select"
-                                value={sort.key}
-                                onChange={(e) => {
-                                    const option = NETDISK_SORTS.find((item) => item.key === e.target.value);
-                                    if (option) setSort({key: option.key, dir: option.defaultDir});
-                                }}
-                                aria-label="排序方式"
-                            >
-                                {NETDISK_SORTS.map((option) => (
-                                    <option key={option.key} value={option.key}>{option.label}</option>
-                                ))}
-                            </select>
-                            <span className="netdisk-sort-caret" aria-hidden="true">▾</span>
-                        </div>
-                        <button
-                            type="button"
-                            className="netdisk-sort-dir"
+                        <IonSelect
+                            className="jt-select netdisk-sort-select"
+                            value={sort.key}
+                            onIonChange={(event) => {
+                                const option = NETDISK_SORTS.find((item) => item.key === event.detail.value);
+                                if (option) setSort({key: option.key, dir: option.defaultDir});
+                            }}
+                            aria-label="排序方式"
+                            interface="popover"
+                        >
+                            {NETDISK_SORTS.map((option) => (
+                                <IonSelectOption key={option.key} value={option.key}>{option.label}</IonSelectOption>
+                            ))}
+                        </IonSelect>
+                        <IonButton
+                            fill="outline"
+                            size="small"
+                            className="netdisk-sort-dir jt-icon-btn"
                             onClick={() => setSort((prev) => ({...prev, dir: prev.dir === 'asc' ? 'desc' : 'asc'}))}
                             title={sort.dir === 'asc' ? '当前升序，点击切换为降序' : '当前降序，点击切换为升序'}
                             aria-label={sort.dir === 'asc' ? '升序，点击切换为降序' : '降序，点击切换为升序'}
                         >
-                            {sort.dir === 'asc' ? '↑' : '↓'}
-                        </button>
+                            <IonIcon slot="icon-only" icon={sort.dir === 'asc' ? arrowUpOutline : arrowDownOutline}/>
+                        </IonButton>
                     </div>
-                    <button className="btn" onClick={goUp} disabled={!dir || loading}>返回上级</button>
-                    <button className="btn" onClick={() => load(dir, true)} disabled={loading}>刷新</button>
-                    <button className="btn" onClick={createFolder} disabled={!!busy}>新建文件夹</button>
-                    <button className="btn primary" onClick={pickAndUpload} disabled={!!busy}>
+                    <IonButton fill="outline" size="small" onClick={goUp} disabled={!dir || loading}>
+                        <IonIcon slot="start" icon={arrowBackOutline}/>
+                        上级
+                    </IonButton>
+                    <IonButton fill="outline" size="small" onClick={() => load(dir, true)} disabled={loading}>
+                        <IonIcon slot="start" icon={refreshOutline}/>
+                        刷新
+                    </IonButton>
+                    <IonButton fill="outline" size="small" onClick={createFolder} disabled={!!busy}>
+                        <IonIcon slot="start" icon={createOutline}/>
+                        新建文件夹
+                    </IonButton>
+                    <IonButton size="small" onClick={pickAndUpload} disabled={!!busy}>
+                        {String(busy).startsWith('upload')
+                            ? <IonSpinner name="crescent" style={{width: 15, height: 15}}/>
+                            : <IonIcon slot="start" icon={cloudUploadOutline}/>}
                         {String(busy).startsWith('upload') ? (busy === 'upload' ? '上传中…' : `上传 ${String(busy).slice(7)}…`) : '上传文件'}
-                    </button>
+                    </IonButton>
                 </div>
             </div>
             <input
@@ -383,82 +434,92 @@ export default function NetdiskPage({status}) {
                 onChange={handleUploadInput}
             />
 
-            <div className="card flush netdisk-table-card">
-                <table className="table">
-                    <thead>
-                    <tr>
-                        <th>名称</th>
-                        <th style={{width: 110}}>大小</th>
-                        <th style={{width: 170}}>修改时间</th>
-                        <th style={{width: 190}}>操作</th>
-                    </tr>
-                    </thead>
-                    <tbody>
-                    {loading ? (
-                        <tr>
-                            <td colSpan={4} className="table-empty">加载中…</td>
-                        </tr>
-                    ) : sortedItems.length === 0 ? (
-                        <tr>
-                            <td colSpan={4} className="table-empty">这个文件夹是空的</td>
-                        </tr>
-                    ) : sortedItems.map((item) => (
-                        <tr key={item.path}>
-                            <td>
-                                <button className="file-link" onClick={() => openItem(item)}>
-                                    <span className={`file-icon ${item.isDir ? 'dir' : 'file'}`}>
-                                        {item.isDir ? '▸' : '·'}
-                                    </span>
-                                    <span>{item.name}</span>
-                                </button>
-                            </td>
-                            <td className="muted">{item.isDir ? '—' : formatBytes(item.size)}</td>
-                            <td className="muted">{item.updateTime || '—'}</td>
-                            <td>
-                                <div className="row-actions">
-                                    <div className="row-menu-wrap">
-                                        <button
-                                            className="link-btn row-more-btn"
-                                            aria-label={`${item.name} 的更多操作`}
-                                            onClick={() => setRowMenu(rowMenu?.path === item.path ? null : item)}
-                                        >
-                                            ⋯
-                                        </button>
-                                        {rowMenu?.path === item.path ? (
-                                            <div className="row-menu">
-                                                {!item.isDir ? (
-                                                    <button
-                                                        disabled={busy === `download:${item.path}`}
-                                                        onClick={() => {
-                                                            setRowMenu(null);
-                                                            downloadItem(item);
-                                                        }}
-                                                    >
-                                                        {busy === `download:${item.path}` ? '下载中…' : '下载'}
-                                                    </button>
-                                                ) : null}
-                                                <button onClick={() => {
-                                                    setRowMenu(null);
-                                                    renameItem(item);
-                                                }}>重命名</button>
-                                                <button className="danger" onClick={() => {
-                                                    setRowMenu(null);
-                                                    deleteItem(item);
-                                                }}>删除</button>
-                                            </div>
-                                        ) : null}
-                                    </div>
-                                </div>
-                            </td>
-                        </tr>
+            {loading ? (
+                <div className="list-state">
+                    <IonSpinner name="crescent"/>
+                    <span>加载中…</span>
+                </div>
+            ) : sortedItems.length === 0 ? (
+                <div className="list-state">
+                    <IonIcon icon={folderOpenOutline} aria-hidden="true"/>
+                    <span>这个文件夹是空的</span>
+                </div>
+            ) : (
+                <IonList inset className="netdisk-list">
+                    {sortedItems.map((item) => (
+                        <IonItem
+                            key={item.path}
+                            button
+                            detail={false}
+                            onClick={() => openItem(item)}
+                        >
+                            <IonIcon
+                                slot="start"
+                                icon={item.isDir ? folderOutline : documentOutline}
+                                color={item.isDir ? 'primary' : 'medium'}
+                                aria-hidden="true"
+                            />
+                            <IonLabel className="ion-text-wrap">
+                                <h3>{item.name}</h3>
+                                <p>
+                                    {item.isDir ? '文件夹' : formatBytes(item.size)}
+                                    {item.updateTime ? ` · ${item.updateTime}` : ''}
+                                </p>
+                            </IonLabel>
+                            <IonButton
+                                slot="end"
+                                fill="clear"
+                                color="medium"
+                                size="small"
+                                className="jt-more-btn"
+                                aria-label={`${item.name} 的更多操作`}
+                                onClick={(event) => {
+                                    event.stopPropagation();
+                                    setRowMenu(rowMenu?.path === item.path ? null : item);
+                                }}
+                            >
+                                <IonIcon slot="icon-only" icon={ellipsisHorizontal}/>
+                            </IonButton>
+                        </IonItem>
                     ))}
-                    </tbody>
-                </table>
-            </div>
+                </IonList>
+            )}
 
-            {rowMenu ? (
-                <div className="row-menu-mask" onClick={() => setRowMenu(null)}/>
-            ) : null}
+            <IonActionSheet
+                isOpen={!!rowMenu}
+                header={rowMenu?.name || '文件操作'}
+                subHeader={rowMenu ? (rowMenu.isDir ? '文件夹' : formatBytes(rowMenu.size)) : ''}
+                buttons={rowMenu ? [
+                    ...(!rowMenu.isDir ? [{
+                        text: busy === `download:${rowMenu.path}` ? '下载中…' : '下载',
+                        disabled: busy === `download:${rowMenu.path}`,
+                        handler: () => {
+                            const item = rowMenu;
+                            setRowMenu(null);
+                            if (item) downloadItem(item);
+                        },
+                    }] : []),
+                    {
+                        text: '重命名',
+                        handler: () => {
+                            const item = rowMenu;
+                            setRowMenu(null);
+                            if (item) renameItem(item);
+                        },
+                    },
+                    {
+                        text: '删除',
+                        role: 'destructive',
+                        handler: () => {
+                            const item = rowMenu;
+                            setRowMenu(null);
+                            if (item) deleteItem(item);
+                        },
+                    },
+                    {text: '取消', role: 'cancel'},
+                ] : []}
+                onDidDismiss={() => setRowMenu(null)}
+            />
 
             <PromptModal
                 open={!!prompt}
@@ -490,7 +551,7 @@ export default function NetdiskPage({status}) {
                 title={preview?.item?.name || '预览'}
                 width={820}
                 onClose={() => setPreview(null)}
-                footer={<button className="btn" onClick={() => setPreview(null)}>关闭</button>}
+                footer={<IonButton fill="clear" onClick={() => setPreview(null)}>关闭</IonButton>}
             >
                 <pre className="preview-box">{preview?.text || '（空文件）'}</pre>
             </Modal>

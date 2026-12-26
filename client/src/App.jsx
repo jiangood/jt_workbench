@@ -1,4 +1,31 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
+import {
+    IonApp,
+    IonButton,
+    IonContent,
+    IonFooter,
+    IonHeader,
+    IonIcon,
+    IonItem,
+    IonLabel,
+    IonList,
+    IonPage,
+    IonSpinner,
+    IonTabBar,
+    IonTabButton,
+    IonToolbar,
+} from '@ionic/react';
+import {
+    bookOutline,
+    cloudOutline,
+    documentTextOutline,
+    listOutline,
+    musicalNotesOutline,
+    notificationsOutline,
+    planetOutline,
+    settingsOutline,
+    trendingUpOutline,
+} from 'ionicons/icons';
 import {api, errorText} from './api.js';
 import {useAndroidBack} from './useAndroidBack.js';
 import SettingsPage from './pages/SettingsPage.jsx';
@@ -14,42 +41,41 @@ import BrandLogo from './components/Logo.jsx';
 import {isAndroidClient} from './speech.js';
 import MusicMiniBar from './components/MusicMiniBar.jsx';
 import NowPlayingPlayer from './components/NowPlayingPlayer.jsx';
-import {GlobalSpeechMiniBar, SpeechGlobalToast, SpeechPlayerOverlay} from './components/SpeechPlayerUi.jsx';
+import {GlobalSpeechMiniBar, SpeechGlobalToast} from './components/SpeechPlayerUi.jsx';
+import {SpeechModelModal} from './components/SpeechModelModal.jsx';
 import {initMusicPlayer, releaseMusicPlayer, useMusicSelector} from './musicPlayer.js';
 import {setBookProgressAuthorized} from './bookProgress.js';
 import {
+    closeSpeechModelModal,
+    confirmSpeechModelReady,
     initSpeechPlayer,
+    setSpeechModelVoice,
     stopSpeech,
     useSpeechPlayer,
 } from './speechPlayer.js';
 
 const PAGES = [
-    {key: 'notes', label: '笔记', icon: '✎'},
-    {key: 'books', label: '书籍', icon: '▤'},
-    {key: 'music', label: '音乐', icon: '♫'},
-    {key: 'zsxq', label: '星球', icon: '◎'},
-    {key: 'stock', label: '鱼池', icon: '↗'},
-    {key: 'netdisk', label: '网盘', icon: '☁'},
+    {key: 'notes', label: '笔记', icon: documentTextOutline},
+    {key: 'books', label: '书籍', icon: bookOutline},
+    {key: 'music', label: '音乐', icon: musicalNotesOutline},
+    {key: 'zsxq', label: '星球', icon: planetOutline},
+    {key: 'stock', label: '鱼池', icon: trendingUpOutline},
+    {key: 'netdisk', label: '网盘', icon: cloudOutline},
 ];
 
-const TASK_PAGE = {key: 'tasks', label: '任务', icon: '◷'};
+const TASK_PAGE = {key: 'tasks', label: '任务', icon: listOutline};
 
-function BellIcon() {
+function BellButton({active, onClick, className = ''}) {
     return (
-        <svg
-            viewBox="0 0 24 24"
-            width="18"
-            height="18"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
+        <IonButton
+            fill="clear"
+            className={`jt-header-btn ${active ? 'is-active' : ''} ${className}`.trim()}
+            onClick={onClick}
+            aria-label="提醒"
+            title="提醒"
         >
-            <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/>
-            <path d="M13.7 21a2 2 0 0 1-3.4 0"/>
-        </svg>
+            <IonIcon slot="icon-only" icon={notificationsOutline}/>
+        </IonButton>
     );
 }
 
@@ -163,20 +189,27 @@ export default function App() {
 
     if (!status) {
         return (
-            <div className="splash">
-                <div className="splash-card">
-                    <BrandLogo className="brand-mark"/>
-                    <div>个人工作台</div>
-                    {bootError ? <div className="form-error">{bootError}</div> : <div className="muted small">正在读取本机配置…</div>}
+            <IonApp>
+                <div className="jt-splash">
+                    <div className="jt-splash-card">
+                        <BrandLogo className="brand-mark"/>
+                        <div className="jt-brand-title">个人工作台</div>
+                        {bootError
+                            ? <div className="form-error">{bootError}</div>
+                            : <div className="muted small" style={{display: 'flex', alignItems: 'center', gap: 8}}>
+                                <IonSpinner name="crescent" style={{width: 16, height: 16}}/>
+                                正在读取本机配置…
+                            </div>}
+                    </div>
                 </div>
-            </div>
+            </IonApp>
         );
     }
 
     const renderPage = () => {
         if (page === 'settings') return <SettingsPage status={status} onStatus={setStatus} onNavigate={navigate}/>;
         if (page === 'netdisk') return <NetdiskPage status={status}/>;
-        if (page === 'books') return <BooksPage status={status} onNavigate={navigate}/>;
+        if (page === 'books') return <BooksPage status={status}/>;
         if (page === 'music') return <MusicPage status={status} onOpenPlayer={() => setPlayerOpen(true)}/>;
         if (page === 'zsxq') return <ZsxqPage onNavigate={navigate}/>;
         if (page === 'reminders') return <RemindersPage status={status} onBack={goBack}/>;
@@ -185,130 +218,153 @@ export default function App() {
         return <NotesPage status={status}/>;
     };
 
+    const openSettings = () => navigate('settings');
+
     return (
-        <div className={`app-shell ${hasMini ? 'has-mini' : ''} ${activeTrackId && speechActive ? 'has-both-mini' : ''}`.trim()}>
-            <aside className="sidebar">
-                <div className="brand">
-                    <BrandLogo className="brand-mark"/>
-                    <div>
-                        <div className="brand-title">个人工作台</div>
-                        <div className="brand-sub">本地客户端</div>
+        <IonApp>
+            <div className={`app-shell jt-shell ${hasMini ? 'has-mini' : ''} ${activeTrackId && speechActive ? 'has-both-mini' : ''}`.trim()}>
+                <aside className="jt-sidebar jt-chrome">
+                    <div className="jt-brand-row">
+                        <BrandLogo className="brand-mark"/>
+                        <div className="jt-brand-text">
+                            <div className="jt-brand-title">个人工作台</div>
+                            <div className="jt-brand-sub">本地客户端</div>
+                        </div>
+                        <BellButton active={page === 'reminders'} onClick={() => navigate('reminders')}/>
                     </div>
-                    <button
-                        className={`header-icon-btn sidebar-reminder-btn ${page === 'reminders' ? 'active' : ''}`}
-                        onClick={() => navigate('reminders')}
-                        title="提醒"
-                        aria-label="提醒"
-                    >
-                        <BellIcon/>
-                    </button>
-                </div>
 
-                <nav className="nav">
-                    {navPages.map((item) => (
-                        <button
-                            key={item.key}
-                            className={`nav-item ${page === item.key ? 'active' : ''}`}
-                            onClick={() => navigate(item.key)}
-                        >
-                            <span className="nav-icon">{item.icon}</span>
-                            <span>{item.label}</span>
-                        </button>
-                    ))}
-                </nav>
-
-                <div className="sidebar-foot">
-                    <button
-                        className={`nav-item ${page === 'settings' ? 'active' : ''}`}
-                        onClick={() => navigate('settings')}
-                    >
-                        <span className="nav-icon">⚙</span>
-                        <span>设置</span>
-                    </button>
-                    <button className="connection" onClick={() => navigate('settings')}>
-                        <span className={`status-dot ${status.authorized ? 'ok' : ''}`}/>
-                        <span className="connection-text">
-                            {status.authorized ? '百度网盘已连接' : '尚未授权'}
-                        </span>
-                    </button>
-                </div>
-            </aside>
-
-            <header className="mobile-header">
-                <div className="brand">
-                    <BrandLogo className="brand-mark"/>
-                    <div>
-                        <div className="brand-title">个人工作台</div>
-                        <div className="brand-sub">本地客户端</div>
+                    <div className="jt-side-nav">
+                        <IonList lines="none">
+                            {navPages.map((item) => (
+                                <IonItem
+                                    key={item.key}
+                                    button
+                                    detail={false}
+                                    className={`jt-nav-item ${page === item.key ? 'is-active' : ''}`.trim()}
+                                    onClick={() => navigate(item.key)}
+                                >
+                                    <IonIcon slot="start" icon={item.icon}/>
+                                    <IonLabel>{item.label}</IonLabel>
+                                </IonItem>
+                            ))}
+                        </IonList>
                     </div>
-                </div>
-                <div className="mobile-header-actions">
-                    <GlobalSpeechMiniBar
-                        className="music-mini-header speech-mini-header"
-                        hidden={playerOpen}
-                    />
-                    <MusicMiniBar
-                        className="music-mini-header"
-                        hidden={playerOpen}
-                        onOpen={() => {
-                            if (activeTrackId) setPlayerOpen(true);
-                        }}
-                    />
-                    <button
-                        className={`header-icon-btn ${page === 'reminders' ? 'active' : ''}`}
-                        onClick={() => navigate('reminders')}
-                        title="提醒"
-                        aria-label="提醒"
-                    >
-                        <BellIcon/>
-                    </button>
-                    <button
-                        className="mobile-connection"
-                        onClick={() => navigate('settings')}
-                        aria-label={status.authorized ? '百度网盘已连接' : '尚未授权'}
-                    >
-                        <span className={`status-dot ${status.authorized ? 'ok' : ''}`}/>
-                        <span>{status.authorized ? '已连接' : '未授权'}</span>
-                    </button>
-                </div>
-            </header>
 
-            <div className="main-area">
-                {renderPage()}
+                    <div className="jt-side-foot">
+                        <IonList lines="none">
+                            <IonItem
+                                button
+                                detail={false}
+                                className={`jt-nav-item ${page === 'settings' ? 'is-active' : ''}`.trim()}
+                                onClick={openSettings}
+                            >
+                                <IonIcon slot="start" icon={settingsOutline}/>
+                                <IonLabel>设置</IonLabel>
+                            </IonItem>
+                        </IonList>
+                        <div className="jt-side-status">
+                            <IonList lines="none">
+                                <IonItem button detail={false} className="jt-status-item" onClick={openSettings}>
+                                    <span slot="start" className={`jt-status-dot ${status.authorized ? 'is-ok' : ''}`}/>
+                                    <IonLabel>{status.authorized ? '百度网盘已连接' : '尚未授权'}</IonLabel>
+                                </IonItem>
+                            </IonList>
+                        </div>
+                    </div>
+                </aside>
+
+                <div className="jt-main">
+                    <IonPage className="jt-page">
+                        <IonHeader className="jt-mobile-header ion-no-border">
+                            <IonToolbar>
+                                <div className="jt-mobile-bar">
+                                    <div className="jt-mobile-brand">
+                                        <BrandLogo className="brand-mark"/>
+                                        <div className="jt-brand-text">
+                                            <div className="jt-brand-title">个人工作台</div>
+                                            <div className="jt-brand-sub">本地客户端</div>
+                                        </div>
+                                    </div>
+                                    <div className="jt-mobile-actions">
+                                        <GlobalSpeechMiniBar
+                                            className="music-mini-header speech-mini-header"
+                                            hidden={playerOpen}
+                                        />
+                                        <MusicMiniBar
+                                            className="music-mini-header"
+                                            hidden={playerOpen}
+                                            onOpen={() => {
+                                                if (activeTrackId) setPlayerOpen(true);
+                                            }}
+                                        />
+                                        <BellButton active={page === 'reminders'} onClick={() => navigate('reminders')}/>
+                                        <IonButton
+                                            fill="clear"
+                                            className="jt-connection-btn"
+                                            onClick={openSettings}
+                                            aria-label={status.authorized ? '百度网盘已连接' : '尚未授权'}
+                                        >
+                                            <span className={`jt-status-dot ${status.authorized ? 'is-ok' : ''}`}/>
+                                            <span>{status.authorized ? '已连接' : '未授权'}</span>
+                                        </IonButton>
+                                    </div>
+                                </div>
+                            </IonToolbar>
+                        </IonHeader>
+
+                        <IonContent className="jt-content">
+                            <div className="jt-page-host">
+                                {renderPage()}
+                            </div>
+                        </IonContent>
+
+                        <IonFooter className="jt-mobile-footer ion-no-border">
+                            <IonTabBar className="jt-tabbar">
+                                {navPages.map((item) => (
+                                    <IonTabButton
+                                        key={item.key}
+                                        tab={item.key}
+                                        selected={page === item.key}
+                                        onClick={() => navigate(item.key)}
+                                        aria-label={item.label}
+                                    >
+                                        <IonIcon icon={item.icon}/>
+                                        <IonLabel>{item.label}</IonLabel>
+                                    </IonTabButton>
+                                ))}
+                            </IonTabBar>
+                        </IonFooter>
+                    </IonPage>
+                </div>
+
+                <GlobalSpeechMiniBar
+                    className="music-mini-dock speech-mini-dock"
+                    hidden={playerOpen}
+                />
+
+                <MusicMiniBar
+                    className="music-mini-dock"
+                    hidden={playerOpen}
+                    onOpen={() => {
+                        if (activeTrackId) setPlayerOpen(true);
+                    }}
+                />
+
+                {playerOpen && activeTrackId ? (
+                    <NowPlayingPlayer onClose={() => setPlayerOpen(false)}/>
+                ) : null}
+
+                <SpeechGlobalToast/>
+                <SpeechModelModal
+                    open={!!speech.modelModal?.open}
+                    intent={speech.modelModal?.intent || 'start'}
+                    notice={speech.modelModal?.notice || ''}
+                    voice={speech.modelModal?.voice ?? speech.voice}
+                    onVoiceChange={setSpeechModelVoice}
+                    onClose={closeSpeechModelModal}
+                    onReady={confirmSpeechModelReady}
+                />
             </div>
-
-            <GlobalSpeechMiniBar
-                className="music-mini-dock speech-mini-dock"
-                hidden={playerOpen}
-            />
-
-            <MusicMiniBar
-                className="music-mini-dock"
-                hidden={playerOpen}
-                onOpen={() => {
-                    if (activeTrackId) setPlayerOpen(true);
-                }}
-            />
-
-            <nav className="mobile-nav">
-                {navPages.map((item) => (
-                    <button
-                        key={item.key}
-                        className={`mobile-nav-item ${page === item.key ? 'active' : ''}`}
-                        onClick={() => navigate(item.key)}
-                    >
-                        <span className="mobile-nav-icon">{item.icon}</span>
-                        <span>{item.label}</span>
-                    </button>
-                ))}
-            </nav>
-
-            {playerOpen && activeTrackId ? (
-                <NowPlayingPlayer onClose={() => setPlayerOpen(false)}/>
-            ) : null}
-
-            <SpeechPlayerOverlay/>
-            <SpeechGlobalToast/>
-        </div>
+        </IonApp>
     );
 }

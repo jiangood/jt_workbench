@@ -25,8 +25,8 @@ const TOPICS_PER_PAGE: usize = 20;
 const COMMENTS_PER_PAGE: usize = 30;
 const MAX_COMMENT_PAGES: usize = 30;
 const HEAD_PAGES: usize = 2;
-const PAGE_PAUSE_SECS: u64 = 8;
-const TOPIC_PAUSE_SECS: u64 = 3;
+/// 两次普通知识星球请求之间的最小间隔（含随机抖动），统一在 ApiClient 内节流。
+const REQUEST_INTERVAL_SECS: u64 = 10;
 const COLUMN_SYNC_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
 const RISK_COOLDOWN_BASE_MINUTES: i64 = 240;
 const IMAGE_PREFIX: &str = "https://images.zsxq.com/";
@@ -124,11 +124,6 @@ fn jitter_fraction() -> f64 {
     (now_ms().rem_euclid(1000)) as f64 / 1000.0 * 0.2
 }
 
-async fn pause_seconds(seconds: u64) {
-    let extra = jitter_fraction() * 2.0;
-    tokio::time::sleep(Duration::from_secs_f64(seconds as f64 + extra)).await;
-}
-
 fn check_cancelled() -> Result<(), SyncError> {
     if SYNC_CANCEL.load(Ordering::SeqCst) {
         Err(SyncError::cancelled())
@@ -141,9 +136,22 @@ fn check_cancelled() -> Result<(), SyncError> {
 #[serde(rename_all = "camelCase")]
 struct ZsxqConfig {
     #[serde(default)]
+    token: String,
+    #[serde(default)]
     cookie: String,
     #[serde(default)]
     updated_at: i64,
+}
+
+impl ZsxqConfig {
+    fn effective_token(&self) -> String {
+        let token = self.token.trim();
+        if !token.is_empty() {
+            return token.to_string();
+        }
+        // 兼容旧版本写入的 Cookie 配置：从中提取 zsxq_access_token。
+        extract_access_token(self.cookie.trim())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -605,8 +613,8 @@ fn load_config(app: &AppHandle) -> Result<ZsxqConfig, String> {
     serde_json::from_str::<ZsxqConfig>(&raw).map_err(|e| format!("知识星球配置格式错误：{e}"))
 }
 
-fn load_cookie(app: &AppHandle) -> Result<String, String> {
-    Ok(load_config(app)?.cookie.trim().to_string())
+fn load_token(app: &AppHandle) -> Result<String, String> {
+    Ok(load_config(app)?.effective_token())
 }
 
 fn baidu_authorized(app: &AppHandle) -> bool {
@@ -654,15 +662,16 @@ async fn cloud_delete_legacy(app: &AppHandle, rel: &str) {
     let _ = crate::baidu::baidu_delete(app.clone(), vec![rel.to_string()]).await;
 }
 
-fn save_local_config(app: &AppHandle, cookie: &str, updated_at: i64) -> Result<(), String> {
-    let old = load_cookie(app).unwrap_or_default();
+fn save_local_config(app: &AppHandle, token: &str, updated_at: i64) -> Result<(), String> {
+    let old = load_token(app).unwrap_or_default();
     let cfg = ZsxqConfig {
-        cookie: cookie.trim().to_string(),
+        token: token.trim().to_string(),
+        cookie: String::new(),
         updated_at: if updated_at > 0 { updated_at } else { now_ms() },
     };
     let path = config_path(app)?;
     save_json(app, path, &cfg)?;
-    if old != cfg.cookie {
+    if old != cfg.token {
         let mut meta = load_meta(app)?;
         meta.risk_until = 0;
         meta.risk_strikes = 0;
@@ -861,32 +870,29 @@ async fn cloud_pull_inner(app: &AppHandle) -> Result<Value, String> {
         Ok(Some(bytes)) => {
             match serde_json::from_slice::<ZsxqConfig>(&bytes) {
                 Ok(remote) => {
-                    let cookie = remote.cookie.trim().to_string();
+                    let remote_token = remote.effective_token();
                     let local = load_config(app).unwrap_or_default();
-                    let local_cookie = local.cookie.trim().to_string();
-                    if !cookie.is_empty() && !extract_access_token(&cookie).is_empty() {
-                        if cookie != local_cookie {
-                            if local_cookie.is_empty() || remote.updated_at >= local.updated_at {
-                                save_local_config(app, &cookie, remote.updated_at)?;
+                    let local_token = local.effective_token();
+                    if !remote_token.is_empty() {
+                        if remote_token != local_token {
+                            if local_token.is_empty() || remote.updated_at >= local.updated_at {
+                                save_local_config(app, &remote_token, remote.updated_at)?;
                                 config_changed = true;
                             } else {
                                 let payload = json!({
-                                    "cookie": local_cookie,
+                                    "token": local_token,
                                     "updatedAt": local.updated_at,
                                 });
                                 if let Ok(bytes) = serde_json::to_vec(&payload) {
                                     if let Err(err) = cloud_write(app, CLOUD_CONFIG_PATH, &bytes).await {
-                                        errors.push(format!("上传本机较新 Cookie 失败：{err}"));
+                                        errors.push(format!("上传本机较新 Token 失败：{err}"));
                                     }
                                 }
                             }
                         }
-                    } else if !local_cookie.is_empty()
-                        && !extract_access_token(&local_cookie).is_empty()
-                        && local.updated_at > remote.updated_at
-                    {
+                    } else if !local_token.is_empty() && local.updated_at > remote.updated_at {
                         let payload = json!({
-                            "cookie": local_cookie,
+                            "token": local_token,
                             "updatedAt": local.updated_at,
                         });
                         if let Ok(bytes) = serde_json::to_vec(&payload) {
@@ -894,20 +900,20 @@ async fn cloud_pull_inner(app: &AppHandle) -> Result<Value, String> {
                         }
                     }
                 }
-                Err(err) => errors.push(format!("网盘 Cookie 格式错误：{err}")),
+                Err(err) => errors.push(format!("网盘 Token 配置格式错误：{err}")),
             }
         }
         Ok(None) => {
-            let local = load_cookie(app).unwrap_or_default();
+            let local = load_token(app).unwrap_or_default();
             if !local.is_empty() {
-                let payload = json!({"cookie": local, "updatedAt": now_ms()});
+                let payload = json!({"token": local, "updatedAt": now_ms()});
                 let bytes = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
                 if let Err(err) = cloud_write(app, CLOUD_CONFIG_PATH, &bytes).await {
-                    errors.push(format!("上传 Cookie 到网盘失败：{err}"));
+                    errors.push(format!("上传 Token 到网盘失败：{err}"));
                 }
             }
         }
-        Err(err) => errors.push(format!("读取网盘 Cookie 失败：{err}")),
+        Err(err) => errors.push(format!("读取网盘 Token 配置失败：{err}")),
     }
 
     let mut updated_topics = 0usize;
@@ -1008,7 +1014,7 @@ async fn cloud_pull_inner(app: &AppHandle) -> Result<Value, String> {
     let message = if updated_topics > 0 || config_changed {
         format!(
             "已从网盘同步{}：更新 {} 条话题{}",
-            if config_changed { " Cookie 与数据" } else { "数据" },
+            if config_changed { " Token 与数据" } else { "数据" },
             updated_topics,
             if pulled_groups > 0 { format!("（{} 个星球）", pulled_groups) } else { String::new() }
         )
@@ -1369,8 +1375,21 @@ fn extract_access_token(cookie: &str) -> String {
     String::new()
 }
 
-fn device_id_for_cookie(cookie: &str) -> String {
-    let digest = md5_hex(&format!("jt-workbench-zsxq:{cookie}"));
+fn normalize_token(raw: &str) -> String {
+    let raw = raw.trim();
+    let from_cookie = extract_access_token(raw);
+    if !from_cookie.is_empty() {
+        return from_cookie;
+    }
+    raw.strip_prefix("Bearer ")
+        .or_else(|| raw.strip_prefix("bearer "))
+        .map(str::trim)
+        .unwrap_or(raw)
+        .to_string()
+}
+
+fn device_id_for_token(token: &str) -> String {
+    let digest = md5_hex(&format!("jt-workbench-zsxq:{token}"));
     format!(
         "{}-{}-{}-{}-{}",
         &digest[0..9],
@@ -1393,6 +1412,34 @@ fn zsxq_request_id() -> String {
     )
 }
 
+/// 把科学计数法字符串按十进制位精确展开为整数串，不经过 f64，避免超过 2^53 的 Long ID 丢精度。
+fn expand_scientific_integer(text: &str) -> Option<String> {
+    let (mantissa, exp_part) = text.split_once(['e', 'E'])?;
+    let exponent: i32 = exp_part.trim_start_matches('+').parse().ok()?;
+    let (int_part, frac_part) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    if int_part.is_empty()
+        || !int_part.chars().all(|c| c.is_ascii_digit())
+        || !frac_part.chars().all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    let digits = format!("{int_part}{frac_part}");
+    let digits = digits.trim_start_matches('0');
+    if digits.is_empty() {
+        return Some("0".to_string());
+    }
+    let point = int_part.len() as i32 + exponent;
+    let len = digits.len() as i32;
+    if point <= 0 {
+        return Some("0".to_string());
+    }
+    if point >= len {
+        return Some(format!("{digits}{}", "0".repeat((point - len) as usize)));
+    }
+    let split = point as usize;
+    Some(format!("{}.{}", &digits[..split], &digits[split..]))
+}
+
 fn normalize_id(raw: &str) -> String {
     let text = raw.trim();
     if text.is_empty() {
@@ -1400,10 +1447,8 @@ fn normalize_id(raw: &str) -> String {
     }
     let scientific = Regex::new(r"^[0-9]+(\.[0-9]+)?[eE]\+?[0-9]+$").unwrap();
     if scientific.is_match(text) {
-        if let Ok(value) = text.parse::<f64>() {
-            if value.is_finite() {
-                return format!("{value:.0}");
-            }
+        if let Some(expanded) = expand_scientific_integer(text) {
+            return expanded;
         }
     }
     text.to_string()
@@ -2136,18 +2181,15 @@ struct ApiClient {
     retry_count: u32,
     retry_pause_secs: u64,
     total_risk_retries: u32,
+    last_request_at: Option<tokio::time::Instant>,
     client: Client,
 }
 
 impl ApiClient {
-    fn new(cookie: &str) -> Result<Self, ZsxqApiError> {
-        let cookie = cookie.trim();
-        let token = extract_access_token(cookie);
+    fn new(token: &str) -> Result<Self, ZsxqApiError> {
+        let token = normalize_token(token);
         if token.is_empty() {
-            return Err(ZsxqApiError::new(
-                401,
-                "知识星球 Cookie 中未找到 zsxq_access_token，无法鉴权知识星球请求",
-            ));
+            return Err(ZsxqApiError::new(401, "未配置知识星球 Token，无法鉴权知识星球请求"));
         }
         let client = http::client_builder(APP_UA)
             .timeout(Duration::from_secs(20))
@@ -2155,13 +2197,27 @@ impl ApiClient {
             .build()
             .map_err(|e| ZsxqApiError::new(0, format!("创建请求客户端失败：{e}")))?;
         Ok(Self {
+            device_id: device_id_for_token(&token),
             token,
-            device_id: device_id_for_cookie(cookie),
             retry_count: 3,
             retry_pause_secs: 3,
             total_risk_retries: 0,
+            last_request_at: None,
             client,
         })
+    }
+
+    async fn pace(&mut self) {
+        if let Some(last) = self.last_request_at {
+            let min = Duration::from_secs(REQUEST_INTERVAL_SECS);
+            let elapsed = last.elapsed();
+            if elapsed < min {
+                let mut wait = min - elapsed;
+                wait += Duration::from_secs_f64(jitter_fraction() * REQUEST_INTERVAL_SECS as f64);
+                tokio::time::sleep(wait).await;
+            }
+        }
+        self.last_request_at = Some(tokio::time::Instant::now());
     }
 
     async fn request(&mut self, path: &str, query: &[(String, String)]) -> Result<Value, ZsxqApiError> {
@@ -2169,6 +2225,7 @@ impl ApiClient {
         let mut attempt = 0u32;
         let mut risk_attempt = 0u32;
         loop {
+            self.pace().await;
             let request = self
                 .client
                 .get(&url)
@@ -2837,7 +2894,6 @@ async fn sync_topics_incremental(
         for page_idx in 0..HEAD_PAGES {
             check_cancelled()?;
             if page_idx > 0 {
-                pause_seconds(PAGE_PAUSE_SECS).await;
                 check_cancelled()?;
             }
             let items = match client
@@ -2906,7 +2962,6 @@ async fn sync_topics_incremental(
                             .and_then(|v| v.as_i64().or_else(|| v.as_u64().map(|u| u as i64)))
                             .unwrap_or(0);
                         if remote_comments > updated.comment_count {
-                            pause_seconds(TOPIC_PAUSE_SECS).await;
                             check_cancelled()?;
                             match fetch_comments(
                                 client,
@@ -2937,7 +2992,6 @@ async fn sync_topics_incremental(
                 if topics.contains_key(&tid) {
                     continue;
                 }
-                pause_seconds(TOPIC_PAUSE_SECS).await;
                 check_cancelled()?;
                 let mut topic = apply_topic(&tid, &gid, None, remote, None, images_dir).await;
                 let comment_count = topic.comment_count;
@@ -3124,9 +3178,7 @@ async fn sync_columns(
                 {
                     break;
                 }
-                pause_seconds(PAGE_PAUSE_SECS).await;
             }
-            pause_seconds(1).await;
         }
     }
     meta.columns_last_ok = now_ms();
@@ -3154,14 +3206,8 @@ async fn sync_topics_backfill(
         );
         let mut topics = load_group_topics(app, &gid).map_err(|e| SyncError::new(-1, e))?;
         let mut end_time = meta.cursors.get(&gid).cloned().unwrap_or_default();
-        let mut first_page = true;
         loop {
             check_cancelled()?;
-            if !first_page {
-                pause_seconds(PAGE_PAUSE_SECS).await;
-                check_cancelled()?;
-            }
-            first_page = false;
             let items = match client
                 .topics(&gid, if end_time.is_empty() { None } else { Some(&end_time) })
                 .await
@@ -3226,7 +3272,6 @@ async fn sync_topics_backfill(
                     }
                     continue;
                 }
-                pause_seconds(TOPIC_PAUSE_SECS).await;
                 check_cancelled()?;
                 let mut topic = apply_topic(&tid, &gid, None, remote, None, images_dir).await;
                 let comment_count = topic.comment_count;
@@ -3318,12 +3363,12 @@ fn topic_detail_value(topic: &Topic, meta: &ZsxqMeta) -> Value {
 
 #[tauri::command]
 pub fn zsxq_status(app: AppHandle) -> Result<Value, String> {
-    let cookie = load_cookie(&app).unwrap_or_default();
+    let token = load_token(&app).unwrap_or_default();
     let meta = load_meta(&app)?;
     let total_topics: usize = meta.topic_counts.values().sum();
     let now = now_ms();
     Ok(json!({
-        "configured": !cookie.is_empty(),
+        "configured": !token.is_empty(),
         "groups": meta.groups,
         "columns": meta.columns,
         "topicCounts": meta.topic_counts,
@@ -3372,29 +3417,26 @@ pub async fn zsxq_cloud_pull(app: AppHandle) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn zsxq_save_config(app: AppHandle, cookie: String) -> Result<Value, String> {
-    let raw = cookie.trim().to_string();
+pub async fn zsxq_save_config(app: AppHandle, token: String) -> Result<Value, String> {
+    let raw = normalize_token(&token);
     if raw.is_empty() {
-        return Err("请输入知识星球 Cookie".into());
-    }
-    if extract_access_token(&raw).is_empty() {
-        return Err("Cookie 中未找到 zsxq_access_token，请粘贴浏览器请求头里的完整 Cookie".into());
+        return Err("请输入知识星球 Token".into());
     }
     let saved_at = now_ms();
     save_local_config(&app, &raw, saved_at)?;
     let mut cloud_error: Option<String> = None;
     let mut cloud_synced = false;
     if baidu_authorized(&app) {
-        let payload = json!({"cookie": raw, "updatedAt": saved_at});
+        let payload = json!({"token": raw, "updatedAt": saved_at});
         match serde_json::to_vec(&payload) {
             Ok(bytes) => match cloud_write(&app, CLOUD_CONFIG_PATH, &bytes).await {
                 Ok(()) => cloud_synced = true,
-                Err(err) => cloud_error = Some(format!("Cookie 已保存到本机，但同步到网盘失败：{err}")),
+                Err(err) => cloud_error = Some(format!("Token 已保存到本机，但同步到网盘失败：{err}")),
             },
-            Err(err) => cloud_error = Some(format!("Cookie 序列化失败：{err}")),
+            Err(err) => cloud_error = Some(format!("Token 序列化失败：{err}")),
         }
     } else {
-        cloud_error = Some("百度网盘未授权，Cookie 暂仅保存在本机".into());
+        cloud_error = Some("百度网盘未授权，Token 暂仅保存在本机".into());
     }
     let mut status = zsxq_status(app)?;
     if let Some(obj) = status.as_object_mut() {
@@ -3408,7 +3450,7 @@ pub async fn zsxq_save_config(app: AppHandle, cookie: String) -> Result<Value, S
 pub async fn zsxq_clear_config(app: AppHandle) -> Result<Value, String> {
     if baidu_authorized(&app) {
         if let Err(err) = cloud_delete(&app, CLOUD_CONFIG_PATH).await {
-            return Err(format!("清除网盘 Cookie 失败：{err}"));
+            return Err(format!("清除网盘 Token 配置失败：{err}"));
         }
         cloud_delete_legacy(&app, PREVIOUS_CLOUD_CONFIG_PATH).await;
         cloud_delete_legacy(&app, LEGACY_CLOUD_CONFIG_PATH).await;
@@ -3731,23 +3773,23 @@ async fn sync_core(app: &AppHandle, backfill: bool) -> Result<Value, String> {
     if baidu_authorized(app) {
         let _ = cloud_pull_inner(app).await;
     }
-    let cookie = load_cookie(app)?;
-    if cookie.is_empty() {
+    let token = load_token(app)?;
+    if token.is_empty() {
         return Ok(json!({
             "status": "SKIPPED",
-            "message": "未配置知识星球 Cookie，请先配置后再同步",
+            "message": "未配置知识星球 Token，请先配置后再同步",
         }));
     }
     let mut meta = load_meta(app)?;
     if let Some(cooling) = cooldown_message(&meta) {
         return Ok(json!({"status": "COOLDOWN", "message": cooling}));
     }
-    let mut client = match ApiClient::new(&cookie) {
+    let mut client = match ApiClient::new(&token) {
         Ok(client) => client,
         Err(err) => {
             return Ok(json!({
                 "status": "FAILED",
-                "message": format!("知识星球 Cookie 校验失败（code={}）：{}", err.code, err.message),
+                "message": format!("知识星球 Token 校验失败（code={}）：{}", err.code, err.message),
             }));
         }
     };
@@ -3953,20 +3995,20 @@ pub async fn zsxq_sync_topic(app: AppHandle, topic_id: String) -> Result<Value, 
     if baidu_authorized(&app) {
         let _ = cloud_pull_inner(&app).await;
     }
-    let cookie = load_cookie(&app)?;
-    if cookie.is_empty() {
-        return Ok(json!({"status": "SKIPPED", "message": "未配置知识星球 Cookie，跳过"}));
+    let token = load_token(&app)?;
+    if token.is_empty() {
+        return Ok(json!({"status": "SKIPPED", "message": "未配置知识星球 Token，跳过"}));
     }
     let mut meta = load_meta(&app)?;
     if let Some(cooling) = cooldown_message(&meta) {
         return Ok(json!({"status": "COOLDOWN", "message": cooling}));
     }
-    let mut client = match ApiClient::new(&cookie) {
+    let mut client = match ApiClient::new(&token) {
         Ok(client) => client,
         Err(err) => {
             return Ok(json!({
                 "status": "FAILED",
-                "message": format!("知识星球 Cookie 校验失败（code={}）：{}", err.code, err.message),
+                "message": format!("知识星球 Token 校验失败（code={}）：{}", err.code, err.message),
             }));
         }
     };
@@ -4194,11 +4236,11 @@ pub async fn zsxq_download_file(
                 .map_err(|e| format!("读取附件缓存失败：{e}"))?
                 .len()
         } else {
-            let cookie = load_cookie(&app)?;
-            if cookie.is_empty() {
-                return Err("未配置知识星球 Cookie，无法下载附件".into());
+            let token = load_token(&app)?;
+            if token.is_empty() {
+                return Err("未配置知识星球 Token，无法下载附件".into());
             }
-            let mut client = ApiClient::new(&cookie).map_err(|e| e.message)?;
+            let mut client = ApiClient::new(&token).map_err(|e| e.message)?;
             let url = client
                 .file_download_url(&file_id)
                 .await
@@ -4395,6 +4437,10 @@ mod tests {
             "javascript link x"
         );
         assert_eq!(normalize_id("8.4E14"), "840000000000000");
+        assert_eq!(normalize_id("1.2345678901234567E17"), "123456789012345670");
+        assert_eq!(normalize_id("1.2345678901234567e+17"), "123456789012345670");
+        assert_eq!(normalize_id("12345678901234567"), "12345678901234567");
+        assert_eq!(value_id(Some(&json!(12345678901234567i64))), "12345678901234567");
         assert_eq!(normalize_id("123456"), "123456");
     }
 
@@ -4403,9 +4449,18 @@ mod tests {
         let cookie = "zsxqsessionid=abc; zsxq_access_token=token123; path=/";
         assert_eq!(extract_access_token(cookie), "token123");
         assert_eq!(extract_access_token("foo=bar"), "");
-        let device = device_id_for_cookie(cookie);
+        assert_eq!(normalize_token("token123"), "token123");
+        assert_eq!(normalize_token("Bearer token123"), "token123");
+        assert_eq!(normalize_token(cookie), "token123");
+        let device = device_id_for_token("token123");
         assert_eq!(device.len(), 9 + 1 + 4 + 1 + 4 + 1 + 4 + 1 + 11);
-        assert_eq!(device, device_id_for_cookie(cookie));
+        assert_eq!(device, device_id_for_token("token123"));
+        let legacy = ZsxqConfig {
+            token: String::new(),
+            cookie: cookie.to_string(),
+            updated_at: 0,
+        };
+        assert_eq!(legacy.effective_token(), "token123");
     }
 
     #[test]

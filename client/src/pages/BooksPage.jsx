@@ -1,4 +1,30 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {
+    IonActionSheet,
+    IonButton,
+    IonIcon,
+    IonSearchbar,
+    IonSegment,
+    IonSegmentButton,
+    IonSelect,
+    IonSelectOption,
+    IonSkeletonText,
+    IonSpinner,
+} from '@ionic/react';
+import {
+    arrowDownOutline,
+    arrowUpOutline,
+    bookOutline,
+    checkmarkCircleOutline,
+    checkmarkOutline,
+    cloudDownloadOutline,
+    cloudUploadOutline,
+    ellipsisHorizontal,
+    playOutline,
+    refreshOutline,
+    searchOutline,
+    stopOutline,
+} from 'ionicons/icons';
 import {api, errorText} from '../api.js';
 import {readCloudText} from '../cloudData.js';
 import {formatBytes} from '../notes.js';
@@ -29,10 +55,9 @@ import {
 } from '../bookProgress.js';
 import {ConfirmModal} from '../components/Modal.jsx';
 import BookReader from '../components/BookReader.jsx';
-import MossAudioModal from '../components/MossAudioModal.jsx';
 import {extractBookCover} from '../bookCovers.js';
 import {useAndroidBack} from '../useAndroidBack.js';
-import {isAndroidClient, speechSupported} from '../speech.js';
+import {speechSupported} from '../speech.js';
 import {startBookSpeech, stopSpeech, useSpeechPlayer} from '../speechPlayer.js';
 
 const BOOKS_SORT_KEY = 'jt.books.sort.v3';
@@ -40,114 +65,30 @@ const BOOKS_SORT_KEY = 'jt.books.sort.v3';
 let handledSpeechRevealToken = 0;
 
 const SHELF_ICONS = {
-    search: (
-        <>
-            <circle cx="11" cy="11" r="7"/>
-            <line x1="16.5" y1="16.5" x2="21" y2="21"/>
-        </>
-    ),
-    close: (
-        <>
-            <line x1="6" y1="6" x2="18" y2="18"/>
-            <line x1="18" y1="6" x2="6" y2="18"/>
-        </>
-    ),
-    arrowUp: (
-        <>
-            <line x1="12" y1="19" x2="12" y2="5"/>
-            <polyline points="6 11 12 5 18 11"/>
-        </>
-    ),
-    arrowDown: (
-        <>
-            <line x1="12" y1="5" x2="12" y2="19"/>
-            <polyline points="6 13 12 19 18 13"/>
-        </>
-    ),
-    chevronDown: <polyline points="6 9 12 15 18 9"/>,
-    refresh: (
-        <>
-            <polyline points="21 4 21 10 15 10"/>
-            <path d="M20.4 14a8 8 0 1 1-1.9-8.3L21 8"/>
-        </>
-    ),
-    upload: (
-        <>
-            <path d="M12 16V4"/>
-            <polyline points="7 9 12 4 17 9"/>
-            <path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>
-        </>
-    ),
-    download: (
-        <>
-            <path d="M12 4v12"/>
-            <polyline points="7 11 12 16 17 11"/>
-            <path d="M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"/>
-        </>
-    ),
-    more: (
-        <>
-            <circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/>
-            <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/>
-            <circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/>
-        </>
-    ),
-    check: <polyline points="5 12.5 10 17.5 19 7.5"/>,
-    checkCircle: (
-        <>
-            <circle cx="12" cy="12" r="9"/>
-            <polyline points="8 12.5 11 15.5 16 9.5"/>
-        </>
-    ),
-    image: (
-        <>
-            <rect x="3" y="4" width="18" height="16" rx="2"/>
-            <circle cx="8.5" cy="9.5" r="1.5"/>
-            <polyline points="21 15 16 10 5 20"/>
-        </>
-    ),
-    trash: (
-        <>
-            <polyline points="4 7 20 7"/>
-            <path d="M9 7V4h6v3"/>
-            <path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/>
-        </>
-    ),
-    book: (
-        <>
-            <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/>
-            <path d="M4 20.5A2.5 2.5 0 0 1 6.5 18H20v3H6.5A2.5 2.5 0 0 1 4 20.5z"/>
-        </>
-    ),
-    play: <path d="M8 5l11 7-11 7V5z" fill="currentColor" stroke="none"/>,
-    stop: <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>,
-    moss: (
-        <>
-            <path d="M4 10v4"/>
-            <path d="M8 7v10"/>
-            <path d="M12 4v16"/>
-            <path d="M16 7v10"/>
-            <path d="M20 10v4"/>
-        </>
-    ),
+    search: searchOutline,
+    arrowUp: arrowUpOutline,
+    arrowDown: arrowDownOutline,
+    refresh: refreshOutline,
+    upload: cloudUploadOutline,
+    download: cloudDownloadOutline,
+    more: ellipsisHorizontal,
+    check: checkmarkOutline,
+    checkCircle: checkmarkCircleOutline,
+    book: bookOutline,
+    play: playOutline,
+    stop: stopOutline,
 };
 
 function ShelfIcon({name, size = 18, className = ''}) {
+    const icon = SHELF_ICONS[name];
+    if (!icon) return null;
     return (
-        <svg
+        <IonIcon
+            icon={icon}
             className={`shelf-icon ${className}`.trim()}
-            width={size}
-            height={size}
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
+            style={{fontSize: `${size}px`}}
             aria-hidden="true"
-        >
-            {SHELF_ICONS[name] || null}
-        </svg>
+        />
     );
 }
 
@@ -193,7 +134,7 @@ function isSupportedBook(file) {
     return lower.endsWith('.epub') || lower.endsWith('.pdf');
 }
 
-export default function BooksPage({status, onNavigate}) {
+export default function BooksPage({status}) {
     const [books, setBooks] = useState([]);
     const progressFile = useBookProgressFile();
     const syncWarning = useBookProgressSyncError();
@@ -213,9 +154,6 @@ export default function BooksPage({status, onNavigate}) {
     const [confirm, setConfirm] = useState(null);
     const [readingBook, setReadingBook] = useState(null);
     const [speechAvailable] = useState(() => speechSupported());
-    const [mossAvailable] = useState(() => !isAndroidClient());
-    const [mossOpen, setMossOpen] = useState(false);
-    const [mossBookId, setMossBookId] = useState('');
     const speech = useSpeechPlayer();
     const speechActive = !!speech.book && speech.status !== 'idle';
     const speechStarting = speech.starting;
@@ -586,6 +524,11 @@ export default function BooksPage({status, onNavigate}) {
         return sortBooks(list, sort);
     }, [shelfBooks, keyword, statusFilter, sort]);
 
+    const menuBook = useMemo(
+        () => visibleBooks.find((book) => book.id === menuBookId) || null,
+        [visibleBooks, menuBookId],
+    );
+
     const cachedCount = useMemo(
         () => (books || []).filter((book) => Number(book.cachedSize || 0) > 0).length,
         [books],
@@ -615,19 +558,6 @@ export default function BooksPage({status, onNavigate}) {
         void startBookSpeech(recentBook);
     }, [recentBook, speechActive, speechAvailable, speechStarting]);
 
-    const openMoss = (book = null) => {
-        setMenuBookId('');
-        setMossBookId(book?.id || recentBook?.id || visibleBooks[0]?.id || books[0]?.id || '');
-        setMossOpen(true);
-    };
-
-    const playMossCloud = (book) => {
-        setMossOpen(false);
-        if (!book) return;
-        stopSpeech();
-        void startBookSpeech(book);
-    };
-
     const openBook = (book) => {
         setMenuBookId('');
         setError('');
@@ -637,7 +567,7 @@ export default function BooksPage({status, onNavigate}) {
         setReadingBook({...book, status: nextStatus, lastReadAt: now});
     };
 
-    // 响应听书页「查看原文」：打开正在朗读的书籍，章节跳转由 BookReader 处理
+    // 响应听书迷你条「查看原文」：打开正在朗读的书籍，章节跳转由 BookReader 处理
     useEffect(() => {
         const reveal = speech.reveal;
         if (!reveal?.token || reveal.token === handledSpeechRevealToken) return;
@@ -880,8 +810,10 @@ export default function BooksPage({status, onNavigate}) {
                 </div>
                 <div className="books-header-actions">
                     {speechAvailable ? (
-                        <button
-                            className={`btn books-listen-btn${speechActive || speechStarting ? ' is-active' : ''}`}
+                        <IonButton
+                            fill={speechActive || speechStarting ? 'solid' : 'outline'}
+                            size="small"
+                            className={`books-listen-btn${speechActive || speechStarting ? ' is-active' : ''}`}
                             onClick={toggleListen}
                             disabled={!recentBook && !speechActive && !speechStarting}
                             title={speechActive || speechStarting
@@ -891,32 +823,23 @@ export default function BooksPage({status, onNavigate}) {
                             aria-pressed={speechActive || speechStarting}
                         >
                             {speechStarting ? (
-                                <span className="spinner small" aria-hidden="true"/>
+                                <IonSpinner name="crescent" style={{width: 15, height: 15}} aria-hidden="true"/>
                             ) : (
                                 <ShelfIcon name={speechActive ? 'stop' : 'play'} size={15}/>
                             )}
                             <span>{speechStarting ? '准备中…' : (speechActive ? '停止' : '播放')}</span>
-                        </button>
+                        </IonButton>
                     ) : null}
-                    {mossAvailable ? (
-                        <button
-                            className="btn books-moss-btn"
-                            onClick={() => openMoss(recentBook)}
-                            disabled={!books.length && !recentBook}
-                            title="内置 MOSS 离线生成高清听书音频并上传百度网盘"
-                        >
-                            <ShelfIcon name="moss" size={15}/>
-                            <span>MOSS 音频</span>
-                        </button>
-                    ) : null}
-                    <button className="btn" onClick={() => load(true)} disabled={loading || uploading}>
-                        <ShelfIcon name="refresh" size={15} className={loading ? 'spin-icon' : ''}/>
+                    <IonButton fill="outline" size="small" onClick={() => load(true)} disabled={loading || uploading}>
+                        {loading
+                            ? <IonSpinner name="crescent" style={{width: 15, height: 15}}/>
+                            : <ShelfIcon name="refresh" size={15}/>}
                         <span>{loading ? '刷新中…' : '刷新'}</span>
-                    </button>
-                    <button className="btn primary" onClick={pickFiles} disabled={uploading}>
+                    </IonButton>
+                    <IonButton size="small" onClick={pickFiles} disabled={uploading}>
                         <ShelfIcon name="upload" size={15}/>
                         <span>{uploading ? '上传中…' : '上传电子书'}</span>
-                    </button>
+                    </IonButton>
                 </div>
             </div>
 
@@ -930,66 +853,52 @@ export default function BooksPage({status, onNavigate}) {
             />
 
             <div className="books-toolbar">
-                <div className="books-search">
-                    <span className="books-search-icon" aria-hidden="true">
-                        <ShelfIcon name="search" size={17}/>
-                    </span>
-                    <input
-                        className="input"
-                        value={keyword}
-                        onChange={(e) => setKeyword(e.target.value)}
-                        placeholder="搜索书名或文件名"
-                        aria-label="搜索书名或文件名"
-                    />
-                    {keyword ? (
-                        <button className="books-search-clear" onClick={() => setKeyword('')} aria-label="清空搜索">
-                            <ShelfIcon name="close" size={14}/>
-                        </button>
-                    ) : null}
-                </div>
-                <div className="books-filter" role="group" aria-label="阅读状态筛选">
+                <IonSearchbar
+                    className="jt-searchbar books-search"
+                    value={keyword}
+                    onIonInput={(event) => setKeyword(event.detail.value || '')}
+                    placeholder="搜索书名或文件名"
+                    debounce={0}
+                    aria-label="搜索书名或文件名"
+                />
+                <IonSegment
+                    className="books-filter jt-segment"
+                    value={statusFilter}
+                    onIonChange={(event) => setStatusFilter(event.detail.value || 'all')}
+                    aria-label="阅读状态筛选"
+                >
                     {STATUS_FILTERS.map((item) => (
-                        <button
-                            key={item.key}
-                            type="button"
-                            className={`books-filter-btn${statusFilter === item.key ? ' active' : ''}`}
-                            onClick={() => setStatusFilter(item.key)}
-                            aria-pressed={statusFilter === item.key}
-                        >
-                            <span>{item.label}</span>
-                            <span className="books-filter-count">{statusCounts[item.key] || 0}</span>
-                        </button>
+                        <IonSegmentButton key={item.key} value={item.key}>
+                            <span>{item.label} {statusCounts[item.key] || 0}</span>
+                        </IonSegmentButton>
                     ))}
-                </div>
+                </IonSegment>
                 <div className="books-toolbar-end">
                     <div className="books-sort">
-                        <div className="books-sort-select-wrap">
-                            <select
-                                className="select books-sort-select"
-                                value={sort.key}
-                                onChange={(e) => {
-                                    const option = BOOK_SORTS.find((item) => item.key === e.target.value);
-                                    if (option) setSort({key: option.key, dir: option.defaultDir});
-                                }}
-                                aria-label="排序方式"
-                            >
-                                {BOOK_SORTS.map((option) => (
-                                    <option key={option.key} value={option.key}>{option.label}</option>
-                                ))}
-                            </select>
-                            <span className="books-sort-caret" aria-hidden="true">
-                                <ShelfIcon name="chevronDown" size={13}/>
-                            </span>
-                        </div>
-                        <button
-                            type="button"
+                        <IonSelect
+                            className="jt-select books-sort-select"
+                            value={sort.key}
+                            onIonChange={(event) => {
+                                const option = BOOK_SORTS.find((item) => item.key === event.detail.value);
+                                if (option) setSort({key: option.key, dir: option.defaultDir});
+                            }}
+                            aria-label="排序方式"
+                            interface="popover"
+                        >
+                            {BOOK_SORTS.map((option) => (
+                                <IonSelectOption key={option.key} value={option.key}>{option.label}</IonSelectOption>
+                            ))}
+                        </IonSelect>
+                        <IonButton
+                            fill="outline"
+                            size="small"
                             className="books-sort-dir"
                             onClick={() => setSort((prev) => ({...prev, dir: prev.dir === 'asc' ? 'desc' : 'asc'}))}
                             title={sort.dir === 'asc' ? '当前升序，点击切换为降序' : '当前降序，点击切换为升序'}
                             aria-label={sort.dir === 'asc' ? '升序，点击切换为降序' : '降序，点击切换为升序'}
                         >
                             <ShelfIcon name={sort.dir === 'asc' ? 'arrowUp' : 'arrowDown'} size={15}/>
-                        </button>
+                        </IonButton>
                     </div>
                     <div className="books-summary muted small">
                         共 {books.length} 本 · 已缓存 {cachedCount} 本
@@ -1009,45 +918,42 @@ export default function BooksPage({status, onNavigate}) {
                 <div className="book-grid" aria-hidden="true">
                     {Array.from({length: 12}).map((_, index) => (
                         <div className="book-skeleton" key={index}>
-                            <div className="book-skeleton-cover skeleton-shimmer"/>
-                            <div className="book-skeleton-line skeleton-shimmer"/>
-                            <div className="book-skeleton-line short skeleton-shimmer"/>
+                            <IonSkeletonText animated className="book-skeleton-cover"/>
+                            <IonSkeletonText animated className="book-skeleton-line"/>
+                            <IonSkeletonText animated className="book-skeleton-line short"/>
                         </div>
                     ))}
                 </div>
             ) : visibleBooks.length === 0 ? (
-                <div className="books-empty card">
+                <div className="list-state list-state-card">
                     {keyword.trim() ? (
                         <>
-                            <div className="books-empty-icon"><ShelfIcon name="search" size={26}/></div>
-                            <div className="books-empty-title">没有找到匹配的书籍</div>
+                            <ShelfIcon name="search" size={30}/>
+                            <div className="list-state-title">没有找到匹配的书籍</div>
                             <div className="muted small">换个关键词试试，或清空搜索条件</div>
-                            <button className="btn primary" onClick={() => setKeyword('')}>清空搜索</button>
+                            <IonButton size="small" onClick={() => setKeyword('')}>清空搜索</IonButton>
                         </>
                     ) : shelfBooks.length === 0 ? (
                         <>
-                            <div className="books-empty-icon"><ShelfIcon name="book" size={26}/></div>
-                            <div className="books-empty-title">书架还是空的</div>
+                            <ShelfIcon name="book" size={30}/>
+                            <div className="list-state-title">书架还是空的</div>
                             <div className="muted small">上传 EPUB 或 PDF 电子书，支持一次多选与整本离线缓存</div>
-                            <button className="btn primary" onClick={pickFiles} disabled={uploading}>
+                            <IonButton size="small" onClick={pickFiles} disabled={uploading}>
                                 {uploading ? '上传中…' : '上传电子书'}
-                            </button>
+                            </IonButton>
                         </>
                     ) : (
                         <>
-                            <div className="books-empty-icon"><ShelfIcon name="book" size={26}/></div>
-                            <div className="books-empty-title">
+                            <ShelfIcon name="book" size={30}/>
+                            <div className="list-state-title">
                                 暂无{STATUS_FILTERS.find((item) => item.key === statusFilter)?.label || ''}书籍
                             </div>
                             <div className="muted small">
                                 切换到「{STATUS_FILTERS.find((item) => item.key !== statusFilter)?.label || ''}」查看其他书籍
                             </div>
-                            <button
-                                className="btn"
-                                onClick={() => setStatusFilter(statusFilter === 'read' ? 'pending' : 'read')}
-                            >
+                            <IonButton fill="outline" size="small" onClick={() => setStatusFilter(statusFilter === 'read' ? 'pending' : 'read')}>
                                 查看{STATUS_FILTERS.find((item) => item.key !== statusFilter)?.label || ''}
-                            </button>
+                            </IonButton>
                         </>
                     )}
                 </div>
@@ -1151,8 +1057,10 @@ export default function BooksPage({status, onNavigate}) {
                                     {!downloading ? (
                                         <div className="book-card-tools">
                                             {!cached ? (
-                                                <button
-                                                    type="button"
+                                                <IonButton
+                                                    fill="clear"
+                                                    color="medium"
+                                                    size="small"
                                                     className="book-tool-btn book-tool-download"
                                                     onClick={() => downloadCache(book)}
                                                     disabled={!!busyBookId}
@@ -1160,10 +1068,12 @@ export default function BooksPage({status, onNavigate}) {
                                                     aria-label={`缓存《${title}》到本地`}
                                                 >
                                                     <ShelfIcon name="download" size={15}/>
-                                                </button>
+                                                </IonButton>
                                             ) : stale ? (
-                                                <button
-                                                    type="button"
+                                                <IonButton
+                                                    fill="clear"
+                                                    color="medium"
+                                                    size="small"
                                                     className="book-tool-btn book-tool-download"
                                                     onClick={() => downloadCache(book)}
                                                     disabled={!!busyBookId}
@@ -1171,53 +1081,19 @@ export default function BooksPage({status, onNavigate}) {
                                                     aria-label={`更新《${title}》本地缓存`}
                                                 >
                                                     <ShelfIcon name="refresh" size={15}/>
-                                                </button>
+                                                </IonButton>
                                             ) : null}
-                                            <button
-                                                type="button"
+                                            <IonButton
+                                                fill="clear"
+                                                color="medium"
+                                                size="small"
                                                 className={`book-tool-btn${menuOpen ? ' is-active' : ''}`}
                                                 onClick={() => setMenuBookId(menuOpen ? '' : book.id)}
                                                 title="更多操作"
                                                 aria-label={`《${title}》更多操作`}
                                             >
                                                 <ShelfIcon name="more" size={16}/>
-                                            </button>
-                                        </div>
-                                    ) : null}
-                                    {menuOpen ? (
-                                        <div className="book-menu">
-                                            {!cached ? (
-                                                <button onClick={() => downloadCache(book)} disabled={!!busyBookId}>
-                                                    <ShelfIcon name="download" size={14}/>
-                                                    <span>下载到本地</span>
-                                                </button>
-                                            ) : stale ? (
-                                                <button onClick={() => downloadCache(book)} disabled={!!busyBookId}>
-                                                    <ShelfIcon name="refresh" size={14}/>
-                                                    <span>更新本地缓存</span>
-                                                </button>
-                                            ) : (
-                                                <button onClick={() => removeCache(book)} className="danger">
-                                                    <ShelfIcon name="trash" size={14}/>
-                                                    <span>删除本地缓存</span>
-                                                </button>
-                                            )}
-                                            <button onClick={() => extractCoverNow(book)} disabled={extractingCover}>
-                                                <ShelfIcon name="image" size={14}/>
-                                                <span>{extractingCover ? '封面抽取中…' : (book.hasCover ? '重新抽取封面' : '抽取封面')}</span>
-                                            </button>
-                                            {mossAvailable ? (
-                                                <button onClick={() => openMoss(book)}>
-                                                    <ShelfIcon name="moss" size={14}/>
-                                                    <span>生成 MOSS 听书音频</span>
-                                                </button>
-                                            ) : null}
-                                            {cached && !stale ? (
-                                                <button onClick={() => markBookStatus(book, book.status === 'read' ? 'unread' : 'read')}>
-                                                    <ShelfIcon name="checkCircle" size={14}/>
-                                                    <span>{book.status === 'read' ? '标记未读' : '标记已读'}</span>
-                                                </button>
-                                            ) : null}
+                                            </IonButton>
                                         </div>
                                     ) : null}
                                 </div>
@@ -1227,9 +1103,38 @@ export default function BooksPage({status, onNavigate}) {
                 </div>
             )}
 
-            {menuBookId ? (
-                <div className="book-menu-mask" onClick={() => setMenuBookId('')}/>
-            ) : null}
+            <IonActionSheet
+                isOpen={!!menuBook && busyBookId !== menuBook.id}
+                header={menuBook ? `《${menuBook.title || '未命名书籍'}》` : ''}
+                buttons={menuBook ? (() => {
+                    const cached = Number(menuBook.cachedSize || 0) > 0;
+                    const stale = cached && !!menuBook.cacheStale;
+                    const list = [];
+                    if (!cached) {
+                        list.push({text: '下载到本地', handler: () => void downloadCache(menuBook)});
+                    } else if (stale) {
+                        list.push({text: '更新本地缓存', handler: () => void downloadCache(menuBook)});
+                    } else {
+                        list.push({text: '删除本地缓存', role: 'destructive', handler: () => removeCache(menuBook)});
+                    }
+                    list.push({
+                        text: coverBusyId === menuBook.id
+                            ? '封面抽取中…'
+                            : (menuBook.hasCover ? '重新抽取封面' : '抽取封面'),
+                        disabled: coverBusyId === menuBook.id,
+                        handler: () => void extractCoverNow(menuBook),
+                    });
+                    if (cached && !stale) {
+                        list.push({
+                            text: menuBook.status === 'read' ? '标记未读' : '标记已读',
+                            handler: () => markBookStatus(menuBook, menuBook.status === 'read' ? 'unread' : 'read'),
+                        });
+                    }
+                    list.push({text: '取消', role: 'cancel'});
+                    return list;
+                })() : []}
+                onDidDismiss={() => setMenuBookId('')}
+            />
 
             <ConfirmModal
                 open={!!confirm}
@@ -1255,20 +1160,6 @@ export default function BooksPage({status, onNavigate}) {
                     onProgress={handleReaderProgress}
                     onClose={closeReader}
                     onCacheUpdated={handleCacheUpdated}
-                />
-            ) : null}
-
-            {mossOpen ? (
-                <MossAudioModal
-                    open={mossOpen}
-                    books={books}
-                    initialBookId={mossBookId}
-                    onClose={() => setMossOpen(false)}
-                    onPlayCloud={playMossCloud}
-                    onOpenTasks={() => {
-                        setMossOpen(false);
-                        onNavigate?.('tasks');
-                    }}
                 />
             ) : null}
         </div>

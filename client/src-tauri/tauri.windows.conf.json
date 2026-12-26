@@ -1,7 +1,0 @@
-{
-  "bundle": {
-    "resources": {
-      "resources/onnxruntime.dll": "onnxruntime.dll"
-    }
-  }
-}

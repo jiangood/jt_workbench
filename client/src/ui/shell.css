@@ -1,0 +1,110 @@
+/* Ionic 应用外壳（移动优先 + 桌面侧栏） */
+:root {
+    --jt-sidebar-width: 224px;
+    --jt-mobile-bar-height: 56px;
+    --jt-tabbar-height: 58px;
+}
+
+ion-content {
+    --background: var(--ion-background-color);
+}
+
+.jt-shell.app-shell {
+    display: flex;
+    flex-direction: row;
+    width: 100%;
+    height: 100%;
+    background: var(--ion-background-color);
+    overflow: hidden;
+}
+
+.jt-sidebar {
+    width: var(--jt-sidebar-width);
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 16px 12px 12px;
+    background: #ffffff;
+    border-right: 1px solid var(--border);
+}
+
+.jt-brand-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 2px 6px 16px;
+}
+
+.brand-mark {
+    width: 34px;
+    height: 34px;
+    flex-shrink: 0;
+    display: block;
+    border-radius: 9px;
+}
+
+.jt-brand-text { min-width: 0; flex: 1; }
+.jt-brand-title { font-size: 15px; font-weight: 700; line-height: 1.3; }
+.jt-brand-sub { font-size: 11px; color: var(--ion-color-medium); }
+
+.jt-side-nav { flex: 1; overflow: auto; }
+.jt-side-nav ion-list { padding: 0; background: transparent; }
+.jt-nav-item {
+    --background: transparent;
+    --background-hover: #f1f6f3;
+    --color: #3a4a41;
+    --min-height: 44px;
+    --detail-icon-opacity: 0;
+    margin-bottom: 3px;
+    border-radius: 12px;
+    font-size: 14px;
+}
+.jt-nav-item.is-active { --background: var(--accent-soft); --color: var(--ion-color-primary-shade); font-weight: 600; }
+.jt-nav-item ion-icon { color: var(--ion-color-primary); font-size: 20px; margin-inline-end: 12px; }
+
+.jt-side-foot { padding-top: 10px; border-top: 1px solid var(--border); }
+.jt-side-status { margin-top: 8px; }
+.jt-side-status ion-list { padding: 0; background: transparent; }
+.jt-status-item {
+    --background: #f4f7f5;
+    --color: var(--ion-color-medium);
+    --min-height: 36px;
+    --padding-start: 10px;
+    --inner-padding-end: 10px;
+    border-radius: 10px;
+    font-size: 12px;
+}
+.jt-status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #d09a3e; flex-shrink: 0; }
+.jt-status-dot.is-ok { background: #2f9e6b; }
+
+.jt-main { position: relative; flex: 1; min-width: 0; height: 100%; overflow: hidden; }
+.jt-page { background: var(--ion-background-color); }
+.jt-content { --background: var(--ion-background-color); --padding-bottom: 0; }
+.jt-page-host { display: flex; flex-direction: column; height: 100%; min-height: 100%; }
+
+.jt-mobile-header, .jt-mobile-footer { display: none; }
+.jt-mobile-bar { display: flex; align-items: center; gap: 8px; padding: 0 12px; min-height: var(--jt-mobile-bar-height); }
+.jt-mobile-brand { display: flex; align-items: center; gap: 8px; min-width: 0; flex-shrink: 0; }
+.jt-mobile-brand .brand-mark { width: 32px; height: 32px; }
+.jt-brand-text { min-width: 0; }
+.jt-mobile-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex: 1; min-width: 0; }
+.jt-header-btn { width: 38px; height: 38px; margin: 0; color: var(--ion-color-medium); }
+.jt-header-btn.is-active { color: var(--ion-color-primary); }
+.jt-connection-btn { --background: #f4f7f5; --color: var(--ion-color-medium); --border-radius: 999px; height: 36px; margin: 0; font-size: 12px; }
+
+.jt-splash { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; background: var(--ion-background-color); }
+.jt-splash-card { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 28px 34px; background: var(--ion-card-background); border-radius: 18px; text-align: center; }
+.jt-splash-card .brand-mark { width: 56px; height: 56px; border-radius: 14px; }
+
+@media (max-width: 899px) {
+    .jt-chrome { display: none; }
+    .jt-shell.app-shell { flex-direction: column; }
+    .jt-main { width: 100%; flex: 1; min-height: 0; }
+    .jt-mobile-header { display: block; background: #ffffff; border-bottom: 1px solid var(--border); }
+    .jt-mobile-header ion-toolbar { --background: #ffffff; --border-width: 0; --min-height: auto; padding-top: env(safe-area-inset-top, 0px); }
+    .jt-mobile-footer { display: block; }
+}
+
+@media (max-width: 420px) {
+    .jt-mobile-brand .jt-brand-text { display: none; }
+}

@@ -1,34 +1,50 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useEffect, useState} from 'react';
+import {
+    IonButton,
+    IonButtons,
+    IonContent,
+    IonFooter,
+    IonHeader,
+    IonIcon,
+    IonInput,
+    IonModal,
+    IonTitle,
+    IonToolbar,
+} from '@ionic/react';
+import {closeOutline} from 'ionicons/icons';
 import {useAndroidBack} from '../useAndroidBack.js';
 
 export function Modal({open, title, onClose, children, footer, width = 460, maskClassName = ''}) {
-    const boxRef = useRef(null);
-    useEffect(() => {
-        if (!open) return undefined;
-        const onKey = (event) => {
-            if (event.key === 'Escape') onClose?.();
-        };
-        window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
-    }, [open, onClose]);
     useAndroidBack(() => {
         onClose?.();
         return true;
-    }, {enabled: open, priority: 100});
-    if (!open) return null;
+    }, {enabled: open && !!onClose, priority: 100});
     return (
-        <div className={`modal-mask${maskClassName ? ` ${maskClassName}` : ''}`} onMouseDown={(e) => {
-            if (e.target === e.currentTarget) onClose?.();
-        }}>
-            <div className="modal-card" style={{maxWidth: width}} ref={boxRef}>
-                <div className="modal-head">
-                    <span>{title}</span>
-                    <button className="icon-btn" onClick={onClose} aria-label="关闭">×</button>
-                </div>
-                <div className="modal-body">{children}</div>
-                {footer ? <div className="modal-foot">{footer}</div> : null}
-            </div>
-        </div>
+        <IonModal
+            isOpen={open}
+            className={`jt-modal jt-modal-${width <= 380 ? 'sm' : 'md'} ${maskClassName}`.trim()}
+            onDidDismiss={() => onClose?.()}
+            canDismiss={!!onClose}
+        >
+            <IonHeader className="ion-no-border jt-modal-header">
+                <IonToolbar>
+                    <IonTitle>{title}</IonTitle>
+                    <IonButtons slot="end">
+                        <IonButton fill="clear" color="medium" onClick={onClose} aria-label="关闭" disabled={!onClose}>
+                            <IonIcon slot="icon-only" icon={closeOutline}/>
+                        </IonButton>
+                    </IonButtons>
+                </IonToolbar>
+            </IonHeader>
+            <IonContent className="jt-modal-content">
+                <div className="jt-modal-body">{children}</div>
+            </IonContent>
+            {footer ? (
+                <IonFooter className="ion-no-border jt-modal-footer">
+                    <div className="jt-modal-foot">{footer}</div>
+                </IonFooter>
+            ) : null}
+        </IonModal>
     );
 }
 
@@ -60,19 +76,19 @@ export function PromptModal({open, title, label, initialValue = '', confirmText 
             onClose={busy ? undefined : onCancel}
             footer={(
                 <>
-                    <button className="btn" onClick={onCancel} disabled={busy}>取消</button>
-                    <button className="btn primary" onClick={submit} disabled={busy}>{busy ? '处理中…' : confirmText}</button>
+                    <IonButton fill="clear" color="medium" onClick={onCancel} disabled={busy}>取消</IonButton>
+                    <IonButton onClick={submit} disabled={busy}>{busy ? '处理中…' : confirmText}</IonButton>
                 </>
             )}
         >
             {label ? <div className="field-hint" style={{marginBottom: 8}}>{label}</div> : null}
-            <input
-                className="input"
-                autoFocus
+            <IonInput
+                className="jt-input"
+                fill="outline"
                 value={value}
-                onChange={(e) => setValue(e.target.value)}
-                onKeyDown={(e) => {
-                    if (e.key === 'Enter') submit();
+                onIonInput={(event) => setValue(event.detail.value || '')}
+                onKeyDown={(event) => {
+                    if (event.key === 'Enter') submit();
                 }}
                 disabled={busy}
             />
@@ -89,10 +105,10 @@ export function ConfirmModal({open, title, message, confirmText = '确定', dang
             onClose={busy ? undefined : onCancel}
             footer={(
                 <>
-                    <button className="btn" onClick={onCancel} disabled={busy}>取消</button>
-                    <button className={`btn ${danger ? 'danger' : 'primary'}`} onClick={onConfirm} disabled={busy}>
+                    <IonButton fill="clear" color="medium" onClick={onCancel} disabled={busy}>取消</IonButton>
+                    <IonButton color={danger ? 'danger' : 'primary'} onClick={onConfirm} disabled={busy}>
                         {busy ? '处理中…' : confirmText}
-                    </button>
+                    </IonButton>
                 </>
             )}
         >
@@ -128,20 +144,20 @@ export function PasswordModal({open, title, message, busy = false, onCancel, onC
             onClose={busy ? undefined : onCancel}
             footer={(
                 <>
-                    <button className="btn" onClick={onCancel} disabled={busy}>取消</button>
-                    <button className="btn primary" onClick={submit} disabled={busy}>{busy ? '处理中…' : '解锁'}</button>
+                    <IonButton fill="clear" color="medium" onClick={onCancel} disabled={busy}>取消</IonButton>
+                    <IonButton onClick={submit} disabled={busy}>{busy ? '处理中…' : '解锁'}</IonButton>
                 </>
             )}
         >
             {message ? <div className="field-hint" style={{marginBottom: 8}}>{message}</div> : null}
-            <input
-                className="input"
+            <IonInput
+                className="jt-input"
+                fill="outline"
                 type="password"
-                autoFocus
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                onKeyDown={(e) => {
-                    if (e.key === 'Enter') submit();
+                onIonInput={(event) => setPassword(event.detail.value || '')}
+                onKeyDown={(event) => {
+                    if (event.key === 'Enter') submit();
                 }}
                 disabled={busy}
                 placeholder="输入密码"

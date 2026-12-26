@@ -1,4 +1,22 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
+import {
+    IonAccordion,
+    IonAccordionGroup,
+    IonBadge,
+    IonButton,
+    IonIcon,
+    IonInput,
+    IonInputPasswordToggle,
+    IonItem,
+    IonLabel,
+    IonList,
+    IonListHeader,
+    IonNote,
+    IonProgressBar,
+    IonText,
+    IonToggle,
+} from '@ionic/react';
+import {checkmarkCircle, cloudDoneOutline, cloudOfflineOutline} from 'ionicons/icons';
 import {check as checkDesktopUpdate} from '@tauri-apps/plugin-updater';
 import {canInstall, install as installAndroidApk, requestInstallPermission} from 'tauri-plugin-android-installer-api';
 import {api, errorText} from '../api.js';
@@ -70,14 +88,15 @@ function renderReleaseNotes(notes) {
             const url = matched.replace(/[),.;，。；）]+$/, '');
             const trailing = matched.slice(url.length);
             parts.push(
-                <button
-                    type="button"
+                <IonButton
+                    fill="clear"
+                    size="small"
                     className="link-btn release-notes-link"
                     key={`${lineIndex}-${partIndex++}`}
                     onClick={() => api.openExternal(url)}
                 >
                     {url}
-                </button>,
+                </IonButton>,
             );
             if (trailing) parts.push(trailing);
             cursor = match.index + matched.length;
@@ -97,10 +116,9 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
     const [error, setError] = useState('');
     const [configOpen, setConfigOpen] = useState(false);
     const [configError, setConfigError] = useState('');
-    const [secretVisible, setSecretVisible] = useState(false);
     const [device, setDevice] = useState(null);
     const [qrFailed, setQrFailed] = useState(false);
-    const [baiduOpen, setBaiduOpen] = useState(false);
+    const [baiduOpen, setBaiduOpen] = useState(() => !status?.authorized);
     const [logoutOpen, setLogoutOpen] = useState(false);
     const [cacheStats, setCacheStats] = useState({audioBytes: 0, audioCount: 0, lyricCount: 0});
     const [appCache, setAppCache] = useState({
@@ -119,7 +137,6 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
     const [aiForm, setAiForm] = useState({baseUrl: AI_DEFAULT_BASE_URL, model: AI_DEFAULT_MODEL, apiKey: ''});
     const [aiConfigError, setAiConfigError] = useState('');
     const [aiSaving, setAiSaving] = useState(false);
-    const [aiKeyVisible, setAiKeyVisible] = useState(false);
     const pollTimerRef = useRef(null);
     const pollActiveRef = useRef(false);
     const [appMeta, setAppMeta] = useState({version: '', platform: ''});
@@ -475,9 +492,9 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
         : '';
     const hasReadyApk = !!(updateCacheKey && androidApk?.key === updateCacheKey);
 
-    const update = (key) => (event) => {
+    const setFormField = (key, value) => {
         if (configError) setConfigError('');
-        setForm((prev) => ({...prev, [key]: event.target.value}));
+        setForm((prev) => ({...prev, [key]: value}));
     };
 
     const openConfigEditor = () => {
@@ -486,7 +503,6 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
             secretKey: '',
         });
         setConfigError('');
-        setSecretVisible(false);
         setConfigOpen(true);
     };
 
@@ -494,7 +510,6 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
         if (busy === 'save') return;
         setConfigOpen(false);
         setConfigError('');
-        setSecretVisible(false);
         setForm({
             appKey: status?.appKey || '',
             secretKey: '',
@@ -524,7 +539,6 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
             });
             onStatus(next);
             setForm((prev) => ({...prev, appKey: next?.appKey || appKey, secretKey: ''}));
-            setSecretVisible(false);
             setConfigOpen(false);
             setMessage(keyChanged ? '配置已保存；AppKey 已变更，请重新完成百度授权' : '配置已保存到本机');
         } catch (err) {
@@ -621,7 +635,6 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
             apiKey: '',
         });
         setAiConfigError('');
-        setAiKeyVisible(false);
         setAiConfigOpen(true);
     };
 
@@ -629,12 +642,11 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
         if (aiSaving) return;
         setAiConfigOpen(false);
         setAiConfigError('');
-        setAiKeyVisible(false);
     };
 
-    const updateAiForm = (key) => (event) => {
+    const setAiField = (key, value) => {
         if (aiConfigError) setAiConfigError('');
-        setAiForm((previous) => ({...previous, [key]: event.target.value}));
+        setAiForm((previous) => ({...previous, [key]: value}));
     };
 
     const restoreAiDefaults = () => {
@@ -645,7 +657,6 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
             model: aiConfig?.defaultModel || AI_DEFAULT_MODEL,
             apiKey: '',
         }));
-        setAiKeyVisible(false);
     };
 
     const saveAiConfig = async () => {
@@ -674,7 +685,6 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
             });
             setAiConfig(next);
             setAiForm((previous) => ({...previous, baseUrl: next?.baseUrl || baseUrl, model: next?.model || model, apiKey: ''}));
-            setAiKeyVisible(false);
             setAiConfigOpen(false);
             setMessage('AI 模型配置已保存到本机');
         } catch (err) {
@@ -747,42 +757,56 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
             {error ? <div className="banner error" role="alert">{error}</div> : null}
             {message ? <div className="banner info" role="status">{message}</div> : null}
 
-            <section className="card settings-card">
-                <div className="section-head">
-                    <div>
-                        <h3>版本更新</h3>
-                        <p className="muted small">当前版本 v{currentVersion} · {platformLabel}</p>
-                    </div>
-                    <button className="btn" onClick={checkUpdate} disabled={!!updateBusy}>
+            <IonList inset>
+                <IonListHeader>
+                    <IonLabel>版本更新</IonLabel>
+                    <IonButton fill="outline" size="small" onClick={checkUpdate} disabled={!!updateBusy}>
                         {updateBusy === 'checking' ? '检查中…' : '检查更新'}
-                    </button>
-                </div>
-                {updateError ? <div className="banner error" role="alert">{updateError}</div> : null}
-                {updateMessage ? <div className="banner info" role="status">{updateMessage}</div> : null}
+                    </IonButton>
+                </IonListHeader>
+                <IonItem>
+                    <IonLabel className="ion-text-wrap">
+                        <h3>当前版本</h3>
+                        <p>v{currentVersion} · {platformLabel}</p>
+                    </IonLabel>
+                </IonItem>
+                {updateError ? (
+                    <IonItem lines="none">
+                        <IonText color="danger" className="ion-text-wrap">{updateError}</IonText>
+                    </IonItem>
+                ) : null}
+                {updateMessage ? (
+                    <IonItem lines="none">
+                        <IonText color="primary" className="ion-text-wrap">{updateMessage}</IonText>
+                    </IonItem>
+                ) : null}
                 {!updateInfo ? (
-                    <p className="muted small">
-                        {updateBusy === 'checking' ? '正在检查最新版本…' : '点击「检查更新」从 GitHub Releases 获取最新版本。'}
-                    </p>
+                    <IonItem lines="none">
+                        <IonNote className="ion-text-wrap">
+                            {updateBusy === 'checking' ? '正在检查最新版本…' : '点击「检查更新」从 GitHub Releases 获取最新版本。'}
+                        </IonNote>
+                    </IonItem>
                 ) : updateInfo.hasUpdate ? (
-                    <div className="update-box">
-                        <div className="update-title">
-                            发现新版本 <strong>v{updateInfo.latestVersion}</strong>
-                            {updateInfo.publishedAt ? (
-                                <span className="muted small"> · 发布于 {String(updateInfo.publishedAt).slice(0, 10)}</span>
-                            ) : null}
-                        </div>
+                    <>
+                        <IonItem lines="none">
+                            <IonLabel className="ion-text-wrap">
+                                <h3>发现新版本 v{updateInfo.latestVersion}</h3>
+                                {updateInfo.publishedAt ? (
+                                    <p>发布于 {String(updateInfo.publishedAt).slice(0, 10)}</p>
+                                ) : null}
+                            </IonLabel>
+                        </IonItem>
                         {updateInfo.notes ? (
-                            <div className="release-notes">{renderReleaseNotes(updateInfo.notes)}</div>
+                            <IonItem lines="none">
+                                <IonLabel className="ion-text-wrap">
+                                    <div className="release-notes">{renderReleaseNotes(updateInfo.notes)}</div>
+                                </IonLabel>
+                            </IonItem>
                         ) : null}
                         {updateBusy === 'downloading' || updateBusy === 'installing' ? (
-                            <div className="update-progress">
-                                <div className="progress-track">
-                                    <div
-                                        className="progress-fill"
-                                        style={{width: `${Math.max(0, Math.min(100, Number(updateProgress?.percent || 0)))}%`}}
-                                    />
-                                </div>
-                                <div className="update-progress-row">
+                            <IonItem lines="none">
+                                <div className="settings-progress">
+                                    <IonProgressBar value={Math.max(0, Math.min(1, Number(updateProgress?.percent || 0) / 100))}/>
                                     <div className="field-hint">
                                         {updateBusy === 'installing'
                                             ? '下载完成，正在启动安装程序…'
@@ -791,399 +815,416 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                                                 : '正在连接下载服务器…'}
                                     </div>
                                     {updateBusy === 'downloading' ? (
-                                        <button className="btn danger-ghost" onClick={cancelDownload}>
-                                            取消下载
-                                        </button>
+                                        <div className="settings-actions">
+                                            <IonButton fill="clear" color="danger" size="small" onClick={cancelDownload}>
+                                                取消下载
+                                            </IonButton>
+                                        </div>
                                     ) : null}
                                 </div>
-                            </div>
+                            </IonItem>
                         ) : null}
                         {updateBusy !== 'downloading' && updateBusy !== 'installing' ? (
-                            <div className="update-actions">
-                                <div className="update-actions-main">
+                            <IonItem lines="none">
+                                <div className="settings-actions settings-update-actions">
                                     {updateInfo.asset ? (
-                                        <button className="btn primary" onClick={installUpdate} disabled={!!updateBusy}>
+                                        <IonButton onClick={installUpdate} disabled={!!updateBusy}>
                                             {updateBusy === 'clearing'
                                                 ? '处理中…'
                                                 : hasReadyApk
                                                     ? '立即安装'
                                                     : '下载并安装'}
-                                        </button>
+                                        </IonButton>
                                     ) : (
                                         <span className="field-hint">当前平台暂无自动安装包</span>
                                     )}
                                     {updateInfo.platform === 'android' && updateInfo.asset && hasReadyApk ? (
-                                        <button
-                                            className="btn"
+                                        <IonButton
+                                            fill="outline"
                                             onClick={reDownloadAndroidUpdate}
                                             disabled={!!updateBusy}
                                         >
                                             重新下载
-                                        </button>
+                                        </IonButton>
                                     ) : null}
                                     {updateInfo.platform === 'android' && updateInfo.asset ? (
-                                        <button
-                                            className="btn"
+                                        <IonButton
+                                            fill="outline"
                                             onClick={clearAndroidUpdateCache}
                                             disabled={!!updateBusy}
                                         >
                                             清除更新包
-                                        </button>
+                                        </IonButton>
+                                    ) : null}
+                                    {updateInfo.htmlUrl ? (
+                                        <IonButton
+                                            fill="clear"
+                                            size="small"
+                                            className="link-btn update-release-link"
+                                            onClick={() => api.openExternal(updateInfo.htmlUrl)}
+                                        >
+                                            打开发布页
+                                        </IonButton>
                                     ) : null}
                                 </div>
-                                {updateInfo.htmlUrl ? (
-                                    <button
-                                        className="link-btn update-release-link"
-                                        onClick={() => api.openExternal(updateInfo.htmlUrl)}
-                                    >
-                                        打开发布页
-                                    </button>
-                                ) : null}
-                            </div>
+                            </IonItem>
                         ) : null}
                         {updateInfo.platform === 'android' ? (
-                            <p className="field-hint" style={{marginTop: 8}}>
-                                将在应用内下载 APK（自动选择最快镜像并分片并发下载），下载过程在后台运行（可最小化/锁屏），通知栏显示进度并支持取消；首次安装需允许「安装未知应用」，完成后可直接点击通知栏安装。
-                            </p>
+                            <IonItem lines="none">
+                                <IonNote className="ion-text-wrap">
+                                    将在应用内下载 APK（自动选择最快镜像并分片并发下载），下载过程在后台运行（可最小化/锁屏），通知栏显示进度并支持取消；首次安装需允许「安装未知应用」，完成后可直接点击通知栏安装。
+                                </IonNote>
+                            </IonItem>
                         ) : null}
-                    </div>
+                    </>
                 ) : (
-                    <div className="settings-latest">
-                        <span className="settings-latest-mark" aria-hidden="true">✓</span>
-                        <span>当前已是最新版本（v{updateInfo.currentVersion}）</span>
-                    </div>
+                    <IonItem lines="none">
+                        <IonIcon slot="start" icon={checkmarkCircle} color="success" aria-hidden="true"/>
+                        <IonLabel className="ion-text-wrap">当前已是最新版本（v{updateInfo.currentVersion}）</IonLabel>
+                    </IonItem>
                 )}
-            </section>
+            </IonList>
 
-            <section className="card settings-card">
-                <button
-                    type="button"
-                    className="settings-collapse-head"
-                    onClick={() => setBaiduOpen((value) => !value)}
-                    aria-expanded={baiduOpen}
+            <IonList inset>
+                <IonAccordionGroup
+                    value={baiduOpen ? 'baidu' : undefined}
+                    onIonChange={(event) => {
+                        const value = event.detail.value;
+                        setBaiduOpen(Array.isArray(value) ? value.includes('baidu') : value === 'baidu');
+                    }}
                 >
-                    <div className={`settings-status-icon ${isAuthorized ? '' : 'warn'}`} aria-hidden="true">
-                        {isAuthorized ? '✓' : '☁'}
-                    </div>
-                    <div className="settings-status-main">
-                        <div className="settings-status-title">百度网盘</div>
-                        <p className="settings-status-desc">
-                            {isAuthorized
-                                ? '本机已完成授权，可直接读写百度网盘中的数据。'
-                                : isConfigured
-                                    ? '应用配置已完成，使用手机百度 App 或百度网盘扫码完成设备码授权。'
-                                    : '请先填写百度网盘开放平台的 AppKey 与 SecretKey，再完成授权。'}
-                        </p>
-                    </div>
-                    <span className={`pill ${isAuthorized ? 'ok' : ''}`}>{statusText}</span>
-                    <span className={`settings-collapse-arrow ${baiduOpen ? 'is-open' : ''}`} aria-hidden="true">▾</span>
-                </button>
+                    <IonAccordion value="baidu">
+                        <IonItem slot="header" lines="none">
+                            <IonIcon
+                                slot="start"
+                                icon={isAuthorized ? cloudDoneOutline : cloudOfflineOutline}
+                                color={isAuthorized ? 'success' : (isConfigured ? 'warning' : 'medium')}
+                                aria-hidden="true"
+                            />
+                            <IonLabel className="ion-text-wrap">
+                                <h2>百度网盘</h2>
+                                <p>
+                                    {isAuthorized
+                                        ? '本机已完成授权，可直接读写百度网盘中的数据。'
+                                        : isConfigured
+                                            ? '应用配置已完成，使用手机百度 App 或百度网盘扫码完成设备码授权。'
+                                            : '请先填写百度网盘开放平台的 AppKey 与 SecretKey，再完成授权。'}
+                                </p>
+                            </IonLabel>
+                            <IonBadge slot="end" color={isAuthorized ? 'success' : (isConfigured ? 'warning' : 'medium')}>
+                                {statusText}
+                            </IonBadge>
+                        </IonItem>
 
-                {baiduOpen ? (
-                    <div className="settings-collapse-body">
-                        {isAuthorized ? (
-                            <div className="settings-kv-grid">
-                                <div className="settings-kv">
-                                    <div className="settings-kv-label">应用目录</div>
-                                    <div className="settings-kv-value">
-                                        <code>{status.rootPath || `/apps/${readonlyAppName}`}</code>
+                        <div slot="content" className="settings-accordion-content">
+                            {isAuthorized ? (
+                                <IonList lines="full" className="settings-accordion-list">
+                                    <IonItem>
+                                        <IonLabel className="ion-text-wrap">
+                                            <h3>应用目录</h3>
+                                            <p><code>{status.rootPath || `/apps/${readonlyAppName}`}</code></p>
+                                        </IonLabel>
+                                    </IonItem>
+                                    <IonItem>
+                                        <IonLabel className="ion-text-wrap">
+                                            <h3>令牌有效期至</h3>
+                                            <p>{expiresText() || '—'}</p>
+                                        </IonLabel>
+                                    </IonItem>
+                                </IonList>
+                            ) : null}
+
+                            {!device && (isAuthorized || isConfigured) ? (
+                                <div className="settings-actions settings-accordion-actions">
+                                    {isAuthorized ? (
+                                        <>
+                                            <IonButton fill="outline" size="small" onClick={startOAuth} disabled={!!busy}>
+                                                {busy === 'oauth' ? '获取设备码…' : busy === 'waiting' ? '等待授权…' : '重新授权'}
+                                            </IonButton>
+                                            <IonButton
+                                                fill="clear"
+                                                color="danger"
+                                                size="small"
+                                                onClick={() => setLogoutOpen(true)}
+                                                disabled={!!busy}
+                                            >
+                                                清除本机授权
+                                            </IonButton>
+                                        </>
+                                    ) : (
+                                        <IonButton onClick={startOAuth} disabled={!!busy}>
+                                            {busy === 'oauth' ? '获取设备码…' : busy === 'waiting' ? '等待授权…' : '开始百度授权'}
+                                        </IonButton>
+                                    )}
+                                </div>
+                            ) : null}
+
+                            {device ? (
+                                <div className="device-auth">
+                                    <div className="sub-title">等待百度网盘授权</div>
+                                    <div className="field-hint" style={{marginBottom: 8}}>
+                                        使用手机百度 App 或百度网盘扫描二维码，或在浏览器页面输入下面的用户码。
+                                    </div>
+                                    <div className="device-code">{device.userCode}</div>
+                                    <div className="actions">
+                                        {device.authUrl ? (
+                                            <IonButton fill="outline" size="small" onClick={() => api.openExternal(device.authUrl)}>
+                                                打开授权页
+                                            </IonButton>
+                                        ) : null}
+                                        <IonButton fill="outline" size="small" onClick={cancelOAuthWait}>取消等待</IonButton>
+                                    </div>
+                                    {device.qrcodeUrl && !qrFailed ? (
+                                        <img
+                                            className="device-qr"
+                                            src={device.qrcodeUrl}
+                                            alt="百度授权二维码"
+                                            onError={() => setQrFailed(true)}
+                                        />
+                                    ) : null}
+                                    <div className="field-hint settings-device-wait">
+                                        正在等待授权确认，完成后页面会自动更新，无需手动刷新。
                                     </div>
                                 </div>
-                                <div className="settings-kv">
-                                    <div className="settings-kv-label">令牌有效期至</div>
-                                    <div className="settings-kv-value">{expiresText() || '—'}</div>
-                                </div>
-                            </div>
-                        ) : null}
+                            ) : null}
 
-                        {!device && (isAuthorized || isConfigured) ? (
-                            <div className="settings-actions">
-                                {isAuthorized ? (
+                            <IonList lines="full" className="settings-accordion-list">
+                                <IonItem lines="none">
+                                    <IonLabel className="ion-text-wrap">
+                                        <h3>应用配置</h3>
+                                        <p>在百度网盘开放平台创建应用后填写；凭据与授权令牌仅保存在本机应用数据目录。</p>
+                                    </IonLabel>
+                                    <IonBadge slot="end" color={isConfigured ? 'success' : 'medium'}>
+                                        {isConfigured ? '已配置' : '待配置'}
+                                    </IonBadge>
+                                </IonItem>
+                                {isConfigured ? (
                                     <>
-                                        <button className="btn" onClick={startOAuth} disabled={!!busy}>
-                                            {busy === 'oauth' ? '获取设备码…' : busy === 'waiting' ? '等待授权…' : '重新授权'}
-                                        </button>
-                                        <button
-                                            className="btn danger-ghost"
-                                            onClick={() => setLogoutOpen(true)}
-                                            disabled={!!busy}
-                                        >
-                                            清除本机授权
-                                        </button>
+                                        <IonItem>
+                                            <IonLabel className="ion-text-wrap">
+                                                <p>AppKey</p>
+                                                <h3><code>{status.appKey || '—'}</code></h3>
+                                            </IonLabel>
+                                        </IonItem>
+                                        <IonItem>
+                                            <IonLabel className="ion-text-wrap">
+                                                <p>SecretKey</p>
+                                                <h3>{status.hasSecretKey ? '已保存（仅本机）' : '未保存'}</h3>
+                                            </IonLabel>
+                                        </IonItem>
+                                        <IonItem>
+                                            <IonLabel className="ion-text-wrap">
+                                                <p>产品名称与目录</p>
+                                                <h3>{readonlyAppName} · <code>/apps/{readonlyAppName}</code></h3>
+                                            </IonLabel>
+                                        </IonItem>
+                                        <IonItem lines="none">
+                                            <IonLabel className="ion-text-wrap">
+                                                <p>授权方式</p>
+                                                <h3>设备码（免回调）</h3>
+                                            </IonLabel>
+                                        </IonItem>
                                     </>
-                                ) : (
-                                    <button className="btn primary" onClick={startOAuth} disabled={!!busy}>
-                                        {busy === 'oauth' ? '获取设备码…' : busy === 'waiting' ? '等待授权…' : '开始百度授权'}
-                                    </button>
-                                )}
-                            </div>
-                        ) : null}
-
-                        {device ? (
-                            <div className="sub-card device-auth">
-                                <div className="sub-title">等待百度网盘授权</div>
-                                <div className="field-hint" style={{marginBottom: 8}}>
-                                    使用手机百度 App 或百度网盘扫描二维码，或在浏览器页面输入下面的用户码。
-                                </div>
-                                <div className="device-code">{device.userCode}</div>
-                                <div className="actions">
-                                    {device.authUrl ? (
-                                        <button className="btn" onClick={() => api.openExternal(device.authUrl)}>
-                                            打开授权页
-                                        </button>
-                                    ) : null}
-                                    <button className="btn" onClick={cancelOAuthWait}>取消等待</button>
-                                </div>
-                                {device.qrcodeUrl && !qrFailed ? (
-                                    <img
-                                        className="device-qr"
-                                        src={device.qrcodeUrl}
-                                        alt="百度授权二维码"
-                                        onError={() => setQrFailed(true)}
-                                    />
                                 ) : null}
-                                <div className="field-hint settings-device-wait">
-                                    正在等待授权确认，完成后页面会自动更新，无需手动刷新。
-                                </div>
-                            </div>
-                        ) : null}
-
-                        <div className="settings-subsection">
-                            <div className="section-head settings-section-head">
-                                <div>
-                                    <h3>应用配置</h3>
-                                    <p className="muted small">
-                                        在百度网盘开放平台创建应用后填写；凭据与授权令牌仅保存在本机应用数据目录。
-                                    </p>
-                                </div>
-                                <span className={`settings-tag ${isConfigured ? 'ok' : ''}`}>
-                                    {isConfigured ? '已配置' : '待配置'}
-                                </span>
-                            </div>
+                            </IonList>
 
                             {isConfigured ? (
-                                <>
-                                    <div className="settings-kv-grid">
-                                        <div className="settings-kv">
-                                            <div className="settings-kv-label">AppKey</div>
-                                            <div className="settings-kv-value">
-                                                <code>{status.appKey || '—'}</code>
-                                            </div>
-                                        </div>
-                                        <div className="settings-kv">
-                                            <div className="settings-kv-label">SecretKey</div>
-                                            <div className="settings-kv-value">
-                                                {status.hasSecretKey ? '已保存（仅本机）' : '未保存'}
-                                            </div>
-                                        </div>
-                                        <div className="settings-kv">
-                                            <div className="settings-kv-label">产品名称与目录</div>
-                                            <div className="settings-kv-value">
-                                                {readonlyAppName} · <code>/apps/{readonlyAppName}</code>
-                                            </div>
-                                        </div>
-                                        <div className="settings-kv">
-                                            <div className="settings-kv-label">授权方式</div>
-                                            <div className="settings-kv-value">设备码（免回调）</div>
-                                        </div>
-                                    </div>
-                                    <div className="settings-actions">
-                                        <button className="btn" onClick={openConfigEditor} disabled={!!busy}>
-                                            修改配置
-                                        </button>
-                                        {!status.hasSecretKey ? (
-                                            <span className="field-hint warn">缺少 SecretKey，请补全后再授权</span>
-                                        ) : null}
-                                    </div>
-                                </>
+                                <div className="settings-actions settings-accordion-actions">
+                                    <IonButton fill="outline" size="small" onClick={openConfigEditor} disabled={!!busy}>
+                                        修改配置
+                                    </IonButton>
+                                    {!status.hasSecretKey ? (
+                                        <IonText color="warning" className="small">缺少 SecretKey，请补全后再授权</IonText>
+                                    ) : null}
+                                </div>
                             ) : (
-                                <div className="settings-empty-inline">
+                                <div className="settings-actions settings-accordion-actions">
                                     <span className="field-hint">
                                         {status?.missing?.length
                                             ? `还缺少：${(status.missing || []).join('、')}`
                                             : '尚未填写 AppKey 与 SecretKey'}
                                     </span>
-                                    <button className="btn primary" onClick={openConfigEditor} disabled={!!busy}>
+                                    <IonButton size="small" onClick={openConfigEditor} disabled={!!busy}>
                                         填写应用配置
-                                    </button>
+                                    </IonButton>
                                 </div>
                             )}
                         </div>
-                    </div>
-                ) : null}
-            </section>
+                    </IonAccordion>
+                </IonAccordionGroup>
+            </IonList>
 
-            <section className="card settings-card">
-                <div className="section-head">
-                    <div>
-                        <h3>AI 模型（公共配置）</h3>
-                        <p className="muted small">
-                            全客户端共用这一份本机 OpenAI 兼容模型配置：音乐「AI 纠正歌曲信息」、阅读「AI 伴读」等 AI 功能都使用它，无需分别配置。
-                        </p>
-                    </div>
-                    <button className="btn" onClick={openAiConfigEditor} disabled={!!busy || aiSaving}>
+            <IonList inset>
+                <IonListHeader>
+                    <IonLabel>AI 模型（公共配置）</IonLabel>
+                    <IonButton fill="outline" size="small" onClick={openAiConfigEditor} disabled={!!busy || aiSaving}>
                         配置
-                    </button>
-                </div>
-                <div className="settings-kv-grid">
-                    <div className="settings-kv">
-                        <div className="settings-kv-label">Base URL</div>
-                        <div className="settings-kv-value">
-                            <code>{aiConfig?.baseUrl || AI_DEFAULT_BASE_URL}</code>
-                        </div>
-                    </div>
-                    <div className="settings-kv">
-                        <div className="settings-kv-label">模型</div>
-                        <div className="settings-kv-value">{aiConfig?.model || AI_DEFAULT_MODEL}</div>
-                    </div>
-                    <div className="settings-kv">
-                        <div className="settings-kv-label">API Key</div>
-                        <div className="settings-kv-value">
-                            {aiConfig?.hasApiKey ? '已保存（仅本机）' : '未填写（默认尝试免费模型，额度受限时自动回退备用免费模型）'}
-                        </div>
-                    </div>
-                    <div className="settings-kv">
-                        <div className="settings-kv-label">配置状态</div>
-                        <div className="settings-kv-value">{aiConfig?.configured ? '已自定义配置' : '使用默认 OpenCode 免费模型'}</div>
-                    </div>
-                </div>
-                <p className="field-hint" style={{marginTop: 10}}>
-                    默认使用 OpenCode 免费模型（deepseek-v4.1-flash-free）；免费额度受限时会自动尝试备用免费模型，伴读请求在备用模型也不可用时进入冷却重试，音乐信息仍会回退音乐网站校验。需要更稳定效果时，可在「配置」中填写 OpenCode API Key 或其他 OpenAI 兼容服务的地址、模型与密钥。
-                </p>
-            </section>
+                    </IonButton>
+                </IonListHeader>
+                <IonItem lines="none">
+                    <IonLabel className="ion-text-wrap">
+                        <p>全客户端共用这一份本机 OpenAI 兼容模型配置：音乐「AI 纠正歌曲信息」、阅读「AI 伴读」等 AI 功能都使用它，无需分别配置。</p>
+                    </IonLabel>
+                </IonItem>
+                <IonItem>
+                    <IonLabel className="ion-text-wrap">
+                        <p>Base URL</p>
+                        <h3><code>{aiConfig?.baseUrl || AI_DEFAULT_BASE_URL}</code></h3>
+                    </IonLabel>
+                </IonItem>
+                <IonItem>
+                    <IonLabel className="ion-text-wrap">
+                        <p>模型</p>
+                        <h3>{aiConfig?.model || AI_DEFAULT_MODEL}</h3>
+                    </IonLabel>
+                </IonItem>
+                <IonItem>
+                    <IonLabel className="ion-text-wrap">
+                        <p>API Key</p>
+                        <h3>{aiConfig?.hasApiKey ? '已保存（仅本机）' : '未填写（默认尝试免费模型，额度受限时自动回退备用免费模型）'}</h3>
+                    </IonLabel>
+                </IonItem>
+                <IonItem lines="none">
+                    <IonLabel className="ion-text-wrap">
+                        <p>配置状态</p>
+                        <h3>{aiConfig?.configured ? '已自定义配置' : '使用默认 OpenCode 免费模型'}</h3>
+                    </IonLabel>
+                </IonItem>
+                <IonItem lines="none">
+                    <IonNote className="ion-text-wrap">
+                        默认使用 OpenCode 免费模型（deepseek-v4.1-flash-free）；免费额度受限时会自动尝试备用免费模型，伴读请求在备用模型也不可用时进入冷却重试，音乐信息仍会回退音乐网站校验。需要更稳定效果时，可在「配置」中填写 OpenCode API Key 或其他 OpenAI 兼容服务的地址、模型与密钥。
+                    </IonNote>
+                </IonItem>
+            </IonList>
 
             {desktopPrefs?.supported ? (
-                <section className="card settings-card">
-                    <div className="section-head">
-                        <div>
-                            <h3>Windows 桌面集成</h3>
-                            <p className="muted small">
-                                系统托盘与开机自启动仅保存在本机，不写入百度网盘；托盘右键菜单可显示主窗口或退出应用。
-                            </p>
-                        </div>
-                    </div>
+                <IonList inset>
+                    <IonListHeader>
+                        <IonLabel>Windows 桌面集成</IonLabel>
+                    </IonListHeader>
+                    <IonItem lines="none">
+                        <IonLabel className="ion-text-wrap">
+                            <p>系统托盘与开机自启动仅保存在本机，不写入百度网盘；托盘右键菜单可显示主窗口或退出应用。</p>
+                        </IonLabel>
+                    </IonItem>
                     {desktopError ? (
-                        <div className="banner error" role="alert" style={{marginTop: 10}}>{desktopError}</div>
+                        <IonItem lines="none">
+                            <IonText color="danger" className="ion-text-wrap">{desktopError}</IonText>
+                        </IonItem>
                     ) : null}
-                    <div className="desktop-pref-list">
-                        <div className="desktop-pref-row">
-                            <div className="desktop-pref-info">
-                                <div className="desktop-pref-title">托盘模式</div>
-                                <div className="desktop-pref-desc">
-                                    显示系统托盘图标；关闭主窗口时最小化到托盘而不退出，点击托盘图标或右键「显示主窗口」可重新打开。
-                                </div>
-                            </div>
-                            <button
-                                type="button"
-                                role="switch"
-                                aria-checked={!!desktopPrefs.trayEnabled}
-                                aria-label="托盘模式"
-                                className={`desktop-switch ${desktopPrefs.trayEnabled ? 'is-on' : ''}`}
-                                onClick={() => updateDesktopPrefs({trayEnabled: !desktopPrefs.trayEnabled}, 'tray')}
-                                disabled={!!desktopBusy}
-                            >
-                                <span className="desktop-switch-thumb" aria-hidden="true" />
-                            </button>
-                        </div>
-                        <div className="desktop-pref-row">
-                            <div className="desktop-pref-info">
-                                <div className="desktop-pref-title">开机自动启动</div>
-                                <div className="desktop-pref-desc">
-                                    登录 Windows 后自动启动个人工作台（写入系统启动项，普通权限下写入当前用户启动项，无需管理员权限）。
-                                </div>
-                            </div>
-                            <button
-                                type="button"
-                                role="switch"
-                                aria-checked={!!desktopPrefs.autostartEnabled}
-                                aria-label="开机自动启动"
-                                className={`desktop-switch ${desktopPrefs.autostartEnabled ? 'is-on' : ''}`}
-                                onClick={() => updateDesktopPrefs({autostartEnabled: !desktopPrefs.autostartEnabled}, 'autostart')}
-                                disabled={!!desktopBusy}
-                            >
-                                <span className="desktop-switch-thumb" aria-hidden="true" />
-                            </button>
-                        </div>
-                        <div className="desktop-pref-row">
-                            <div className="desktop-pref-info">
-                                <div className="desktop-pref-title">开机自启动时最小化到托盘</div>
-                                <div className="desktop-pref-desc">
-                                    开机自动启动时不弹出主窗口，仅在系统托盘后台运行；手动启动仍会正常显示窗口。需同时开启「托盘模式」，否则仍会显示主窗口。
-                                </div>
-                            </div>
-                            <button
-                                type="button"
-                                role="switch"
-                                aria-checked={!!desktopPrefs.startMinimized}
-                                aria-label="开机自启动时最小化到托盘"
-                                className={`desktop-switch ${desktopPrefs.startMinimized ? 'is-on' : ''}`}
-                                onClick={() => updateDesktopPrefs({startMinimized: !desktopPrefs.startMinimized}, 'minimized')}
-                                disabled={!!desktopBusy}
-                            >
-                                <span className="desktop-switch-thumb" aria-hidden="true" />
-                            </button>
-                        </div>
-                    </div>
-                    <p className="field-hint" style={{marginTop: 10}}>
-                        修改后立即生效。重复启动客户端不会打开新窗口，而是唤回正在运行的主窗口；如需彻底退出，请使用托盘右键菜单中的「退出」。
-                    </p>
-                </section>
+                    <IonItem>
+                        <IonLabel className="ion-text-wrap">
+                            <h3>托盘模式</h3>
+                            <p>显示系统托盘图标；关闭主窗口时最小化到托盘而不退出，点击托盘图标或右键「显示主窗口」可重新打开。</p>
+                        </IonLabel>
+                        <IonToggle
+                            slot="end"
+                            checked={!!desktopPrefs.trayEnabled}
+                            aria-label="托盘模式"
+                            onIonChange={(event) => updateDesktopPrefs({trayEnabled: event.detail.checked}, 'tray')}
+                            disabled={!!desktopBusy}
+                        />
+                    </IonItem>
+                    <IonItem>
+                        <IonLabel className="ion-text-wrap">
+                            <h3>开机自动启动</h3>
+                            <p>登录 Windows 后自动启动个人工作台（写入系统启动项，普通权限下写入当前用户启动项，无需管理员权限）。</p>
+                        </IonLabel>
+                        <IonToggle
+                            slot="end"
+                            checked={!!desktopPrefs.autostartEnabled}
+                            aria-label="开机自动启动"
+                            onIonChange={(event) => updateDesktopPrefs({autostartEnabled: event.detail.checked}, 'autostart')}
+                            disabled={!!desktopBusy}
+                        />
+                    </IonItem>
+                    <IonItem lines="none">
+                        <IonLabel className="ion-text-wrap">
+                            <h3>开机自启动时最小化到托盘</h3>
+                            <p>开机自动启动时不弹出主窗口，仅在系统托盘后台运行；手动启动仍会正常显示窗口。需同时开启「托盘模式」，否则仍会显示主窗口。</p>
+                        </IonLabel>
+                        <IonToggle
+                            slot="end"
+                            checked={!!desktopPrefs.startMinimized}
+                            aria-label="开机自启动时最小化到托盘"
+                            onIonChange={(event) => updateDesktopPrefs({startMinimized: event.detail.checked}, 'minimized')}
+                            disabled={!!desktopBusy}
+                        />
+                    </IonItem>
+                    <IonItem lines="none">
+                        <IonNote className="ion-text-wrap">
+                            修改后立即生效。重复启动客户端不会打开新窗口，而是唤回正在运行的主窗口；如需彻底退出，请使用托盘右键菜单中的「退出」。
+                        </IonNote>
+                    </IonItem>
+                </IonList>
             ) : null}
 
-            <section className="card settings-card">
-                <div className="section-head">
-                    <div>
-                        <h3>本机存储</h3>
-                        <p className="muted small">
-                            百度网盘 <code>/apps/{readonlyAppName}/</code> 是数据真源；本机仅保存百度令牌、离线缓存和界面缓存。
-                        </p>
-                    </div>
-                </div>
-                <div className="settings-stat-grid">
-                    <div className="settings-stat">
-                        <span className="settings-stat-label">音乐音频缓存</span>
-                        <strong className="settings-stat-value">{cacheStats.audioCount} 首</strong>
-                        <span className="settings-stat-sub">{formatBytes(cacheStats.audioBytes)}</span>
-                    </div>
-                    <div className="settings-stat">
-                        <span className="settings-stat-label">歌词缓存</span>
-                        <strong className="settings-stat-value">{cacheStats.lyricCount} 份</strong>
-                        <span className="settings-stat-sub">离线时可随缓存歌曲显示</span>
-                    </div>
-                    <div className="settings-stat">
-                        <span className="settings-stat-label">全部可清理缓存</span>
-                        <strong className="settings-stat-value">{formatBytes(appCache.totalBytes)}</strong>
-                        <span className="settings-stat-sub">
+            <IonList inset>
+                <IonListHeader>
+                    <IonLabel>本机存储</IonLabel>
+                </IonListHeader>
+                <IonItem lines="none">
+                    <IonLabel className="ion-text-wrap">
+                        <p>百度网盘 <code>/apps/{readonlyAppName}/</code> 是数据真源；本机仅保存百度令牌、离线缓存和界面缓存。</p>
+                    </IonLabel>
+                </IonItem>
+                <IonItem>
+                    <IonLabel className="ion-text-wrap">
+                        <h3>音乐音频缓存</h3>
+                        <p>{cacheStats.audioCount} 首</p>
+                    </IonLabel>
+                    <IonNote slot="end">{formatBytes(cacheStats.audioBytes)}</IonNote>
+                </IonItem>
+                <IonItem>
+                    <IonLabel className="ion-text-wrap">
+                        <h3>歌词缓存</h3>
+                        <p>离线时可随缓存歌曲显示</p>
+                    </IonLabel>
+                    <IonNote slot="end">{cacheStats.lyricCount} 份</IonNote>
+                </IonItem>
+                <IonItem lines="none">
+                    <IonLabel className="ion-text-wrap">
+                        <h3>全部可清理缓存</h3>
+                        <p>
                             音乐 {formatBytes(appCache.musicBytes)} · 书籍 {formatBytes(appCache.booksBytes)} · 界面/更新包 {formatBytes(appCache.cacheBytes + appCache.updateBytes)}
-                        </span>
+                        </p>
+                    </IonLabel>
+                    <IonNote slot="end">{formatBytes(appCache.totalBytes)}</IonNote>
+                </IonItem>
+                <IonItem lines="none">
+                    <div className="settings-actions settings-cache-actions">
+                        <IonButton
+                            fill="clear"
+                            color="danger"
+                            size="small"
+                            onClick={() => setAllCacheClearOpen(true)}
+                            disabled={allCacheClearing || cacheClearing || !hasAllCache}
+                        >
+                            {allCacheClearing ? '清理中…' : '清理全部缓存'}
+                        </IonButton>
+                        <IonButton
+                            fill="clear"
+                            color="danger"
+                            size="small"
+                            onClick={() => setCacheClearOpen(true)}
+                            disabled={cacheClearing || allCacheClearing || !hasCache}
+                        >
+                            {cacheClearing ? '清理中…' : '清理音乐缓存'}
+                        </IonButton>
+                        {onNavigate ? (
+                            <IonButton fill="outline" size="small" onClick={() => onNavigate('books')}>管理书籍缓存</IonButton>
+                        ) : null}
+                        {activeTrackId ? (
+                            <span className="field-hint">清理缓存时会保留正在播放的曲目</span>
+                        ) : null}
                     </div>
-                </div>
-                <div className="settings-actions">
-                    <button
-                        className="btn danger-ghost"
-                        onClick={() => setAllCacheClearOpen(true)}
-                        disabled={allCacheClearing || cacheClearing || !hasAllCache}
-                    >
-                        {allCacheClearing ? '清理中…' : '清理全部缓存'}
-                    </button>
-                    <button
-                        className="btn danger-ghost"
-                        onClick={() => setCacheClearOpen(true)}
-                        disabled={cacheClearing || allCacheClearing || !hasCache}
-                    >
-                        {cacheClearing ? '清理中…' : '清理音乐缓存'}
-                    </button>
-                    {onNavigate ? (
-                        <button className="btn" onClick={() => onNavigate('books')}>管理书籍缓存</button>
-                    ) : null}
-                    {activeTrackId ? (
-                        <span className="field-hint">清理缓存时会保留正在播放的曲目</span>
-                    ) : null}
-                </div>
-                <p className="field-hint" style={{marginTop: 10}}>
-                    「清理全部缓存」会删除音乐、书籍离线缓存、界面/列表缓存与更新包，保留百度授权、应用配置、AI 配置及播放/阅读偏好；清除本机授权不会删除已下载的缓存。
-                </p>
-            </section>
+                </IonItem>
+                <IonItem lines="none">
+                    <IonNote className="ion-text-wrap">
+                        「清理全部缓存」会删除音乐、书籍离线缓存、界面/列表缓存与更新包，保留百度授权、应用配置、AI 配置及播放/阅读偏好；清除本机授权不会删除已下载的缓存。
+                    </IonNote>
+                </IonItem>
+            </IonList>
 
             <div className="settings-footer">
                 个人工作台客户端 v{currentVersion} · {platformLabel} · 数据保存在百度网盘与本机应用数据目录
@@ -1196,51 +1237,42 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                 width={480}
                 footer={(
                     <>
-                        <button className="btn" onClick={closeConfigEditor} disabled={busy === 'save'}>取消</button>
-                        <button className="btn primary" onClick={saveConfig} disabled={busy === 'save'}>
+                        <IonButton fill="clear" color="medium" onClick={closeConfigEditor} disabled={busy === 'save'}>取消</IonButton>
+                        <IonButton onClick={saveConfig} disabled={busy === 'save'}>
                             {busy === 'save' ? '保存中…' : '保存配置'}
-                        </button>
+                        </IonButton>
                     </>
                 )}
             >
                 {configError ? <div className="banner error" role="alert">{configError}</div> : null}
-                <div className="form-grid settings-config-form">
-                    <label>
-                        <span>AppKey</span>
-                        <input
-                            className="input"
-                            value={form.appKey}
-                            onChange={update('appKey')}
-                            placeholder="百度开放平台 AppKey"
-                            autoFocus
-                            autoComplete="off"
-                            spellCheck={false}
-                            disabled={busy === 'save'}
-                        />
-                    </label>
-                    <label>
-                        <span>SecretKey</span>
-                        <div className="input-row">
-                            <input
-                                className="input"
-                                type={secretVisible ? 'text' : 'password'}
-                                value={form.secretKey}
-                                onChange={update('secretKey')}
-                                placeholder={status?.hasSecretKey ? '已保存，留空则不修改' : '百度开放平台 SecretKey'}
-                                autoComplete="new-password"
-                                spellCheck={false}
-                                disabled={busy === 'save'}
-                            />
-                            <button
-                                type="button"
-                                className="btn"
-                                onClick={() => setSecretVisible((value) => !value)}
-                                disabled={busy === 'save'}
-                            >
-                                {secretVisible ? '隐藏' : '显示'}
-                            </button>
-                        </div>
-                    </label>
+                <div className="settings-form">
+                    <IonInput
+                        className="jt-input"
+                        fill="outline"
+                        label="AppKey"
+                        labelPlacement="stacked"
+                        value={form.appKey}
+                        onIonInput={(event) => setFormField('appKey', event.detail.value || '')}
+                        placeholder="百度开放平台 AppKey"
+                        autoComplete="off"
+                        spellcheck={false}
+                        disabled={busy === 'save'}
+                    />
+                    <IonInput
+                        className="jt-input"
+                        fill="outline"
+                        label="SecretKey"
+                        labelPlacement="stacked"
+                        type="password"
+                        value={form.secretKey}
+                        onIonInput={(event) => setFormField('secretKey', event.detail.value || '')}
+                        placeholder={status?.hasSecretKey ? '已保存，留空则不修改' : '百度开放平台 SecretKey'}
+                        autocomplete="new-password"
+                        spellcheck={false}
+                        disabled={busy === 'save'}
+                    >
+                        <IonInputPasswordToggle slot="end"/>
+                    </IonInput>
                 </div>
                 {appKeyChanged ? (
                     <p className="field-hint warn" style={{marginTop: 10}}>
@@ -1259,67 +1291,59 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                 width={500}
                 footer={(
                     <>
-                        <button className="btn" onClick={closeAiConfigEditor} disabled={aiSaving}>取消</button>
-                        <button className="btn primary" onClick={saveAiConfig} disabled={aiSaving}>
+                        <IonButton fill="clear" color="medium" onClick={closeAiConfigEditor} disabled={aiSaving}>取消</IonButton>
+                        <IonButton onClick={saveAiConfig} disabled={aiSaving}>
                             {aiSaving ? '保存中…' : '保存配置'}
-                        </button>
+                        </IonButton>
                     </>
                 )}
             >
                 {aiConfigError ? <div className="banner error" role="alert">{aiConfigError}</div> : null}
-                <div className="form-grid settings-config-form">
-                    <label>
-                        <span>Base URL</span>
-                        <input
-                            className="input"
-                            value={aiForm.baseUrl}
-                            onChange={updateAiForm('baseUrl')}
-                            placeholder={AI_DEFAULT_BASE_URL}
-                            autoComplete="off"
-                            spellCheck={false}
-                            disabled={aiSaving}
-                        />
-                    </label>
-                    <label>
-                        <span>模型</span>
-                        <input
-                            className="input"
-                            value={aiForm.model}
-                            onChange={updateAiForm('model')}
-                            placeholder={AI_DEFAULT_MODEL}
-                            autoComplete="off"
-                            spellCheck={false}
-                            disabled={aiSaving}
-                        />
-                    </label>
-                    <label>
-                        <span>API Key（可选）</span>
-                        <div className="input-row">
-                            <input
-                                className="input"
-                                type={aiKeyVisible ? 'text' : 'password'}
-                                value={aiForm.apiKey}
-                                onChange={updateAiForm('apiKey')}
-                                placeholder={aiConfig?.hasApiKey ? '已保存，留空则保持不变' : '免费模型可留空'}
-                                autoComplete="new-password"
-                                spellCheck={false}
-                                disabled={aiSaving}
-                            />
-                            <button
-                                type="button"
-                                className="btn"
-                                onClick={() => setAiKeyVisible((value) => !value)}
-                                disabled={aiSaving}
-                            >
-                                {aiKeyVisible ? '隐藏' : '显示'}
-                            </button>
-                        </div>
-                    </label>
+                <div className="settings-form">
+                    <IonInput
+                        className="jt-input"
+                        fill="outline"
+                        label="Base URL"
+                        labelPlacement="stacked"
+                        value={aiForm.baseUrl}
+                        onIonInput={(event) => setAiField('baseUrl', event.detail.value || '')}
+                        placeholder={AI_DEFAULT_BASE_URL}
+                        autocomplete="off"
+                        spellcheck={false}
+                        disabled={aiSaving}
+                    />
+                    <IonInput
+                        className="jt-input"
+                        fill="outline"
+                        label="模型"
+                        labelPlacement="stacked"
+                        value={aiForm.model}
+                        onIonInput={(event) => setAiField('model', event.detail.value || '')}
+                        placeholder={AI_DEFAULT_MODEL}
+                        autocomplete="off"
+                        spellcheck={false}
+                        disabled={aiSaving}
+                    />
+                    <IonInput
+                        className="jt-input"
+                        fill="outline"
+                        label="API Key（可选）"
+                        labelPlacement="stacked"
+                        type="password"
+                        value={aiForm.apiKey}
+                        onIonInput={(event) => setAiField('apiKey', event.detail.value || '')}
+                        placeholder={aiConfig?.hasApiKey ? '已保存，留空则保持不变' : '免费模型可留空'}
+                        autocomplete="new-password"
+                        spellcheck={false}
+                        disabled={aiSaving}
+                    >
+                        <IonInputPasswordToggle slot="end"/>
+                    </IonInput>
                 </div>
                 <div className="actions" style={{marginTop: 10}}>
-                    <button type="button" className="btn" onClick={restoreAiDefaults} disabled={aiSaving}>
+                    <IonButton fill="outline" size="small" onClick={restoreAiDefaults} disabled={aiSaving}>
                         恢复 OpenCode 免费模型默认配置
-                    </button>
+                    </IonButton>
                 </div>
                 <p className="field-hint" style={{marginTop: 10}}>
                     请求由本机直接发送至 Base URL 的 <code>/chat/completions</code> 接口（OpenAI 兼容格式），所有 AI 功能（歌曲信息、阅读伴读等）共用；API Key 仅保存在本机应用数据目录。默认免费配置额度受限时会尝试备用免费模型；音乐网站（QQ 音乐、酷狗音乐、网易云音乐、LRCLIB）检索无需额外配置。

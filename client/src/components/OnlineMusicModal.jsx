@@ -1,4 +1,13 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
+import {
+    IonButton,
+    IonInput,
+    IonProgressBar,
+    IonSegment,
+    IonSegmentButton,
+    IonSelect,
+    IonSelectOption,
+} from '@ionic/react';
 import {api, errorText} from '../api.js';
 import {formatBytes} from '../notes.js';
 import {MUSIC_ONLINE_QUALITY_CACHE, formatDurationSeconds} from '../music.js';
@@ -289,7 +298,7 @@ export default function OnlineMusicModal({
             width={720}
             onClose={busy ? undefined : onClose}
             footer={(
-                <button className="btn" onClick={onClose} disabled={!!busy}>关闭</button>
+                <IonButton fill="clear" onClick={onClose} disabled={!!busy}>关闭</IonButton>
             )}
         >
             <div className="online-music-modal">
@@ -319,10 +328,11 @@ export default function OnlineMusicModal({
                 )}
 
                 <div className="online-search-row">
-                    <input
-                        className="input"
+                    <IonInput
+                        className="jt-input"
+                        fill="outline"
                         value={keyword}
-                        onChange={(event) => setKeyword(event.target.value)}
+                        onIonInput={(event) => setKeyword(event.detail.value || '')}
                         onKeyDown={(event) => {
                             if (event.key === 'Enter' && !loading && !busy) {
                                 void runSearch(keyword, source);
@@ -331,48 +341,56 @@ export default function OnlineMusicModal({
                         placeholder="输入歌名、歌手，例如：晴天 周杰伦"
                         aria-label="在线搜索歌曲关键词"
                         disabled={!!busy}
-                        autoFocus
                     />
-                    <button
-                        className="btn primary online-search-btn"
+                    <IonButton
+                        className="online-search-btn"
                         onClick={() => runSearch(keyword, source)}
                         disabled={loading || !!busy || !keyword.trim()}
                     >
                         {loading ? <span className="spinner small light"/> : <MusicIcon name="search" size={15}/>}
                         <span>{loading ? '搜索中…' : '搜索'}</span>
-                    </button>
+                    </IonButton>
                 </div>
 
                 <div className="online-filters">
-                    <div className="online-sources" role="group" aria-label="音乐来源">
+                    <IonSegment
+                        scrollable
+                        className="jt-segment online-sources"
+                        value={source || 'all'}
+                        onIonChange={(event) => {
+                            const next = event.detail.value || 'all';
+                            handleSource(next === 'all' ? '' : next);
+                        }}
+                        aria-label="音乐来源"
+                    >
                         {SOURCE_OPTIONS.map((option) => (
-                            <button
+                            <IonSegmentButton
                                 key={option.value || 'all'}
-                                className={`online-chip ${source === option.value ? 'is-active' : ''}`.trim()}
-                                onClick={() => handleSource(option.value)}
+                                value={option.value || 'all'}
                                 disabled={loading || !!busy}
                             >
-                                {option.label}
-                            </button>
+                                <span>{option.label}</span>
+                            </IonSegmentButton>
                         ))}
-                    </div>
+                    </IonSegment>
                     <label className="online-quality">
                         <span>下载音质（MP3）</span>
-                        <select
-                            className="select"
+                        <IonSelect
+                            className="jt-select"
                             value={quality}
-                            onChange={(event) => {
-                                const next = event.target.value;
+                            onIonChange={(event) => {
+                                const next = event.detail.value;
                                 setQuality(next);
                                 api.cacheSet(MUSIC_ONLINE_QUALITY_CACHE, next).catch(() => {});
                             }}
                             disabled={!!busy}
                             aria-label="下载音质"
+                            interface="popover"
                         >
                             {QUALITY_OPTIONS.map((option) => (
-                                <option key={option.value} value={option.value}>{option.label}</option>
+                                <IonSelectOption key={option.value} value={option.value}>{option.label}</IonSelectOption>
                             ))}
-                        </select>
+                        </IonSelect>
                     </label>
                 </div>
 
@@ -389,12 +407,12 @@ export default function OnlineMusicModal({
                             <span className="online-progress-percent">{percent}%</span>
                         ) : null}
                         {progress?.phase === 'download' ? (
-                            <div className="online-progress-track" aria-hidden="true">
-                                <div
-                                    className={`online-progress-fill ${percent == null ? 'is-indeterminate' : ''}`.trim()}
-                                    style={percent != null ? {width: `${percent}%`} : undefined}
-                                />
-                            </div>
+                            <IonProgressBar
+                                className="online-progress-track"
+                                type={percent == null ? 'indeterminate' : 'determinate'}
+                                value={percent != null ? Math.max(0, Math.min(1, percent / 100)) : 0}
+                                aria-hidden="true"
+                            />
                         ) : null}
                     </div>
                 ) : null}
@@ -407,16 +425,16 @@ export default function OnlineMusicModal({
                             《{replaceTrack?.title || '未命名音乐'}》，替换后旧音频文件会被删除。
                         </div>
                         <div className="online-confirm-actions">
-                            <button className="btn" onClick={() => setPending(null)} disabled={!!busy}>
+                            <IonButton fill="outline" size="small" onClick={() => setPending(null)} disabled={!!busy}>
                                 取消
-                            </button>
-                            <button
-                                className="btn primary"
+                            </IonButton>
+                            <IonButton
+                                size="small"
                                 onClick={() => performReplace(pending.song, pending.key)}
                                 disabled={!!busy}
                             >
                                 确认替换
-                            </button>
+                            </IonButton>
                         </div>
                     </div>
                 ) : null}
@@ -464,8 +482,9 @@ export default function OnlineMusicModal({
                                         {subParts.join(' · ')}
                                     </div>
                                 </div>
-                                <button
-                                    className="btn primary online-result-btn"
+                                <IonButton
+                                    size="small"
+                                    className="online-result-btn"
                                     onClick={() => handleAction(song, key)}
                                     disabled={!!busy || loading}
                                 >
@@ -477,7 +496,7 @@ export default function OnlineMusicModal({
                                     ) : (
                                         <span>{replaceTrack ? '替换' : '下载'}</span>
                                     )}
-                                </button>
+                                </IonButton>
                             </div>
                         );
                     })}

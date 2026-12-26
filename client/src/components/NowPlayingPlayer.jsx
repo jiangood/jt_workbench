@@ -1,5 +1,22 @@
 import React from 'react';
 import {
+    IonBadge,
+    IonButton,
+    IonButtons,
+    IonContent,
+    IonHeader,
+    IonIcon,
+    IonItem,
+    IonLabel,
+    IonList,
+    IonModal,
+    IonRange,
+    IonTitle,
+    IonToggle,
+    IonToolbar,
+} from '@ionic/react';
+import {checkmarkOutline, closeOutline, listOutline} from 'ionicons/icons';
+import {
     clearNotice,
     clearSleepTimer,
     cycleRepeatMode,
@@ -13,7 +30,7 @@ import {
     updatePlaybackSpeed,
     useMusicPlayer,
 } from '../musicPlayer.js';
-import {currentLyricIndex, qualitySummary, qualityTierClass, qualityTierLabel, trackAudioQuality, trackCacheInfo, trackSubtitle} from '../music.js';
+import {currentLyricIndex, qualitySummary, qualityTierLabel, trackAudioQuality, trackCacheInfo, trackSubtitle} from '../music.js';
 import {
     EQ_BANDS,
     EQ_GAIN_MAX,
@@ -145,9 +162,9 @@ export default function NowPlayingPlayer({onClose}) {
         <div className="now-playing-overlay" role="dialog" aria-modal="true" aria-label="正在播放">
             <div className="now-playing-inner">
                 <div className="now-playing-head">
-                    <button className="reader-icon-btn" onClick={onClose} aria-label="收起播放器">
+                    <IonButton fill="clear" className="reader-icon-btn" onClick={onClose} aria-label="收起播放器">
                         <MusicIcon name="down" size={24}/>
-                    </button>
+                    </IonButton>
                     <div className="now-playing-head-title">正在播放</div>
                     <span className="now-playing-head-spacer"/>
                 </div>
@@ -155,7 +172,7 @@ export default function NowPlayingPlayer({onClose}) {
                 {notice ? (
                     <div className={`now-playing-notice ${state.playerError ? 'error' : 'warn'}`} role="status">
                         <span>{notice}</span>
-                        <button className="notice-action" onClick={clearNotice}>知道了</button>
+                        <IonButton fill="clear" size="small" className="notice-action" onClick={clearNotice}>知道了</IonButton>
                     </div>
                 ) : null}
 
@@ -166,14 +183,15 @@ export default function NowPlayingPlayer({onClose}) {
                                 const active = index === lyricIndex;
                                 const distance = Math.abs(index - lyricIndex);
                                 return (
-                                    <button
+                                    <IonButton
                                         key={`${line.timeMs}-${index}`}
                                         ref={active ? activeLineRef : null}
+                                        fill="clear"
                                         className={`music-lyric-line ${active ? 'is-active' : ''} ${distance <= 2 ? 'is-near' : ''}`}
                                         onClick={() => seekTo(line.timeMs)}
                                     >
                                         {line.text}
-                                    </button>
+                                    </IonButton>
                                 );
                             })}
                         </div>
@@ -191,28 +209,31 @@ export default function NowPlayingPlayer({onClose}) {
                     </div>
                     {qualityText && audioQuality.tier !== 'unknown' ? (
                         <div className="now-playing-quality">
-                            <span className={`music-quality-tag ${qualityTierClass(audioQuality.tier)}`.trim()}>
+                            <IonBadge color={QUALITY_COLORS[String(audioQuality.tier || '').toLowerCase()] || 'medium'}>
                                 {qualityTierLabel(audioQuality.tier)}
-                            </span>
+                            </IonBadge>
                             <span className="muted small">{qualityText}</span>
                         </div>
                     ) : null}
                     {lines.length ? (
                         <div className="now-playing-lyric-row">
-                            <button
+                            <IonButton
+                                fill="clear"
                                 className="now-playing-current-lyric"
                                 onClick={() => setShowLyrics((value) => !value)}
                                 title="切换歌词"
                             >
                                 {currentLyric || '歌词'}
-                            </button>
-                            <button
+                            </IonButton>
+                            <IonButton
+                                fill="clear"
+                                size="small"
                                 className="lyric-toggle-btn"
                                 onClick={() => setShowLyrics((value) => !value)}
                                 aria-label={showLyrics ? '显示封面' : '显示歌词'}
                             >
                                 {showLyrics ? '封面' : '歌词'}
-                            </button>
+                            </IonButton>
                         </div>
                     ) : (
                         <div className="now-playing-lyric-empty muted small">暂无歌词</div>
@@ -220,18 +241,14 @@ export default function NowPlayingPlayer({onClose}) {
                 </div>
 
                 <div className="now-playing-progress">
-                    <input
-                        className="music-slider reader-slider"
-                        type="range"
-                        min="0"
+                    <IonRange
+                        className="jt-player-range"
+                        min={0}
                         max={sliderMax}
-                        step="100"
+                        step={100}
                         value={Math.min(sliderMax, Math.max(0, isPreparing ? 0 : shownPosition))}
-                        onChange={(event) => onSeekInput(Number(event.target.value))}
-                        onPointerUp={commitSeek}
-                        onTouchEnd={commitSeek}
-                        onMouseUp={commitSeek}
-                        onKeyUp={commitSeek}
+                        onIonInput={(event) => onSeekInput(Number(event.detail.value))}
+                        onIonChange={commitSeek}
                         disabled={!durationMs || isPreparing}
                         aria-label="播放进度"
                     />
@@ -242,27 +259,29 @@ export default function NowPlayingPlayer({onClose}) {
                 </div>
 
                 <div className="now-playing-controls">
-                    <button
+                    <IonButton
+                        fill="clear"
                         className={`player-mode-btn ${state.shuffleEnabled ? 'is-active' : ''}`}
                         onClick={toggleShuffle}
                         aria-label={state.shuffleEnabled ? '随机播放已开启' : '随机播放已关闭'}
                         title={state.shuffleEnabled ? '随机播放已开启' : '随机播放'}
-                    ><MusicIcon name="shuffle" size={20}/></button>
-                    <button className="player-skip-btn" onClick={() => playSibling(-1)} aria-label="上一首">
+                    ><MusicIcon name="shuffle" size={20}/></IonButton>
+                    <IonButton fill="clear" className="player-skip-btn" onClick={() => playSibling(-1)} aria-label="上一首">
                         <MusicIcon name="prev" size={26}/>
-                    </button>
-                    <button
+                    </IonButton>
+                    <IonButton
                         className="player-play-btn"
                         onClick={togglePlayPause}
                         disabled={isPreparing}
                         aria-label={isPlaying ? '暂停' : '播放'}
                     >
                         {isPreparing ? <span className="spinner small light"/> : <MusicIcon name={isPlaying ? 'pause' : 'play'} size={30}/>}
-                    </button>
-                    <button className="player-skip-btn" onClick={() => playSibling(1)} aria-label="下一首">
+                    </IonButton>
+                    <IonButton fill="clear" className="player-skip-btn" onClick={() => playSibling(1)} aria-label="下一首">
                         <MusicIcon name="next" size={26}/>
-                    </button>
-                    <button
+                    </IonButton>
+                    <IonButton
+                        fill="clear"
                         className={`player-mode-btn ${state.repeatMode !== 'off' ? 'is-active' : ''}`}
                         onClick={cycleRepeatMode}
                         aria-label={`循环模式：${repeatLabel(state.repeatMode)}`}
@@ -270,250 +289,324 @@ export default function NowPlayingPlayer({onClose}) {
                     >
                         <MusicIcon name="repeat" size={20}/>
                         {state.repeatMode === 'one' ? <span className="repeat-badge">1</span> : null}
-                    </button>
+                    </IonButton>
                 </div>
 
                 <div className="now-playing-actions">
-                    <button className="player-action-btn" onClick={openQueue}>
-                        <MusicIcon name="queue" size={16}/>
-                        <span>播放队列</span>
-                    </button>
-                    <button
+                    <IonButton fill="clear" className="player-action-btn" onClick={openQueue}>
+                        <span className="player-action-inner">
+                            <MusicIcon name="queue" size={16}/>
+                            <span>播放队列</span>
+                        </span>
+                    </IonButton>
+                    <IonButton
+                        fill="clear"
                         className={`player-action-btn ${state.playbackSpeed !== 1 ? 'is-active' : ''}`}
                         onClick={() => setShowSpeed(true)}
                     >
-                        <MusicIcon name="speed" size={16}/>
-                        <span>倍速 {formatSpeedLabel(state.playbackSpeed)}x</span>
-                    </button>
-                    <button
+                        <span className="player-action-inner">
+                            <MusicIcon name="speed" size={16}/>
+                            <span>倍速 {formatSpeedLabel(state.playbackSpeed)}x</span>
+                        </span>
+                    </IonButton>
+                    <IonButton
+                        fill="clear"
                         className={`player-action-btn ${state.sleepTimerRemainingMs != null || state.sleepTimerAfterCurrent ? 'is-active' : ''}`}
                         onClick={() => setShowSleep(true)}
                     >
-                        <MusicIcon name="timer" size={16}/>
-                        <span>{sleepLabel}</span>
-                    </button>
-                    <button
+                        <span className="player-action-inner">
+                            <MusicIcon name="timer" size={16}/>
+                            <span>{sleepLabel}</span>
+                        </span>
+                    </IonButton>
+                    <IonButton
+                        fill="clear"
                         className={`player-action-btn ${fx.enabled ? 'is-active' : ''}`}
                         onClick={() => {
                             setFxError('');
                             setShowFx(true);
                         }}
                     >
-                        <MusicIcon name="fx" size={16}/>
-                        <span>音效</span>
-                    </button>
+                        <span className="player-action-inner">
+                            <MusicIcon name="fx" size={16}/>
+                            <span>音效</span>
+                        </span>
+                    </IonButton>
                 </div>
             </div>
 
-            {showQueue ? (
-                <div className="music-sheet-mask" onClick={() => setShowQueue(false)}>
-                    <div className="music-sheet" onClick={(event) => event.stopPropagation()}>
-                        <div className="music-sheet-head">
-                            <div>
-                                <div className="music-sheet-title">播放队列</div>
-                                <div className="muted small">{state.queue.length} 首 · 已缓存歌曲离线播放，其余歌曲在线缓存</div>
-                            </div>
-                            <button className="icon-btn" onClick={() => setShowQueue(false)} aria-label="关闭播放队列">×</button>
-                        </div>
-                        <div className="music-sheet-body">
-                            {state.queue.length === 0 ? (
-                                <div className="muted small music-sheet-empty">播放队列为空</div>
-                            ) : (
-                                state.queue.map((item) => {
-                                    const current = item.id === track.id;
-                                    const info = trackCacheInfo(item, state.cacheInfo);
-                                    const cached = Number(info.cachedSize || 0) > 0;
-                                    return (
-                                        <button
-                                            key={item.id}
-                                            className={`music-queue-row ${current ? 'is-current' : ''}`}
-                                            onClick={() => {
-                                                if (current) {
-                                                    setShowQueue(false);
-                                                } else {
-                                                    playTrack(item, state.queue);
-                                                    setShowQueue(false);
-                                                }
-                                            }}
-                                        >
-                                            <MusicArtwork track={item} size="sm"/>
-                                            <span className="music-queue-main">
-                                                <span className="music-queue-title">{item.title || '未命名音乐'}</span>
-                                                <span className="music-queue-sub">
-                                                    {trackSubtitle(item)} · {cached ? '已缓存' : '未缓存'}
-                                                </span>
-                                            </span>
-                                            {current ? <span className="music-queue-current">当前</span> : null}
-                                        </button>
-                                    );
-                                })
-                            )}
-                        </div>
+            <IonModal
+                isOpen={showQueue}
+                onDidDismiss={() => setShowQueue(false)}
+                className="jt-sheet-modal"
+                breakpoints={[0, 0.82]}
+                initialBreakpoint={0.82}
+                handle
+            >
+                <IonHeader className="ion-no-border">
+                    <IonToolbar>
+                        <IonTitle>播放队列</IonTitle>
+                        <IonButtons slot="end">
+                            <IonButton onClick={() => setShowQueue(false)} aria-label="关闭播放队列">
+                                <IonIcon slot="icon-only" icon={closeOutline}/>
+                            </IonButton>
+                        </IonButtons>
+                    </IonToolbar>
+                </IonHeader>
+                <IonContent>
+                    <div className="jt-sheet-hint muted small">
+                        {state.queue.length} 首 · 已缓存歌曲离线播放，其余歌曲在线缓存
                     </div>
-                </div>
-            ) : null}
-
-            {showSpeed ? (
-                <div className="music-sheet-mask" onClick={() => setShowSpeed(false)}>
-                    <div className="music-sheet" onClick={(event) => event.stopPropagation()}>
-                        <div className="music-sheet-head">
-                            <div className="music-sheet-title">播放速度</div>
-                            <button className="icon-btn" onClick={() => setShowSpeed(false)} aria-label="关闭播放速度">×</button>
+                    {state.queue.length === 0 ? (
+                        <div className="list-state">
+                            <IonIcon icon={listOutline} className="list-state-icon" aria-hidden="true"/>
+                            <span>播放队列为空</span>
                         </div>
-                        <div className="music-sheet-body">
-                            {PLAYBACK_SPEED_OPTIONS.map((speed) => (
-                                <button
+                    ) : (
+                        <IonList lines="full">
+                            {state.queue.map((item) => {
+                                const current = item.id === track.id;
+                                const info = trackCacheInfo(item, state.cacheInfo);
+                                const cached = Number(info.cachedSize || 0) > 0;
+                                return (
+                                    <IonItem
+                                        key={item.id}
+                                        button
+                                        detail={false}
+                                        className={current ? 'music-queue-row is-current' : 'music-queue-row'}
+                                        onClick={() => {
+                                            if (current) {
+                                                setShowQueue(false);
+                                            } else {
+                                                playTrack(item, state.queue);
+                                                setShowQueue(false);
+                                            }
+                                        }}
+                                    >
+                                        <div slot="start" className="music-queue-art">
+                                            <MusicArtwork track={item} size="sm"/>
+                                        </div>
+                                        <IonLabel className="ion-text-wrap">
+                                            <h3 className="music-queue-title">{item.title || '未命名音乐'}</h3>
+                                            <p className="music-queue-sub">{trackSubtitle(item)} · {cached ? '已缓存' : '未缓存'}</p>
+                                        </IonLabel>
+                                        {current ? <IonBadge slot="end" color="primary">当前</IonBadge> : null}
+                                    </IonItem>
+                                );
+                            })}
+                        </IonList>
+                    )}
+                </IonContent>
+            </IonModal>
+
+            <IonModal
+                isOpen={showSpeed}
+                onDidDismiss={() => setShowSpeed(false)}
+                className="jt-sheet-modal"
+                breakpoints={[0, 0.55]}
+                initialBreakpoint={0.55}
+                handle
+            >
+                <IonHeader className="ion-no-border">
+                    <IonToolbar>
+                        <IonTitle>播放速度</IonTitle>
+                        <IonButtons slot="end">
+                            <IonButton onClick={() => setShowSpeed(false)} aria-label="关闭播放速度">
+                                <IonIcon slot="icon-only" icon={closeOutline}/>
+                            </IonButton>
+                        </IonButtons>
+                    </IonToolbar>
+                </IonHeader>
+                <IonContent>
+                    <IonList lines="full">
+                        {PLAYBACK_SPEED_OPTIONS.map((speed) => {
+                            const selected = Math.abs(state.playbackSpeed - speed) < 0.001;
+                            return (
+                                <IonItem
                                     key={speed}
-                                    className={`music-option ${Math.abs(state.playbackSpeed - speed) < 0.001 ? 'is-selected' : ''}`}
+                                    button
+                                    detail={false}
                                     onClick={() => {
                                         updatePlaybackSpeed(speed);
                                         setShowSpeed(false);
                                     }}
                                 >
-                                    <span>{formatSpeedLabel(speed)}x</span>
-                                    {Math.abs(state.playbackSpeed - speed) < 0.001 ? <span className="music-option-check">✓</span> : null}
-                                </button>
-                            ))}
-                            <div className="muted small music-sheet-hint">倍速设置仅影响当前设备，不会改变音频文件本身。</div>
-                        </div>
-                    </div>
-                </div>
-            ) : null}
+                                    <IonLabel>{formatSpeedLabel(speed)}x</IonLabel>
+                                    {selected ? <IonIcon slot="end" icon={checkmarkOutline} color="primary" aria-label="当前选择"/> : null}
+                                </IonItem>
+                            );
+                        })}
+                    </IonList>
+                    <div className="jt-sheet-hint muted small">倍速设置仅影响当前设备，不会改变音频文件本身。</div>
+                </IonContent>
+            </IonModal>
 
-            {showSleep ? (
-                <div className="music-sheet-mask" onClick={() => setShowSleep(false)}>
-                    <div className="music-sheet" onClick={(event) => event.stopPropagation()}>
-                        <div className="music-sheet-head">
-                            <div className="music-sheet-title">睡眠定时</div>
-                            <button className="icon-btn" onClick={() => setShowSleep(false)} aria-label="关闭睡眠定时">×</button>
-                        </div>
-                        <div className="music-sheet-body">
-                            {state.sleepTimerRemainingMs != null ? (
-                                <div className="music-sheet-hint accent">
-                                    将在 {formatPlayTime(state.sleepTimerRemainingMs)} 后暂停播放
-                                </div>
-                            ) : state.sleepTimerAfterCurrent ? (
-                                <div className="music-sheet-hint accent">将在当前歌曲播放结束后停止</div>
-                            ) : null}
-                            {[15, 30, 45, 60].map((minutes) => (
-                                <button
-                                    key={minutes}
-                                    className="music-option"
-                                    onClick={() => {
-                                        setSleepTimer(minutes);
-                                        setShowSleep(false);
+            <IonModal
+                isOpen={showSleep}
+                onDidDismiss={() => setShowSleep(false)}
+                className="jt-sheet-modal"
+                breakpoints={[0, 0.72]}
+                initialBreakpoint={0.72}
+                handle
+            >
+                <IonHeader className="ion-no-border">
+                    <IonToolbar>
+                        <IonTitle>睡眠定时</IonTitle>
+                        <IonButtons slot="end">
+                            <IonButton onClick={() => setShowSleep(false)} aria-label="关闭睡眠定时">
+                                <IonIcon slot="icon-only" icon={closeOutline}/>
+                            </IonButton>
+                        </IonButtons>
+                    </IonToolbar>
+                </IonHeader>
+                <IonContent>
+                    {state.sleepTimerRemainingMs != null ? (
+                        <div className="jt-sheet-hint accent">将在 {formatPlayTime(state.sleepTimerRemainingMs)} 后暂停播放</div>
+                    ) : state.sleepTimerAfterCurrent ? (
+                        <div className="jt-sheet-hint accent">将在当前歌曲播放结束后停止</div>
+                    ) : null}
+                    <IonList lines="full">
+                        {[15, 30, 45, 60].map((minutes) => (
+                            <IonItem
+                                key={minutes}
+                                button
+                                detail={false}
+                                onClick={() => {
+                                    setSleepTimer(minutes);
+                                    setShowSleep(false);
+                                }}
+                            >
+                                <IonLabel>{minutes} 分钟后暂停</IonLabel>
+                            </IonItem>
+                        ))}
+                        <IonItem
+                            button
+                            detail={false}
+                            onClick={() => {
+                                stopAfterCurrentTrack();
+                                setShowSleep(false);
+                            }}
+                        >
+                            <IonLabel>播完当前歌曲后停止</IonLabel>
+                            {state.sleepTimerAfterCurrent ? <IonIcon slot="end" icon={checkmarkOutline} color="primary" aria-label="当前选择"/> : null}
+                        </IonItem>
+                        <IonItem
+                            button
+                            detail={false}
+                            disabled={state.sleepTimerRemainingMs == null && !state.sleepTimerAfterCurrent}
+                            onClick={() => {
+                                clearSleepTimer();
+                                setShowSleep(false);
+                            }}
+                        >
+                            <IonLabel color="danger">关闭定时</IonLabel>
+                        </IonItem>
+                    </IonList>
+                </IonContent>
+            </IonModal>
+
+            <IonModal
+                isOpen={showFx}
+                onDidDismiss={() => setShowFx(false)}
+                className="jt-sheet-modal jt-fx-sheet-modal"
+                breakpoints={[0, 0.92]}
+                initialBreakpoint={0.92}
+                handle
+            >
+                <IonHeader className="ion-no-border">
+                    <IonToolbar>
+                        <IonTitle>均衡器 / 音效</IonTitle>
+                        <IonButtons slot="end">
+                            <IonButton onClick={() => setShowFx(false)} aria-label="关闭音效面板">
+                                <IonIcon slot="icon-only" icon={closeOutline}/>
+                            </IonButton>
+                        </IonButtons>
+                    </IonToolbar>
+                </IonHeader>
+                <IonContent>
+                    <div className="music-fx-panel">
+                        <div className="jt-sheet-hint muted small">关闭时完全直通，不经过任何音频处理</div>
+                        {audioFxGraphFailed() || fxError ? (
+                            <div className="banner warn">当前环境不支持网页音频音效，已保持直通播放</div>
+                        ) : null}
+                        <IonList inset className="music-fx-switch-list">
+                            <IonItem>
+                                <IonLabel>启用音效</IonLabel>
+                                <IonToggle
+                                    slot="end"
+                                    checked={!!fx.enabled}
+                                    onIonChange={() => {
+                                        setFxError('');
+                                        const ok = setAudioFxEnabled(!fx.enabled);
+                                        if (!ok) setFxError('unsupported');
                                     }}
-                                >
-                                    <span>{minutes} 分钟后暂停</span>
-                                </button>
-                            ))}
-                            <button
-                                className={`music-option ${state.sleepTimerAfterCurrent ? 'is-selected' : ''}`}
-                                onClick={() => {
-                                    stopAfterCurrentTrack();
-                                    setShowSleep(false);
-                                }}
-                            >
-                                <span>播完当前歌曲后停止</span>
-                                {state.sleepTimerAfterCurrent ? <span className="music-option-check">✓</span> : null}
-                            </button>
-                            <button
-                                className="music-option danger"
-                                disabled={state.sleepTimerRemainingMs == null && !state.sleepTimerAfterCurrent}
-                                onClick={() => {
-                                    clearSleepTimer();
-                                    setShowSleep(false);
-                                }}
-                            >
-                                <span>关闭定时</span>
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            ) : null}
-
-            {showFx ? (
-                <div className="music-sheet-mask" onClick={() => setShowFx(false)}>
-                    <div className="music-sheet music-fx-sheet" onClick={(event) => event.stopPropagation()}>
-                        <div className="music-sheet-head">
-                            <div>
-                                <div className="music-sheet-title">均衡器 / 音效</div>
-                                <div className="muted small">关闭时完全直通，不经过任何音频处理</div>
-                            </div>
-                            <button className="icon-btn" onClick={() => setShowFx(false)} aria-label="关闭音效面板">×</button>
-                        </div>
-                        <div className="music-sheet-body">
-                            {audioFxGraphFailed() || fxError ? (
-                                <div className="music-sheet-hint accent">当前环境不支持网页音频音效，已保持直通播放</div>
-                            ) : null}
-                            <button
-                                className={`music-fx-toggle ${fx.enabled ? 'is-on' : ''}`.trim()}
-                                onClick={() => {
-                                    setFxError('');
-                                    const ok = setAudioFxEnabled(!fx.enabled);
-                                    if (!ok) setFxError('unsupported');
-                                }}
-                            >
-                                <span>启用音效</span>
-                                <span className="music-fx-switch" aria-hidden="true">{fx.enabled ? '已开启' : '已关闭'}</span>
-                            </button>
-                            <div className="music-fx-presets" role="group" aria-label="音效预设">
-                                {Object.entries(EQ_PRESETS).filter(([key]) => key !== 'custom').map(([key, preset]) => (
-                                    <button
-                                        key={key}
-                                        className={`music-fx-preset ${fx.preset === key ? 'is-selected' : ''}`.trim()}
-                                        onClick={() => setAudioFxPreset(key)}
-                                    >
-                                        {preset.label}
-                                    </button>
-                                ))}
-                            </div>
-                            <div className="music-fx-preamp">
-                                <span className="music-fx-band-label">前级增益</span>
-                                <input
-                                    type="range"
-                                    min="-6"
-                                    max="6"
-                                    step="0.5"
-                                    value={fx.preamp}
-                                    onChange={(event) => setAudioFxPreamp(Number(event.target.value))}
-                                    aria-label="前级增益"
+                                    aria-label="启用音效"
                                 />
-                                <span className="music-fx-band-value">{fx.preamp > 0 ? `+${fx.preamp}` : fx.preamp}dB</span>
-                            </div>
-                            <div className="music-fx-bands">
-                                {EQ_BANDS.map((frequency, index) => (
-                                    <label className="music-fx-band" key={frequency}>
-                                        <span className="music-fx-band-value">
-                                            {fx.bands[index] > 0 ? `+${fx.bands[index]}` : fx.bands[index]}
-                                        </span>
-                                        <input
-                                            type="range"
-                                            min={EQ_GAIN_MIN}
-                                            max={EQ_GAIN_MAX}
-                                            step="0.5"
-                                            value={fx.bands[index]}
-                                            onChange={(event) => setAudioFxBand(index, Number(event.target.value))}
-                                            aria-label={`${frequency}Hz 增益`}
-                                        />
-                                        <span className="music-fx-band-label">
-                                            {frequency >= 1000 ? `${frequency / 1000}k` : frequency}
-                                        </span>
-                                    </label>
-                                ))}
-                            </div>
-                            <button className="music-option" onClick={() => resetAudioFx()}>
-                                <span>重置为原声</span>
-                            </button>
+                            </IonItem>
+                        </IonList>
+                        <div className="music-fx-presets" role="group" aria-label="音效预设">
+                            {Object.entries(EQ_PRESETS).filter(([key]) => key !== 'custom').map(([key, preset]) => (
+                                <IonButton
+                                    key={key}
+                                    fill={fx.preset === key ? 'solid' : 'outline'}
+                                    size="small"
+                                    className="music-fx-preset"
+                                    onClick={() => setAudioFxPreset(key)}
+                                >
+                                    {preset.label}
+                                </IonButton>
+                            ))}
                         </div>
+                        <div className="music-fx-preamp">
+                            <span className="music-fx-band-label">前级增益</span>
+                            <IonRange
+                                min={-6}
+                                max={6}
+                                step={0.5}
+                                value={fx.preamp}
+                                onIonInput={(event) => setAudioFxPreamp(Number(event.detail.value))}
+                                aria-label="前级增益"
+                            />
+                            <span className="music-fx-band-value">{fx.preamp > 0 ? `+${fx.preamp}` : fx.preamp}dB</span>
+                        </div>
+                        <div className="music-fx-bands">
+                            {EQ_BANDS.map((frequency, index) => (
+                                <label className="music-fx-band" key={frequency}>
+                                    <span className="music-fx-band-value">
+                                        {fx.bands[index] > 0 ? `+${fx.bands[index]}` : fx.bands[index]}
+                                    </span>
+                                    <IonRange
+                                        min={EQ_GAIN_MIN}
+                                        max={EQ_GAIN_MAX}
+                                        step={0.5}
+                                        value={fx.bands[index]}
+                                        onIonInput={(event) => setAudioFxBand(index, Number(event.detail.value))}
+                                        aria-label={`${frequency}Hz 增益`}
+                                    />
+                                    <span className="music-fx-band-label">
+                                        {frequency >= 1000 ? `${frequency / 1000}k` : frequency}
+                                    </span>
+                                </label>
+                            ))}
+                        </div>
+                        <IonButton fill="outline" expand="block" onClick={() => resetAudioFx()}>
+                            重置为原声
+                        </IonButton>
                     </div>
-                </div>
-            ) : null}
+                </IonContent>
+            </IonModal>
         </div>
     );
 }
 
 const PLAYBACK_SPEED_OPTIONS = [0.75, 1.0, 1.25, 1.5, 2.0];
+const QUALITY_COLORS = {
+    hires: 'tertiary',
+    lossless: 'primary',
+    high: 'secondary',
+    standard: 'medium',
+    low: 'danger',
+};
 
 function formatSpeedLabel(speed) {
     const value = Number(speed) || 1;

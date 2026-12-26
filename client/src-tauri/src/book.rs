@@ -104,26 +104,6 @@ fn split_book_path(path: &str) -> Result<(String, String, bool), String> {
     Ok((rel, name, finished))
 }
 
-/// 当前书籍在本机缓存中的文件路径与大小（供云端音频校验内容 hash 使用）。
-pub(crate) fn local_cached_book_file(
-    app: &AppHandle,
-    path: &str,
-) -> Result<Option<(PathBuf, u64)>, String> {
-    let (rel, name, _) = split_book_path(path)?;
-    let format = format_of(&name)?;
-    let key = book_key_for_rel(&rel);
-    let id = book_id_for_key(&key);
-    let file = cache_file(app, &id, &format)?;
-    if !file.is_file() {
-        return Ok(None);
-    }
-    let size = fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
-    if size == 0 {
-        return Ok(None);
-    }
-    Ok(Some((file, size)))
-}
-
 fn validate_book_path(path: &str) -> Result<(String, String), String> {
     let (rel, name, _) = split_book_path(path)?;
     let format = format_of(&name)?;
@@ -919,19 +899,6 @@ async fn ensure_book_cache_file(
             }
         }
     }
-}
-
-/// 确保书籍文件已缓存到本机并返回本地路径（供 MOSS 离线生成读取）。
-pub(crate) async fn ensure_book_file_for_moss(
-    app: &AppHandle,
-    id: &str,
-    path: &str,
-    version: &str,
-    format: Option<String>,
-) -> Result<(PathBuf, String), String> {
-    let (file_path, fmt, _temp) =
-        ensure_book_cache_file(app, id, path, version, format, true, None).await?;
-    Ok((file_path, fmt))
 }
 
 #[tauri::command]
