@@ -16,6 +16,12 @@ const PLATFORM_LABELS = {
     windows: 'Windows',
     macos: 'macOS',
 };
+const DESKTOP_PREFS_DEFAULT = {
+    supported: false,
+    trayEnabled: false,
+    startMinimized: false,
+    autostartEnabled: false,
+};
 let updateCheckCache = null;
 let androidApkCache = null;
 
@@ -123,6 +129,9 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
     const [updateMessage, setUpdateMessage] = useState('');
     const [updateProgress, setUpdateProgress] = useState(null);
     const [androidApk, setAndroidApk] = useState(androidApkCache);
+    const [desktopPrefs, setDesktopPrefs] = useState(null);
+    const [desktopBusy, setDesktopBusy] = useState('');
+    const [desktopError, setDesktopError] = useState('');
     const activeTrackId = useMusicSelector((value) => value.currentTrack?.id || null);
 
     const readonlyAppName = status?.appName || DEFAULT_APP_NAME;
@@ -175,6 +184,32 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
     useEffect(() => {
         refreshCacheStats();
     }, [refreshCacheStats, status?.authorized]);
+
+    useEffect(() => {
+        let disposed = false;
+        api.desktopPrefsGet()
+            .then((prefs) => {
+                if (!disposed) setDesktopPrefs({...DESKTOP_PREFS_DEFAULT, ...(prefs || {})});
+            })
+            .catch(() => {});
+        return () => {
+            disposed = true;
+        };
+    }, []);
+
+    const updateDesktopPrefs = async (patch, busyKey) => {
+        if (desktopBusy) return;
+        setDesktopBusy(busyKey);
+        setDesktopError('');
+        try {
+            const next = await api.desktopPrefsSave(patch);
+            setDesktopPrefs({...DESKTOP_PREFS_DEFAULT, ...(next || {})});
+        } catch (err) {
+            setDesktopError(`保存桌面设置失败：${errorText(err)}`);
+        } finally {
+            setDesktopBusy('');
+        }
+    };
 
     useEffect(() => {
         let disposed = false;
@@ -1016,6 +1051,84 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                     默认使用 OpenCode 免费模型（deepseek-v4.1-flash-free）；免费额度受限时会自动尝试备用免费模型，伴读请求在备用模型也不可用时进入冷却重试，音乐信息仍会回退音乐网站校验。需要更稳定效果时，可在「配置」中填写 OpenCode API Key 或其他 OpenAI 兼容服务的地址、模型与密钥。
                 </p>
             </section>
+
+            {desktopPrefs?.supported ? (
+                <section className="card settings-card">
+                    <div className="section-head">
+                        <div>
+                            <h3>Windows 桌面集成</h3>
+                            <p className="muted small">
+                                系统托盘与开机自启动仅保存在本机，不写入百度网盘；托盘右键菜单可显示主窗口或退出应用。
+                            </p>
+                        </div>
+                    </div>
+                    {desktopError ? (
+                        <div className="banner error" role="alert" style={{marginTop: 10}}>{desktopError}</div>
+                    ) : null}
+                    <div className="desktop-pref-list">
+                        <div className="desktop-pref-row">
+                            <div className="desktop-pref-info">
+                                <div className="desktop-pref-title">托盘模式</div>
+                                <div className="desktop-pref-desc">
+                                    显示系统托盘图标；关闭主窗口时最小化到托盘而不退出，点击托盘图标或右键「显示主窗口」可重新打开。
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                role="switch"
+                                aria-checked={!!desktopPrefs.trayEnabled}
+                                aria-label="托盘模式"
+                                className={`desktop-switch ${desktopPrefs.trayEnabled ? 'is-on' : ''}`}
+                                onClick={() => updateDesktopPrefs({trayEnabled: !desktopPrefs.trayEnabled}, 'tray')}
+                                disabled={!!desktopBusy}
+                            >
+                                <span className="desktop-switch-thumb" aria-hidden="true" />
+                            </button>
+                        </div>
+                        <div className="desktop-pref-row">
+                            <div className="desktop-pref-info">
+                                <div className="desktop-pref-title">开机自动启动</div>
+                                <div className="desktop-pref-desc">
+                                    登录 Windows 后自动启动个人工作台（写入系统启动项，普通权限下写入当前用户启动项，无需管理员权限）。
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                role="switch"
+                                aria-checked={!!desktopPrefs.autostartEnabled}
+                                aria-label="开机自动启动"
+                                className={`desktop-switch ${desktopPrefs.autostartEnabled ? 'is-on' : ''}`}
+                                onClick={() => updateDesktopPrefs({autostartEnabled: !desktopPrefs.autostartEnabled}, 'autostart')}
+                                disabled={!!desktopBusy}
+                            >
+                                <span className="desktop-switch-thumb" aria-hidden="true" />
+                            </button>
+                        </div>
+                        <div className="desktop-pref-row">
+                            <div className="desktop-pref-info">
+                                <div className="desktop-pref-title">开机自启动时最小化到托盘</div>
+                                <div className="desktop-pref-desc">
+                                    开机自动启动时不弹出主窗口，仅在系统托盘后台运行；手动启动仍会正常显示窗口。需同时开启「托盘模式」，否则仍会显示主窗口。
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                role="switch"
+                                aria-checked={!!desktopPrefs.startMinimized}
+                                aria-label="开机自启动时最小化到托盘"
+                                className={`desktop-switch ${desktopPrefs.startMinimized ? 'is-on' : ''}`}
+                                onClick={() => updateDesktopPrefs({startMinimized: !desktopPrefs.startMinimized}, 'minimized')}
+                                disabled={!!desktopBusy}
+                            >
+                                <span className="desktop-switch-thumb" aria-hidden="true" />
+                            </button>
+                        </div>
+                    </div>
+                    <p className="field-hint" style={{marginTop: 10}}>
+                        修改后立即生效。重复启动客户端不会打开新窗口，而是唤回正在运行的主窗口；如需彻底退出，请使用托盘右键菜单中的「退出」。
+                    </p>
+                </section>
+            ) : null}
 
             <section className="card settings-card">
                 <div className="section-head">

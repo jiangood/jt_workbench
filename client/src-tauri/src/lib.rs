@@ -4,6 +4,7 @@ mod book;
 mod book_audio;
 mod cache;
 mod crypto;
+mod desktop;
 mod http;
 mod music;
 mod music_online;
@@ -60,7 +61,20 @@ async fn dismiss_update_notification() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Windows 端单实例：重复启动时唤回已有主窗口（可能正隐藏在系统托盘）。
+    #[cfg(target_os = "windows")]
+    let builder = builder
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            desktop::show_main_window(app);
+        }))
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .app_name("jt-workbench")
+                .arg("--autostart")
+                .build(),
+        );
+    let builder = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_android_installer::init())
@@ -94,6 +108,8 @@ pub fn run() {
             });
         })
         .setup(|app| {
+            // Windows 端恢复托盘模式偏好并创建系统托盘图标；开机自启动且开启静默启动时隐藏主窗口。
+            desktop::setup(app.handle());
             // 高 DPI / 小屏幕下限制初始窗口不超过屏幕工作区，避免窗口底部超出可见范围。
             #[cfg(desktop)]
             {
@@ -120,9 +136,12 @@ pub fn run() {
             }
             Ok(())
         })
+        .on_window_event(|window, event| desktop::on_window_event(window, event))
         .invoke_handler(tauri::generate_handler![
             app_info,
             restart_app,
+            desktop::desktop_prefs_get,
+            desktop::desktop_prefs_save,
             reader_selection::reader_selection_suppress_native_menu,
             crypto_encrypt,
             crypto_decrypt,

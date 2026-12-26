@@ -2,6 +2,14 @@ import {invoke} from '@tauri-apps/api/core';
 
 export const api = {
     appInfo: () => invoke('app_info'),
+    desktopPrefsGet: () => invoke('desktop_prefs_get'),
+    desktopPrefsSave: (patch = {}) => {
+        const args = {};
+        if ('trayEnabled' in patch) args.trayEnabled = !!patch.trayEnabled;
+        if ('startMinimized' in patch) args.startMinimized = !!patch.startMinimized;
+        if ('autostartEnabled' in patch) args.autostartEnabled = !!patch.autostartEnabled;
+        return invoke('desktop_prefs_save', args);
+    },
     status: () => invoke('baidu_status'),
     saveConfig: (payload) => invoke('save_config', {payload}),
     oauthStart: () => invoke('baidu_oauth_start'),
