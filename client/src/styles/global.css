@@ -1,0 +1,218 @@
+/* 最小自定义样式层：固定设计变量，不依赖 Ionic 变量 */
+:root {
+    --border: #e2e7e3;
+    --panel: #ffffff;
+    --bg: #f4f6f4;
+    --panel-soft: #f7f9f8;
+    --text: #1f2a24;
+    --muted: #5a6a61;
+    --accent: #1f6f54;
+    --accent-strong: #1b624a;
+    --accent-soft: #e7f3ed;
+    --danger: #c0392b;
+    --danger-soft: #fdecea;
+    --warn: #8a5a00;
+    --warn-soft: #fff5dc;
+}
+
+* { box-sizing: border-box; }
+html, body, #root { width: 100%; height: 100%; margin: 0; }
+body { overflow: hidden; font-size: 14px; line-height: 1.5; }
+code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    background: var(--panel-soft);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 1px 5px;
+}
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+.hidden-file-input { display: none; }
+.link-btn { --padding-start: 0; --padding-end: 0; text-transform: none; }
+.confirm-text { font-size: 14px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* 自定义交互元素（非 Ionic 组件）的可见键盘焦点 */
+.book-card:focus-visible,
+.folder:focus-visible,
+.music-mini-body:focus-visible,
+.speech-model-voice:focus-visible,
+.speech-settings-choice:focus-visible,
+[role="button"]:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+/* Ionic 控件轻量修正 */
+ion-card { margin-inline: 0; }
+.jt-input { width: 100%; }
+.jt-select { min-width: 0; }
+.books-toolbar ion-searchbar,
+.music-toolbar ion-searchbar,
+.zsxq-toolbar ion-searchbar,
+.stock-toolbar ion-searchbar,
+.reminders-toolbar ion-searchbar,
+.list-toolbar ion-searchbar {
+    flex: 1 1 200px;
+    min-width: 0;
+    max-width: 420px;
+    padding: 0;
+}
+.books-toolbar ion-searchbar, .music-search ion-searchbar { --box-shadow: none; }
+ion-modal.jt-modal { --background: #fff; --border-radius: 18px; }
+.jt-modal-header { padding-top: env(safe-area-inset-top, 0px); }
+ion-modal.jt-modal-sm { --width: min(420px, 92vw); }
+ion-modal.jt-modal-md { --width: min(560px, 94vw); }
+.jt-modal-body { padding: 8px 16px 14px; }
+.jt-modal-foot { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 10px 14px; }
+.moss-section-head > ion-button { flex-shrink: 0; white-space: nowrap; }
+@media (min-width: 761px) {
+    ion-modal.jt-modal { --width: min(560px, 92vw); --max-width: 560px; --height: auto; --max-height: 86vh; }
+}
+@media (max-width: 760px) {
+    ion-modal.jt-modal { --width: 100%; --height: 100%; --max-height: 100%; --border-radius: 0; }
+}
+
+/* 通用页面骨架 */
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+.jt-icon-btn {
+    width: 40px;
+    height: 40px;
+    margin: 0;
+    --padding-start: 0;
+    --padding-end: 0;
+}
+.jt-more-btn {
+    width: 40px;
+    height: 40px;
+    margin: 0;
+    --padding-start: 0;
+    --padding-end: 0;
+    --padding-top: 0;
+    --padding-bottom: 0;
+    flex-shrink: 0;
+}
+.jt-badge-text {
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.4;
+    text-transform: none;
+    white-space: normal;
+    border-radius: 6px;
+    padding: 2px 7px;
+    background: #eef2ef;
+    color: #43594d;
+    border: 1px solid var(--border);
+}
+.list-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 160px;
+    padding: 28px 16px;
+    text-align: center;
+    color: var(--muted);
+    font-size: 13px;
+}
+.list-state-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    margin-bottom: 14px;
+}
+.list-state-icon { font-size: 30px; color: var(--muted); }
+.list-state-title { font-size: 15px; font-weight: 600; color: var(--text); }
+.page-pad { width: 100%; max-width: 1040px; margin: 0 auto; padding: 20px 24px 36px; }
+.page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.page-header h2 { margin: 0 0 4px; font-size: 22px; font-weight: 700; }
+.page-header p { margin: 0; font-size: 13px; }
+.banner { padding: 9px 12px; border-radius: 9px; margin-bottom: 10px; font-size: 13px; border: 1px solid transparent; }
+.banner.error { background: var(--danger-soft); color: var(--danger); border-color: rgba(192, 57, 43, 0.18); }
+.banner.info { background: var(--accent-soft); color: var(--accent-strong); border-color: rgba(31, 111, 84, 0.18); }
+.banner.warn { background: var(--warn-soft); color: var(--warn); border-color: rgba(166, 106, 0, 0.18); }
+.field-hint { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.form-error { color: var(--danger); font-size: 12px; margin-top: 6px; }
+.moss-section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.moss-section-head h3 { margin: 0 0 2px; font-size: 15px; }
+.actions, .settings-actions, .books-header-actions, .music-header-actions, .reminders-header-actions,
+.stock-header-actions, .zsxq-header-actions, .tasks-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.settings-actions { margin-top: 12px; }
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+.sub-title { font-weight: 600; margin-bottom: 4px; }
+.empty-panel {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 200px;
+    padding: 32px 16px;
+    text-align: center;
+    color: var(--muted);
+    border: 1px dashed var(--border);
+    border-radius: 14px;
+    background: var(--panel);
+}
+
+/* 自定义加载指示（非 Ionic 组件处） */
+.spinner {
+    display: inline-block;
+    width: 18px;
+    height: 18px;
+    border: 2px solid rgba(31, 111, 84, 0.25);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: jt-spin 0.8s linear infinite;
+    flex-shrink: 0;
+}
+.spinner.small { width: 14px; height: 14px; }
+.spinner.light { border-color: rgba(255, 255, 255, 0.35); border-top-color: #fff; }
+@keyframes jt-spin { to { transform: rotate(360deg); } }
+
+/* 通用响应式 */
+@media (max-width: 760px) {
+    .page-pad { padding: 14px 14px 28px; }
+    .page-header { flex-direction: column; align-items: stretch; gap: 8px; margin-bottom: 10px; }
+    .page-header h2 { font-size: 20px; }
+    .books-toolbar ion-searchbar, .music-toolbar ion-searchbar, .zsxq-toolbar ion-searchbar,
+    .stock-toolbar ion-searchbar, .reminders-toolbar ion-searchbar, .list-toolbar ion-searchbar { max-width: none; }
+    .form-grid { grid-template-columns: 1fr; }
+}
+
+/* 触控目标与动效偏好 */
+.book-tool-btn { width: 32px; height: 32px; }
+.stock-tag-chip.is-small { height: 30px; }
+.reader-icon-btn { width: 40px; height: 40px; }
+ion-button.reader-toc-item { min-height: 44px; }
+.speech-mini-btn { width: 38px; height: 38px; }
+ion-button.music-mini-btn { width: 34px; height: 34px; }
+@media (pointer: coarse) {
+    .book-tool-btn { width: 40px; height: 40px; }
+    ion-button.music-mini-btn { width: 40px; height: 40px; }
+    .jt-header-btn { width: 44px; height: 44px; }
+}
+/* Android edge-to-edge 下 WebView 可能拿不到 safe-area 环境变量，按系统栏最小高度兜底 */
+.plt-android.plt-mobile .reader-top,
+.plt-android.plt-mobile .pdf-topbar {
+    padding-top: calc(4px + max(env(safe-area-inset-top, 0px), 24px));
+}
+.plt-android.plt-mobile .jt-modal-header {
+    padding-top: max(env(safe-area-inset-top, 0px), 24px);
+}
+.plt-android.plt-mobile .reader-bottom,
+.plt-android.plt-mobile .pdf-bottom {
+    padding-bottom: calc(10px + max(env(safe-area-inset-bottom, 0px), 16px));
+}
+.plt-android.plt-mobile .speech-global-toast {
+    top: calc(14px + max(env(safe-area-inset-top, 0px), 24px));
+}
+@media (prefers-reduced-motion: reduce) {
+    .progress-fill, .music-mini-progress > div { transition: none; }
+    .spinner { animation-duration: 2.4s; }
+}

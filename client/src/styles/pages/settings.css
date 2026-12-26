@@ -1,0 +1,23 @@
+/* 设置 */
+.settings-page { max-width: 880px; }
+.settings-page ion-list.list-inset { margin: 0 0 14px; padding: 0; }
+.settings-page ion-list-header ion-button { margin: 0; }
+.settings-page ion-item ion-label p { white-space: normal; }
+.settings-page ion-item ion-note { white-space: normal; }
+.settings-page ion-list-header ion-label { font-weight: 700; }
+.settings-accordion-content { padding-bottom: 6px; }
+.settings-page ion-list.settings-accordion-list { padding: 0; background: transparent; }
+.settings-accordion-actions { margin-top: 0; padding: 4px 16px 10px; align-items: center; }
+.settings-update-actions, .settings-cache-actions { margin-top: 0; width: 100%; }
+.settings-progress { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.settings-progress ion-progress-bar { margin-bottom: 2px; }
+.settings-form { display: flex; flex-direction: column; gap: 14px; padding: 4px 0; }
+.settings-footer, .stock-footer { text-align: center; color: var(--muted); font-size: 12px; padding: 8px 0; line-height: 1.6; }
+.progress-track { height: 7px; background: #e3ebe6; border-radius: 999px; overflow: hidden; margin-bottom: 6px; }
+.progress-fill { height: 100%; background: var(--accent); border-radius: 999px; transition: width 0.2s; }
+.release-notes { width: 100%; max-height: 200px; overflow: auto; padding: 8px 10px; background: var(--panel-soft); border: 1px solid var(--border); border-radius: 8px; font-size: 12px; line-height: 1.5; white-space: normal; }
+.release-notes-empty { height: 4px; }
+.device-auth { margin: 8px 16px 4px; padding: 12px; text-align: center; background: var(--panel-soft); border: 1px dashed var(--border); border-radius: 10px; }
+.device-code { margin: 6px auto 10px; padding: 6px 10px; background: #fff; border: 1px solid var(--border); border-radius: 8px; font-family: ui-monospace, Menlo, monospace; font-size: 22px; font-weight: 700; letter-spacing: 0.14em; user-select: all; }
+.device-qr { display: block; width: 168px; height: 168px; object-fit: contain; margin: 10px auto; padding: 6px; border: 1px solid var(--border); border-radius: 8px; background: #fff; }
+.device-auth .actions { justify-content: center; }
