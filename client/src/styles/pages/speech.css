@@ -1,19 +1,21 @@
 .speech-mini { flex-shrink: 0; display: flex; align-items: center; gap: 4px; padding: 6px 10px; background: var(--reader-panel, var(--panel)); color: var(--reader-fg, var(--text)); border-bottom: 1px solid var(--reader-border, var(--border)); }
-.speech-mini-info { flex: 1; min-width: 0; margin: 0; --background: transparent; --color: inherit; text-align: left; text-transform: none; --padding-start: 0; --padding-end: 0; --justify-content: flex-start; }
+.speech-mini .speech-mini-info,
+.speech-mini-info-btn.MuiButton-root { flex: 1; min-width: 0; min-height: 44px; margin: 0; padding: 4px 6px; color: inherit; text-align: left; text-transform: none; justify-content: flex-start; }
 .speech-mini-info-inner { display: flex; flex-direction: column; align-items: flex-start; width: 100%; min-width: 0; }
 .speech-mini-title, .speech-mini-sub { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .speech-mini-title { font-size: 12px; font-weight: 600; color: var(--reader-sub, var(--muted)); }
 .speech-mini-sub { font-size: 13px; }
-.speech-mini-btn { width: 34px; height: 34px; margin: 0; --padding-start: 0; --padding-end: 0; --padding-top: 0; --padding-bottom: 0; --background: transparent; --color: inherit; --border-radius: 50%; }
+.speech-mini .speech-mini-btn,
+.speech-mini-btn.MuiIconButton-root { width: 44px; height: 44px; min-width: 44px; min-height: 44px; margin: 0; padding: 0; color: inherit; }
+.speech-global-mini .music-mini-btn { width: 44px; height: 44px; min-width: 44px; min-height: 44px; margin: 0; padding: 0; color: inherit; }
 .speech-mini-cover { flex-shrink: 0; width: 26px; height: 34px; border-radius: 6px; overflow: hidden; display: inline-flex; align-items: center; justify-content: center; background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; }
 .speech-mini-cover-img { width: 100%; height: 100%; object-fit: cover; }
 .speech-global-toast { position: fixed; top: calc(14px + env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); z-index: 220; max-width: min(460px, calc(100vw - 32px)); padding: 9px 14px; border-radius: 10px; background: rgba(24, 43, 34, 0.92); color: #fff; font-size: 13px; text-align: center; pointer-events: none; }
 
 /* ---------- 听书离线语音模型下载弹窗 ---------- */
 
-.speech-model-mask {
-    --width: 500px;
-    --max-width: calc(100vw - 24px);
+.speech-model-mask .MuiDialog-paper:not(.MuiDialog-paperFullScreen) {
+    width: min(500px, calc(100vw - 24px));
 }
 
 .speech-model {
@@ -76,9 +78,9 @@
 }
 
 .speech-model-voice.is-active {
-    border-color: rgba(31, 111, 84, 0.65);
-    background: rgba(31, 111, 84, 0.14);
-    color: #1b624a;
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent-strong);
 }
 
 .speech-model-voice:disabled {
@@ -89,7 +91,8 @@
     margin-top: 10px;
     padding: 9px 11px;
     border-radius: 10px;
-    background: rgba(214, 148, 48, 0.16);
+    background: var(--warn-soft);
+    color: var(--warn);
     font-size: 12px;
     line-height: 1.55;
 }
@@ -103,17 +106,17 @@
 }
 
 .speech-model-box.is-warn {
-    background: rgba(214, 148, 48, 0.14);
+    background: var(--warn-soft);
 }
 
 .speech-model-box.is-success {
-    border-color: rgba(44, 143, 109, 0.45);
-    background: rgba(44, 143, 109, 0.13);
+    border-color: var(--accent);
+    background: var(--accent-soft);
 }
 
 .speech-model-box.is-error {
-    border-color: rgba(196, 74, 58, 0.45);
-    background: rgba(196, 74, 58, 0.1);
+    border-color: var(--danger);
+    background: var(--danger-soft);
 }
 
 .speech-model-row {
@@ -142,15 +145,21 @@
     white-space: nowrap;
 }
 
-.speech-model-progress {
+.speech-model-progress.MuiLinearProgress-root {
     margin: 10px 0 2px;
+    height: 7px;
+    border-radius: 999px;
     background: rgba(128, 128, 128, 0.22);
+}
+
+.speech-model-progress .MuiLinearProgress-bar {
+    border-radius: 999px;
 }
 
 .speech-model-error {
     margin-top: 9px;
     padding-left: 8px;
-    border-left: 3px solid #c44a3a;
+    border-left: 3px solid var(--danger);
     font-size: 12px;
     line-height: 1.55;
     overflow-wrap: anywhere;
@@ -170,9 +179,8 @@
 
 /* ---------- 听书设置弹窗（音色 / 音量 / 定时关闭） ---------- */
 
-.speech-settings-mask {
-    --width: 480px;
-    --max-width: calc(100vw - 24px);
+.speech-settings-mask .MuiDialog-paper:not(.MuiDialog-paperFullScreen) {
+    width: min(480px, calc(100vw - 24px));
 }
 
 .speech-settings {
@@ -295,8 +303,8 @@
 }
 
 .speech-settings-choice.is-active {
-    border-color: rgba(31, 111, 84, 0.65);
-    background: rgba(31, 111, 84, 0.14);
+    border-color: var(--accent);
+    background: var(--accent-soft);
     color: var(--accent-strong);
 }
 

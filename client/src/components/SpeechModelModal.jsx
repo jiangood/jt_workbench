@@ -1,5 +1,7 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {IonButton} from '@ionic/react';
+import Button from '@mui/material/Button';
+import CircularProgress from '@mui/material/CircularProgress';
+import LinearProgress from '@mui/material/LinearProgress';
 import {api, errorText} from '../api.js';
 import {formatBytes} from '../notes.js';
 import {
@@ -154,34 +156,42 @@ export function SpeechModelModal({
     const sizeLabel = state.sizeLabel || '约 370MB';
 
     const progressBar = (value) => (
-        <div className="progress-track speech-model-progress" role="progressbar"
-             aria-valuemin="0" aria-valuemax="100" aria-valuenow={value}>
-            <div className="progress-fill" style={{width: `${value}%`}}/>
-        </div>
+        <LinearProgress
+            variant="determinate"
+            value={Math.max(0, Math.min(100, Number(value) || 0))}
+            className="speech-model-progress"
+            aria-label="离线语音模型下载进度"
+        />
     );
 
     const footer = (() => {
         if (unsupported) {
-            return <IonButton fill="clear" color="medium" onClick={onClose}>关闭</IonButton>;
+            return <Button variant="text" color="inherit" sx={{minHeight: 44}} onClick={onClose}>关闭</Button>;
         }
         if (installed) {
             if (intent === 'start') {
                 return (
                     <>
-                        <IonButton fill="clear" color="medium" onClick={onClose}>稍后再说</IonButton>
-                        <IonButton onClick={onReady}>开始听书</IonButton>
+                        <Button variant="text" color="inherit" sx={{minHeight: 44}} onClick={onClose}>稍后再说</Button>
+                        <Button variant="contained" sx={{minHeight: 44}} onClick={onReady}>开始听书</Button>
                     </>
                 );
             }
-            return <IonButton onClick={onReady}>完成</IonButton>;
+            return <Button variant="contained" sx={{minHeight: 44}} onClick={onReady}>完成</Button>;
         }
         if (activeDownload) {
             return (
                 <>
-                    <IonButton fill="clear" color="medium" onClick={cancelDownload} disabled={cancelling || actionBusy}>
+                    <Button
+                        variant="text"
+                        color="inherit"
+                        sx={{minHeight: 44}}
+                        onClick={cancelDownload}
+                        disabled={cancelling || actionBusy}
+                    >
                         {cancelling ? '正在取消…' : '取消下载'}
-                    </IonButton>
-                    <IonButton onClick={onClose}>后台下载</IonButton>
+                    </Button>
+                    <Button variant="contained" sx={{minHeight: 44}} onClick={onClose}>后台下载</Button>
                 </>
             );
         }
@@ -194,10 +204,23 @@ export function SpeechModelModal({
                     : '开始下载';
         return (
             <>
-                <IonButton fill="clear" color="medium" onClick={onClose} disabled={actionBusy}>暂不下载</IonButton>
-                <IonButton onClick={startDownload} disabled={actionBusy || loading}>
+                <Button
+                    variant="text"
+                    color="inherit"
+                    sx={{minHeight: 44}}
+                    onClick={onClose}
+                    disabled={actionBusy}
+                >
+                    暂不下载
+                </Button>
+                <Button
+                    variant="contained"
+                    sx={{minHeight: 44}}
+                    onClick={startDownload}
+                    disabled={actionBusy || loading}
+                >
                     {label}
-                </IonButton>
+                </Button>
             </>
         );
     })();
@@ -245,7 +268,7 @@ export function SpeechModelModal({
                     <div className="speech-model-box speech-model-loading">
                         {loading ? (
                             <>
-                                <span className="spinner small"/>
+                                <CircularProgress size={16} thickness={5} aria-hidden="true"/>
                                 <span>正在检查模型状态…</span>
                             </>
                         ) : (

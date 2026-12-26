@@ -1,10 +1,12 @@
 /* 书籍 */
 .books-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
-.books-search { order: 1; flex: 1 1 220px; max-width: 360px; min-width: 0; --box-shadow: none; }
+.books-search { order: 1; flex: 1 1 220px; max-width: 360px; min-width: 0; }
 .books-toolbar-end { order: 2; display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .books-filter { order: 3; flex: 0 0 100%; width: 100%; }
+.books-filter .MuiToggleButton-root { flex: 1 1 0; min-height: 36px; padding: 6px 10px; font-size: 13px; }
 .books-sort { display: flex; align-items: center; gap: 6px; }
 .books-sort-dir, .netdisk-sort-dir { width: 36px; height: 36px; margin: 0; }
+.books-sort-dir.MuiButton-root { width: 36px; height: 36px; min-width: 36px; min-height: 36px; padding: 0; }
 .book-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 18px 14px; align-items: start; }
 .book-card { position: relative; min-width: 0; cursor: pointer; outline: none; }
 .book-cover-shell { position: relative; }
@@ -44,8 +46,11 @@
 .book-cache-mark { display: inline-flex; color: var(--accent); }
 .book-cache-mark.is-stale { color: var(--warn); }
 .book-card-actions { position: absolute; top: 4px; right: 4px; z-index: 6; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
-.book-card-tools { display: flex; gap: 4px; }
-.book-tool-btn { width: 28px; height: 28px; margin: 0; border-radius: 50%; --padding-start: 0; --padding-end: 0; --padding-top: 0; --padding-bottom: 0; --background: rgba(18, 28, 23, 0.55); --color: #fff; }
+.book-card-tools { display: flex; gap: 6px; }
+.book-tool-btn { width: 28px; height: 28px; margin: 0; padding: 0; border-radius: 50%; background: rgba(18, 28, 23, 0.55); color: #fff; }
+.book-tool-btn.MuiIconButton-root { width: 28px; height: 28px; min-width: 28px; min-height: 28px; padding: 0; border-radius: 50%; background: rgba(18, 28, 23, 0.55); color: #fff; }
+.book-tool-btn.MuiIconButton-root:hover { background: rgba(18, 28, 23, 0.72); }
+.book-tool-btn.MuiIconButton-root.is-active { background: var(--accent); }
 .book-skeleton { display: flex; flex-direction: column; gap: 8px; }
 .book-skeleton-cover { width: 100%; aspect-ratio: 2 / 3; border-radius: 8px; }
 .book-skeleton-line { height: 12px; width: 86%; border-radius: 6px; }
@@ -56,4 +61,7 @@
     .book-grid { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 14px 10px; }
     .book-cover-title { font-size: 12px; }
     .book-title { font-size: 12px; }
+}
+@media (pointer: coarse) {
+    .book-tool-btn.MuiIconButton-root { width: 40px; height: 40px; min-width: 40px; min-height: 40px; }
 }

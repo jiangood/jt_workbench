@@ -1,28 +1,25 @@
 import React, {useEffect, useMemo, useState} from 'react';
-import {
-    IonActionSheet,
-    IonAlert,
-    IonBadge,
-    IonButton,
-    IonCheckbox,
-    IonIcon,
-    IonInput,
-    IonItem,
-    IonLabel,
-    IonList,
-    IonSearchbar,
-    IonSelect,
-    IonSelectOption,
-    IonTextarea,
-} from '@ionic/react';
-import {
-    addOutline,
-    chevronBackOutline,
-    documentTextOutline,
-    ellipsisHorizontal,
-    lockClosedOutline,
-    star,
-} from 'ionicons/icons';
+import Box from '@mui/material/Box';
+import Button from '@mui/material/Button';
+import Checkbox from '@mui/material/Checkbox';
+import Chip from '@mui/material/Chip';
+import Divider from '@mui/material/Divider';
+import FormControlLabel from '@mui/material/FormControlLabel';
+import IconButton from '@mui/material/IconButton';
+import InputAdornment from '@mui/material/InputAdornment';
+import List from '@mui/material/List';
+import ListItemButton from '@mui/material/ListItemButton';
+import ListItemText from '@mui/material/ListItemText';
+import Menu from '@mui/material/Menu';
+import MenuItem from '@mui/material/MenuItem';
+import TextField from '@mui/material/TextField';
+import Typography from '@mui/material/Typography';
+import AddIcon from '@mui/icons-material/Add';
+import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
+import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
+import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
+import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
+import StarIcon from '@mui/icons-material/Star';
 import {api, errorText} from '../api.js';
 import {CLOUD_PATHS, LEGACY_CLOUD_PATHS, readCloudText} from '../cloudData.js';
 import {
@@ -95,9 +92,21 @@ export default function NotesPage({status}) {
     const [confirm, setConfirm] = useState(null);
     const [folderMenu, setFolderMenu] = useState(null);
     const [noteMenu, setNoteMenu] = useState(null);
+    const [folderMenuAnchor, setFolderMenuAnchor] = useState(null);
+    const [noteMenuAnchor, setNoteMenuAnchor] = useState(null);
     const [alert, setAlert] = useState(null);
 
     const flash = (text) => setMessage(text);
+
+    const closeFolderMenu = () => {
+        setFolderMenu(null);
+        setFolderMenuAnchor(null);
+    };
+
+    const closeNoteMenu = () => {
+        setNoteMenu(null);
+        setNoteMenuAnchor(null);
+    };
 
     const guardDirty = (message, action) => {
         if (!draft?.dirty) {
@@ -115,6 +124,14 @@ export default function NotesPage({status}) {
     };
 
     useAndroidBack(() => {
+        if (folderMenu) {
+            closeFolderMenu();
+            return true;
+        }
+        if (noteMenu) {
+            closeNoteMenu();
+            return true;
+        }
         if (draft) {
             closeEditor();
             return true;
@@ -124,7 +141,7 @@ export default function NotesPage({status}) {
             return true;
         }
         return false;
-    }, {enabled: !!draft || view !== VIEW_ALL});
+    }, {enabled: !!folderMenu || !!noteMenu || !!draft || view !== VIEW_ALL});
 
     useEffect(() => {
         if (!message) return undefined;
@@ -611,37 +628,54 @@ export default function NotesPage({status}) {
         <div className={`notes-layout ${draft ? 'editing' : ''}`}>
             <aside className="notes-sidebar">
                 <div className="side-title">笔记</div>
-                <IonButton fill="clear" className={`side-item ${view === VIEW_ALL ? 'active' : ''}`} aria-pressed={view === VIEW_ALL} onClick={() => setView(VIEW_ALL)}>
+                <Button
+                    variant="text"
+                    color="inherit"
+                    className={`side-item ${view === VIEW_ALL ? 'active' : ''}`}
+                    aria-pressed={view === VIEW_ALL}
+                    onClick={() => setView(VIEW_ALL)}
+                >
                     <span className="side-item-inner">
                         <span>全部笔记</span>
-                        <IonBadge color="light" className="side-count">{activeCount}</IonBadge>
+                        <Chip size="small" label={activeCount} className="side-count"/>
                     </span>
-                </IonButton>
-                <IonButton fill="clear" className={`side-item ${view === VIEW_STARRED ? 'active' : ''}`} aria-pressed={view === VIEW_STARRED} onClick={() => setView(VIEW_STARRED)}>
+                </Button>
+                <Button
+                    variant="text"
+                    color="inherit"
+                    className={`side-item ${view === VIEW_STARRED ? 'active' : ''}`}
+                    aria-pressed={view === VIEW_STARRED}
+                    onClick={() => setView(VIEW_STARRED)}
+                >
                     <span className="side-item-inner">
                         <span>加星</span>
-                        <IonBadge color="light" className="side-count">{starredCount}</IonBadge>
+                        <Chip size="small" label={starredCount} className="side-count"/>
                     </span>
-                </IonButton>
-                <IonButton fill="clear" className={`side-item ${view === VIEW_TRASH ? 'active' : ''}`} aria-pressed={view === VIEW_TRASH} onClick={() => setView(VIEW_TRASH)}>
+                </Button>
+                <Button
+                    variant="text"
+                    color="inherit"
+                    className={`side-item ${view === VIEW_TRASH ? 'active' : ''}`}
+                    aria-pressed={view === VIEW_TRASH}
+                    onClick={() => setView(VIEW_TRASH)}
+                >
                     <span className="side-item-inner">
                         <span>回收站</span>
-                        <IonBadge color="light" className="side-count">{trashCount}</IonBadge>
+                        <Chip size="small" label={trashCount} className="side-count"/>
                     </span>
-                </IonButton>
+                </Button>
 
                 <div className="side-title row">
                     <span>目录</span>
-                    <IonButton
-                        fill="clear"
+                    <IconButton
                         size="small"
                         className="jt-icon-btn side-add-btn"
                         onClick={createFolder}
                         title="新建目录"
                         aria-label="新建目录"
                     >
-                        <IonIcon slot="icon-only" icon={addOutline}/>
-                    </IonButton>
+                        <AddIcon/>
+                    </IconButton>
                 </div>
                 <div className="folder-list">
                     {folders.length === 0 ? (
@@ -663,20 +697,23 @@ export default function NotesPage({status}) {
                                 <span className="folder-name" title={path}>{path}</span>
                                 <span className="side-actions">
                                     <span className="count">{countForFolder(folder.id)}</span>
-                                    <IonButton
-                                        fill="clear"
-                                        color="medium"
+                                    <IconButton
                                         size="small"
                                         className="jt-more-btn"
                                         title="目录操作"
                                         aria-label={`目录「${path}」的更多操作`}
                                         onClick={(e) => {
                                             e.stopPropagation();
-                                            setFolderMenu((prev) => prev?.folder?.id === folder.id ? null : {folder});
+                                            if (folderMenu?.folder?.id === folder.id) {
+                                                closeFolderMenu();
+                                            } else {
+                                                setFolderMenu({folder});
+                                                setFolderMenuAnchor(e.currentTarget);
+                                            }
                                         }}
                                     >
-                                        <IonIcon slot="icon-only" icon={ellipsisHorizontal}/>
-                                    </IonButton>
+                                        <MoreHorizIcon fontSize="small"/>
+                                    </IconButton>
                                 </span>
                             </div>
                         );
@@ -686,55 +723,69 @@ export default function NotesPage({status}) {
 
             <section className="notes-list">
                 <div className="list-toolbar">
-                    <IonSearchbar
+                    <TextField
                         className="jt-searchbar notes-search"
                         value={keyword}
-                        onIonInput={(event) => setKeyword(event.detail.value || '')}
+                        onChange={(event) => setKeyword(event.target.value || '')}
                         placeholder="搜索标题 / 当前笔记…"
-                        debounce={0}
+                        slotProps={{
+                            htmlInput: {'aria-label': '搜索标题或当前笔记'},
+                            input: {
+                                startAdornment: (
+                                    <InputAdornment position="start">
+                                        <SearchOutlinedIcon fontSize="small"/>
+                                    </InputAdornment>
+                                ),
+                            },
+                        }}
                     />
-                    <IonButton fill="outline" size="small" onClick={() => loadIndex(true)} disabled={loading}>
+                    <Button variant="outlined" size="small" onClick={() => loadIndex(true)} disabled={loading}>
                         {loading ? '刷新中…' : '刷新'}
-                    </IonButton>
-                    <IonButton size="small" onClick={newNote} disabled={view === VIEW_TRASH}>
+                    </Button>
+                    <Button variant="contained" size="small" onClick={newNote} disabled={view === VIEW_TRASH}>
                         新建
-                    </IonButton>
+                    </Button>
                 </div>
                 {offline ? <div className="banner warn small">离线缓存模式</div> : null}
                 {error ? <div className="banner error small">{error}</div> : null}
                 {message ? <div className="banner info small">{message}</div> : null}
-                <IonList lines="none" className="note-items">
+                <List className="note-items">
                     {loading && notes.length === 0 ? (
                         <div className="list-empty">加载中…</div>
                     ) : notes.length === 0 ? (
                         <div className="list-empty">暂无笔记</div>
                     ) : notes.map((note) => (
-                        <IonItem
+                        <ListItemButton
                             key={note.id}
-                            button
-                            detail={false}
                             className={`note-item ${draft?.id === note.id ? 'active' : ''}`}
                             onClick={() => openNote(note)}
                         >
-                            <IonLabel className="ion-text-wrap">
-                                <span className="note-item-body">
-                                    <span className="note-item-title">
-                                        <span>{note.title || '无标题笔记'}</span>
-                                        <span className="badges">
-                                            {note.starred ? <IonIcon icon={star} color="warning" title="已加星" aria-label="已加星"/> : null}
-                                            {note.encrypted ? <IonIcon icon={lockClosedOutline} color="medium" title="已加密" aria-label="已加密"/> : null}
-                                            {openingId === note.id ? <span>…</span> : null}
+                            <ListItemText
+                                disableTypography
+                                primary={(
+                                    <span className="note-item-body">
+                                        <span className="note-item-title">
+                                            <span>{note.title || '无标题笔记'}</span>
+                                            <span className="badges">
+                                                {note.starred
+                                                    ? <StarIcon sx={{fontSize: 14, color: 'warning.main'}} titleAccess="已加星"/>
+                                                    : null}
+                                                {note.encrypted
+                                                    ? <LockOutlinedIcon sx={{fontSize: 14, color: 'text.secondary'}} titleAccess="已加密"/>
+                                                    : null}
+                                                {openingId === note.id ? <span>…</span> : null}
+                                            </span>
+                                        </span>
+                                        <span className="note-item-meta">
+                                            <span>{formatTime(note.updateTime)}</span>
+                                            {note.folderId ? <span>{folderPathOf(index.folders, note.folderId)}</span> : null}
                                         </span>
                                     </span>
-                                    <span className="note-item-meta">
-                                        <span>{formatTime(note.updateTime)}</span>
-                                        {note.folderId ? <span>{folderPathOf(index.folders, note.folderId)}</span> : null}
-                                    </span>
-                                </span>
-                            </IonLabel>
-                        </IonItem>
+                                )}
+                            />
+                        </ListItemButton>
                     ))}
-                </IonList>
+                </List>
             </section>
 
             <main className="note-editor">
@@ -749,52 +800,60 @@ export default function NotesPage({status}) {
                         {error ? <div className="banner error small mobile-editor-banner">{error}</div> : null}
                         {message ? <div className="banner info small mobile-editor-banner">{message}</div> : null}
                         <div className="editor-head">
-                            <IonButton
-                                fill="clear"
+                            <Button
+                                variant="text"
                                 size="small"
                                 className="editor-back"
                                 onClick={closeEditor}
                                 aria-label="返回笔记列表"
+                                startIcon={<ChevronLeftIcon/>}
                             >
-                                <IonIcon slot="start" icon={chevronBackOutline}/>
                                 返回
-                            </IonButton>
-                            <IonInput
+                            </Button>
+                            <TextField
                                 className="jt-input title-input"
-                                fill="outline"
+                                variant="outlined"
                                 value={draft.title}
-                                onIonInput={(event) => patchDraft({title: event.detail.value || ''})}
+                                onChange={(event) => patchDraft({title: event.target.value || ''})}
                                 placeholder="笔记标题"
                                 disabled={readOnly}
+                                slotProps={{htmlInput: {'aria-label': '笔记标题'}}}
                             />
                             <div className="editor-actions">
                                 {draft.id ? (
-                                    <IonButton fill="outline" size="small" onClick={() => toggleStar(draft.id)}>
+                                    <Button variant="outlined" size="small" onClick={() => toggleStar(draft.id)}>
                                         {draft.starred ? '取消加星' : '加星'}
-                                    </IonButton>
+                                    </Button>
                                 ) : null}
-                                <IonButton
-                                    fill="outline"
+                                <Button
+                                    variant="outlined"
                                     size="small"
                                     aria-label="更多笔记操作"
                                     title="更多操作"
+                                    sx={{minWidth: 32, width: 32, height: 32, px: 0}}
                                     onClick={(e) => {
                                         e.stopPropagation();
-                                        setNoteMenu(noteMenu ? {} : {});
+                                        if (noteMenu) {
+                                            closeNoteMenu();
+                                        } else {
+                                            setNoteMenu({});
+                                            setNoteMenuAnchor(e.currentTarget);
+                                        }
                                     }}
                                 >
-                                    <IonIcon slot="icon-only" icon={ellipsisHorizontal}/>
-                                </IonButton>
+                                    <MoreHorizIcon fontSize="small"/>
+                                </Button>
                                 {draft.deletedAt ? (
-                                    <IonButton fill="outline" size="small" onClick={() => restoreNote(draft.id)}>恢复</IonButton>
+                                    <Button variant="outlined" size="small" onClick={() => restoreNote(draft.id)}>恢复</Button>
                                 ) : (
-                                    <IonButton
+                                    <Button
+                                        variant="contained"
                                         size="small"
                                         onClick={saveDraft}
                                         disabled={saving || !draft.dirty && !!draft.id}
                                     >
                                         {saving ? '保存中…' : '保存'}
-                                    </IonButton>
+                                    </Button>
                                 )}
                             </div>
                         </div>
@@ -803,67 +862,81 @@ export default function NotesPage({status}) {
                             <div className="banner warn small">这篇笔记位于回收站，仅可查看；恢复后才能编辑。</div>
                         ) : null}
 
-                        <IonTextarea
+                        <TextField
                             className="jt-input content-editor"
-                            fill="outline"
-                            autoGrow
+                            variant="outlined"
+                            multiline
+                            minRows={8}
                             value={draft.content}
-                            onIonInput={(e) => patchDraft({content: e.detail.value || ''})}
+                            onChange={(e) => patchDraft({content: e.target.value || ''})}
                             placeholder="在这里输入 Markdown 正文…"
                             disabled={readOnly}
-                            spellcheck={false}
+                            slotProps={{htmlInput: {spellCheck: false, 'aria-label': '笔记正文'}}}
                         />
 
                         <div className="editor-meta">
                             <label className="inline-label">
                                 <span>目录</span>
-                                <IonSelect
+                                <TextField
+                                    select
                                     className="jt-select notes-folder-select"
                                     value={draft.folderId || ''}
-                                    onIonChange={(event) => patchDraft({folderId: event.detail.value || null})}
+                                    onChange={(event) => patchDraft({folderId: event.target.value || null})}
                                     disabled={readOnly}
-                                    interface="popover"
+                                    slotProps={{select: {displayEmpty: true, inputProps: {'aria-label': '目录'}}}}
                                 >
-                                    <IonSelectOption value="">未分类</IonSelectOption>
+                                    <MenuItem value="">未分类</MenuItem>
                                     {folders.map((folder) => (
-                                        <IonSelectOption key={folder.id} value={folder.id}>
+                                        <MenuItem key={folder.id} value={folder.id}>
                                             {folderPathOf(index.folders, folder.id)}
-                                        </IonSelectOption>
+                                        </MenuItem>
                                     ))}
-                                </IonSelect>
+                                </TextField>
                             </label>
-                            <IonCheckbox
+                            <FormControlLabel
                                 className="jt-checkbox"
-                                checked={!!draft.encrypted}
-                                onIonChange={(e) => patchDraft({encrypted: e.detail.checked})}
-                                disabled={readOnly}
-                            >加密此笔记</IonCheckbox>
+                                control={(
+                                    <Checkbox
+                                        checked={!!draft.encrypted}
+                                        onChange={(e) => patchDraft({encrypted: e.target.checked})}
+                                        disabled={readOnly}
+                                    />
+                                )}
+                                label="加密此笔记"
+                            />
                             {draft.encrypted ? (
-                                <IonInput
+                                <TextField
                                     className="jt-input notes-password-input"
-                                    fill="outline"
+                                    variant="outlined"
                                     type="password"
                                     value={draft.innerPassword}
-                                    onIonInput={(e) => patchDraft({innerPassword: e.detail.value || ''})}
+                                    onChange={(e) => patchDraft({innerPassword: e.target.value || ''})}
                                     placeholder="笔记密码（至少 4 位）"
                                     disabled={readOnly}
+                                    slotProps={{htmlInput: {'aria-label': '笔记密码'}}}
                                 />
                             ) : null}
-                            <IonCheckbox
+                            <FormControlLabel
                                 className="jt-checkbox"
-                                checked={!!draft.outerEnabled}
-                                onIonChange={(e) => patchDraft({outerEnabled: e.detail.checked})}
-                                disabled={readOnly}
-                            >外层加密整个文件</IonCheckbox>
+                                control={(
+                                    <Checkbox
+                                        checked={!!draft.outerEnabled}
+                                        onChange={(e) => patchDraft({outerEnabled: e.target.checked})}
+                                        disabled={readOnly}
+                                    />
+                                )}
+                                label="外层加密整个文件"
+                            />
                             {draft.outerEnabled ? (
-                                <IonInput
+                                <TextField
                                     className="jt-input notes-password-input"
-                                    fill="outline"
+                                    variant="outlined"
                                     type="password"
                                     value={draft.outerPassword}
-                                    onIonInput={(e) => patchDraft({outerPassword: e.detail.value || ''})}
+                                    onChange={(e) => patchDraft({outerPassword: e.target.value || ''})}
                                     placeholder="文件密码（至少 4 位）"
                                     disabled={readOnly}
+                                    slotProps={{htmlInput: {'aria-label': '文件密码'}}}
                                 />
                             ) : null}
                         </div>
@@ -878,73 +951,98 @@ export default function NotesPage({status}) {
                 )}
             </main>
 
-            <IonActionSheet
-                isOpen={!!folderMenu}
-                header="目录操作"
-                buttons={[
-                    {
-                        text: '删除目录',
-                        role: 'destructive',
-                        handler: () => {
-                            const folder = folderMenu?.folder;
-                            if (folder) deleteFolder(folder);
-                        },
-                    },
-                    {text: '取消', role: 'cancel'},
-                ]}
-                onDidDismiss={() => setFolderMenu(null)}
-            />
+            <Menu
+                open={!!folderMenu}
+                anchorEl={folderMenuAnchor}
+                onClose={closeFolderMenu}
+                anchorOrigin={{vertical: 'bottom', horizontal: 'right'}}
+                transformOrigin={{vertical: 'top', horizontal: 'right'}}
+            >
+                {folderMenu ? (
+                    <>
+                        <Box sx={{px: 2, py: 1, maxWidth: 240}}>
+                            <Typography variant="subtitle2" noWrap>目录操作</Typography>
+                            <Typography variant="caption" color="text.secondary" noWrap>
+                                {folderMenu.folder ? folderPathOf(index.folders, folderMenu.folder.id) : ''}
+                            </Typography>
+                        </Box>
+                        <Divider/>
+                        <MenuItem
+                            sx={{color: 'error.main'}}
+                            onClick={() => {
+                                const folder = folderMenu?.folder;
+                                closeFolderMenu();
+                                if (folder) deleteFolder(folder);
+                            }}
+                        >
+                            删除目录
+                        </MenuItem>
+                        <MenuItem onClick={closeFolderMenu}>取消</MenuItem>
+                    </>
+                ) : null}
+            </Menu>
 
-            <IonActionSheet
-                isOpen={!!noteMenu}
-                header="笔记操作"
-                buttons={draft?.deletedAt ? [
-                    {
-                        text: '彻底删除',
-                        role: 'destructive',
-                        handler: () => {
-                            setConfirm({
-                                title: '彻底删除',
-                                message: '彻底删除后不可恢复，确定删除这篇笔记及其网盘文件吗？',
-                                confirmText: '彻底删除',
-                                action: async () => {
-                                    await purgeNote(draft.id);
-                                    setConfirm(null);
-                                },
-                            });
-                        },
-                    },
-                    {text: '取消', role: 'cancel'},
-                ] : [
-                    {
-                        text: '移入回收站',
-                        role: 'destructive',
-                        disabled: !draft?.id || saving,
-                        handler: () => {
-                            moveToTrash();
-                        },
-                    },
-                    {text: '取消', role: 'cancel'},
-                ]}
-                onDidDismiss={() => setNoteMenu(null)}
-            />
+            <Menu
+                open={!!noteMenu}
+                anchorEl={noteMenuAnchor}
+                onClose={closeNoteMenu}
+                anchorOrigin={{vertical: 'bottom', horizontal: 'right'}}
+                transformOrigin={{vertical: 'top', horizontal: 'right'}}
+            >
+                {noteMenu ? (
+                    <>
+                        <Box sx={{px: 2, py: 1}}>
+                            <Typography variant="subtitle2">笔记操作</Typography>
+                        </Box>
+                        <Divider/>
+                        {draft?.deletedAt ? (
+                            <MenuItem
+                                sx={{color: 'error.main'}}
+                                onClick={() => {
+                                    const noteId = draft?.id;
+                                    closeNoteMenu();
+                                    if (!noteId) return;
+                                    setConfirm({
+                                        title: '彻底删除',
+                                        message: '彻底删除后不可恢复，确定删除这篇笔记及其网盘文件吗？',
+                                        confirmText: '彻底删除',
+                                        action: async () => {
+                                            await purgeNote(noteId);
+                                            setConfirm(null);
+                                        },
+                                    });
+                                }}
+                            >
+                                彻底删除
+                            </MenuItem>
+                        ) : (
+                            <MenuItem
+                                disabled={!draft?.id || saving}
+                                onClick={() => {
+                                    closeNoteMenu();
+                                    moveToTrash();
+                                }}
+                            >
+                                移入回收站
+                            </MenuItem>
+                        )}
+                        <MenuItem onClick={closeNoteMenu}>取消</MenuItem>
+                    </>
+                ) : null}
+            </Menu>
 
-            <IonAlert
-                isOpen={!!alert}
-                header="未保存修改"
+            <ConfirmModal
+                open={!!alert}
+                title="未保存修改"
                 message={alert?.message}
-                buttons={alert ? [
-                    {text: '继续编辑', role: 'cancel'},
-                    {
-                        text: alert.confirmText || '确定',
-                        role: alert.danger === false ? 'confirm' : 'destructive',
-                        handler: () => {
-                            const run = alert.action;
-                            if (run) run();
-                        },
-                    },
-                ] : []}
-                onDidDismiss={() => setAlert(null)}
+                confirmText={alert?.confirmText || '确定'}
+                danger={alert?.danger !== false}
+                onCancel={() => setAlert(null)}
+                onConfirm={() => {
+                    const run = alert?.action;
+                    setAlert(null);
+                    if (run) run();
+                }}
             />
             <PasswordModal
                 open={!!unlock}

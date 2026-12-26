@@ -1,4 +1,4 @@
-/* 最小自定义样式层：固定设计变量，不依赖 Ionic 变量 */
+/* 全局样式与设计变量 */
 :root {
     --border: #e2e7e3;
     --panel: #ffffff;
@@ -29,9 +29,9 @@ code {
 .muted { color: var(--muted); }
 .small { font-size: 12px; }
 .hidden-file-input { display: none; }
-.link-btn { --padding-start: 0; --padding-end: 0; text-transform: none; }
+.link-btn { padding-left: 0; padding-right: 0; text-transform: none; }
 .confirm-text { font-size: 14px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
-/* 自定义交互元素（非 Ionic 组件）的可见键盘焦点 */
+/* 自定义交互元素的可见键盘焦点 */
 .book-card:focus-visible,
 .folder:focus-visible,
 .music-mini-body:focus-visible,
@@ -42,35 +42,13 @@ code {
     outline-offset: 2px;
 }
 
-/* Ionic 控件轻量修正 */
-ion-card { margin-inline: 0; }
+/* MUI 控件轻量修正 */
 .jt-input { width: 100%; }
 .jt-select { min-width: 0; }
-.books-toolbar ion-searchbar,
-.music-toolbar ion-searchbar,
-.zsxq-toolbar ion-searchbar,
-.stock-toolbar ion-searchbar,
-.reminders-toolbar ion-searchbar,
-.list-toolbar ion-searchbar {
-    flex: 1 1 200px;
-    min-width: 0;
-    max-width: 420px;
-    padding: 0;
-}
-.books-toolbar ion-searchbar, .music-search ion-searchbar { --box-shadow: none; }
-ion-modal.jt-modal { --background: #fff; --border-radius: 18px; }
-.jt-modal-header { padding-top: env(safe-area-inset-top, 0px); }
-ion-modal.jt-modal-sm { --width: min(420px, 92vw); }
-ion-modal.jt-modal-md { --width: min(560px, 94vw); }
+.jt-searchbar { min-width: 0; }
 .jt-modal-body { padding: 8px 16px 14px; }
 .jt-modal-foot { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 10px 14px; }
-.moss-section-head > ion-button { flex-shrink: 0; white-space: nowrap; }
-@media (min-width: 761px) {
-    ion-modal.jt-modal { --width: min(560px, 92vw); --max-width: 560px; --height: auto; --max-height: 86vh; }
-}
-@media (max-width: 760px) {
-    ion-modal.jt-modal { --width: 100%; --height: 100%; --max-height: 100%; --border-radius: 0; }
-}
+.moss-section-head > .MuiButton-root { flex-shrink: 0; white-space: nowrap; }
 
 /* 通用页面骨架 */
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
@@ -78,17 +56,13 @@ ion-modal.jt-modal-md { --width: min(560px, 94vw); }
     width: 40px;
     height: 40px;
     margin: 0;
-    --padding-start: 0;
-    --padding-end: 0;
+    padding: 0;
 }
 .jt-more-btn {
     width: 40px;
     height: 40px;
     margin: 0;
-    --padding-start: 0;
-    --padding-end: 0;
-    --padding-top: 0;
-    --padding-bottom: 0;
+    padding: 0;
     flex-shrink: 0;
 }
 .jt-badge-text {
@@ -160,7 +134,7 @@ ion-modal.jt-modal-md { --width: min(560px, 94vw); }
     background: var(--panel);
 }
 
-/* 自定义加载指示（非 Ionic 组件处） */
+/* 自定义加载指示 */
 .spinner {
     display: inline-block;
     width: 18px;
@@ -180,8 +154,7 @@ ion-modal.jt-modal-md { --width: min(560px, 94vw); }
     .page-pad { padding: 14px 14px 28px; }
     .page-header { flex-direction: column; align-items: stretch; gap: 8px; margin-bottom: 10px; }
     .page-header h2 { font-size: 20px; }
-    .books-toolbar ion-searchbar, .music-toolbar ion-searchbar, .zsxq-toolbar ion-searchbar,
-    .stock-toolbar ion-searchbar, .reminders-toolbar ion-searchbar, .list-toolbar ion-searchbar { max-width: none; }
+    .books-search, .music-search, .zsxq-search, .stock-search, .reminders-search, .notes-search { max-width: none; }
     .form-grid { grid-template-columns: 1fr; }
 }
 
@@ -189,27 +162,27 @@ ion-modal.jt-modal-md { --width: min(560px, 94vw); }
 .book-tool-btn { width: 32px; height: 32px; }
 .stock-tag-chip.is-small { height: 30px; }
 .reader-icon-btn { width: 40px; height: 40px; }
-ion-button.reader-toc-item { min-height: 44px; }
+.reader-toc-item.MuiListItemButton-root { min-height: 44px; }
 .speech-mini-btn { width: 38px; height: 38px; }
-ion-button.music-mini-btn { width: 34px; height: 34px; }
+.music-mini-btn.MuiIconButton-root { width: 34px; height: 34px; }
 @media (pointer: coarse) {
     .book-tool-btn { width: 40px; height: 40px; }
-    ion-button.music-mini-btn { width: 40px; height: 40px; }
+    .music-mini-btn.MuiIconButton-root { width: 40px; height: 40px; }
     .jt-header-btn { width: 44px; height: 44px; }
 }
 /* Android edge-to-edge 下 WebView 可能拿不到 safe-area 环境变量，按系统栏最小高度兜底 */
-.plt-android.plt-mobile .reader-top,
-.plt-android.plt-mobile .pdf-topbar {
+.jt-android .reader-top,
+.jt-android .pdf-topbar {
     padding-top: calc(4px + max(env(safe-area-inset-top, 0px), 24px));
 }
-.plt-android.plt-mobile .jt-modal-header {
-    padding-top: max(env(safe-area-inset-top, 0px), 24px);
+.jt-android .jt-modal-header {
+    padding-top: calc(10px + max(env(safe-area-inset-top, 0px), 24px));
 }
-.plt-android.plt-mobile .reader-bottom,
-.plt-android.plt-mobile .pdf-bottom {
+.jt-android .reader-bottom,
+.jt-android .pdf-bottom {
     padding-bottom: calc(10px + max(env(safe-area-inset-bottom, 0px), 16px));
 }
-.plt-android.plt-mobile .speech-global-toast {
+.jt-android .speech-global-toast {
     top: calc(14px + max(env(safe-area-inset-top, 0px), 24px));
 }
 @media (prefers-reduced-motion: reduce) {

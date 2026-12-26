@@ -1,11 +1,16 @@
 /* 鱼池 */
 .stock-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 10px 0 8px; }
+.stock-toolbar .stock-search { width: auto; flex: 1 1 220px; min-width: 0; max-width: 420px; }
 .stock-tag-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.stock-tag-chip { margin: 0; height: 30px; font-size: 12px; --background: var(--panel); }
+.stock-tag-chip { margin: 0; height: 30px; font-size: 12px; border-radius: 8px; }
+.stock-tag-chip .MuiChip-label { padding-left: 9px; padding-right: 9px; }
 .stock-tag-chip.is-small { height: 24px; font-size: 11px; }
+.stock-tag-chip.is-small .MuiChip-label { padding-left: 7px; padding-right: 7px; }
 .stock-chip-count { margin-left: 5px; font-size: 11px; opacity: 0.72; }
+.stock-status-chip { height: 20px; font-size: 11px; border-radius: 5px; }
+.stock-status-chip .MuiChip-label { padding-left: 6px; padding-right: 6px; }
 .stock-meta { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
-.stock-table-wrap { overflow-x: auto; padding: 0; }
+.stock-table-wrap { overflow-x: auto; padding: 0; border-radius: 14px; }
 .stock-table { width: 100%; min-width: 1400px; border-collapse: collapse; font-size: 12px; }
 .stock-table th { padding: 9px 10px; text-align: left; white-space: nowrap; font-size: 11px; color: var(--muted); background: var(--panel-soft); border-bottom: 1px solid var(--border); }
 .stock-table td { padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; vertical-align: middle; }
@@ -36,11 +41,14 @@
 .stock-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .stock-form-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .stock-enable-list { padding: 0; }
-.stock-signal { font-size: 11px; font-weight: 600; text-transform: none; padding: 2px 6px; border-radius: 4px; }
+.stock-enable-list .MuiListItem-root { padding-left: 0; padding-right: 0; }
+.stock-signal { height: 22px; font-size: 11px; font-weight: 600; text-transform: none; border-radius: 4px; }
+.stock-signal .MuiChip-label { padding: 2px 6px; }
 
 /* 鱼池响应式 */
 @media (max-width: 760px) {
     .stock-table-wrap { display: none; }
     .stock-cards { display: flex; }
+    .stock-toolbar .stock-search { max-width: none; }
     .stock-form-grid, .stock-form-grid.three { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

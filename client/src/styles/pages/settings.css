@@ -1,22 +1,72 @@
 /* 设置 */
 .settings-page { max-width: 880px; }
-.settings-page ion-list.list-inset { margin: 0 0 14px; padding: 0; }
-.settings-page ion-list-header ion-button { margin: 0; }
-.settings-page ion-item ion-label p { white-space: normal; }
-.settings-page ion-item ion-note { white-space: normal; }
-.settings-page ion-list-header ion-label { font-weight: 700; }
-.settings-accordion-content { padding-bottom: 6px; }
-.settings-page ion-list.settings-accordion-list { padding: 0; background: transparent; }
+.settings-section.MuiPaper-root { margin: 0 0 14px; border: 1px solid var(--border); border-radius: 14px; overflow: hidden; background: var(--panel); }
+.settings-list.MuiList-root { padding: 0; }
+.settings-list-header.MuiListSubheader-root {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 12px 16px 6px;
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.4;
+    color: var(--text);
+    background: transparent;
+    position: static;
+}
+.settings-list-header .MuiButton-root { margin: 0; flex-shrink: 0; }
+.settings-item.MuiListItem-root { gap: 12px; padding: 8px 16px; }
+.settings-item.MuiListItem-root + .settings-item.MuiListItem-root { border-top: 1px solid var(--border); }
+.settings-item-label { flex: 1; min-width: 0; }
+.settings-item-label h3 { margin: 0; font-size: 14px; font-weight: 600; line-height: 1.45; color: var(--text); }
+.settings-item-label p { margin: 2px 0 0; font-size: 12px; line-height: 1.55; color: var(--muted); white-space: normal; }
+.settings-item-end.MuiTypography-root { flex-shrink: 0; max-width: 45%; font-size: 12px; color: var(--muted); white-space: normal; text-align: right; }
+.settings-item-icon.MuiListItemIcon-root { min-width: 28px; margin-top: 0; color: var(--muted); }
+.settings-item .MuiSwitch-root { flex-shrink: 0; margin-right: -8px; }
+.settings-inline-message.MuiTypography-root {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.55;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+.settings-accordion.MuiAccordion-root { background: var(--panel); box-shadow: none; }
+.settings-accordion.MuiAccordion-root::before { display: none; }
+.settings-accordion-summary.MuiAccordionSummary-root { padding: 6px 8px 6px 16px; }
+.settings-accordion-summary .MuiAccordionSummary-content,
+.settings-accordion-summary.Mui-expanded .MuiAccordionSummary-content { margin: 8px 0; min-width: 0; }
+.settings-accordion-summary-content { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; }
+.settings-accordion-summary-text { flex: 1; min-width: 0; }
+.settings-accordion-summary-text h2 { margin: 0; font-size: 15px; font-weight: 700; line-height: 1.4; }
+.settings-accordion-summary-text p { margin: 2px 0 0; font-size: 12px; line-height: 1.5; color: var(--muted); white-space: normal; }
+.settings-accordion-content.MuiAccordionDetails-root { padding: 0 0 8px; }
+.settings-accordion-list.MuiList-root { padding: 0; background: transparent; }
+.settings-status-chip.MuiChip-root { flex-shrink: 0; height: 22px; font-size: 11px; font-weight: 600; }
+.settings-status-chip .MuiChip-label { padding: 0 7px; }
 .settings-accordion-actions { margin-top: 0; padding: 4px 16px 10px; align-items: center; }
 .settings-update-actions, .settings-cache-actions { margin-top: 0; width: 100%; }
 .settings-progress { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-.settings-progress ion-progress-bar { margin-bottom: 2px; }
+.settings-progress .MuiLinearProgress-root { margin-bottom: 2px; height: 6px; border-radius: 999px; background: var(--border); }
+.settings-progress .MuiLinearProgress-bar { border-radius: 999px; }
 .settings-form { display: flex; flex-direction: column; gap: 14px; padding: 4px 0; }
 .settings-footer, .stock-footer { text-align: center; color: var(--muted); font-size: 12px; padding: 8px 0; line-height: 1.6; }
 .progress-track { height: 7px; background: #e3ebe6; border-radius: 999px; overflow: hidden; margin-bottom: 6px; }
 .progress-fill { height: 100%; background: var(--accent); border-radius: 999px; transition: width 0.2s; }
 .release-notes { width: 100%; max-height: 200px; overflow: auto; padding: 8px 10px; background: var(--panel-soft); border: 1px solid var(--border); border-radius: 8px; font-size: 12px; line-height: 1.5; white-space: normal; }
 .release-notes-empty { height: 4px; }
+.release-notes-link.MuiButton-root {
+    display: inline;
+    min-width: 0;
+    min-height: 0;
+    padding: 0 2px;
+    vertical-align: baseline;
+    font-size: inherit;
+    font-weight: 500;
+    line-height: inherit;
+}
 .device-auth { margin: 8px 16px 4px; padding: 12px; text-align: center; background: var(--panel-soft); border: 1px dashed var(--border); border-radius: 10px; }
 .device-code { margin: 6px auto 10px; padding: 6px 10px; background: #fff; border: 1px solid var(--border); border-radius: 8px; font-family: ui-monospace, Menlo, monospace; font-size: 22px; font-weight: 700; letter-spacing: 0.14em; user-select: all; }
 .device-qr { display: block; width: 168px; height: 168px; object-fit: contain; margin: 10px auto; padding: 6px; border: 1px solid var(--border); border-radius: 8px; background: #fff; }

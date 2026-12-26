@@ -1,25 +1,23 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {
-    IonActionSheet,
-    IonBadge,
-    IonBreadcrumb,
-    IonBreadcrumbs,
-    IonButton,
-    IonIcon,
-    IonInput,
-    IonItem,
-    IonLabel,
-    IonList,
-    IonSearchbar,
-    IonSpinner,
-} from '@ionic/react';
-import {
-    chevronBackOutline,
-    ellipsisHorizontal,
-    folderOpenOutline,
-    musicalNotesOutline,
-    searchOutline,
-} from 'ionicons/icons';
+import Breadcrumbs from '@mui/material/Breadcrumbs';
+import Button from '@mui/material/Button';
+import Chip from '@mui/material/Chip';
+import CircularProgress from '@mui/material/CircularProgress';
+import IconButton from '@mui/material/IconButton';
+import InputAdornment from '@mui/material/InputAdornment';
+import Link from '@mui/material/Link';
+import List from '@mui/material/List';
+import ListItemButton from '@mui/material/ListItemButton';
+import ListItemText from '@mui/material/ListItemText';
+import Menu from '@mui/material/Menu';
+import MenuItem from '@mui/material/MenuItem';
+import TextField from '@mui/material/TextField';
+import Typography from '@mui/material/Typography';
+import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
+import FolderOpenIcon from '@mui/icons-material/FolderOpen';
+import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
+import MusicNoteOutlinedIcon from '@mui/icons-material/MusicNoteOutlined';
+import SearchIcon from '@mui/icons-material/Search';
 import {api, errorText} from '../api.js';
 import {formatBytes} from '../notes.js';
 import {
@@ -54,15 +52,15 @@ import OnlineMusicModal from '../components/OnlineMusicModal.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
 
 const QUALITY_COLORS = {
-    hires: 'tertiary',
+    hires: 'info',
     lossless: 'primary',
     high: 'secondary',
-    standard: 'medium',
-    low: 'danger',
+    standard: 'default',
+    low: 'error',
 };
 
 function qualityBadgeColor(tier) {
-    return QUALITY_COLORS[String(tier || '').toLowerCase()] || 'medium';
+    return QUALITY_COLORS[String(tier || '').toLowerCase()] || 'default';
 }
 
 function TagEditorModal({editor, onClose, onChange, onSave}) {
@@ -80,10 +78,10 @@ function TagEditorModal({editor, onClose, onChange, onSave}) {
             onClose={saving ? undefined : onClose}
             footer={(
                 <>
-                    <IonButton fill="clear" color="medium" onClick={onClose} disabled={saving}>取消</IonButton>
-                    <IonButton onClick={onSave} disabled={!canSave}>
+                    <Button color="inherit" onClick={onClose} disabled={saving}>取消</Button>
+                    <Button variant="contained" onClick={onSave} disabled={!canSave}>
                         {loading ? '读取中…' : saving ? '保存中…' : '保存'}
-                    </IonButton>
+                    </Button>
                 </>
             )}
         >
@@ -94,7 +92,7 @@ function TagEditorModal({editor, onClose, onChange, onSave}) {
                     </p>
                     {loading ? (
                         <div className="list-state">
-                            <IonSpinner name="crescent"/>
+                            <CircularProgress size={22} aria-hidden="true"/>
                             <span>正在读取文件标签…</span>
                         </div>
                     ) : null}
@@ -102,38 +100,38 @@ function TagEditorModal({editor, onClose, onChange, onSave}) {
                     {editor.error ? <div className="banner error" role="alert">{editor.error}</div> : null}
                     {!loading && !readError ? (
                         <div className="music-tag-form">
-                            <IonInput
+                            <TextField
                                 className="jt-input"
-                                fill="outline"
                                 label="歌名"
-                                labelPlacement="stacked"
-                                value={editor.title}
-                                onIonInput={(event) => onChange('title', event.detail.value || '')}
+                                variant="outlined"
+                                fullWidth
+                                value={editor.title ?? ''}
+                                onChange={(event) => onChange('title', event.target.value || '')}
                                 placeholder="请输入歌名"
-                                maxlength={256}
+                                inputProps={{maxLength: 256}}
                                 disabled={saving}
                             />
                             <div className="form-grid music-tag-grid">
-                                <IonInput
+                                <TextField
                                     className="jt-input"
-                                    fill="outline"
                                     label="歌手"
-                                    labelPlacement="stacked"
-                                    value={editor.artist}
-                                    onIonInput={(event) => onChange('artist', event.detail.value || '')}
+                                    variant="outlined"
+                                    fullWidth
+                                    value={editor.artist ?? ''}
+                                    onChange={(event) => onChange('artist', event.target.value || '')}
                                     placeholder="可留空"
-                                    maxlength={256}
+                                    inputProps={{maxLength: 256}}
                                     disabled={saving}
                                 />
-                                <IonInput
+                                <TextField
                                     className="jt-input"
-                                    fill="outline"
                                     label="专辑"
-                                    labelPlacement="stacked"
-                                    value={editor.album}
-                                    onIonInput={(event) => onChange('album', event.detail.value || '')}
+                                    variant="outlined"
+                                    fullWidth
+                                    value={editor.album ?? ''}
+                                    onChange={(event) => onChange('album', event.target.value || '')}
                                     placeholder="可留空"
-                                    maxlength={256}
+                                    inputProps={{maxLength: 256}}
                                     disabled={saving}
                                 />
                             </div>
@@ -160,6 +158,8 @@ export default function MusicPage({status}) {
     const [keyword, setKeyword] = useState('');
     const [searchOpen, setSearchOpen] = useState(false);
     const searchInputRef = useRef(null);
+    const headerMenuBtnRef = useRef(null);
+    const rowMenuAnchorRef = useRef(null);
     const [folderPath, setFolderPath] = useState('');
     const [menuTrackId, setMenuTrackId] = useState('');
     const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
@@ -720,35 +720,37 @@ export default function MusicPage({status}) {
                     </p>
                 </div>
                 <div className="music-header-actions">
-                    <IonButton
+                    <Button
                         className="music-play-all"
+                        variant="contained"
                         onClick={handlePlayAll}
                         disabled={!playableTracks.length || (currentInView && isPreparing)}
                         title={playAllLabel}
                         aria-label={playAllLabel}
                     >
                         {currentInView && isPreparing
-                            ? <span className="spinner small light"/>
+                            ? <CircularProgress size={16} color="inherit" aria-hidden="true"/>
                             : <MusicIcon name={currentInView && isPlaying ? 'pause' : 'play'} size={18}/>}
-                    </IonButton>
-                    <IonButton fill="outline" size="small" onClick={() => load(true)} disabled={loading}>
+                    </Button>
+                    <Button variant="outlined" size="small" onClick={() => load(true)} disabled={loading}>
                         {loading ? '刷新中…' : '刷新'}
-                    </IonButton>
-                    <IonButton
-                        fill="outline"
+                    </Button>
+                    <Button
+                        ref={headerMenuBtnRef}
+                        variant="outlined"
                         size="small"
                         onClick={() => setHeaderMenuOpen((value) => !value)}
                         aria-label="更多操作"
+                        endIcon={<MoreHorizIcon/>}
                     >
                         更多
-                        <IonIcon slot="end" icon={ellipsisHorizontal}/>
-                    </IonButton>
+                    </Button>
                 </div>
             </div>
 
             <div className={`music-toolbar ${searchOpen || searching ? 'search-open' : ''}`}>
-                <IonButton
-                    fill="clear"
+                <IconButton
+                    color="primary"
                     size="small"
                     className="music-online-toggle"
                     onClick={() => openOnlineSearch(null)}
@@ -756,9 +758,9 @@ export default function MusicPage({status}) {
                     title="在线全网搜索下载歌曲"
                 >
                     <MusicIcon name="online" size={18}/>
-                </IonButton>
-                <IonButton
-                    fill="clear"
+                </IconButton>
+                <IconButton
+                    color="primary"
                     size="small"
                     className="music-search-toggle"
                     onClick={() => {
@@ -772,13 +774,13 @@ export default function MusicPage({status}) {
                     title={searchOpen || searching ? '关闭搜索' : '搜索音乐'}
                 >
                     <MusicIcon name={searchOpen || searching ? 'close' : 'search'} size={18}/>
-                </IonButton>
+                </IconButton>
                 <div className={`music-search ${searchOpen || searching ? 'is-open' : ''}`.trim()}>
-                    <IonSearchbar
-                        ref={searchInputRef}
+                    <TextField
+                        inputRef={searchInputRef}
                         className="jt-searchbar"
                         value={keyword}
-                        onIonInput={(event) => setKeyword(event.detail.value || '')}
+                        onChange={(event) => setKeyword(event.target.value || '')}
                         onKeyDown={(event) => {
                             if (event.key !== 'Escape') return;
                             if (keyword) {
@@ -788,8 +790,14 @@ export default function MusicPage({status}) {
                             }
                         }}
                         placeholder="搜索歌名、歌手、专辑或文件夹"
-                        debounce={0}
-                        aria-label="搜索歌名、歌手、专辑或文件夹"
+                        inputProps={{'aria-label': '搜索歌名、歌手、专辑或文件夹'}}
+                        InputProps={{
+                            startAdornment: (
+                                <InputAdornment position="start">
+                                    <SearchIcon fontSize="small" aria-hidden="true"/>
+                                </InputAdornment>
+                            ),
+                        }}
                     />
                 </div>
                 <div className="music-summary muted small">
@@ -799,39 +807,52 @@ export default function MusicPage({status}) {
 
             {folderPath && !searching ? (
                 <div className="music-folder-nav">
-                    <IonButton fill="clear" size="small" className="music-folder-back" onClick={goParentFolder} aria-label="返回上级文件夹">
-                        <IonIcon slot="start" icon={chevronBackOutline}/>
+                    <Button
+                        size="small"
+                        className="music-folder-back"
+                        onClick={goParentFolder}
+                        aria-label="返回上级文件夹"
+                        startIcon={<ChevronLeftIcon/>}
+                    >
                         返回
-                    </IonButton>
-                    <IonBreadcrumbs className="music-breadcrumb" aria-label="当前文件夹">
-                        <IonBreadcrumb
-                            href="#"
-                            active={false}
+                    </Button>
+                    <Breadcrumbs className="music-breadcrumb" aria-label="当前文件夹">
+                        <Link
+                            component="button"
+                            type="button"
+                            underline="hover"
+                            color="inherit"
                             onClick={(event) => {
                                 event.preventDefault();
                                 setFolderPath('');
                             }}
                         >
                             音乐
-                        </IonBreadcrumb>
+                        </Link>
                         {normalizeFolderPath(folderPath).split('/').filter(Boolean).map((part, index, parts) => {
                             const path = parts.slice(0, index + 1).join('/');
                             const last = index === parts.length - 1;
-                            return (
-                                <IonBreadcrumb
+                            return last ? (
+                                <Typography key={path} variant="body2" color="text.primary" className="music-breadcrumb-current">
+                                    {part}
+                                </Typography>
+                            ) : (
+                                <Link
                                     key={path}
-                                    href={last ? undefined : '#'}
-                                    active={last}
-                                    onClick={last ? undefined : (event) => {
+                                    component="button"
+                                    type="button"
+                                    underline="hover"
+                                    color="inherit"
+                                    onClick={(event) => {
                                         event.preventDefault();
                                         setFolderPath(path);
                                     }}
                                 >
                                     {part}
-                                </IonBreadcrumb>
+                                </Link>
                             );
                         })}
-                    </IonBreadcrumbs>
+                    </Breadcrumbs>
                 </div>
             ) : null}
 
@@ -840,45 +861,44 @@ export default function MusicPage({status}) {
             {message ? <div className={`banner ${messageKind}`}>{message}</div> : null}
             {loading && mergedTracks.length === 0 ? (
                 <div className="list-state list-state-card">
-                    <IonSpinner name="crescent"/>
+                    <CircularProgress size={22} aria-hidden="true"/>
                     <span>正在加载音乐…</span>
                 </div>
             ) : visibleTracks.length === 0 ? (
                 <div className="list-state list-state-card">
                     {keyword.trim() ? (
                         <>
-                            <IonIcon icon={searchOutline} className="list-state-icon" aria-hidden="true"/>
+                            <SearchIcon className="list-state-icon" style={{fontSize: 30}} aria-hidden="true"/>
                             <div className="list-state-title">没有找到匹配的音乐</div>
                             <div className="muted small">换个关键词试试，或清空搜索条件</div>
-                            <IonButton size="small" onClick={() => setKeyword('')}>清空搜索</IonButton>
+                            <Button size="small" variant="contained" onClick={() => setKeyword('')}>清空搜索</Button>
                         </>
                     ) : (
                         <>
-                            <IonIcon icon={musicalNotesOutline} className="list-state-icon" aria-hidden="true"/>
+                            <MusicNoteOutlinedIcon className="list-state-icon" style={{fontSize: 30}} aria-hidden="true"/>
                             <div className="list-state-title">音乐库为空</div>
                             <div className="muted small">请在「网盘」中上传音频文件到「音乐」目录，或直接在百度网盘 App 中增删文件</div>
-                            <IonButton size="small" onClick={() => load(true)} disabled={loading}>刷新</IonButton>
+                            <Button size="small" variant="contained" onClick={() => load(true)} disabled={loading}>刷新</Button>
                         </>
                     )}
                 </div>
             ) : (
-                <IonList inset className="music-list">
+                <List disablePadding className="music-list">
                     {listEntries.map((entry) => {
                         if (entry.type === 'folder') {
                             const folder = entry.folder;
                             return (
-                                <IonItem
+                                <ListItemButton
                                     key={`folder:${folder.path}`}
-                                    button
-                                    detail={false}
+                                    className="music-folder-row"
                                     onClick={() => openFolder(folder.path)}
                                 >
-                                    <IonIcon slot="start" icon={folderOpenOutline} color="primary" aria-hidden="true"/>
-                                    <IonLabel className="ion-text-wrap">
-                                        <h3>{folder.name}</h3>
-                                        <p>{folder.count} 首</p>
-                                    </IonLabel>
-                                </IonItem>
+                                    <FolderOpenIcon color="primary" className="music-folder-icon" aria-hidden="true"/>
+                                    <ListItemText
+                                        primary={<span className="music-folder-name">{folder.name}</span>}
+                                        secondary={<span className="music-folder-count">{folder.count} 首</span>}
+                                    />
+                                </ListItemButton>
                             );
                         }
                         const track = entry.track;
@@ -907,19 +927,17 @@ export default function MusicPage({status}) {
                         const statusColor = preparing
                             ? 'primary'
                             : current && playerError
-                                ? 'danger'
+                                ? 'error'
                                 : streaming
                                     ? (playing ? 'success' : 'warning')
-                                    : playing ? 'success' : 'medium';
+                                    : playing ? 'success' : 'default';
                         return (
-                            <IonItem
+                            <ListItemButton
                                 key={track.id}
-                                button
-                                detail={false}
                                 className={`music-row${current ? ' is-current' : ''}`}
                                 onClick={() => handleRowClick(track)}
                             >
-                                <div slot="start" className="music-row-art">
+                                <div className="music-row-art">
                                     <MusicArtwork track={track} size="row"/>
                                     {current ? (
                                         <span className="music-current-badge" aria-hidden="true">
@@ -927,27 +945,36 @@ export default function MusicPage({status}) {
                                         </span>
                                     ) : null}
                                 </div>
-                                <IonLabel className="ion-text-wrap music-row-main">
+                                <div className="music-row-main">
                                     <div className="music-row-title-line">
                                         <h3 className="music-row-title">{track.title || '未命名音乐'}</h3>
                                         {current ? (
-                                            <IonBadge color={statusColor} title={current && playerError ? playerError : undefined}>
-                                                {statusText}
-                                            </IonBadge>
+                                            <Chip
+                                                size="small"
+                                                className="music-pill"
+                                                color={statusColor}
+                                                label={statusText}
+                                                title={current && playerError ? playerError : undefined}
+                                            />
                                         ) : null}
                                     </div>
                                     <div className="music-row-sub">
                                         <span className="music-row-sub-text">{trackSubtitle(track)}</span>
-                                        <IonBadge
-                                            color={formatInfo.supported === false ? 'warning' : 'medium'}
+                                        <Chip
+                                            size="small"
+                                            className="music-pill"
+                                            color={formatInfo.supported === false ? 'warning' : 'default'}
+                                            label={`${String(track.format || 'audio').toUpperCase()}${formatInfo.supported === false ? ' !' : ''}`}
                                             title={formatInfo.hint || undefined}
-                                        >
-                                            {String(track.format || 'audio').toUpperCase()}{formatInfo.supported === false ? ' !' : ''}
-                                        </IonBadge>
+                                        />
                                         {qualityKnown ? (
-                                            <IonBadge color={qualityBadgeColor(quality.tier)} title={qualityTitle}>
-                                                {qualityTierLabel(quality.tier)}
-                                            </IonBadge>
+                                            <Chip
+                                                size="small"
+                                                className="music-pill"
+                                                color={qualityBadgeColor(quality.tier)}
+                                                label={qualityTierLabel(quality.tier)}
+                                                title={qualityTitle}
+                                            />
                                         ) : null}
                                         {Number(track.duration) > 0 ? (
                                             <span className="music-duration">{formatDurationSeconds(track.duration)}</span>
@@ -958,76 +985,100 @@ export default function MusicPage({status}) {
                                             {track.folder}
                                         </p>
                                     ) : null}
-                                </IonLabel>
-                                <IonButton
-                                    slot="end"
-                                    fill="clear"
-                                    color="medium"
+                                </div>
+                                <IconButton
                                     size="small"
                                     className="jt-more-btn"
                                     onClick={(event) => {
                                         event.stopPropagation();
+                                        rowMenuAnchorRef.current = event.currentTarget;
                                         setMenuTrackId(menuOpen ? '' : track.id);
                                     }}
                                     aria-label="歌曲操作"
                                 >
-                                    <IonIcon slot="icon-only" icon={ellipsisHorizontal}/>
-                                </IonButton>
-                            </IonItem>
+                                    <MoreHorizIcon/>
+                                </IconButton>
+                            </ListItemButton>
                         );
                     })}
-                </IonList>
+                </List>
             )}
 
-            <IonActionSheet
-                isOpen={headerMenuOpen}
-                header="更多操作"
-                buttons={[
-                    {
-                        text: `清理本地缓存（${cachedCount} 首${cacheStats.audioBytes > 0 ? ` · ${formatBytes(cacheStats.audioBytes)}` : ''}）`,
-                        role: 'destructive',
-                        disabled: !cacheStats.audioCount && !cacheStats.lyricCount && !cachedCount,
-                        handler: askClearCache,
-                    },
-                    {text: '取消', role: 'cancel'},
-                ]}
-                onDidDismiss={() => setHeaderMenuOpen(false)}
-            />
+            <Menu
+                open={headerMenuOpen}
+                anchorEl={headerMenuBtnRef.current}
+                onClose={() => setHeaderMenuOpen(false)}
+                className="music-more-menu"
+                anchorOrigin={{vertical: 'bottom', horizontal: 'right'}}
+                transformOrigin={{vertical: 'top', horizontal: 'right'}}
+            >
+                <Typography className="music-menu-header" variant="subtitle2" component="div">
+                    更多操作
+                </Typography>
+                <MenuItem
+                    onClick={askClearCache}
+                    disabled={!cacheStats.audioCount && !cacheStats.lyricCount && !cachedCount}
+                    sx={{color: 'error.main'}}
+                >
+                    {`清理本地缓存（${cachedCount} 首${cacheStats.audioBytes > 0 ? ` · ${formatBytes(cacheStats.audioBytes)}` : ''}）`}
+                </MenuItem>
+                <MenuItem onClick={() => setHeaderMenuOpen(false)}>取消</MenuItem>
+            </Menu>
 
-            <IonActionSheet
-                isOpen={!!menuTrack}
-                header={menuTrack ? (menuTrack.title || '未命名音乐') : ''}
-                subHeader={menuSubHeader}
-                buttons={menuTrack ? [
-                    {
-                        text: '重命名文件',
-                        disabled: renaming,
-                        handler: () => openRenameTrack(menuTrack),
-                    },
-                    {
-                        text: '编辑音频标签',
-                        disabled: !!tagEditor?.saving,
-                        handler: () => openTagEditor(menuTrack),
-                    },
-                    {
-                        text: '重新搜索',
-                        disabled: renaming,
-                        handler: () => openOnlineSearch(menuTrack),
-                    },
-                    ...(menuCached ? [{
-                        text: '删除本地缓存',
-                        role: 'destructive',
-                        handler: () => askRemoveCache(menuTrack),
-                    }] : []),
-                    {
-                        text: '删除音乐',
-                        role: 'destructive',
-                        handler: () => askDeleteTrack(menuTrack),
-                    },
-                    {text: '取消', role: 'cancel'},
-                ] : []}
-                onDidDismiss={() => setMenuTrackId('')}
-            />
+            <Menu
+                open={!!menuTrack}
+                anchorEl={rowMenuAnchorRef.current}
+                onClose={() => setMenuTrackId('')}
+                className="music-more-menu"
+                anchorOrigin={{vertical: 'bottom', horizontal: 'right'}}
+                transformOrigin={{vertical: 'top', horizontal: 'right'}}
+            >
+                {menuTrack ? (
+                    <>
+                        <Typography className="music-menu-header" variant="subtitle2" component="div">
+                            {menuTrack.title || '未命名音乐'}
+                        </Typography>
+                        {menuSubHeader ? (
+                            <Typography className="music-menu-subheader" variant="caption" component="div">
+                                {menuSubHeader}
+                            </Typography>
+                        ) : null}
+                        <MenuItem
+                            disabled={renaming}
+                            onClick={() => openRenameTrack(menuTrack)}
+                        >
+                            重命名文件
+                        </MenuItem>
+                        <MenuItem
+                            disabled={!!tagEditor?.saving}
+                            onClick={() => openTagEditor(menuTrack)}
+                        >
+                            编辑音频标签
+                        </MenuItem>
+                        <MenuItem
+                            disabled={renaming}
+                            onClick={() => openOnlineSearch(menuTrack)}
+                        >
+                            重新搜索
+                        </MenuItem>
+                        {menuCached ? (
+                            <MenuItem
+                                sx={{color: 'error.main'}}
+                                onClick={() => askRemoveCache(menuTrack)}
+                            >
+                                删除本地缓存
+                            </MenuItem>
+                        ) : null}
+                        <MenuItem
+                            sx={{color: 'error.main'}}
+                            onClick={() => askDeleteTrack(menuTrack)}
+                        >
+                            删除音乐
+                        </MenuItem>
+                        <MenuItem onClick={() => setMenuTrackId('')}>取消</MenuItem>
+                    </>
+                ) : null}
+            </Menu>
 
             <TagEditorModal
                 editor={tagEditor}

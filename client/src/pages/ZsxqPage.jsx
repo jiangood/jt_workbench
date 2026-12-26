@@ -1,31 +1,31 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {
-    IonActionSheet,
-    IonBadge,
-    IonButton,
-    IonCard,
-    IonCardContent,
-    IonIcon,
-    IonItem,
-    IonLabel,
-    IonList,
-    IonNote,
-    IonSearchbar,
-    IonSegment,
-    IonSegmentButton,
-    IonSpinner,
-    IonTextarea,
-    IonToggle,
-} from '@ionic/react';
-import {
-    albumsOutline,
-    arrowDownOutline,
-    arrowUpOutline,
-    chevronBackOutline,
-    chevronForwardOutline,
-    ellipsisHorizontal,
-    openOutline,
-} from 'ionicons/icons';
+import Button from '@mui/material/Button';
+import Card from '@mui/material/Card';
+import CardContent from '@mui/material/CardContent';
+import Chip from '@mui/material/Chip';
+import CircularProgress from '@mui/material/CircularProgress';
+import Divider from '@mui/material/Divider';
+import InputAdornment from '@mui/material/InputAdornment';
+import List from '@mui/material/List';
+import ListItem from '@mui/material/ListItem';
+import ListItemButton from '@mui/material/ListItemButton';
+import ListItemIcon from '@mui/material/ListItemIcon';
+import ListSubheader from '@mui/material/ListSubheader';
+import Menu from '@mui/material/Menu';
+import MenuItem from '@mui/material/MenuItem';
+import Switch from '@mui/material/Switch';
+import TextField from '@mui/material/TextField';
+import ToggleButton from '@mui/material/ToggleButton';
+import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
+import Typography from '@mui/material/Typography';
+import ArrowDownwardOutlinedIcon from '@mui/icons-material/ArrowDownwardOutlined';
+import ArrowUpwardOutlinedIcon from '@mui/icons-material/ArrowUpwardOutlined';
+import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
+import ChevronRightIcon from '@mui/icons-material/ChevronRight';
+import CollectionsOutlinedIcon from '@mui/icons-material/CollectionsOutlined';
+import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
+import OpenInNewIcon from '@mui/icons-material/OpenInNew';
+import SearchIcon from '@mui/icons-material/Search';
 import {save} from '@tauri-apps/plugin-dialog';
 import {api, errorText} from '../api.js';
 import {formatBytes} from '../notes.js';
@@ -127,9 +127,9 @@ function ImageGrid({keys, onPreview, small = false}) {
 }
 
 const TAG_COLORS = {
-    deleted: 'medium',
-    owner: 'danger',
-    qa: 'tertiary',
+    deleted: 'default',
+    owner: 'error',
+    qa: 'secondary',
     digest: 'warning',
     comment: 'success',
     answered: 'success',
@@ -138,9 +138,12 @@ const TAG_COLORS = {
 
 function TopicTag({kind, children}) {
     return (
-        <IonBadge color={TAG_COLORS[kind] || 'medium'} className="zsxq-tag">
-            {children}
-        </IonBadge>
+        <Chip
+            label={children}
+            color={TAG_COLORS[kind] || 'default'}
+            size="small"
+            className="zsxq-tag"
+        />
     );
 }
 
@@ -166,12 +169,20 @@ function TopicCard({item, onOpen}) {
     const images = topicImages(item);
     const isOwner = !!item.groupOwner && item.author === item.groupOwner;
     return (
-        <IonCard
-            button
+        <Card
+            variant="outlined"
             className={`zsxq-post-card${isOwner ? ' is-owner' : ''}`}
             onClick={() => onOpen(item)}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    onOpen(item);
+                }
+            }}
         >
-            <IonCardContent>
+            <CardContent className="zsxq-card-content">
                 <div className="zsxq-post-head">
                     <div className="zsxq-post-author">
                         <span className="zsxq-author-name">{item.author || '匿名'}</span>
@@ -204,8 +215,8 @@ function TopicCard({item, onOpen}) {
                             : ''}
                     </span>
                 </div>
-            </IonCardContent>
-        </IonCard>
+            </CardContent>
+        </Card>
     );
 }
 
@@ -243,8 +254,10 @@ export default function ZsxqPage({onNavigate}) {
     const [imagePreview, setImagePreview] = useState(null);
     const detailSeqRef = useRef(0);
     const lastDetailIdRef = useRef('');
+    const detailMenuButtonRef = useRef(null);
 
     const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
+    const headerMenuButtonRef = useRef(null);
     const [cloudPullBusy, setCloudPullBusy] = useState(false);
     const [syncBusy, setSyncBusy] = useState(false);
     const [syncProgress, setSyncProgress] = useState('');
@@ -820,7 +833,7 @@ export default function ZsxqPage({onNavigate}) {
         return (
             <div className="page-pad zsxq-page">
                 <div className="list-state">
-                    <IonSpinner name="crescent"/>
+                    <CircularProgress size={24} aria-hidden="true"/>
                     <span>正在读取知识星球数据…</span>
                 </div>
             </div>
@@ -837,35 +850,41 @@ export default function ZsxqPage({onNavigate}) {
                     </div>
                 </div>
                 {message ? <div className={`banner ${messageKind}`}>{message}</div> : null}
-                <IonCard className="zsxq-setup">
+                <Card variant="outlined" className="zsxq-setup">
                     <h3>连接知识星球</h3>
                     <ol className="zsxq-setup-steps">
                         <li>获取知识星球访问 Token（例如授权得到的 access token）。</li>
                         <li>粘贴到下方并保存；客户端会把它作为请求头 <code>authorization</code> 直连 <code>api.zsxq.com</code>（也兼容 <code>Bearer</code> 前缀或含 <code>zsxq_access_token</code> 的 Cookie 文本）。</li>
                         <li>Token 会保存到百度网盘应用目录 <code>.db/知识星球/config.json</code>（本机保留一份缓存），供客户端同步使用。</li>
                     </ol>
-                    <IonTextarea
+                    <TextField
                         className="jt-input zsxq-cookie-input"
-                        fill="outline"
+                        fullWidth
+                        multiline
                         rows={4}
                         value={cookieInput}
-                        onIonInput={(event) => setCookieInput(event.detail.value || '')}
+                        onChange={(event) => setCookieInput(event.target.value || '')}
                         placeholder="粘贴知识星球 Token"
-                        spellcheck={false}
+                        slotProps={{htmlInput: {spellCheck: false}}}
                     />
                     {configError ? <div className="form-error">{configError}</div> : null}
                     <div className="actions">
-                        <IonButton size="small" onClick={saveConfig} disabled={configSaving}>
+                        <Button variant="contained" size="small" onClick={saveConfig} disabled={configSaving}>
                             {configSaving ? '保存中…' : '保存 Token'}
-                        </IonButton>
-                        <IonButton fill="outline" size="small" onClick={refreshAll} disabled={cloudPullBusy || configSaving}>
+                        </Button>
+                        <Button
+                            variant="outlined"
+                            size="small"
+                            onClick={refreshAll}
+                            disabled={cloudPullBusy || configSaving}
+                        >
                             {cloudPullBusy ? '读取中…' : '从百度网盘恢复'}
-                        </IonButton>
+                        </Button>
                     </div>
                     <div className="field-hint zsxq-setup-hint">
                         打开本页时会从百度网盘读取 <code>.db/知识星球/config.json</code> 与已同步内容，也可点击「从百度网盘恢复」重试。本页不会自动同步帖子，点击「同步」拉取最新内容，或点击「刷新」拉取网盘共享数据；同步结果会回写百度网盘。同步内置请求间隔与风控冷却保护：若接口返回 1059 会自动暂停进入冷却。
                     </div>
-                </IonCard>
+                </Card>
             </div>
         );
     }
@@ -880,42 +899,58 @@ export default function ZsxqPage({onNavigate}) {
         return (
             <div className="page-pad zsxq-page zsxq-detail-page">
                 <div className="zsxq-detail-top">
-                    <IonButton fill="clear" size="small" className="zsxq-back-btn" onClick={closeDetail}>
-                        <IonIcon slot="start" icon={chevronBackOutline}/>
+                    <Button
+                        variant="text"
+                        size="small"
+                        className="zsxq-back-btn"
+                        onClick={closeDetail}
+                        startIcon={<ChevronLeftIcon/>}
+                    >
                         返回
-                    </IonButton>
+                    </Button>
                     <div className="zsxq-detail-top-actions">
                         {detail ? (
                             <>
-                                <IonButton fill="outline" size="small" onClick={syncCurrentTopic} disabled={syncTopicBusy || effectivelyBusy}>
+                                <Button
+                                    variant="outlined"
+                                    size="small"
+                                    onClick={syncCurrentTopic}
+                                    disabled={syncTopicBusy || effectivelyBusy}
+                                >
                                     {syncTopicBusy ? '同步中…' : '同步此话题'}
-                                </IonButton>
-                                <IonButton
-                                    fill="outline"
+                                </Button>
+                                <Button
+                                    ref={detailMenuButtonRef}
+                                    variant="outlined"
                                     size="small"
                                     onClick={() => setDetailMenuOpen((value) => !value)}
                                     aria-label="更多操作"
+                                    endIcon={<MoreHorizIcon/>}
                                 >
                                     更多
-                                    <IonIcon slot="end" icon={ellipsisHorizontal}/>
-                                </IonButton>
+                                </Button>
                             </>
                         ) : null}
                     </div>
                 </div>
-                <IonActionSheet
-                    isOpen={detailMenuOpen}
-                    header={detail?.title || '帖子操作'}
-                    buttons={[
-                        {text: '删除帖子', role: 'destructive', handler: askDeleteTopic},
-                        {text: '取消', role: 'cancel'},
-                    ]}
-                    onDidDismiss={() => setDetailMenuOpen(false)}
-                />
+                <Menu
+                    open={detailMenuOpen}
+                    anchorEl={detailMenuButtonRef.current}
+                    onClose={() => setDetailMenuOpen(false)}
+                    anchorOrigin={{vertical: 'bottom', horizontal: 'right'}}
+                    transformOrigin={{vertical: 'top', horizontal: 'right'}}
+                >
+                    <ListSubheader className="zsxq-menu-header">
+                        {detail?.title || '帖子操作'}
+                    </ListSubheader>
+                    <MenuItem className="zsxq-menu-danger" onClick={askDeleteTopic}>删除帖子</MenuItem>
+                    <Divider/>
+                    <MenuItem onClick={() => setDetailMenuOpen(false)}>取消</MenuItem>
+                </Menu>
                 {message ? <div className={`banner ${messageKind}`}>{message}</div> : null}
                 {detailLoading ? (
                     <div className="list-state">
-                        <IonSpinner name="crescent"/>
+                        <CircularProgress size={24} aria-hidden="true"/>
                         <span>正在加载帖子…</span>
                     </div>
                 ) : detailError ? (
@@ -923,180 +958,196 @@ export default function ZsxqPage({onNavigate}) {
                         <h3>无法打开帖子</h3>
                         <p>{detailError}</p>
                         <div className="actions">
-                            <IonButton fill="outline" size="small" onClick={closeDetail}>返回</IonButton>
-                            <IonButton size="small" onClick={() => openTopic(lastDetailIdRef.current)}>重试</IonButton>
+                            <Button variant="outlined" size="small" onClick={closeDetail}>返回</Button>
+                            <Button variant="contained" size="small" onClick={() => openTopic(lastDetailIdRef.current)}>
+                                重试
+                            </Button>
                         </div>
                     </div>
                 ) : detail ? (
                     <>
-                        <IonCard className={`zsxq-post-detail${detail.groupOwner && detail.author === detail.groupOwner ? ' is-owner' : ''}`}>
-                            <IonCardContent>
-                            <div className="zsxq-post-head">
-                                <div className="zsxq-post-author">
-                                    <span className="zsxq-author-name">{detail.author || '匿名'}</span>
-                                    <TopicTags topic={detail}/>
+                        <Card
+                            variant="outlined"
+                            className={`zsxq-post-detail${detail.groupOwner && detail.author === detail.groupOwner ? ' is-owner' : ''}`}
+                        >
+                            <CardContent className="zsxq-card-content">
+                                <div className="zsxq-post-head">
+                                    <div className="zsxq-post-author">
+                                        <span className="zsxq-author-name">{detail.author || '匿名'}</span>
+                                        <TopicTags topic={detail}/>
+                                    </div>
+                                    <span className="zsxq-post-time">{formatZsxqTime(detail.sourceCreateTime)}</span>
                                 </div>
-                                <span className="zsxq-post-time">{formatZsxqTime(detail.sourceCreateTime)}</span>
-                            </div>
-                            <div className="zsxq-post-meta">
-                                {detail.groupName ? <span>{detail.groupName}</span> : null}
-                                {Number(detail.likesCount) > 0 ? <span>赞 {detail.likesCount}</span> : null}
-                                {Number(detail.commentCount) > 0 ? <span>评论 {detail.commentCount}</span> : null}
-                                {detail.lastCommentTime ? <span>最近回复 {formatZsxqTime(detail.lastCommentTime)}</span> : null}
-                                {sourceUrl ? (
-                                    <IonButton
-                                        fill="clear"
-                                        size="small"
-                                        className="link-btn"
-                                        onClick={() => api.openExternal(sourceUrl).catch(() => {})}
-                                    >
-                                        原文链接
-                                        <IonIcon slot="end" icon={openOutline}/>
-                                    </IonButton>
-                                ) : null}
-                            </div>
+                                <div className="zsxq-post-meta">
+                                    {detail.groupName ? <span>{detail.groupName}</span> : null}
+                                    {Number(detail.likesCount) > 0 ? <span>赞 {detail.likesCount}</span> : null}
+                                    {Number(detail.commentCount) > 0 ? <span>评论 {detail.commentCount}</span> : null}
+                                    {detail.lastCommentTime ? <span>最近回复 {formatZsxqTime(detail.lastCommentTime)}</span> : null}
+                                    {sourceUrl ? (
+                                        <Button
+                                            variant="text"
+                                            size="small"
+                                            className="link-btn"
+                                            onClick={() => api.openExternal(sourceUrl).catch(() => {})}
+                                            endIcon={<OpenInNewIcon fontSize="small"/>}
+                                        >
+                                            原文链接
+                                        </Button>
+                                    ) : null}
+                                </div>
 
-                            {isQaDetail ? (
-                                <div className="zsxq-qa">
-                                    <div className="zsxq-qa-block">
-                                        <div className="zsxq-qa-head">
-                                            <TopicTag kind="qa">问答</TopicTag>
-                                            <span className="zsxq-qa-label">提问人 {detail.author || '匿名'}</span>
-                                            {detail.questionee ? <span className="zsxq-qa-label">被提问人 {detail.questionee}</span> : null}
-                                            <TopicTag kind={detail.answered ? 'answered' : 'waiting'}>
-                                                {detail.answered ? '已回答' : '等待回答'}
-                                            </TopicTag>
+                                {isQaDetail ? (
+                                    <div className="zsxq-qa">
+                                        <div className="zsxq-qa-block">
+                                            <div className="zsxq-qa-head">
+                                                <TopicTag kind="qa">问答</TopicTag>
+                                                <span className="zsxq-qa-label">提问人 {detail.author || '匿名'}</span>
+                                                {detail.questionee ? <span className="zsxq-qa-label">被提问人 {detail.questionee}</span> : null}
+                                                <TopicTag kind={detail.answered ? 'answered' : 'waiting'}>
+                                                    {detail.answered ? '已回答' : '等待回答'}
+                                                </TopicTag>
+                                            </div>
+                                            {detail.questionText || detail.digest ? (
+                                                <div className="zsxq-qa-text">
+                                                    <RichText raw={detail.questionText || detail.digest}/>
+                                                </div>
+                                            ) : null}
                                         </div>
-                                        {detail.questionText || detail.digest ? (
-                                            <div className="zsxq-qa-text">
-                                                <RichText raw={detail.questionText || detail.digest}/>
+                                        {(detail.answered && (detail.answerOwner || detail.answerText)) && detail.answerText ? (
+                                            <div className="zsxq-qa-block is-answer">
+                                                <div className="zsxq-qa-head">
+                                                    <TopicTag kind="answered">回答</TopicTag>
+                                                    {detail.answerOwner ? (
+                                                        <span className="zsxq-qa-label">回答人 {detail.answerOwner}</span>
+                                                    ) : null}
+                                                </div>
+                                                <div className="zsxq-qa-text">
+                                                    <RichText raw={detail.answerText}/>
+                                                </div>
                                             </div>
                                         ) : null}
                                     </div>
-                                    {(detail.answered && (detail.answerOwner || detail.answerText)) && detail.answerText ? (
-                                        <div className="zsxq-qa-block is-answer">
-                                            <div className="zsxq-qa-head">
-                                                <TopicTag kind="answered">回答</TopicTag>
-                                                {detail.answerOwner ? (
-                                                    <span className="zsxq-qa-label">回答人 {detail.answerOwner}</span>
-                                                ) : null}
-                                            </div>
-                                            <div className="zsxq-qa-text">
-                                                <RichText raw={detail.answerText}/>
-                                            </div>
+                                ) : null}
+
+                                {articleHtml ? (
+                                    <>
+                                        {detail.articleTitle && !isQaDetail ? (
+                                            <h1 className="zsxq-article-title">{detail.articleTitle}</h1>
+                                        ) : null}
+                                        <div
+                                            className="zsxq-article-content"
+                                            onClick={handleArticleClick}
+                                            dangerouslySetInnerHTML={{__html: articleHtml}}
+                                        />
+                                    </>
+                                ) : !isQaDetail ? (
+                                    detail.digest ? (
+                                        <div className="zsxq-post-text">
+                                            <RichText raw={detail.digest}/>
                                         </div>
-                                    ) : null}
-                                </div>
-                            ) : null}
+                                    ) : null
+                                ) : null}
 
-                            {articleHtml ? (
-                                <>
-                                    {detail.articleTitle && !isQaDetail ? (
-                                        <h1 className="zsxq-article-title">{detail.articleTitle}</h1>
-                                    ) : null}
-                                    <div
-                                        className="zsxq-article-content"
-                                        onClick={handleArticleClick}
-                                        dangerouslySetInnerHTML={{__html: articleHtml}}
-                                    />
-                                </>
-                            ) : !isQaDetail ? (
-                                detail.digest ? (
-                                    <div className="zsxq-post-text">
-                                        <RichText raw={detail.digest}/>
-                                    </div>
-                                ) : null
-                            ) : null}
+                                {isQaDetail || (!articleHtml && detailImages.length) || (articleHtml && !articleHasImages && detailImages.length) ? (
+                                    <ImageGrid keys={detailImages} onPreview={setImagePreview}/>
+                                ) : null}
 
-                            {isQaDetail || (!articleHtml && detailImages.length) || (articleHtml && !articleHasImages && detailImages.length) ? (
-                                <ImageGrid keys={detailImages} onPreview={setImagePreview}/>
-                            ) : null}
-
-                            {Array.isArray(detail.files) && detail.files.length ? (
-                                <div className="zsxq-post-files">
-                                    <div className="zsxq-post-files-head">附件 {detail.files.length}</div>
-                                    <IonList lines="full" className="zsxq-file-list">
-                                        {detail.files.map((file) => {
-                                            const busy = downloadingFile === file.fileId;
-                                            return (
-                                                <IonItem key={file.fileId}>
-                                                    <IonLabel className="ion-text-wrap">
-                                                        <h3>{file.name || file.fileId || '附件'}</h3>
-                                                        <p>{formatBytes(file.size)}</p>
-                                                    </IonLabel>
-                                                    <IonButton
-                                                        slot="end"
-                                                        fill="clear"
-                                                        size="small"
-                                                        onClick={() => downloadFile(file)}
-                                                        disabled={!!downloadingFile}
-                                                    >
-                                                        {busy ? <IonSpinner name="crescent" style={{width: 14, height: 14}}/> : '下载'}
-                                                    </IonButton>
-                                                </IonItem>
-                                            );
-                                        })}
-                                    </IonList>
-                                </div>
-                            ) : null}
-                            </IonCardContent>
-                        </IonCard>
-
-                        {commentsInfo.all.length ? (
-                            <IonCard className="zsxq-comments">
-                                <IonCardContent>
-                                <div className="zsxq-comments-head">
-                                    <h3>评论（{commentsInfo.all.length}）</h3>
-                                    {commentsInfo.ownerCount > 0 ? (
-                                        <div className="zsxq-switch">
-                                            <IonToggle
-                                                checked={detailOwnerOnly}
-                                                onIonChange={(event) => setDetailOwnerOnly(event.detail.checked)}
-                                                aria-label="只看星主"
-                                            />
-                                            <span>只看星主（{commentsInfo.ownerCount}）</span>
-                                        </div>
-                                    ) : null}
-                                </div>
-                                <div className="zsxq-comment-list">
-                                    {(commentsExpanded ? commentsInfo.top : commentsInfo.top.slice(0, 12)).map((comment) => renderComment(comment))}
-                                </div>
-                                {commentsInfo.top.length > 12 ? (
-                                    <div className="zsxq-comments-more">
-                                        <IonButton fill="outline" size="small" onClick={() => setCommentsExpanded((value) => !value)}>
-                                            {commentsExpanded ? '收起评论' : `展开全部 ${commentsInfo.top.length} 条评论`}
-                                        </IonButton>
+                                {Array.isArray(detail.files) && detail.files.length ? (
+                                    <div className="zsxq-post-files">
+                                        <div className="zsxq-post-files-head">附件 {detail.files.length}</div>
+                                        <List className="zsxq-file-list" disablePadding>
+                                            {detail.files.map((file) => {
+                                                const busy = downloadingFile === file.fileId;
+                                                return (
+                                                    <ListItem key={file.fileId} className="zsxq-file-item" divider>
+                                                        <div className="zsxq-file-text">
+                                                            <Typography component="h3" variant="body2">
+                                                                {file.name || file.fileId || '附件'}
+                                                            </Typography>
+                                                            <Typography component="p" variant="caption">
+                                                                {formatBytes(file.size)}
+                                                            </Typography>
+                                                        </div>
+                                                        <Button
+                                                            variant="text"
+                                                            size="small"
+                                                            onClick={() => downloadFile(file)}
+                                                            disabled={!!downloadingFile}
+                                                        >
+                                                            {busy
+                                                                ? <CircularProgress size={14} aria-hidden="true"/>
+                                                                : '下载'}
+                                                        </Button>
+                                                    </ListItem>
+                                                );
+                                            })}
+                                        </List>
                                     </div>
                                 ) : null}
-                                </IonCardContent>
-                            </IonCard>
+                            </CardContent>
+                        </Card>
+
+                        {commentsInfo.all.length ? (
+                            <Card variant="outlined" className="zsxq-comments">
+                                <CardContent className="zsxq-card-content">
+                                    <div className="zsxq-comments-head">
+                                        <h3>评论（{commentsInfo.all.length}）</h3>
+                                        {commentsInfo.ownerCount > 0 ? (
+                                            <div className="zsxq-switch">
+                                                <Switch
+                                                    checked={detailOwnerOnly}
+                                                    onChange={(event) => setDetailOwnerOnly(event.target.checked)}
+                                                    size="small"
+                                                    slotProps={{input: {'aria-label': '只看星主'}}}
+                                                />
+                                                <span>只看星主（{commentsInfo.ownerCount}）</span>
+                                            </div>
+                                        ) : null}
+                                    </div>
+                                    <div className="zsxq-comment-list">
+                                        {(commentsExpanded ? commentsInfo.top : commentsInfo.top.slice(0, 12)).map((comment) => renderComment(comment))}
+                                    </div>
+                                    {commentsInfo.top.length > 12 ? (
+                                        <div className="zsxq-comments-more">
+                                            <Button
+                                                variant="outlined"
+                                                size="small"
+                                                onClick={() => setCommentsExpanded((value) => !value)}
+                                            >
+                                                {commentsExpanded ? '收起评论' : `展开全部 ${commentsInfo.top.length} 条评论`}
+                                            </Button>
+                                        </div>
+                                    ) : null}
+                                </CardContent>
+                            </Card>
                         ) : (
                             <div className="muted small zsxq-no-comments">暂无评论</div>
                         )}
 
                         {openedColumn && toc.length ? (
                             <div className="zsxq-article-nav">
-                                <IonButton
-                                    fill="outline"
+                                <Button
+                                    variant="outlined"
                                     size="small"
                                     onClick={() => prevEntry && openTopic(prevEntry.id)}
                                     disabled={!prevEntry}
+                                    startIcon={<ChevronLeftIcon/>}
                                 >
-                                    <IonIcon slot="start" icon={chevronBackOutline}/>
                                     上一篇
-                                </IonButton>
+                                </Button>
                                 <span className="muted small">
                                     {columnIndex >= 0 ? `${columnIndex + 1} / ${toc.length}` : ''}
                                 </span>
-                                <IonButton
-                                    fill="outline"
+                                <Button
+                                    variant="outlined"
                                     size="small"
+                                    className="zsxq-article-next"
                                     onClick={() => nextEntry && openTopic(nextEntry.id)}
                                     disabled={!nextEntry}
+                                    endIcon={<ChevronRightIcon/>}
                                 >
                                     下一篇
-                                    <IonIcon slot="end" icon={chevronForwardOutline}/>
-                                </IonButton>
+                                </Button>
                             </div>
                         ) : null}
                     </>
@@ -1106,7 +1157,7 @@ export default function ZsxqPage({onNavigate}) {
                     title="图片预览"
                     width={920}
                     onClose={() => setImagePreview(null)}
-                    footer={<IonButton fill="clear" onClick={() => setImagePreview(null)}>关闭</IonButton>}
+                    footer={<Button onClick={() => setImagePreview(null)}>关闭</Button>}
                 >
                     <div className="zsxq-image-preview">
                         {imagePreview ? <img src={imagePreview} alt="预览"/> : null}
@@ -1121,10 +1172,15 @@ export default function ZsxqPage({onNavigate}) {
         return (
             <div className="page-pad zsxq-page">
                 <div className="zsxq-detail-top">
-                    <IonButton fill="clear" size="small" className="zsxq-back-btn" onClick={closeColumn}>
-                        <IonIcon slot="start" icon={chevronBackOutline}/>
+                    <Button
+                        variant="text"
+                        size="small"
+                        className="zsxq-back-btn"
+                        onClick={closeColumn}
+                        startIcon={<ChevronLeftIcon/>}
+                    >
                         返回
-                    </IonButton>
+                    </Button>
                     <div className="zsxq-detail-title">
                         <h2>{openedColumn.name || '专栏'}</h2>
                         <p className="muted small">
@@ -1138,34 +1194,38 @@ export default function ZsxqPage({onNavigate}) {
                 ) : null}
                 {tocLoading ? (
                     <div className="list-state">
-                        <IonSpinner name="crescent"/>
+                        <CircularProgress size={24} aria-hidden="true"/>
                         <span>正在加载专栏目录…</span>
                     </div>
                 ) : tocError ? (
                     <div className="empty-panel">
                         <p>{tocError}</p>
-                        <IonButton fill="outline" size="small" onClick={() => loadToc(openedColumn)}>重试</IonButton>
+                        <Button variant="outlined" size="small" onClick={() => loadToc(openedColumn)}>重试</Button>
                     </div>
                 ) : toc.length === 0 ? (
                     <div className="list-state">
-                        <IonIcon icon={albumsOutline} aria-hidden="true"/>
+                        <CollectionsOutlinedIcon className="zsxq-toc-empty-icon" aria-hidden="true"/>
                         <span>暂无专栏文章，等待同步任务拉取专栏内容。</span>
                     </div>
                 ) : (
-                    <IonList inset className="zsxq-toc-list">
+                    <List className="zsxq-toc-list" disablePadding>
                         {toc.map((entry, index) => (
-                            <IonItem key={entry.id} button detail={false} onClick={() => openTopic(entry.id)}>
-                                <IonNote slot="start" className="zsxq-toc-index">{index + 1}</IonNote>
-                                <IonLabel className="ion-text-wrap">
-                                    <h3 className="zsxq-toc-title">
-                                        {entry.deleted ? <TopicTag kind="deleted">已删除</TopicTag> : null}
-                                        {entry.title || '无标题'}
-                                    </h3>
-                                    <p>{formatZsxqTime(entry.sourceCreateTime)}</p>
-                                </IonLabel>
-                            </IonItem>
+                            <ListItem key={entry.id} disablePadding divider>
+                                <ListItemButton className="zsxq-toc-item" onClick={() => openTopic(entry.id)}>
+                                    <span className="zsxq-toc-index">{index + 1}</span>
+                                    <div className="zsxq-toc-main">
+                                        <Typography component="h3" variant="body2" className="zsxq-toc-title">
+                                            {entry.deleted ? <TopicTag kind="deleted">已删除</TopicTag> : null}
+                                            {entry.title || '无标题'}
+                                        </Typography>
+                                        <Typography component="p" variant="caption" className="zsxq-toc-time">
+                                            {formatZsxqTime(entry.sourceCreateTime)}
+                                        </Typography>
+                                    </div>
+                                </ListItemButton>
+                            </ListItem>
                         ))}
-                    </IonList>
+                    </List>
                 )}
             </div>
         );
@@ -1182,55 +1242,71 @@ export default function ZsxqPage({onNavigate}) {
                     </p>
                 </div>
                 <div className="zsxq-header-actions">
-                    <IonButton fill="outline" size="small" onClick={refreshAll} disabled={cloudPullBusy || syncBusy || listInitial || tocLoading}>
+                    <Button
+                        variant="outlined"
+                        size="small"
+                        onClick={refreshAll}
+                        disabled={cloudPullBusy || syncBusy || listInitial || tocLoading}
+                    >
                         {cloudPullBusy ? '读取中…' : '刷新'}
-                    </IonButton>
+                    </Button>
                     {overview?.configured ? (
-                        <IonButton size="small" onClick={() => runSync('incremental')} disabled={syncBusy}>
+                        <Button
+                            variant="contained"
+                            size="small"
+                            onClick={() => runSync('incremental')}
+                            disabled={syncBusy}
+                        >
                             {syncBusy ? '同步中…' : '同步'}
-                        </IonButton>
+                        </Button>
                     ) : (
-                        <IonButton size="small" onClick={openConfigModal}>配置 Token</IonButton>
+                        <Button variant="contained" size="small" onClick={openConfigModal}>配置 Token</Button>
                     )}
                     {syncBusy ? (
-                        <IonButton fill="outline" color="danger" size="small" onClick={cancelSync}>取消</IonButton>
+                        <Button variant="outlined" color="error" size="small" onClick={cancelSync}>取消</Button>
                     ) : null}
-                    <IonButton
-                        fill="outline"
+                    <Button
+                        ref={headerMenuButtonRef}
+                        variant="outlined"
                         size="small"
                         onClick={() => setHeaderMenuOpen((value) => !value)}
                         disabled={effectivelyBusy}
                         aria-label="更多操作"
+                        endIcon={<MoreHorizIcon/>}
                     >
                         更多
-                        <IonIcon slot="end" icon={ellipsisHorizontal}/>
-                    </IonButton>
+                    </Button>
                 </div>
             </div>
-            <IonActionSheet
-                isOpen={headerMenuOpen}
-                header="更多操作"
-                buttons={[
-                    {
-                        text: '历史回填',
-                        disabled: effectivelyBusy || !overview?.configured,
-                        handler: () => void runSync('backfill'),
-                    },
-                    {text: '配置 Token', handler: openConfigModal},
-                    ...(overview?.configured ? [{
-                        text: '清除 Token',
-                        role: 'destructive',
-                        handler: askClearConfig,
-                    }] : []),
-                    ...(totalTopics > 0 || columns.length > 0 ? [{
-                        text: '清空已同步数据',
-                        role: 'destructive',
-                        handler: askClearData,
-                    }] : []),
-                    {text: '取消', role: 'cancel'},
-                ]}
-                onDidDismiss={() => setHeaderMenuOpen(false)}
-            />
+            <Menu
+                open={headerMenuOpen}
+                anchorEl={headerMenuButtonRef.current}
+                onClose={() => setHeaderMenuOpen(false)}
+                anchorOrigin={{vertical: 'bottom', horizontal: 'right'}}
+                transformOrigin={{vertical: 'top', horizontal: 'right'}}
+            >
+                <ListSubheader className="zsxq-menu-header">
+                    更多操作
+                </ListSubheader>
+                <MenuItem
+                    disabled={effectivelyBusy || !overview?.configured}
+                    onClick={() => {
+                        setHeaderMenuOpen(false);
+                        void runSync('backfill');
+                    }}
+                >
+                    历史回填
+                </MenuItem>
+                <MenuItem onClick={openConfigModal}>配置 Token</MenuItem>
+                {overview?.configured ? (
+                    <MenuItem className="zsxq-menu-danger" onClick={askClearConfig}>清除 Token</MenuItem>
+                ) : null}
+                {totalTopics > 0 || columns.length > 0 ? (
+                    <MenuItem className="zsxq-menu-danger" onClick={askClearData}>清空已同步数据</MenuItem>
+                ) : null}
+                <Divider/>
+                <MenuItem onClick={() => setHeaderMenuOpen(false)}>取消</MenuItem>
+            </Menu>
 
             {overview?.cooldownMinutes > 0 ? (
                 <div className="banner warn">
@@ -1245,7 +1321,7 @@ export default function ZsxqPage({onNavigate}) {
             ) : null}
             {effectivelyBusy ? (
                 <div className="banner info zsxq-sync-progress">
-                    <IonSpinner name="crescent" style={{width: 14, height: 14}}/>
+                    <CircularProgress size={14} aria-hidden="true"/>
                     <span>{syncProgress || (backendRunning ? '后台同步进行中…' : '正在同步…')}</span>
                 </div>
             ) : null}
@@ -1253,51 +1329,75 @@ export default function ZsxqPage({onNavigate}) {
             {listError ? <div className="banner error">{listError}</div> : null}
 
             <div className="zsxq-toolbar">
-                <IonSegment
+                <ToggleButtonGroup
+                    exclusive
+                    size="small"
                     className="zsxq-tabs jt-segment"
                     value={tab}
-                    onIonChange={(event) => setTab(event.detail.value || 'feed')}
+                    onChange={(event, value) => {
+                        if (value) setTab(value);
+                    }}
+                    aria-label="知识星球视图"
                 >
-                    <IonSegmentButton value="feed"><span>动态</span></IonSegmentButton>
-                    <IonSegmentButton value="columns"><span>专栏</span></IonSegmentButton>
-                </IonSegment>
+                    <ToggleButton value="feed">动态</ToggleButton>
+                    <ToggleButton value="columns">专栏</ToggleButton>
+                </ToggleButtonGroup>
                 {tab === 'feed' ? (
                     <>
-                        <IonSearchbar
+                        <TextField
                             className="jt-searchbar zsxq-search"
                             value={keyword}
-                            onIonInput={(event) => setKeyword(event.detail.value || '')}
+                            onChange={(event) => setKeyword(event.target.value || '')}
                             placeholder="搜索帖子内容"
-                            debounce={0}
+                            slotProps={{
+                                input: {
+                                    startAdornment: (
+                                        <InputAdornment position="start">
+                                            <SearchIcon fontSize="small"/>
+                                        </InputAdornment>
+                                    ),
+                                },
+                            }}
                         />
                         <div className="zsxq-switch">
-                            <IonToggle
+                            <Switch
                                 checked={ownerOnly}
-                                onIonChange={(event) => setOwnerOnly(event.detail.checked)}
-                                aria-label="只看星主"
+                                onChange={(event) => setOwnerOnly(event.target.checked)}
+                                size="small"
+                                slotProps={{input: {'aria-label': '只看星主'}}}
                             />
                             <span>只看星主</span>
                         </div>
-                        <IonButton
-                            fill="outline"
+                        <Button
+                            variant="outlined"
                             size="small"
                             className="zsxq-sort-btn"
                             onClick={() => setSortAsc((value) => !value)}
                             title={sortAsc ? '发布时间：正序' : '发布时间：倒序'}
+                            startIcon={sortAsc
+                                ? <ArrowUpwardOutlinedIcon fontSize="small"/>
+                                : <ArrowDownwardOutlinedIcon fontSize="small"/>}
                         >
-                            <IonIcon slot="start" icon={sortAsc ? arrowUpOutline : arrowDownOutline}/>
                             {sortAsc ? '正序' : '倒序'}
-                        </IonButton>
+                        </Button>
                         <span className="muted small zsxq-total">{total} 条</span>
                     </>
                 ) : (
                     <>
-                        <IonSearchbar
+                        <TextField
                             className="jt-searchbar zsxq-search"
                             value={columnKeyword}
-                            onIonInput={(event) => setColumnKeyword(event.detail.value || '')}
+                            onChange={(event) => setColumnKeyword(event.target.value || '')}
                             placeholder="搜索专栏名称 / 简介"
-                            debounce={0}
+                            slotProps={{
+                                input: {
+                                    startAdornment: (
+                                        <InputAdornment position="start">
+                                            <SearchIcon fontSize="small"/>
+                                        </InputAdornment>
+                                    ),
+                                },
+                            }}
                         />
                         <span className="muted small zsxq-total">{visibleColumns.length} 个专栏</span>
                     </>
@@ -1307,7 +1407,7 @@ export default function ZsxqPage({onNavigate}) {
             {tab === 'feed' ? (
                 listInitial && !items.length ? (
                     <div className="list-state">
-                        <IonSpinner name="crescent"/>
+                        <CircularProgress size={24} aria-hidden="true"/>
                         <span>正在加载帖子…</span>
                     </div>
                 ) : !items.length ? (
@@ -1320,12 +1420,22 @@ export default function ZsxqPage({onNavigate}) {
                         </p>
                         {overview?.configured ? (
                             <div className="actions">
-                                <IonButton size="small" onClick={() => runSync('incremental')} disabled={effectivelyBusy}>
+                                <Button
+                                    variant="contained"
+                                    size="small"
+                                    onClick={() => runSync('incremental')}
+                                    disabled={effectivelyBusy}
+                                >
                                     同步
-                                </IonButton>
-                                <IonButton fill="outline" size="small" onClick={() => runSync('backfill')} disabled={effectivelyBusy}>
+                                </Button>
+                                <Button
+                                    variant="outlined"
+                                    size="small"
+                                    onClick={() => runSync('backfill')}
+                                    disabled={effectivelyBusy}
+                                >
                                     历史回填
-                                </IonButton>
+                                </Button>
                             </div>
                         ) : null}
                     </div>
@@ -1336,15 +1446,15 @@ export default function ZsxqPage({onNavigate}) {
                         ))}
                         <div className="zsxq-feed-more">
                             {listLoading ? (
-                                <IonSpinner name="crescent"/>
+                                <CircularProgress size={24} aria-hidden="true"/>
                             ) : hasMore ? (
-                                <IonButton
-                                    fill="outline"
+                                <Button
+                                    variant="outlined"
                                     size="small"
                                     onClick={() => fetchFeed({pageNo: page + 1, reset: false})}
                                 >
                                     加载更多
-                                </IonButton>
+                                </Button>
                             ) : (
                                 <span className="muted small">已加载全部 {items.length} 条</span>
                             )}
@@ -1358,26 +1468,31 @@ export default function ZsxqPage({onNavigate}) {
                         <p>点击右上角「同步」拉取专栏列表与文章。</p>
                     </div>
                 ) : (
-                    <IonList inset className="zsxq-column-list">
+                    <List className="zsxq-column-list" disablePadding>
                         {visibleColumns.map((column) => (
-                            <IonItem
-                                key={column.columnId}
-                                button
-                                detail={false}
-                                onClick={() => openColumn(column)}
-                            >
-                                <IonIcon slot="start" icon={albumsOutline} color="primary" aria-hidden="true"/>
-                                <IonLabel className="ion-text-wrap">
-                                    <h3>{column.name || column.columnId || '未命名专栏'}</h3>
-                                    {column.description ? <p>{column.description}</p> : null}
-                                    <p>
-                                        {column.groupName ? `${column.groupName} · ` : ''}
-                                        {Number(column.topicsCount) || 0} 篇
-                                    </p>
-                                </IonLabel>
-                            </IonItem>
+                            <ListItem key={column.columnId} disablePadding divider>
+                                <ListItemButton className="zsxq-column-item" onClick={() => openColumn(column)}>
+                                    <ListItemIcon className="zsxq-column-icon">
+                                        <CollectionsOutlinedIcon fontSize="small"/>
+                                    </ListItemIcon>
+                                    <div className="zsxq-column-text">
+                                        <Typography component="h3" variant="body2">
+                                            {column.name || column.columnId || '未命名专栏'}
+                                        </Typography>
+                                        {column.description ? (
+                                            <Typography component="p" variant="body2">
+                                                {column.description}
+                                            </Typography>
+                                        ) : null}
+                                        <Typography component="p" variant="caption">
+                                            {column.groupName ? `${column.groupName} · ` : ''}
+                                            {Number(column.topicsCount) || 0} 篇
+                                        </Typography>
+                                    </div>
+                                </ListItemButton>
+                            </ListItem>
                         ))}
-                    </IonList>
+                    </List>
                 )
             )}
 
@@ -1388,10 +1503,10 @@ export default function ZsxqPage({onNavigate}) {
                 onClose={configSaving ? undefined : () => setConfigOpen(false)}
                 footer={(
                     <>
-                        <IonButton fill="clear" color="medium" onClick={() => setConfigOpen(false)} disabled={configSaving}>取消</IonButton>
-                        <IonButton onClick={saveConfig} disabled={configSaving}>
+                        <Button color="inherit" onClick={() => setConfigOpen(false)} disabled={configSaving}>取消</Button>
+                        <Button variant="contained" onClick={saveConfig} disabled={configSaving}>
                             {configSaving ? '保存中…' : '保存'}
-                        </IonButton>
+                        </Button>
                     </>
                 )}
             >
@@ -1399,23 +1514,32 @@ export default function ZsxqPage({onNavigate}) {
                     粘贴知识星球 Token（会作为 <code>authorization</code> 请求头直连 <code>api.zsxq.com</code>，也兼容 <code>Bearer</code> 前缀或含 <code>zsxq_access_token</code> 的 Cookie 文本）。保存后会写入百度网盘 <code>.db/知识星球/config.json</code>，本机保留缓存副本。
                     {overview?.configured ? ' 当前已配置 Token，粘贴新的 Token 以更换。' : ''}
                 </div>
-                <IonTextarea
+                <TextField
                     className="jt-input"
-                    fill="outline"
-                    label="知识星球 Token"
-                    labelPlacement="stacked"
+                    fullWidth
+                    multiline
                     rows={4}
+                    label="知识星球 Token"
                     value={cookieInput}
-                    onIonInput={(event) => setCookieInput(event.detail.value || '')}
+                    onChange={(event) => setCookieInput(event.target.value || '')}
                     placeholder="粘贴知识星球 Token"
-                    spellcheck={false}
+                    slotProps={{
+                        inputLabel: {shrink: true},
+                        htmlInput: {spellCheck: false},
+                    }}
                 />
                 {configError ? <div className="form-error">{configError}</div> : null}
                 {overview?.configured ? (
                     <div className="actions zsxq-config-danger">
-                        <IonButton fill="clear" color="danger" size="small" onClick={askClearConfig} disabled={configSaving}>
+                        <Button
+                            variant="text"
+                            color="error"
+                            size="small"
+                            onClick={askClearConfig}
+                            disabled={configSaving}
+                        >
                             清除 Token
-                        </IonButton>
+                        </Button>
                     </div>
                 ) : null}
             </Modal>

@@ -2,14 +2,17 @@
 .moss-modal { display: flex; flex-direction: column; gap: 12px; }
 .moss-section { padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
 .jt-task-progress-row { display: flex; align-items: center; gap: 8px; }
-.jt-task-progress-row ion-progress-bar { flex: 1; }
+.jt-task-progress-row .jt-task-progress { flex: 1; min-width: 0; }
+.jt-task-progress.MuiLinearProgress-root { height: 6px; border-radius: 999px; }
+.jt-task-progress .MuiLinearProgress-bar { border-radius: 999px; }
 .moss-progress-text { min-width: 40px; text-align: right; font-size: 12px; font-weight: 700; color: var(--accent-strong); }
 .tasks-message { margin-top: 6px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .tasks-result { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--accent-soft); border: 1px solid rgba(31, 111, 84, 0.2); font-size: 13px; }
 .tasks-logs { margin: 8px 0 0; max-height: 260px; overflow: auto; padding: 8px 10px; border-radius: 8px; background: #10201a; color: #d5e8de; font-family: ui-monospace, Menlo, monospace; font-size: 11px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
 .tasks-summary { padding: 0; margin-bottom: 4px; }
-.tasks-stat { margin: 0; height: 100%; }
-.tasks-stat ion-card-content { padding: 10px 12px; }
+.tasks-stat { margin: 0; height: 100%; border-radius: 14px; }
+.tasks-stat .MuiCardContent-root,
+.tasks-stat .MuiCardContent-root:last-child { padding: 10px 12px; }
 .tasks-stat h2 { margin: 2px 0 0; font-size: 22px; font-weight: 700; line-height: 1.2; }
 .tasks-stat-wide code { display: block; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tasks-list { display: flex; flex-direction: column; gap: 12px; }
@@ -18,6 +21,8 @@
 .tasks-item-title { flex: 1; min-width: 0; }
 .tasks-item-title h3 { margin: 0 0 4px; font-size: 15px; overflow-wrap: anywhere; }
 .tasks-item-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; color: var(--muted); }
+.tasks-status-chip { height: 22px; font-size: 11px; font-weight: 600; border-radius: 6px; }
+.tasks-status-chip .MuiChip-label { padding-left: 8px; padding-right: 8px; }
 .tasks-progress { margin-top: 10px; }
 .tasks-actions { margin-top: 10px; }
 .tasks-actions .tasks-time { margin-left: auto; }

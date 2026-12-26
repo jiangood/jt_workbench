@@ -1,8 +1,25 @@
 /* 网盘 */
 .netdisk-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
 .netdisk-breadcrumb { flex: 1 1 240px; min-width: 0; max-width: 100%; overflow-x: auto; }
-.netdisk-list { margin-top: 0; }
+.netdisk-breadcrumb .MuiBreadcrumbs-ol { flex-wrap: nowrap; white-space: nowrap; }
+.netdisk-breadcrumb .MuiBreadcrumbs-li { min-width: 0; }
+.netdisk-breadcrumb .MuiLink-root { cursor: pointer; }
+.netdisk-list { margin-top: 0; padding: 4px; background: var(--panel); border: 1px solid var(--border); border-radius: 14px; }
+.netdisk-list .MuiListItemButton-root { gap: 8px; padding: 8px 10px; border-radius: 10px; }
+.netdisk-list .MuiListItemIcon-root { min-width: 32px; }
+.netdisk-list .MuiListItemText-primary { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.netdisk-list .MuiListItemText-secondary { font-size: 12px; }
+.netdisk-list .jt-more-btn { width: 36px; height: 36px; min-width: 36px; min-height: 36px; margin: 0; }
 .toolbar-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .netdisk-sort { display: flex; align-items: center; gap: 6px; }
-.netdisk-sort-dir { width: 36px; height: 36px; margin: 0; }
+.netdisk-sort-select { min-width: 112px; }
+.netdisk-sort-dir.MuiIconButton-root { width: 36px; height: 36px; min-width: 36px; min-height: 36px; margin: 0; }
 .preview-box { margin: 0; max-height: 60vh; overflow: auto; white-space: pre-wrap; word-break: break-word; padding: 10px; background: var(--panel-soft); border: 1px solid var(--border); border-radius: 8px; font-size: 12px; font-family: ui-monospace, Menlo, monospace; }
+
+@media (max-width: 760px) {
+    .netdisk-toolbar { align-items: stretch; }
+    .netdisk-breadcrumb { flex: 1 1 100%; }
+    .toolbar-actions { width: 100%; }
+    .netdisk-sort { flex: 1 1 auto; }
+    .netdisk-sort-select { flex: 1 1 auto; min-width: 0; }
+}

@@ -1,20 +1,14 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {
-    IonAlert,
-    IonBadge,
-    IonButton,
-    IonCard,
-    IonCardContent,
-    IonCol,
-    IonGrid,
-    IonIcon,
-    IonNote,
-    IonProgressBar,
-    IonRow,
-} from '@ionic/react';
-import {addOutline} from 'ionicons/icons';
+import Button from '@mui/material/Button';
+import Card from '@mui/material/Card';
+import CardContent from '@mui/material/CardContent';
+import Chip from '@mui/material/Chip';
+import Grid from '@mui/material/Grid';
+import LinearProgress from '@mui/material/LinearProgress';
+import Typography from '@mui/material/Typography';
+import AddIcon from '@mui/icons-material/Add';
 import {api, errorText} from '../api.js';
-import {Modal} from '../components/Modal.jsx';
+import {ConfirmModal, Modal} from '../components/Modal.jsx';
 
 const STATUS_LABELS = {
     queued: '排队中',
@@ -284,16 +278,20 @@ export default function TasksPage({status}) {
                     </p>
                 </div>
                 <div className="toolbar-actions">
-                    <IonButton fill="outline" size="small" onClick={() => void refresh(false)} disabled={loading}>
+                    <Button variant="outlined" size="small" onClick={() => void refresh(false)} disabled={loading}>
                         {loading ? '刷新中…' : '刷新'}
-                    </IonButton>
-                    <IonButton fill="outline" size="small" onClick={clearFinished} disabled={clearing || busyId !== '' || !tasks.length}>
+                    </Button>
+                    <Button
+                        variant="outlined"
+                        size="small"
+                        onClick={clearFinished}
+                        disabled={clearing || busyId !== '' || !tasks.length}
+                    >
                         {clearing ? '清理中…' : '清理已结束'}
-                    </IonButton>
-                    <IonButton size="small" onClick={openEditor}>
-                        <IonIcon slot="start" icon={addOutline}/>
+                    </Button>
+                    <Button variant="contained" size="small" startIcon={<AddIcon/>} onClick={openEditor}>
                         添加任务
-                    </IonButton>
+                    </Button>
                 </div>
             </div>
 
@@ -303,42 +301,40 @@ export default function TasksPage({status}) {
                 <div className="banner warn">百度网盘尚未授权：同步知识星球数据需要先在「设置」中完成授权。</div>
             ) : null}
 
-            <IonGrid className="tasks-summary">
-                <IonRow>
-                    <IonCol size="4" sizeMd="2">
-                        <IonCard className="tasks-stat">
-                            <IonCardContent>
-                                <IonNote>运行中</IonNote>
-                                <h2>{runningCount}</h2>
-                            </IonCardContent>
-                        </IonCard>
-                    </IonCol>
-                    <IonCol size="4" sizeMd="2">
-                        <IonCard className="tasks-stat">
-                            <IonCardContent>
-                                <IonNote>排队</IonNote>
-                                <h2>{queuedCount}</h2>
-                            </IonCardContent>
-                        </IonCard>
-                    </IonCol>
-                    <IonCol size="4" sizeMd="2">
-                        <IonCard className="tasks-stat">
-                            <IonCardContent>
-                                <IonNote>可继续</IonNote>
-                                <h2>{resumableCount}</h2>
-                            </IonCardContent>
-                        </IonCard>
-                    </IonCol>
-                    <IonCol size="12" sizeMd="6">
-                        <IonCard className="tasks-stat tasks-stat-wide">
-                            <IonCardContent>
-                                <IonNote>本机数据文件</IonNote>
-                                <code title={storagePath}>{storagePath || 'tasks/tasks.json'}</code>
-                            </IonCardContent>
-                        </IonCard>
-                    </IonCol>
-                </IonRow>
-            </IonGrid>
+            <Grid container spacing={{xs: 1, md: 1.5}} className="tasks-summary">
+                <Grid size={{xs: 4, md: 2}}>
+                    <Card variant="outlined" className="tasks-stat">
+                        <CardContent>
+                            <Typography variant="caption" color="text.secondary" display="block">运行中</Typography>
+                            <h2>{runningCount}</h2>
+                        </CardContent>
+                    </Card>
+                </Grid>
+                <Grid size={{xs: 4, md: 2}}>
+                    <Card variant="outlined" className="tasks-stat">
+                        <CardContent>
+                            <Typography variant="caption" color="text.secondary" display="block">排队</Typography>
+                            <h2>{queuedCount}</h2>
+                        </CardContent>
+                    </Card>
+                </Grid>
+                <Grid size={{xs: 4, md: 2}}>
+                    <Card variant="outlined" className="tasks-stat">
+                        <CardContent>
+                            <Typography variant="caption" color="text.secondary" display="block">可继续</Typography>
+                            <h2>{resumableCount}</h2>
+                        </CardContent>
+                    </Card>
+                </Grid>
+                <Grid size={{xs: 12, md: 6}}>
+                    <Card variant="outlined" className="tasks-stat tasks-stat-wide">
+                        <CardContent>
+                            <Typography variant="caption" color="text.secondary" display="block">本机数据文件</Typography>
+                            <code title={storagePath}>{storagePath || 'tasks/tasks.json'}</code>
+                        </CardContent>
+                    </Card>
+                </Grid>
+            </Grid>
 
             {loading && !tasks.length ? (
                 <div className="list-state list-state-card">
@@ -352,10 +348,9 @@ export default function TasksPage({status}) {
                     <div className="muted small">
                         可添加知识星球历史回填任务，任务队列与日志保存在本机，失败/取消/中断后可继续。
                     </div>
-                    <IonButton size="small" onClick={openEditor}>
-                        <IonIcon slot="start" icon={addOutline}/>
+                    <Button variant="contained" size="small" startIcon={<AddIcon/>} onClick={openEditor}>
                         添加任务
-                    </IonButton>
+                    </Button>
                 </div>
             ) : null}
 
@@ -375,7 +370,7 @@ export default function TasksPage({status}) {
                     const logsOpen = logsOpenId === task.id;
                     const phaseText = PHASE_LABELS[task.phase] || task.phase || '';
                     return (
-                        <IonCard key={task.id} className={`jt-task-card tasks-item is-${task.status}`}>
+                        <Card key={task.id} variant="outlined" className={`jt-task-card tasks-item is-${task.status}`}>
                             <div className="tasks-item-head">
                                 <div className="tasks-item-title">
                                     <h3>{task.title || '未命名任务'}</h3>
@@ -387,18 +382,27 @@ export default function TasksPage({status}) {
                                         {task.createdAt ? <span>创建于 {formatTime(task.createdAt)}</span> : null}
                                     </div>
                                 </div>
-                                <IonBadge color={task.status === 'running' ? 'primary' : task.status === 'success' ? 'success' : task.status === 'failed' ? 'danger' : 'medium'}>
-                                    {STATUS_LABELS[task.status] || task.status}
-                                </IonBadge>
+                                <Chip
+                                    size="small"
+                                    className="tasks-status-chip"
+                                    color={task.status === 'running'
+                                        ? 'primary'
+                                        : (task.status === 'success'
+                                            ? 'success'
+                                            : (task.status === 'failed' ? 'error' : 'default'))}
+                                    label={STATUS_LABELS[task.status] || task.status}
+                                />
                             </div>
 
                             <div className="tasks-progress">
                                 <div className="jt-task-progress-row">
-                                    <IonProgressBar
+                                    <LinearProgress
                                         className="jt-task-progress"
-                                        type={active && percent == null ? 'indeterminate' : 'determinate'}
-                                        value={percent != null ? Math.max(0, Math.min(1, percent / 100)) : 0}
-                                        color={task.status === 'failed' ? 'danger' : (task.status === 'success' ? 'success' : 'primary')}
+                                        variant={active && percent == null ? 'indeterminate' : 'determinate'}
+                                        value={percent != null ? percent : 0}
+                                        color={task.status === 'failed'
+                                            ? 'error'
+                                            : (task.status === 'success' ? 'success' : 'primary')}
                                     />
                                     <span className="moss-progress-text">
                                         {percent != null ? `${Math.round(percent)}%` : (active ? '进行中' : '')}
@@ -429,42 +433,43 @@ export default function TasksPage({status}) {
 
                             <div className="tasks-actions">
                                 {canContinue ? (
-                                    <IonButton
+                                    <Button
+                                        variant="contained"
                                         size="small"
                                         onClick={() => void continueTask(task.id)}
                                         disabled={busyId !== ''}
                                     >
                                         {busyId === task.id ? '处理中…' : '继续任务'}
-                                    </IonButton>
+                                    </Button>
                                 ) : null}
                                 {active ? (
-                                    <IonButton
-                                        fill="outline"
-                                        color="danger"
+                                    <Button
+                                        variant="outlined"
+                                        color="error"
                                         size="small"
                                         onClick={() => void cancelTask(task.id)}
                                         disabled={busyId !== ''}
                                     >
                                         {busyId === task.id ? '处理中…' : (task.status === 'running' ? '取消任务' : '取消排队')}
-                                    </IonButton>
+                                    </Button>
                                 ) : (
-                                    <IonButton
-                                        fill="outline"
-                                        color="medium"
+                                    <Button
+                                        variant="outlined"
+                                        color="inherit"
                                         size="small"
                                         onClick={() => void removeTask(task)}
                                         disabled={busyId !== ''}
                                     >
                                         删除
-                                    </IonButton>
+                                    </Button>
                                 )}
-                                <IonButton
-                                    fill="clear"
+                                <Button
+                                    variant="text"
                                     size="small"
                                     onClick={() => setLogsOpenId(logsOpen ? '' : task.id)}
                                 >
                                     {logsOpen ? '收起日志' : `查看日志（${logs.length}）`}
-                                </IonButton>
+                                </Button>
                                 {task.finishedAt ? (
                                     <span className="field-hint tasks-time">结束于 {formatTime(task.finishedAt)}</span>
                                 ) : null}
@@ -475,27 +480,23 @@ export default function TasksPage({status}) {
                                     {logs.length ? logs.join('\n') : '暂无日志'}
                                 </pre>
                             ) : null}
-                        </IonCard>
+                        </Card>
                     );
                 })}
             </div>
 
-            <IonAlert
-                isOpen={!!alert}
-                header={alert?.header}
-                message={alert?.message}
-                buttons={alert ? [
-                    {text: '取消', role: 'cancel'},
-                    {
-                        text: alert.confirmText || '确定',
-                        role: alert.danger ? 'destructive' : 'confirm',
-                        handler: () => {
-                            const run = alert.action;
-                            if (run) void run();
-                        },
-                    },
-                ] : []}
-                onDidDismiss={() => setAlert(null)}
+            <ConfirmModal
+                open={!!alert}
+                title={alert?.header || ''}
+                message={alert?.message || ''}
+                confirmText={alert?.confirmText || '确定'}
+                danger={!!alert?.danger}
+                onCancel={() => setAlert(null)}
+                onConfirm={() => {
+                    const run = alert?.action;
+                    setAlert(null);
+                    if (run) void run();
+                }}
             />
 
             <Modal
@@ -505,13 +506,14 @@ export default function TasksPage({status}) {
                 width={620}
                 footer={(
                     <>
-                        <IonButton fill="clear" color="medium" onClick={() => setEditorOpen(false)} disabled={saving}>取消</IonButton>
-                        <IonButton
+                        <Button color="inherit" onClick={() => setEditorOpen(false)} disabled={saving}>取消</Button>
+                        <Button
+                            variant="contained"
                             onClick={submitTask}
                             disabled={saving || zsxqInfo?.configured === false || !!zsxqInfo?.syncRunning}
                         >
                             {saving ? '添加中…' : '添加并开始'}
-                        </IonButton>
+                        </Button>
                     </>
                 )}
             >

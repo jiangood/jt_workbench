@@ -1,7 +1,7 @@
 {
   "name": "jt-workbench-client",
   "private": true,
-  "version": "2.54.1",
+  "version": "2.55.0",
   "type": "module",
   "scripts": {
     "dev": "vite --port 1420 --strictPort",
@@ -12,15 +12,12 @@
   "dependencies": {
     "@emotion/react": "^11.14.0",
     "@emotion/styled": "^11.14.0",
-    "@ionic/core": "^9.1.2",
-    "@ionic/react": "^9.1.2",
     "@mui/icons-material": "^7.3.11",
     "@mui/material": "^7.3.11",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "^2.9.0",
     "@tauri-apps/plugin-updater": "^2.14.1",
     "epubjs": "^0.3.93",
-    "ionicons": "^8.1.1",
     "lunar-javascript": "^1.7.9",
     "pdfjs-dist": "^4.10.38",
     "react": "^19.3.1",

@@ -1,43 +1,55 @@
 /* 笔记 */
-.notes-layout { display: flex; height: 100%; min-height: 0; background: var(--bg, #f4f6f4); }
+.notes-layout { display: flex; height: 100%; min-height: 0; background: var(--bg); }
 .notes-sidebar { width: 170px; flex-shrink: 0; display: flex; flex-direction: column; gap: 2px; padding: 14px 8px; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; background: var(--panel-soft); border-right: 1px solid var(--border); }
 .notes-sidebar::-webkit-scrollbar { display: none; }
 .side-title { display: flex; align-items: center; justify-content: space-between; padding: 4px 8px 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
 .side-title.row { margin-top: 10px; }
-.side-item { width: 100%; text-transform: none; font-size: 13px; --padding-start: 8px; --padding-end: 8px; --background: transparent; margin: 0; }
+.side-item.MuiButton-root { justify-content: flex-start; width: 100%; min-width: 0; min-height: 34px; margin: 0; padding: 6px 8px; border-radius: 8px; font-size: 13px; line-height: 1.4; color: var(--text); }
+.side-item.MuiButton-root:hover { background: var(--panel); }
 .side-item-inner { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
-.side-count { flex-shrink: 0; font-size: 11px; font-weight: 500; padding: 1px 6px; border-radius: 999px; background: #e6ece8; color: #4e6357; }
-.side-item.active { --background: var(--accent-soft); --color: var(--accent-strong); font-weight: 600; }
-.side-item.active .side-count { background: rgba(31, 111, 84, 0.16); color: var(--accent-strong); }
-.side-item.folder { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 7px 8px; border-radius: 8px; cursor: pointer; }
+.side-count.MuiChip-root { flex-shrink: 0; height: 20px; min-width: 24px; font-size: 11px; font-weight: 500; background: var(--panel); color: var(--muted); border: 1px solid var(--border); border-radius: 999px; }
+.side-count .MuiChip-label { padding: 0 6px; }
+.side-item.active.MuiButton-root { background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; }
+.side-item.active .side-count.MuiChip-root { color: var(--accent-strong); border-color: transparent; font-weight: 600; }
+.side-item.folder { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 7px 8px; border-radius: 8px; cursor: pointer; font-size: 13px; color: var(--text); }
+.side-item.folder.active { background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; }
 .folder-list { flex: 1; overflow: auto; }
 .folder-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.side-actions .jt-more-btn { width: 28px; height: 28px; min-width: 28px; min-height: 28px; margin: 0; padding: 0; }
+.side-add-btn.MuiIconButton-root { width: 32px; height: 32px; min-width: 32px; min-height: 32px; }
 .side-empty, .list-empty { padding: 16px 10px; text-align: center; color: var(--muted); font-size: 12px; }
 .notes-list { width: 300px; flex-shrink: 0; display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-right: 1px solid var(--border); }
 .list-toolbar { display: flex; align-items: center; gap: 6px; padding: 10px; border-bottom: 1px solid var(--border); }
-.list-toolbar ion-searchbar { flex: 1 1 0; max-width: none; min-width: 0; }
-.list-toolbar ion-button { flex-shrink: 0; white-space: nowrap; --padding-start: 8px; --padding-end: 8px; font-size: 12px; }
-ion-list.note-items { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 6px; }
-ion-item.note-item { --padding-start: 10px; --padding-end: 10px; --padding-top: 8px; --padding-bottom: 8px; --background: transparent; --border-radius: 8px; --min-height: 0; margin: 0 0 3px; font-size: 13px; }
-ion-item.note-item.active { --background: var(--accent-soft); }
-.note-item ion-label { margin: 0; }
+.list-toolbar .notes-search { flex: 1 1 0; min-width: 0; max-width: none; }
+.list-toolbar .MuiButton-root { flex-shrink: 0; white-space: nowrap; min-height: 32px; padding: 4px 10px; font-size: 12px; }
+.notes-list .note-items { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 6px; }
+.note-item.MuiListItemButton-root { display: flex; align-items: flex-start; padding: 8px 10px; margin: 0 0 3px; border-radius: 8px; font-size: 13px; min-height: 0; }
+.note-item.MuiListItemButton-root:hover { background: var(--panel-soft); }
+.note-item.active.MuiListItemButton-root { background: var(--accent-soft); }
+.note-item .MuiListItemText-root { margin: 0; min-width: 0; flex: 1; }
 .note-item-body { display: flex; flex-direction: column; gap: 2px; width: 100%; min-width: 0; text-align: left; white-space: normal; }
 .note-item-title { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 13px; font-weight: 600; }
 .note-item-title > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.badges { display: flex; gap: 2px; font-size: 11px; flex-shrink: 0; }
+.badges { display: flex; align-items: center; gap: 2px; font-size: 11px; flex-shrink: 0; }
 .note-item-meta { display: flex; gap: 8px; margin-top: 2px; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; }
-.note-editor { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 16px 18px 12px; background: #fbfcfb; }
+.note-editor { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 16px 18px 12px; background: var(--panel); }
 .editor-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; color: var(--muted); }
 .editor-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.editor-head .title-input { flex: 1; min-width: 140px; font-size: 18px; font-weight: 700; }
-.editor-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
-.editor-back, .mobile-editor-banner { display: none; }
-.content-editor { flex: 1; min-height: 180px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 14px; line-height: 1.6; }
+.editor-head .title-input { flex: 1; min-width: 140px; }
+.editor-head .title-input .MuiInputBase-input { font-size: 18px; font-weight: 700; }
+.editor-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+.editor-actions .MuiButton-root { min-height: 32px; }
+.editor-back.MuiButton-root, .mobile-editor-banner { display: none; }
+.content-editor { flex: 1 1 auto; min-height: 180px; display: flex; flex-direction: column; }
+.content-editor .MuiInputBase-root { flex: 1; align-items: stretch; }
+.content-editor textarea { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 14px; line-height: 1.6; resize: none; }
 .editor-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 8px 10px; background: var(--panel); border: 1px solid var(--border); border-radius: 9px; }
 .inline-label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; flex-shrink: 0; }
 .inline-label > span { white-space: nowrap; flex-shrink: 0; }
-.notes-folder-select { min-width: 120px; max-width: 200px; }
+.notes-folder-select { width: 160px; min-width: 120px; max-width: 200px; }
+.editor-meta .jt-checkbox { margin-right: 0; }
+.editor-meta .notes-password-input { flex: 1 1 180px; width: auto; max-width: 240px; }
 .editor-foot { display: flex; justify-content: space-between; gap: 8px; padding-top: 4px; }
 
 /* 笔记响应式 */
@@ -48,8 +60,10 @@ ion-item.note-item.active { --background: var(--accent-soft); }
     .notes-sidebar { width: 100%; flex-direction: row; align-items: center; gap: 4px; padding: 8px; border-right: none; border-bottom: 1px solid var(--border); overflow-x: auto; }
     .notes-sidebar .side-title { display: none; }
     .notes-sidebar .side-item { width: auto; flex-shrink: 0; white-space: nowrap; }
+    .notes-sidebar .side-item.MuiButton-root { width: auto; min-height: 34px; }
     .folder-list { display: flex; flex: 0 0 auto; overflow: visible; }
     .notes-list { width: 100%; flex: 1; border-right: none; }
     .note-editor { padding: 12px; }
-    .editor-back, .mobile-editor-banner { display: block; }
+    .editor-back.MuiButton-root { display: inline-flex; }
+    .mobile-editor-banner { display: block; }
 }

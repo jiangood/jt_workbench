@@ -1,13 +1,12 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {
-    IonButton,
-    IonInput,
-    IonProgressBar,
-    IonSegment,
-    IonSegmentButton,
-    IonSelect,
-    IonSelectOption,
-} from '@ionic/react';
+import Button from '@mui/material/Button';
+import CircularProgress from '@mui/material/CircularProgress';
+import LinearProgress from '@mui/material/LinearProgress';
+import MenuItem from '@mui/material/MenuItem';
+import Select from '@mui/material/Select';
+import TextField from '@mui/material/TextField';
+import ToggleButton from '@mui/material/ToggleButton';
+import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import {api, errorText} from '../api.js';
 import {formatBytes} from '../notes.js';
 import {MUSIC_ONLINE_QUALITY_CACHE, formatDurationSeconds} from '../music.js';
@@ -298,7 +297,7 @@ export default function OnlineMusicModal({
             width={720}
             onClose={busy ? undefined : onClose}
             footer={(
-                <IonButton fill="clear" onClick={onClose} disabled={!!busy}>关闭</IonButton>
+                <Button color="inherit" onClick={onClose} disabled={!!busy}>关闭</Button>
             )}
         >
             <div className="online-music-modal">
@@ -328,69 +327,70 @@ export default function OnlineMusicModal({
                 )}
 
                 <div className="online-search-row">
-                    <IonInput
+                    <TextField
                         className="jt-input"
-                        fill="outline"
                         value={keyword}
-                        onIonInput={(event) => setKeyword(event.detail.value || '')}
+                        onChange={(event) => setKeyword(event.target.value || '')}
                         onKeyDown={(event) => {
                             if (event.key === 'Enter' && !loading && !busy) {
                                 void runSearch(keyword, source);
                             }
                         }}
                         placeholder="输入歌名、歌手，例如：晴天 周杰伦"
-                        aria-label="在线搜索歌曲关键词"
+                        inputProps={{'aria-label': '在线搜索歌曲关键词'}}
                         disabled={!!busy}
                     />
-                    <IonButton
+                    <Button
                         className="online-search-btn"
+                        variant="contained"
                         onClick={() => runSearch(keyword, source)}
                         disabled={loading || !!busy || !keyword.trim()}
                     >
-                        {loading ? <span className="spinner small light"/> : <MusicIcon name="search" size={15}/>}
+                        {loading ? <CircularProgress size={14} color="inherit" aria-hidden="true"/> : <MusicIcon name="search" size={15}/>}
                         <span>{loading ? '搜索中…' : '搜索'}</span>
-                    </IonButton>
+                    </Button>
                 </div>
 
                 <div className="online-filters">
-                    <IonSegment
-                        scrollable
+                    <ToggleButtonGroup
+                        exclusive
                         className="jt-segment online-sources"
                         value={source || 'all'}
-                        onIonChange={(event) => {
-                            const next = event.detail.value || 'all';
+                        onChange={(event, next) => {
+                            if (!next) return;
                             handleSource(next === 'all' ? '' : next);
                         }}
                         aria-label="音乐来源"
                     >
                         {SOURCE_OPTIONS.map((option) => (
-                            <IonSegmentButton
+                            <ToggleButton
                                 key={option.value || 'all'}
                                 value={option.value || 'all'}
                                 disabled={loading || !!busy}
                             >
                                 <span>{option.label}</span>
-                            </IonSegmentButton>
+                            </ToggleButton>
                         ))}
-                    </IonSegment>
+                    </ToggleButtonGroup>
                     <label className="online-quality">
                         <span>下载音质（MP3）</span>
-                        <IonSelect
-                            className="jt-select"
+                        <Select
+                            className="jt-select online-quality-select"
+                            variant="outlined"
+                            size="small"
                             value={quality}
-                            onIonChange={(event) => {
-                                const next = event.detail.value;
+                            onChange={(event) => {
+                                const next = event.target.value;
                                 setQuality(next);
                                 api.cacheSet(MUSIC_ONLINE_QUALITY_CACHE, next).catch(() => {});
                             }}
                             disabled={!!busy}
-                            aria-label="下载音质"
-                            interface="popover"
+                            inputProps={{'aria-label': '下载音质'}}
                         >
                             {QUALITY_OPTIONS.map((option) => (
-                                <IonSelectOption key={option.value} value={option.value}>{option.label}</IonSelectOption>
+                                <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>
                             ))}
-                        </IonSelect>
+                        </Select>
                     </label>
                 </div>
 
@@ -401,16 +401,16 @@ export default function OnlineMusicModal({
                 {notice ? <div className="banner info" role="status">{notice}</div> : null}
                 {busy ? (
                     <div className="banner info online-progress" role="status">
-                        <span className="spinner small"/>
+                        <CircularProgress size={15} aria-hidden="true"/>
                         <span className="online-progress-text">{busyText}</span>
                         {progress?.phase === 'download' && percent != null ? (
                             <span className="online-progress-percent">{percent}%</span>
                         ) : null}
                         {progress?.phase === 'download' ? (
-                            <IonProgressBar
+                            <LinearProgress
                                 className="online-progress-track"
-                                type={percent == null ? 'indeterminate' : 'determinate'}
-                                value={percent != null ? Math.max(0, Math.min(1, percent / 100)) : 0}
+                                variant={percent == null ? 'indeterminate' : 'determinate'}
+                                value={percent != null ? Math.max(0, Math.min(100, percent)) : 0}
                                 aria-hidden="true"
                             />
                         ) : null}
@@ -425,16 +425,17 @@ export default function OnlineMusicModal({
                             《{replaceTrack?.title || '未命名音乐'}》，替换后旧音频文件会被删除。
                         </div>
                         <div className="online-confirm-actions">
-                            <IonButton fill="outline" size="small" onClick={() => setPending(null)} disabled={!!busy}>
+                            <Button variant="outlined" size="small" onClick={() => setPending(null)} disabled={!!busy}>
                                 取消
-                            </IonButton>
-                            <IonButton
+                            </Button>
+                            <Button
+                                variant="contained"
                                 size="small"
                                 onClick={() => performReplace(pending.song, pending.key)}
                                 disabled={!!busy}
                             >
                                 确认替换
-                            </IonButton>
+                            </Button>
                         </div>
                     </div>
                 ) : null}
@@ -442,7 +443,7 @@ export default function OnlineMusicModal({
                 <div className="online-results">
                     {loading ? (
                         <div className="online-empty">
-                            <span className="spinner small"/>
+                            <CircularProgress size={15} aria-hidden="true"/>
                             <span>正在全网搜索歌曲…</span>
                         </div>
                     ) : results.length === 0 ? (
@@ -482,21 +483,22 @@ export default function OnlineMusicModal({
                                         {subParts.join(' · ')}
                                     </div>
                                 </div>
-                                <IonButton
+                                <Button
                                     size="small"
+                                    variant="contained"
                                     className="online-result-btn"
                                     onClick={() => handleAction(song, key)}
                                     disabled={!!busy || loading}
                                 >
                                     {isBusy ? (
                                         <>
-                                            <span className="spinner small light"/>
+                                            <CircularProgress size={14} color="inherit" aria-hidden="true"/>
                                             <span>{busy.action === 'replace' ? '替换中' : '下载中'}</span>
                                         </>
                                     ) : (
                                         <span>{replaceTrack ? '替换' : '下载'}</span>
                                     )}
-                                </IonButton>
+                                </Button>
                             </div>
                         );
                     })}

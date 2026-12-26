@@ -1,19 +1,24 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
-import {IonActionSheet, IonButton, IonRange} from '@ionic/react';
+import Button from '@mui/material/Button';
+import IconButton from '@mui/material/IconButton';
+import List from '@mui/material/List';
+import ListItemButton from '@mui/material/ListItemButton';
+import ListItemText from '@mui/material/ListItemText';
+import ListSubheader from '@mui/material/ListSubheader';
+import Menu from '@mui/material/Menu';
+import MenuItem from '@mui/material/MenuItem';
+import Slider from '@mui/material/Slider';
+import ArrowBackIcon from '@mui/icons-material/ArrowBack';
+import MenuIcon from '@mui/icons-material/Menu';
+import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
 import ePub from 'epubjs';
 import * as pdfjsLib from 'pdfjs-dist';
 import PdfWorker from '../pdfWorker.js?worker';
 import {api, errorText} from '../api.js';
 import {Modal} from './Modal.jsx';
-import BookAiPanel, {ReaderSelectionBar} from './BookAiPanel.jsx';
 import {ReaderSpeechMiniBar} from './SpeechPlayerUi.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
-import {
-    captureEpubContext,
-    capturePdfPageText,
-    normalizeSelectionText,
-} from '../readerAi.js';
 import {domRangeForTextOffsets, speechChunksForDom, speechSupported, splitSpeechTextDetailed} from '../speech.js';
 import {
     startBookSpeech,
@@ -53,22 +58,8 @@ function pdfStageWidthFor(width) {
     return Math.max(240, Math.min(maxWidth, available - gutter));
 }
 
-const IS_ANDROID = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
-
 function readerPortalTarget() {
     return document.getElementById('jt-reader-root') || document.body;
-}
-let nativeSelectionMenuSuppressed = false;
-
-/** Android WebView 划词时会弹出系统复制/全选工具栏，阅读页内改为隐藏它，只保留 AI 划词栏 */
-function setNativeSelectionMenuSuppressed(enabled) {
-    if (!IS_ANDROID) return;
-    const next = !!enabled;
-    if (nativeSelectionMenuSuppressed === next) return;
-    nativeSelectionMenuSuppressed = next;
-    api.readerSelectionSuppressNativeMenu(next).catch(() => {
-        if (nativeSelectionMenuSuppressed === next) nativeSelectionMenuSuppressed = !next;
-    });
 }
 
 function normalizeHref(href) {
@@ -475,8 +466,8 @@ function ReaderError({error, onRetry, onClose}) {
             <div className="reader-error-icon">!</div>
             <div>{error || '打开书籍失败'}</div>
             <div className="reader-state-actions">
-                <IonButton fill="outline" size="small" onClick={onRetry}>重试</IonButton>
-                <IonButton size="small" onClick={onClose}>返回书架</IonButton>
+                <Button variant="outlined" size="small" onClick={onRetry}>重试</Button>
+                <Button variant="contained" size="small" onClick={onClose}>返回书架</Button>
             </div>
         </div>
     );
@@ -502,16 +493,6 @@ function PauseIcon() {
     );
 }
 
-function SparkleIcon() {
-    return (
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true">
-            <path d="M11 3.2l1.75 5.05L17.8 10l-5.05 1.75L11 16.8l-1.75-5.05L4.2 10l5.05-1.75L11 3.2z"/>
-            <path d="M18.2 14.2l.75 2.05 2.05.75-2.05.75-.75 2.05-.75-2.05-2.05-.75 2.05-.75.75-2.05z"/>
-            <path d="M5.2 16.5l.55 1.45 1.45.55-1.45.55-.55 1.45-.55-1.45-1.45-.55 1.45-.55.55-1.45z"/>
-        </svg>
-    );
-}
-
 function ReaderSettingsModal({
     open,
     prefs,
@@ -527,8 +508,8 @@ function ReaderSettingsModal({
             onClose={onClose}
             footer={(
                 <>
-                    <IonButton fill="clear" color="medium" onClick={() => onChange(DEFAULT_READER_PREFS)}>恢复默认</IonButton>
-                    <IonButton onClick={onClose}>完成</IonButton>
+                    <Button color="inherit" onClick={() => onChange(DEFAULT_READER_PREFS)}>恢复默认</Button>
+                    <Button variant="contained" onClick={onClose}>完成</Button>
                 </>
             )}
         >
@@ -536,25 +517,25 @@ function ReaderSettingsModal({
                 <div className="reader-setting-row">
                     <span className="reader-setting-label">字号</span>
                     <div className="reader-setting-controls">
-                        <IonButton
-                            fill="outline"
+                        <Button
+                            variant="outlined"
                             size="small"
                             className="reader-pill-btn"
                             disabled={prefs.fontSize <= 14}
                             onClick={() => onChange({...prefs, fontSize: clamp(prefs.fontSize - 1, 14, 30)})}
                         >
                             A-
-                        </IonButton>
+                        </Button>
                         <span className="reader-setting-value">{prefs.fontSize}</span>
-                        <IonButton
-                            fill="outline"
+                        <Button
+                            variant="outlined"
                             size="small"
                             className="reader-pill-btn"
                             disabled={prefs.fontSize >= 30}
                             onClick={() => onChange({...prefs, fontSize: clamp(prefs.fontSize + 1, 14, 30)})}
                         >
                             A+
-                        </IonButton>
+                        </Button>
                     </div>
                 </div>
                 <ReaderChoiceRow
@@ -590,15 +571,15 @@ function ReaderChoiceRow({label, options, value, onChange, className = ''}) {
             <span className="reader-setting-label">{label}</span>
             <div className="reader-choice-list">
                 {options.map((item) => (
-                    <IonButton
+                    <Button
                         key={String(item.value)}
-                        fill={value === item.value ? 'solid' : 'outline'}
+                        variant={value === item.value ? 'contained' : 'outlined'}
                         size="small"
                         className={`reader-choice ${value === item.value ? 'active' : ''}`}
                         onClick={() => onChange(item.value)}
                     >
                         {item.label}
-                    </IonButton>
+                    </Button>
                 ))}
             </div>
         </div>
@@ -631,21 +612,25 @@ function ReaderTocDrawer({open, book, toc, activeHref, progress, onSelect, onClo
                 <div className="reader-drawer-list">
                     {toc.length === 0 ? (
                         <div className="reader-drawer-empty">暂无目录</div>
-                    ) : toc.map((item, index) => {
-                        const active = normalizedActive && normalizeHref(item.href) === normalizedActive;
-                        return (
-                            <IonButton
-                                key={`${item.href}-${index}`}
-                                ref={active ? activeRef : undefined}
-                                fill="clear"
-                                className={`reader-toc-item ${active ? 'active' : ''}`}
-                                style={{paddingLeft: 16 + Math.min(4, item.depth) * 14}}
-                                onClick={() => onSelect(item)}
-                            >
-                                {item.label}
-                            </IonButton>
-                        );
-                    })}
+                    ) : (
+                        <List disablePadding dense>
+                            {toc.map((item, index) => {
+                                const active = normalizedActive && normalizeHref(item.href) === normalizedActive;
+                                return (
+                                    <ListItemButton
+                                        key={`${item.href}-${index}`}
+                                        ref={active ? activeRef : undefined}
+                                        selected={!!active}
+                                        className={`reader-toc-item ${active ? 'active' : ''}`}
+                                        style={{paddingLeft: 16 + Math.min(4, item.depth) * 14}}
+                                        onClick={() => onSelect(item)}
+                                    >
+                                        <ListItemText primary={item.label}/>
+                                    </ListItemButton>
+                                );
+                            })}
+                        </List>
+                    )}
                 </div>
             </aside>
         </div>
@@ -662,7 +647,6 @@ function ReaderTopBar({
     onBack,
     onOpenToc,
     onOpenSettings,
-    onOpenAi,
     autoScrollSpeed,
     onAutoScrollChange,
     theme,
@@ -670,51 +654,84 @@ function ReaderTopBar({
     speechStatus = 'idle',
     onSpeechToggle,
 }) {
+    const [menuAnchorEl, setMenuAnchorEl] = useState(null);
     const speechLabel = speechStatus === 'speaking' ? '暂停听书'
         : speechStatus === 'paused' ? '继续听书' : '听书';
+    const closeMenu = () => {
+        setMenuAnchorEl(null);
+        onCloseMenu?.();
+    };
+    const runMenuAction = (action) => {
+        setMenuAnchorEl(null);
+        onCloseMenu?.();
+        action?.();
+    };
     return (
         <div className={`reader-top ${controlsVisible ? '' : 'is-hidden'}`} style={themeStyle(theme)}>
-            <IonButton fill="clear" className="reader-icon-btn" onClick={onBack} aria-label="返回书架">←</IonButton>
+            <IconButton
+                className="reader-icon-btn"
+                onClick={onBack}
+                aria-label="返回书架"
+                title="返回书架"
+            >
+                <ArrowBackIcon fontSize="small"/>
+            </IconButton>
             <div className="reader-title-wrap">
                 <div className="reader-title">{book.title}</div>
                 {chapterTitle ? <div className="reader-subtitle">{chapterTitle}</div> : null}
             </div>
-            <IonButton
-                fill="clear"
-                className="reader-icon-btn reader-ai-top-btn"
-                onClick={onOpenAi}
-                aria-label="AI 伴读"
-                title="AI 伴读"
-            >
-                <SparkleIcon/>
-            </IonButton>
             {speechAvailable ? (
-                <IonButton
-                    fill="clear"
+                <IconButton
                     className="reader-icon-btn"
                     onClick={onSpeechToggle}
                     aria-label={speechLabel}
                     title={speechLabel}
                 >
                     {speechStatus === 'speaking' ? <PauseIcon/> : <SoundIcon/>}
-                </IonButton>
+                </IconButton>
             ) : null}
-            <IonButton fill="clear" className="reader-icon-btn" onClick={onOpenToc} aria-label="目录">☰</IonButton>
-            <IonButton fill="clear" className="reader-icon-btn" onClick={onToggleMenu} aria-label="更多">⋯</IonButton>
-            <IonActionSheet
-                isOpen={menuOpen}
-                header="阅读菜单"
-                buttons={[
-                    {text: '阅读设置', handler: () => onOpenSettings()},
-                    {text: 'AI 伴读', handler: () => onOpenAi()},
-                    ...READER_AUTO_SCROLL_OPTIONS.map((item) => ({
-                        text: `${autoScrollSpeed === item.value ? '✓ ' : ''}自动滚动：${item.label}`,
-                        handler: () => onAutoScrollChange?.(item.value),
-                    })),
-                    {text: '取消', role: 'cancel'},
-                ]}
-                onDidDismiss={() => onCloseMenu?.()}
-            />
+            <IconButton
+                className="reader-icon-btn"
+                onClick={onOpenToc}
+                aria-label="目录"
+                title="目录"
+            >
+                <MenuIcon fontSize="small"/>
+            </IconButton>
+            <IconButton
+                className="reader-icon-btn"
+                onClick={(event) => {
+                    if (menuOpen) setMenuAnchorEl(null);
+                    else setMenuAnchorEl(event.currentTarget);
+                    onToggleMenu();
+                }}
+                aria-label="更多"
+                title="更多"
+            >
+                <MoreHorizIcon fontSize="small"/>
+            </IconButton>
+            <Menu
+                open={menuOpen && !!menuAnchorEl}
+                anchorEl={menuAnchorEl}
+                onClose={closeMenu}
+                anchorOrigin={{vertical: 'bottom', horizontal: 'right'}}
+                transformOrigin={{vertical: 'top', horizontal: 'right'}}
+                slotProps={{paper: {sx: {minWidth: 180, borderRadius: '12px'}}}}
+            >
+                <ListSubheader sx={{lineHeight: '30px', fontSize: 12, fontWeight: 600, color: 'text.secondary'}}>
+                    阅读菜单
+                </ListSubheader>
+                <MenuItem onClick={() => runMenuAction(onOpenSettings)}>阅读设置</MenuItem>
+                {READER_AUTO_SCROLL_OPTIONS.map((item) => (
+                    <MenuItem
+                        key={item.value}
+                        onClick={() => runMenuAction(() => onAutoScrollChange?.(item.value))}
+                    >
+                        {`${autoScrollSpeed === item.value ? '✓ ' : ''}自动滚动：${item.label}`}
+                    </MenuItem>
+                ))}
+                <MenuItem onClick={closeMenu}>取消</MenuItem>
+            </Menu>
         </div>
     );
 }
@@ -761,10 +778,6 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     const [tocOpen, setTocOpen] = useState(false);
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
-    const [aiSelection, setAiSelection] = useState(null);
-    const [aiOpen, setAiOpen] = useState(false);
-    const aiRef = useRef(null);
-    const overlayRef = useRef(null);
     const [notice, setNotice] = useState('');
     const [speechAvailable] = useState(() => speechSupported());
     const speech = useSpeechPlayer();
@@ -812,14 +825,6 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
         return () => window.clearTimeout(timer);
     }, [notice]);
 
-    useEffect(() => {
-        setNativeSelectionMenuSuppressed(!loading && !error && !aiOpen);
-    }, [loading, error, aiOpen]);
-
-    useEffect(() => () => {
-        setNativeSelectionMenuSuppressed(false);
-    }, []);
-
     const pushProgress = useCallback(({cfi, href, title, pct, force = false, allowFinish = true}) => {
         const now = Date.now();
         const cleanPct = safeProgress(pct);
@@ -847,20 +852,6 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
         if (match) return match.label;
         return spineIndex >= 0 ? `第 ${spineIndex + 1} 章` : book.title;
     }, [book.title]);
-
-    const captureAiContext = useCallback(async (selectedText) => {
-        const rendition = renditionRef.current;
-        if (!rendition) return {chapterTitle, context: ''};
-        const container = rendition.manager?.container || viewerRef.current;
-        const start = rendition.location?.start;
-        const spineIndex = Number.isFinite(Number(start?.index))
-            ? Number(start.index)
-            : chapterIndexRef.current;
-        return {
-            chapterTitle: currentTocTitle(start?.href || '', spineIndex),
-            context: captureEpubContext({rendition, container, selectedText}),
-        };
-    }, [chapterTitle, currentTocTitle]);
 
     /** 阅读器内听书入口：同一本书暂停/继续，否则从当前章节开始听 */
     const toggleSpeech = useCallback(() => {
@@ -1000,7 +991,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
             }
             return;
         }
-        if (loading || error || settingsOpen || tocOpen || menuOpen || aiOpen) return;
+        if (loading || error || settingsOpen || tocOpen || menuOpen) return;
         if (shouldIgnoreReaderNav(event)) return;
         const container = renditionRef.current?.manager?.container || viewerRef.current;
         if (!container) return;
@@ -1069,11 +1060,6 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
         let cancelled = false;
         let rendition = null;
         let ebook = null;
-        let selectionTimer = 0;
-        let extraScrollContainer = null;
-        const viewport = viewerRef.current;
-        const hideAiSelection = () => setAiSelection(null);
-        viewport?.addEventListener('scroll', hideAiSelection, {passive: true});
         exitingRef.current = false;
         chapterIndexRef.current = 0;
         clearSpeechHighlight();
@@ -1117,57 +1103,6 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                 });
                 renditionRef.current = rendition;
                 ebookRef.current = ebook;
-                if (rendition.manager?.container && rendition.manager.container !== viewport) {
-                    extraScrollContainer = rendition.manager.container;
-                    extraScrollContainer.addEventListener('scroll', hideAiSelection, {passive: true});
-                }
-
-                const reportSelection = (contents) => {
-                    if (cancelled) return;
-                    const doc = contents?.document;
-                    if (!doc) return;
-                    let selection = null;
-                    let text = '';
-                    try {
-                        selection = doc.defaultView?.getSelection?.() || null;
-                        text = normalizeSelectionText(selection?.toString?.() || '');
-                    } catch {
-                        text = '';
-                    }
-                    if (!text || !selection?.rangeCount) {
-                        setAiSelection(null);
-                        return;
-                    }
-                    let rect = null;
-                    try {
-                        const range = selection.getRangeAt(0);
-                        const rects = Array.from(range.getClientRects())
-                            .filter((item) => item.width > 0 && item.height > 0);
-                        rect = rects[rects.length - 1] || range.getBoundingClientRect();
-                    } catch {
-                        rect = null;
-                    }
-                    const overlay = overlayRef.current;
-                    if (!rect || !overlay) return;
-                    const frameRect = doc.defaultView?.frameElement?.getBoundingClientRect?.()
-                        || {left: 0, top: 0};
-                    const overlayRect = overlay.getBoundingClientRect();
-                    const width = overlayRect.width || window.innerWidth || 360;
-                    const height = overlayRect.height || window.innerHeight || 640;
-                    const centerX = frameRect.left + rect.left + rect.width / 2 - overlayRect.left;
-                    const topY = frameRect.top + rect.top - overlayRect.top;
-                    const bottomY = frameRect.top + rect.bottom - overlayRect.top;
-                    const x = clamp(centerX, 110, Math.max(110, width - 110));
-                    const y = topY > 120 ? topY - 48 : clamp(bottomY + 10, 70, height - 120);
-                    setAiSelection({text, x, y});
-                };
-                const scheduleSelectionReport = (contents) => {
-                    if (selectionTimer) window.clearTimeout(selectionTimer);
-                    selectionTimer = window.setTimeout(() => {
-                        selectionTimer = 0;
-                        if (!cancelled) reportSelection(contents);
-                    }, 140);
-                };
 
                 rendition.hooks.content.register((contents) => {
                     if (cancelled) return;
@@ -1186,10 +1121,6 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                             else if (x > width * 0.72) zoneHandlerRef.current?.('right');
                             else zoneHandlerRef.current?.('center');
                         });
-                        const onSelectionChange = () => scheduleSelectionReport(contents);
-                        for (const eventName of ['mouseup', 'touchend', 'keyup', 'selectionchange']) {
-                            doc.addEventListener(eventName, onSelectionChange, {passive: true});
-                        }
                         doc.addEventListener('keydown', (event) => keyHandlerRef.current?.(event));
                     } catch {
                         /* 忽略点击区域绑定失败 */
@@ -1336,10 +1267,6 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
 
         return () => {
             cancelled = true;
-            if (selectionTimer) window.clearTimeout(selectionTimer);
-            viewport?.removeEventListener('scroll', hideAiSelection);
-            extraScrollContainer?.removeEventListener('scroll', hideAiSelection);
-            setAiSelection(null);
             autoScrollRef.current = 0;
             try { rendition?.destroy(); } catch { /* ignore */ }
             try { ebook?.destroy(); } catch { /* ignore */ }
@@ -1388,7 +1315,6 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     }, [prefs.autoScrollSpeed, controlsVisible, loading, error, updatePrefs]);
 
     zoneHandlerRef.current = (zone) => {
-        setAiSelection(null);
         if (zone === 'center') {
             setControlsVisible((visible) => !visible);
             return;
@@ -1417,18 +1343,17 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     };
 
     return createPortal(
-        <div className="reader-overlay" style={themeStyle(theme)} ref={overlayRef}>
+        <div className="reader-overlay" style={themeStyle(theme)}>
             <ReaderTopBar
                 book={book}
                 chapterTitle={chapterTitle}
                 controlsVisible={controlsVisible}
                 menuOpen={menuOpen}
-                onToggleMenu={() => { setAiSelection(null); setMenuOpen((v) => !v); }}
+                onToggleMenu={() => { setMenuOpen((v) => !v); }}
                 onCloseMenu={() => setMenuOpen(false)}
                 onBack={closeReader}
-                onOpenToc={() => { setAiSelection(null); setTocOpen(true); }}
-                onOpenSettings={() => { setAiSelection(null); setSettingsOpen(true); }}
-                onOpenAi={() => { setAiSelection(null); setMenuOpen(false); aiRef.current?.open(); }}
+                onOpenToc={() => setTocOpen(true)}
+                onOpenSettings={() => setSettingsOpen(true)}
                 autoScrollSpeed={prefs.autoScrollSpeed}
                 onAutoScrollChange={(autoScrollSpeed) => updatePrefs({...prefsRef.current, autoScrollSpeed})}
                 theme={theme}
@@ -1447,31 +1372,6 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                 {!loading && error ? <ReaderError error={error} onRetry={retry} onClose={closeReader}/> : null}
                 {notice ? <div className="reader-toast">{notice}</div> : null}
             </div>
-            <ReaderSelectionBar
-                selection={aiSelection}
-                onExplain={() => {
-                    const text = aiSelection?.text;
-                    setAiSelection(null);
-                    if (text) aiRef.current?.run('explain', text);
-                }}
-                onTranslate={() => {
-                    const text = aiSelection?.text;
-                    setAiSelection(null);
-                    if (text) aiRef.current?.run('translate', text);
-                }}
-                onAttach={() => {
-                    const text = aiSelection?.text;
-                    setAiSelection(null);
-                    if (text) aiRef.current?.attach(text);
-                }}
-            />
-            <BookAiPanel
-                ref={aiRef}
-                book={book}
-                chapterTitle={chapterTitle}
-                getContext={captureAiContext}
-                onOpenChange={setAiOpen}
-            />
             <ReaderTocDrawer
                 open={tocOpen}
                 book={book}
@@ -1743,8 +1643,6 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
     const onCacheUpdatedRef = useRef(onCacheUpdated);
     const lastReportRef = useRef({progress: -1, ts: 0});
     const initialRef = useRef({progress: safeProgress(book.progress)});
-    const aiRef = useRef(null);
-    const pdfPageTextCacheRef = useRef(new Map());
 
     useEffect(() => { onProgressRef.current = onProgress; }, [onProgress]);
     useEffect(() => { onCacheUpdatedRef.current = onCacheUpdated; }, [onCacheUpdated]);
@@ -1774,26 +1672,6 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
         setError(errorText(err));
     }, []);
 
-    const capturePdfAiContext = useCallback(async () => {
-        const pdf = pdfRef.current;
-        const page = currentPageRef.current;
-        let text = '';
-        if (pdf) {
-            const cache = pdfPageTextCacheRef.current;
-            if (cache.has(page)) {
-                text = cache.get(page);
-            } else {
-                text = await capturePdfPageText(pdf, page);
-                if (cache.size > 24) cache.clear();
-                cache.set(page, text);
-            }
-        }
-        return {
-            chapterTitle: pageCount > 0 ? `第 ${page + 1} / ${pageCount} 页` : 'PDF',
-            context: text,
-        };
-    }, [pageCount]);
-
     useEffect(() => {
         const stage = stageRef.current;
         if (!stage) return undefined;
@@ -1822,7 +1700,6 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
         currentPageRef.current = 0;
         pendingScrollRef.current = null;
         lastReportRef.current = {progress: -1, ts: 0};
-        pdfPageTextCacheRef.current.clear();
 
         (async () => {
             try {
@@ -2093,32 +1970,29 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
     return createPortal(
         <div className="reader-overlay pdf-reader">
             <div className="pdf-topbar">
-                <IonButton fill="clear" className="reader-icon-btn" onClick={onClose} aria-label="返回书架">←</IonButton>
+                <IconButton
+                    className="reader-icon-btn"
+                    onClick={onClose}
+                    aria-label="返回书架"
+                    title="返回书架"
+                >
+                    <ArrowBackIcon fontSize="small"/>
+                </IconButton>
                 <div className="reader-title-wrap">
                     <div className="reader-title">{book.title}</div>
                     <div className="reader-subtitle">
                         {pageCount > 0 ? `PDF · 第 ${pageIndex + 1} / ${pageCount} 页 · ${percent}%` : 'PDF'}
                     </div>
                 </div>
-                <IonButton
-                    fill="clear"
-                    className="reader-icon-btn reader-ai-top-btn"
-                    onClick={() => aiRef.current?.open()}
-                    aria-label="AI 伴读"
-                    title="AI 伴读"
-                >
-                    <SparkleIcon/>
-                </IonButton>
                 {speechAvailable ? (
-                    <IonButton
-                        fill="clear"
+                    <IconButton
                         className="reader-icon-btn"
                         onClick={togglePdfSpeech}
                         aria-label={speechStatus === 'speaking' ? '暂停听书' : (speechStatus === 'paused' ? '继续听书' : '听书')}
                         title={speechStatus === 'speaking' ? '暂停听书' : (speechStatus === 'paused' ? '继续听书' : '听书')}
                     >
                         {speechStatus === 'speaking' ? <PauseIcon/> : <SoundIcon/>}
-                    </IonButton>
+                    </IconButton>
                 ) : null}
                 <span className="pdf-top-spacer"/>
             </div>
@@ -2170,37 +2044,43 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
                     </span>
                     <span className="reader-bottom-percent">{percent}%</span>
                 </div>
-                <IonRange
+                <Slider
                     className="reader-slider jt-player-range"
                     min={0}
                     max={100}
                     step={1}
                     value={percent}
                     disabled={loading || !!error || pageCount <= 1}
-                    onIonInput={(event) => {
-                        const value = Number(event.detail.value);
+                    onChange={(event, value) => {
+                        const next = Number(Array.isArray(value) ? value[0] : value);
                         const total = pageCount;
                         if (total <= 0) return;
-                        goPage(Math.round((value / 100) * (total - 1)));
+                        goPage(Math.round((next / 100) * (total - 1)));
                     }}
                     aria-label="PDF 翻页进度"
                 />
                 <div className="reader-bottom-row">
-                    <IonButton fill="outline" size="small" className="reader-pill-btn" disabled={pageIndex <= 0 || loading} onClick={() => goPage(pageIndex - 1)}>
+                    <Button
+                        variant="outlined"
+                        size="small"
+                        className="reader-pill-btn"
+                        disabled={pageIndex <= 0 || loading}
+                        onClick={() => goPage(pageIndex - 1)}
+                    >
                         上一页
-                    </IonButton>
+                    </Button>
                     <span className="reader-chapter-count">{pageCount > 0 ? `${pageIndex + 1} / ${pageCount}` : '—'}</span>
-                    <IonButton fill="outline" size="small" className="reader-pill-btn" disabled={pageIndex >= pageCount - 1 || loading} onClick={() => goPage(pageIndex + 1)}>
+                    <Button
+                        variant="outlined"
+                        size="small"
+                        className="reader-pill-btn"
+                        disabled={pageIndex >= pageCount - 1 || loading}
+                        onClick={() => goPage(pageIndex + 1)}
+                    >
                         下一页
-                    </IonButton>
+                    </Button>
                 </div>
             </div>
-            <BookAiPanel
-                ref={aiRef}
-                book={book}
-                chapterTitle={pageCount > 0 ? `第 ${pageIndex + 1} / ${pageCount} 页` : 'PDF'}
-                getContext={capturePdfAiContext}
-            />
         </div>,
         readerPortalTarget(),
     );

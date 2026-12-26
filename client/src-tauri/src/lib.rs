@@ -1,4 +1,3 @@
-mod ai;
 mod baidu;
 mod book;
 mod cache;
@@ -8,7 +7,6 @@ mod http;
 mod music;
 mod music_online;
 mod music_service;
-mod reader_selection;
 mod store;
 mod tasks;
 mod stock;
@@ -81,7 +79,6 @@ pub fn run() {
         .plugin(tauri_plugin_android_installer::init())
         .plugin(music_service::init())
         .plugin(tts_service::init())
-        .plugin(reader_selection::init())
         .plugin(update_service::init())
         .plugin(task_service::init());
     #[cfg(desktop)]
@@ -137,12 +134,8 @@ pub fn run() {
             restart_app,
             desktop::desktop_prefs_get,
             desktop::desktop_prefs_save,
-            reader_selection::reader_selection_suppress_native_menu,
             crypto_encrypt,
             crypto_decrypt,
-            ai::ai_config_get,
-            ai::ai_config_save,
-            ai::book_ai_ask,
             store::cache_get,
             store::cache_set,
             cache::app_cache_stats,
@@ -183,12 +176,9 @@ pub fn run() {
             music::music_cached_bytes,
             music::music_auto_lyrics,
             music::music_auto_metadata,
-            music::music_preview_fix_name,
-            music::music_ai_fix_all,
             task_service::background_task_start,
             task_service::background_task_progress,
             task_service::background_task_finish,
-            music::music_apply_fix,
             music::music_get_tags,
             music::music_update_tags,
             music::music_online_search,

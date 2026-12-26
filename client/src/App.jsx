@@ -1,31 +1,26 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {
-    IonApp,
-    IonButton,
-    IonContent,
-    IonFooter,
-    IonHeader,
-    IonIcon,
-    IonItem,
-    IonLabel,
-    IonList,
-    IonPage,
-    IonSpinner,
-    IonTabBar,
-    IonTabButton,
-    IonToolbar,
-} from '@ionic/react';
-import {
-    bookOutline,
-    cloudOutline,
-    documentTextOutline,
-    listOutline,
-    musicalNotesOutline,
-    notificationsOutline,
-    planetOutline,
-    settingsOutline,
-    trendingUpOutline,
-} from 'ionicons/icons';
+import AppBar from '@mui/material/AppBar';
+import BottomNavigation from '@mui/material/BottomNavigation';
+import BottomNavigationAction from '@mui/material/BottomNavigationAction';
+import Box from '@mui/material/Box';
+import Button from '@mui/material/Button';
+import CircularProgress from '@mui/material/CircularProgress';
+import IconButton from '@mui/material/IconButton';
+import List from '@mui/material/List';
+import ListItem from '@mui/material/ListItem';
+import ListItemButton from '@mui/material/ListItemButton';
+import ListItemIcon from '@mui/material/ListItemIcon';
+import ListItemText from '@mui/material/ListItemText';
+import Toolbar from '@mui/material/Toolbar';
+import CloudOutlinedIcon from '@mui/icons-material/CloudOutlined';
+import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
+import FormatListBulletedOutlinedIcon from '@mui/icons-material/FormatListBulletedOutlined';
+import MenuBookOutlinedIcon from '@mui/icons-material/MenuBookOutlined';
+import MusicNoteOutlinedIcon from '@mui/icons-material/MusicNoteOutlined';
+import NotificationsOutlinedIcon from '@mui/icons-material/NotificationsOutlined';
+import PublicOutlinedIcon from '@mui/icons-material/PublicOutlined';
+import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
+import TrendingUpOutlinedIcon from '@mui/icons-material/TrendingUpOutlined';
 import {api, errorText} from './api.js';
 import {useAndroidBack} from './useAndroidBack.js';
 import SettingsPage from './pages/SettingsPage.jsx';
@@ -57,27 +52,27 @@ import {
 } from './speechPlayer.js';
 
 const PAGES = [
-    {key: 'notes', label: '笔记', icon: documentTextOutline},
-    {key: 'books', label: '书籍', icon: bookOutline},
-    {key: 'music', label: '音乐', icon: musicalNotesOutline},
-    {key: 'zsxq', label: '星球', icon: planetOutline},
-    {key: 'stock', label: '鱼池', icon: trendingUpOutline},
-    {key: 'netdisk', label: '网盘', icon: cloudOutline},
+    {key: 'notes', label: '笔记', icon: DescriptionOutlinedIcon},
+    {key: 'books', label: '书籍', icon: MenuBookOutlinedIcon},
+    {key: 'music', label: '音乐', icon: MusicNoteOutlinedIcon},
+    {key: 'zsxq', label: '星球', icon: PublicOutlinedIcon},
+    {key: 'stock', label: '鱼池', icon: TrendingUpOutlinedIcon},
+    {key: 'netdisk', label: '网盘', icon: CloudOutlinedIcon},
 ];
 
-const TASK_PAGE = {key: 'tasks', label: '任务', icon: listOutline};
+const TASK_PAGE = {key: 'tasks', label: '任务', icon: FormatListBulletedOutlinedIcon};
 
 function BellButton({active, onClick, className = ''}) {
     return (
-        <IonButton
-            fill="clear"
+        <IconButton
+            color="inherit"
             className={`jt-header-btn ${active ? 'is-active' : ''} ${className}`.trim()}
             onClick={onClick}
             aria-label="提醒"
             title="提醒"
         >
-            <IonIcon slot="icon-only" icon={notificationsOutline}/>
-        </IonButton>
+            <NotificationsOutlinedIcon/>
+        </IconButton>
     );
 }
 
@@ -87,6 +82,7 @@ export default function App() {
     const [pageHistory, setPageHistory] = useState([]);
     const pageRef = useRef('music');
     const historyRef = useRef([]);
+    const contentRef = useRef(null);
     const [bootError, setBootError] = useState('');
     const [playerOpen, setPlayerOpen] = useState(false);
     const activeTrackId = useMusicSelector((value) => value.currentTrack?.id || null);
@@ -114,6 +110,10 @@ export default function App() {
     }, []);
 
     useAndroidBack(goBack, {enabled: pageHistory.length > 0, priority: -10});
+
+    useEffect(() => {
+        if (contentRef.current) contentRef.current.scrollTop = 0;
+    }, [page]);
 
     useEffect(() => {
         initMusicPlayer();
@@ -191,20 +191,18 @@ export default function App() {
 
     if (!status) {
         return (
-            <IonApp>
-                <div className="jt-splash">
-                    <div className="jt-splash-card">
-                        <BrandLogo className="brand-mark"/>
-                        <div className="jt-brand-title">个人工作台</div>
-                        {bootError
-                            ? <div className="form-error">{bootError}</div>
-                            : <div className="muted small" style={{display: 'flex', alignItems: 'center', gap: 8}}>
-                                <IonSpinner name="crescent" style={{width: 16, height: 16}}/>
-                                正在读取本机配置…
-                            </div>}
-                    </div>
+            <Box className="jt-splash">
+                <div className="jt-splash-card">
+                    <BrandLogo className="brand-mark"/>
+                    <div className="jt-brand-title">个人工作台</div>
+                    {bootError
+                        ? <div className="form-error">{bootError}</div>
+                        : <div className="muted small jt-splash-status">
+                            <CircularProgress size={16} thickness={5}/>
+                            正在读取本机配置…
+                        </div>}
                 </div>
-            </IonApp>
+            </Box>
         );
     }
 
@@ -221,160 +219,183 @@ export default function App() {
     };
 
     const openSettings = () => navigate('settings');
+    const tabValue = navPages.some((item) => item.key === page) ? page : null;
 
     return (
-        <IonApp>
-            <div className={`app-shell jt-shell ${hasMini ? 'has-mini' : ''} ${activeTrackId && speechActive ? 'has-both-mini' : ''}`.trim()}>
-                <aside className="jt-sidebar jt-chrome">
-                    <div className="jt-brand-row">
-                        <BrandLogo className="brand-mark"/>
-                        <div className="jt-brand-text">
-                            <div className="jt-brand-title">个人工作台</div>
-                            <div className="jt-brand-sub">本地客户端</div>
-                        </div>
-                        <BellButton active={page === 'reminders'} onClick={() => navigate('reminders')}/>
+        <Box className={`app-shell jt-shell ${hasMini ? 'has-mini' : ''} ${activeTrackId && speechActive ? 'has-both-mini' : ''}`.trim()}>
+            <Box component="aside" className="jt-sidebar jt-chrome">
+                <div className="jt-brand-row">
+                    <BrandLogo className="brand-mark"/>
+                    <div className="jt-brand-text">
+                        <div className="jt-brand-title">个人工作台</div>
+                        <div className="jt-brand-sub">本地客户端</div>
                     </div>
+                    <BellButton active={page === 'reminders'} onClick={() => navigate('reminders')}/>
+                </div>
 
-                    <div className="jt-side-nav">
-                        <IonList lines="none">
-                            {navPages.map((item) => (
-                                <IonItem
-                                    key={item.key}
-                                    button
-                                    detail={false}
-                                    className={`jt-nav-item ${page === item.key ? 'is-active' : ''}`.trim()}
-                                    aria-current={page === item.key ? 'page' : undefined}
-                                    onClick={() => navigate(item.key)}
-                                >
-                                    <IonIcon slot="start" icon={item.icon}/>
-                                    <IonLabel>{item.label}</IonLabel>
-                                </IonItem>
-                            ))}
-                        </IonList>
-                    </div>
+                <div className="jt-side-nav">
+                    <List disablePadding>
+                        {navPages.map((item) => {
+                            const Icon = item.icon;
+                            const active = page === item.key;
+                            return (
+                                <ListItem key={item.key} disablePadding>
+                                    <ListItemButton
+                                        component="button"
+                                        type="button"
+                                        selected={active}
+                                        className={`jt-nav-item ${active ? 'is-active' : ''}`.trim()}
+                                        aria-current={active ? 'page' : undefined}
+                                        onClick={() => navigate(item.key)}
+                                    >
+                                        <ListItemIcon className="jt-nav-icon"><Icon/></ListItemIcon>
+                                        <ListItemText primary={item.label}/>
+                                    </ListItemButton>
+                                </ListItem>
+                            );
+                        })}
+                    </List>
+                </div>
 
-                    <div className="jt-side-foot">
-                        <IonList lines="none">
-                            <IonItem
-                                button
-                                detail={false}
+                <div className="jt-side-foot">
+                    <List disablePadding>
+                        <ListItem disablePadding>
+                            <ListItemButton
+                                component="button"
+                                type="button"
+                                selected={page === 'settings'}
                                 className={`jt-nav-item ${page === 'settings' ? 'is-active' : ''}`.trim()}
                                 aria-current={page === 'settings' ? 'page' : undefined}
                                 onClick={openSettings}
                             >
-                                <IonIcon slot="start" icon={settingsOutline}/>
-                                <IonLabel>设置</IonLabel>
-                            </IonItem>
-                        </IonList>
-                        <div className="jt-side-status">
-                            <IonList lines="none">
-                                <IonItem button detail={false} className="jt-status-item" onClick={openSettings}>
-                                    <span slot="start" className={`jt-status-dot ${status.authorized ? 'is-ok' : ''}`}/>
-                                    <IonLabel>{status.authorized ? '百度网盘已连接' : '尚未授权'}</IonLabel>
-                                </IonItem>
-                            </IonList>
-                        </div>
+                                <ListItemIcon className="jt-nav-icon"><SettingsOutlinedIcon/></ListItemIcon>
+                                <ListItemText primary="设置"/>
+                            </ListItemButton>
+                        </ListItem>
+                    </List>
+                    <div className="jt-side-status">
+                        <List disablePadding>
+                            <ListItem disablePadding>
+                                <ListItemButton
+                                    component="button"
+                                    type="button"
+                                    className="jt-status-item"
+                                    onClick={openSettings}
+                                >
+                                    <span className={`jt-status-dot ${status.authorized ? 'is-ok' : ''}`.trim()}/>
+                                    <ListItemText primary={status.authorized ? '百度网盘已连接' : '尚未授权'}/>
+                                </ListItemButton>
+                            </ListItem>
+                        </List>
                     </div>
-                </aside>
+                </div>
+            </Box>
 
-                <div className="jt-main">
-                    <IonPage className="jt-page">
-                        <IonHeader className="jt-mobile-header ion-no-border">
-                            <IonToolbar>
-                                <div className="jt-mobile-bar">
-                                    <div className="jt-mobile-brand">
-                                        <BrandLogo className="brand-mark"/>
-                                        <div className="jt-brand-text">
-                                            <div className="jt-brand-title">个人工作台</div>
-                                            <div className="jt-brand-sub">本地客户端</div>
-                                        </div>
-                                    </div>
-                                    <div className="jt-mobile-actions">
-                                        <GlobalSpeechMiniBar
-                                            className="music-mini-header speech-mini-header"
-                                            hidden={playerOpen}
-                                        />
-                                        <MusicMiniBar
-                                            className="music-mini-header"
-                                            hidden={playerOpen}
-                                            onOpen={() => {
-                                                if (activeTrackId) setPlayerOpen(true);
-                                            }}
-                                        />
-                                        <BellButton active={page === 'reminders'} onClick={() => navigate('reminders')}/>
-                                        <IonButton
-                                            fill="clear"
-                                            className="jt-connection-btn"
-                                            onClick={openSettings}
-                                            aria-label={status.authorized ? '百度网盘已连接' : '尚未授权'}
-                                        >
-                                            <span className={`jt-status-dot ${status.authorized ? 'is-ok' : ''}`}/>
-                                            <span>{status.authorized ? '已连接' : '未授权'}</span>
-                                        </IonButton>
+            <Box className="jt-main">
+                <Box className="jt-page">
+                    <AppBar position="static" elevation={0} color="inherit" className="jt-mobile-header">
+                        <Toolbar disableGutters className="jt-mobile-toolbar">
+                            <div className="jt-mobile-bar">
+                                <div className="jt-mobile-brand">
+                                    <BrandLogo className="brand-mark"/>
+                                    <div className="jt-brand-text">
+                                        <div className="jt-brand-title">个人工作台</div>
+                                        <div className="jt-brand-sub">本地客户端</div>
                                     </div>
                                 </div>
-                            </IonToolbar>
-                        </IonHeader>
-
-                        <IonContent className="jt-content">
-                            <div className="jt-page-host">
-                                {renderPage()}
-                            </div>
-                        </IonContent>
-
-                        <IonFooter className="jt-mobile-footer ion-no-border">
-                            <IonTabBar className="jt-tabbar">
-                                {navPages.map((item) => (
-                                    <IonTabButton
-                                        key={item.key}
-                                        tab={item.key}
-                                        selected={page === item.key}
-                                        aria-current={page === item.key ? 'page' : undefined}
-                                        onClick={() => navigate(item.key)}
-                                        aria-label={item.label}
+                                <div className="jt-mobile-actions">
+                                    <GlobalSpeechMiniBar
+                                        className="music-mini-header speech-mini-header"
+                                        hidden={playerOpen}
+                                    />
+                                    <MusicMiniBar
+                                        className="music-mini-header"
+                                        hidden={playerOpen}
+                                        onOpen={() => {
+                                            if (activeTrackId) setPlayerOpen(true);
+                                        }}
+                                    />
+                                    <BellButton active={page === 'reminders'} onClick={() => navigate('reminders')}/>
+                                    <Button
+                                        variant="text"
+                                        color="inherit"
+                                        className="jt-connection-btn"
+                                        onClick={openSettings}
+                                        aria-label={status.authorized ? '百度网盘已连接' : '尚未授权'}
                                     >
-                                        <IonIcon icon={item.icon}/>
-                                        <IonLabel>{item.label}</IonLabel>
-                                    </IonTabButton>
-                                ))}
-                            </IonTabBar>
-                        </IonFooter>
-                    </IonPage>
-                </div>
+                                        <span className={`jt-status-dot ${status.authorized ? 'is-ok' : ''}`.trim()}/>
+                                        <span>{status.authorized ? '已连接' : '未授权'}</span>
+                                    </Button>
+                                </div>
+                            </div>
+                        </Toolbar>
+                    </AppBar>
 
-                <GlobalSpeechMiniBar
-                    className="music-mini-dock speech-mini-dock"
-                    hidden={playerOpen}
-                />
+                    <Box component="main" className="jt-content" ref={contentRef}>
+                        <div className="jt-page-host">
+                            {renderPage()}
+                        </div>
+                    </Box>
 
-                <MusicMiniBar
-                    className="music-mini-dock"
-                    hidden={playerOpen}
-                    onOpen={() => {
-                        if (activeTrackId) setPlayerOpen(true);
-                    }}
-                />
+                    <Box component="footer" className="jt-mobile-footer">
+                        <BottomNavigation
+                            className="jt-tabbar"
+                            value={tabValue}
+                            onChange={(_event, next) => {
+                                if (next) navigate(next);
+                            }}
+                            showLabels
+                        >
+                            {navPages.map((item) => {
+                                const Icon = item.icon;
+                                return (
+                                    <BottomNavigationAction
+                                        key={item.key}
+                                        value={item.key}
+                                        icon={<Icon/>}
+                                        label={item.label}
+                                        aria-label={item.label}
+                                        aria-current={page === item.key ? 'page' : undefined}
+                                    />
+                                );
+                            })}
+                        </BottomNavigation>
+                    </Box>
+                </Box>
+            </Box>
 
-                {playerOpen && activeTrackId ? (
-                    <NowPlayingPlayer onClose={() => setPlayerOpen(false)}/>
-                ) : null}
+            <GlobalSpeechMiniBar
+                className="music-mini-dock speech-mini-dock"
+                hidden={playerOpen}
+            />
 
-                <SpeechGlobalToast/>
-                <SpeechSettingsModal
-                    open={!!speech.settingsOpen}
-                    onClose={closeSpeechSettings}
-                />
-                <SpeechModelModal
-                    open={!!speech.modelModal?.open}
-                    intent={speech.modelModal?.intent || 'start'}
-                    notice={speech.modelModal?.notice || ''}
-                    voice={speech.modelModal?.voice ?? speech.voice}
-                    onVoiceChange={setSpeechModelVoice}
-                    onClose={closeSpeechModelModal}
-                    onReady={confirmSpeechModelReady}
-                />
-                <div id="jt-reader-root"/>
-            </div>
-        </IonApp>
+            <MusicMiniBar
+                className="music-mini-dock"
+                hidden={playerOpen}
+                onOpen={() => {
+                    if (activeTrackId) setPlayerOpen(true);
+                }}
+            />
+
+            {playerOpen && activeTrackId ? (
+                <NowPlayingPlayer onClose={() => setPlayerOpen(false)}/>
+            ) : null}
+
+            <SpeechGlobalToast/>
+            <SpeechSettingsModal
+                open={!!speech.settingsOpen}
+                onClose={closeSpeechSettings}
+            />
+            <SpeechModelModal
+                open={!!speech.modelModal?.open}
+                intent={speech.modelModal?.intent || 'start'}
+                notice={speech.modelModal?.notice || ''}
+                voice={speech.modelModal?.voice ?? speech.voice}
+                onVoiceChange={setSpeechModelVoice}
+                onClose={closeSpeechModelModal}
+                onReady={confirmSpeechModelReady}
+            />
+            <div id="jt-reader-root"/>
+        </Box>
     );
 }

@@ -98,16 +98,6 @@ export const api = {
         invoke('music_auto_lyrics', {id: id || null, overwrite: !!overwrite}),
     musicAutoMetadata: (id, overwrite = false, writeLyrics = true) =>
         invoke('music_auto_metadata', {id: id || null, overwrite: !!overwrite, writeLyrics: !!writeLyrics}),
-    musicPreviewFixName: (id, path, version, format) =>
-        invoke('music_preview_fix_name', {id, path, version, format}),
-    musicAiFixAll: () => invoke('music_ai_fix_all'),
-    musicApplyFix: (id, path, version, format, title, artist, album) =>
-        invoke('music_apply_fix', {id, path, version, format, title, artist, album}),
-    aiConfigGet: () => invoke('ai_config_get'),
-    aiConfigSave: (payload) => invoke('ai_config_save', {payload}),
-    bookAiAsk: (payload) => invoke('book_ai_ask', {payload}),
-    readerSelectionSuppressNativeMenu: (enabled) =>
-        invoke('reader_selection_suppress_native_menu', {enabled: !!enabled}),
     musicOnlineSearch: (keyword, source = '', title = '', artist = '') =>
         invoke('music_online_search', {
             keyword,

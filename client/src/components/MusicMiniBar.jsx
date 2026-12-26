@@ -1,6 +1,7 @@
 import React from 'react';
-import {IonButton, IonIcon, IonSpinner} from '@ionic/react';
-import {closeOutline} from 'ionicons/icons';
+import CircularProgress from '@mui/material/CircularProgress';
+import IconButton from '@mui/material/IconButton';
+import CloseIcon from '@mui/icons-material/Close';
 import {playSibling, stopAndClear, togglePlayPause, useMusicPlayer} from '../musicPlayer.js';
 import {currentLyricIndex, formatClock, trackSubtitle} from '../music.js';
 import MusicArtwork from './MusicArtwork.jsx';
@@ -17,7 +18,7 @@ export default function MusicMiniBar({onOpen, hidden = false, className = ''}) {
         ? Math.min(100, Math.max(0, (state.positionMs / state.durationMs) * 100))
         : (state.isPreparing ? (state.downloadProgress?.percent || 0) : 0);
     const statusText = state.isPreparing
-        ? `正在缓存${state.downloadProgress?.percent != null ? ` ${state.downloadProgress.percent}%` : '…'}`
+        ? `正在缓存${state.downloadProgress?.percent == null ? '…' : ` ${state.downloadProgress.percent}%`}`
         : state.isBuffering
             ? '缓冲中…'
             : (track.artist || '未知歌手');
@@ -53,8 +54,9 @@ export default function MusicMiniBar({onOpen, hidden = false, className = ''}) {
                         {displaySubtitle || '未知歌手'}
                     </div>
                 </div>
-                <IonButton
-                    fill="clear"
+                <IconButton
+                    color="primary"
+                    size="small"
                     className="music-mini-btn"
                     onClick={(event) => {
                         event.stopPropagation();
@@ -64,20 +66,24 @@ export default function MusicMiniBar({onOpen, hidden = false, className = ''}) {
                     disabled={state.isPreparing}
                 >
                     {state.isPreparing
-                        ? <IonSpinner name="crescent" style={{width: 15, height: 15}}/>
+                        ? <CircularProgress size={15} color="inherit" aria-hidden="true"/>
                         : <MusicIcon name={state.isPlaying ? 'pause' : 'play'} size={18}/>}
-                </IonButton>
-                <IonButton
-                    fill="clear"
+                </IconButton>
+                <IconButton
+                    color="primary"
+                    size="small"
                     className="music-mini-btn music-mini-next"
                     onClick={(event) => {
                         event.stopPropagation();
                         playSibling(1);
                     }}
                     aria-label="下一首"
-                ><MusicIcon name="next" size={18}/></IonButton>
-                <IonButton
-                    fill="clear"
+                >
+                    <MusicIcon name="next" size={18}/>
+                </IconButton>
+                <IconButton
+                    color="primary"
+                    size="small"
                     className="music-mini-btn music-mini-close"
                     onClick={(event) => {
                         event.stopPropagation();
@@ -85,7 +91,9 @@ export default function MusicMiniBar({onOpen, hidden = false, className = ''}) {
                     }}
                     aria-label="关闭播放"
                     title="停止播放并关闭播放条"
-                ><IonIcon slot="icon-only" icon={closeOutline}/></IonButton>
+                >
+                    <CloseIcon fontSize="small"/>
+                </IconButton>
             </div>
         </div>
     );

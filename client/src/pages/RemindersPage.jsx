@@ -1,24 +1,28 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {
-    IonActionSheet,
-    IonBadge,
-    IonButton,
-    IonCheckbox,
-    IonIcon,
-    IonInput,
-    IonItem,
-    IonLabel,
-    IonList,
-    IonSearchbar,
-    IonSegment,
-    IonSegmentButton,
-    IonSelect,
-    IonSelectOption,
-    IonSpinner,
-    IonTextarea,
-    IonToggle,
-} from '@ionic/react';
-import {chevronBackOutline, ellipsisHorizontal, notificationsOutline} from 'ionicons/icons';
+import Box from '@mui/material/Box';
+import Button from '@mui/material/Button';
+import Checkbox from '@mui/material/Checkbox';
+import Chip from '@mui/material/Chip';
+import CircularProgress from '@mui/material/CircularProgress';
+import Divider from '@mui/material/Divider';
+import FormControlLabel from '@mui/material/FormControlLabel';
+import IconButton from '@mui/material/IconButton';
+import InputAdornment from '@mui/material/InputAdornment';
+import List from '@mui/material/List';
+import ListItem from '@mui/material/ListItem';
+import ListItemText from '@mui/material/ListItemText';
+import Menu from '@mui/material/Menu';
+import MenuItem from '@mui/material/MenuItem';
+import Select from '@mui/material/Select';
+import Switch from '@mui/material/Switch';
+import TextField from '@mui/material/TextField';
+import ToggleButton from '@mui/material/ToggleButton';
+import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
+import Typography from '@mui/material/Typography';
+import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
+import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
+import NotificationsNoneOutlinedIcon from '@mui/icons-material/NotificationsNoneOutlined';
+import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
 import {api, errorText} from '../api.js';
 import {readCloudText} from '../cloudData.js';
 import {newId} from '../notes.js';
@@ -219,84 +223,94 @@ function ReminderEditorModal({open, item, onClose, onSave}) {
             width={640}
             footer={(
                 <>
-                    <IonButton fill="clear" color="medium" onClick={onClose} disabled={saving}>取消</IonButton>
-                    <IonButton onClick={submit} disabled={saving}>
+                    <Button color="inherit" onClick={onClose} disabled={saving}>取消</Button>
+                    <Button variant="contained" onClick={submit} disabled={saving}>
                         {saving ? '保存中…' : '保存'}
-                    </IonButton>
+                    </Button>
                 </>
             )}
         >
             <div className="reminder-form">
-                <IonInput
+                <TextField
                     className="jt-input"
-                    fill="outline"
                     label="标题"
-                    labelPlacement="stacked"
                     value={form.title}
-                    onIonInput={(event) => patch({title: event.detail.value || ''})}
+                    onChange={(event) => patch({title: event.target.value || ''})}
                     placeholder="例如：妈妈生日"
-                    maxlength={80}
+                    slotProps={{
+                        inputLabel: {shrink: true},
+                        htmlInput: {maxLength: 80},
+                    }}
                 />
-                <IonTextarea
+                <TextField
                     className="jt-input"
-                    fill="outline"
                     label="备注"
-                    labelPlacement="stacked"
-                    autoGrow
+                    multiline
+                    minRows={2}
                     value={form.description}
-                    onIonInput={(event) => patch({description: event.detail.value || ''})}
+                    onChange={(event) => patch({description: event.target.value || ''})}
                     placeholder="备注（可选）"
-                    rows={2}
+                    slotProps={{inputLabel: {shrink: true}}}
                 />
-                <IonSegment
+                <ToggleButtonGroup
                     className="reminder-segment"
+                    exclusive
                     value={form.lunar ? 'lunar' : 'solar'}
-                    onIonChange={(event) => {
-                        if (event.detail.value === 'lunar') patch({lunar: true, type: 'yearly'});
-                        else patch({lunar: false, type: ''});
+                    onChange={(event, value) => {
+                        if (value === 'lunar') patch({lunar: true, type: 'yearly'});
+                        else if (value === 'solar') patch({lunar: false, type: ''});
                     }}
                     aria-label="历法"
                 >
-                    <IonSegmentButton value="solar"><IonLabel>公历</IonLabel></IonSegmentButton>
-                    <IonSegmentButton value="lunar"><IonLabel>农历</IonLabel></IonSegmentButton>
-                </IonSegment>
+                    <ToggleButton value="solar">公历</ToggleButton>
+                    <ToggleButton value="lunar">农历</ToggleButton>
+                </ToggleButtonGroup>
 
                 {form.lunar ? (
                     <>
                         <div className="reminder-inline">
-                            <IonSelect
+                            <TextField
+                                select
                                 className="jt-select reminder-lunar-select"
-                                fill="outline"
                                 label="农历月份"
-                                labelPlacement="stacked"
                                 value={form.lunarMonth === '' ? '' : String(form.lunarMonth)}
-                                onIonChange={(e) => patch({lunarMonth: e.detail.value ? Number(e.detail.value) : ''})}
-                                interface="popover"
+                                onChange={(e) => patch({lunarMonth: e.target.value ? Number(e.target.value) : ''})}
+                                slotProps={{
+                                    inputLabel: {shrink: true},
+                                    select: {displayEmpty: true},
+                                }}
                             >
-                                <IonSelectOption value="">月</IonSelectOption>
+                                <MenuItem value="">月</MenuItem>
                                 {LUNAR_MONTH_OPTIONS.map((option) => (
-                                    <IonSelectOption key={option.value} value={option.value}>{option.label}</IonSelectOption>
+                                    <MenuItem key={option.value} value={String(option.value)}>{option.label}</MenuItem>
                                 ))}
-                            </IonSelect>
-                            <IonSelect
+                            </TextField>
+                            <TextField
+                                select
                                 className="jt-select reminder-lunar-select"
-                                fill="outline"
                                 label="农历日期"
-                                labelPlacement="stacked"
                                 value={form.lunarDay === '' ? '' : String(form.lunarDay)}
-                                onIonChange={(e) => patch({lunarDay: e.detail.value ? Number(e.detail.value) : ''})}
-                                interface="popover"
+                                onChange={(e) => patch({lunarDay: e.target.value ? Number(e.target.value) : ''})}
+                                slotProps={{
+                                    inputLabel: {shrink: true},
+                                    select: {displayEmpty: true},
+                                }}
                             >
-                                <IonSelectOption value="">日</IonSelectOption>
+                                <MenuItem value="">日</MenuItem>
                                 {LUNAR_DAY_OPTIONS.map((option) => (
-                                    <IonSelectOption key={option.value} value={option.value}>{option.label}</IonSelectOption>
+                                    <MenuItem key={option.value} value={String(option.value)}>{option.label}</MenuItem>
                                 ))}
-                            </IonSelect>
-                            <IonCheckbox
+                            </TextField>
+                            <FormControlLabel
                                 className="jt-checkbox"
-                                checked={!!form.lunarLeap}
-                                onIonChange={(e) => patch({lunarLeap: e.detail.checked})}
-                            >闰月</IonCheckbox>
+                                control={(
+                                    <Checkbox
+                                        checked={!!form.lunarLeap}
+                                        onChange={(e) => patch({lunarLeap: e.target.checked})}
+                                    />
+                                )}
+                                label="闰月"
+                            />
                         </div>
                         {form.lunarMonth && form.lunarDay ? (
                             <div className="field-hint">
@@ -307,29 +321,30 @@ function ReminderEditorModal({open, item, onClose, onSave}) {
                     </>
                 ) : (
                     <>
-                        <IonInput
+                        <TextField
                             type="date"
                             className="jt-input reminder-date-input"
-                            fill="outline"
                             label="事件日期"
-                            labelPlacement="stacked"
                             value={form.eventDate}
-                            onIonInput={(e) => patch({eventDate: e.detail.value || ''})}
+                            onChange={(e) => patch({eventDate: e.target.value || ''})}
+                            slotProps={{inputLabel: {shrink: true}}}
                         />
-                        <IonSelect
+                        <TextField
+                            select
                             className="jt-select reminder-date-input"
-                            fill="outline"
                             label="重复方式"
-                            labelPlacement="stacked"
                             value={form.type || ''}
-                            onIonChange={(e) => patch({type: e.detail.value || ''})}
-                            interface="popover"
+                            onChange={(e) => patch({type: e.target.value || ''})}
+                            slotProps={{
+                                inputLabel: {shrink: true},
+                                select: {displayEmpty: true},
+                            }}
                         >
-                            <IonSelectOption value="">单次</IonSelectOption>
+                            <MenuItem value="">单次</MenuItem>
                             {TYPE_OPTIONS.map((option) => (
-                                <IonSelectOption key={option.value} value={option.value}>{option.label}</IonSelectOption>
+                                <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>
                             ))}
-                        </IonSelect>
+                        </TextField>
                     </>
                 )}
 
@@ -351,14 +366,13 @@ function ReminderEditorModal({open, item, onClose, onSave}) {
                     )}
                 </div>
 
-                <IonInput
+                <TextField
                     type="time"
                     className="jt-input reminder-time-input"
-                    fill="outline"
                     label="提醒时刻"
-                    labelPlacement="stacked"
                     value={form.remindAt}
-                    onIonInput={(e) => patch({remindAt: e.detail.value || ''})}
+                    onChange={(e) => patch({remindAt: e.target.value || ''})}
+                    slotProps={{inputLabel: {shrink: true}}}
                 />
 
                 <div className="reminder-preview-block">
@@ -367,56 +381,62 @@ function ReminderEditorModal({open, item, onClose, onSave}) {
                         {offsetOptions.map((option) => {
                             const checked = (form.offsets || []).includes(option.value);
                             return (
-                                <IonCheckbox
+                                <FormControlLabel
                                     key={option.value}
                                     className="jt-checkbox reminder-offset-item"
-                                    checked={checked}
-                                    onIonChange={(e) => toggleOffset(option.value, e.detail.checked)}
-                                >{option.label}</IonCheckbox>
+                                    control={(
+                                        <Checkbox
+                                            checked={checked}
+                                            onChange={(e) => toggleOffset(option.value, e.target.checked)}
+                                        />
+                                    )}
+                                    label={option.label}
+                                />
                             );
                         })}
                     </div>
                     <div className="reminder-inline reminder-custom-offset">
-                        <IonInput
+                        <TextField
                             type="number"
                             className="jt-input"
-                            fill="outline"
-                            min={1}
-                            max={3650}
-                            step={1}
                             placeholder="自定义天数"
                             value={form.customOffset}
-                            onIonInput={(e) => patch({customOffset: e.detail.value || ''})}
+                            onChange={(e) => patch({customOffset: e.target.value || ''})}
                             onKeyDown={(e) => {
                                 if (e.key === 'Enter') {
                                     e.preventDefault();
                                     addCustomOffset();
                                 }
                             }}
+                            slotProps={{htmlInput: {min: 1, max: 3650, step: 1}}}
                         />
-                        <IonButton
-                            fill="outline"
+                        <Button
+                            variant="outlined"
                             size="small"
                             onClick={addCustomOffset}
                             disabled={!form.customOffset}
                         >
                             添加
-                        </IonButton>
+                        </Button>
                     </div>
                     <div className="field-hint">可多选；同一天只触发一次提醒</div>
                 </div>
 
-                <IonList lines="none" className="reminder-enable-list">
-                    <IonItem>
-                        <IonLabel>启用提醒</IonLabel>
-                        <IonToggle
-                            slot="end"
-                            checked={!!form.enabled}
-                            onIonChange={(e) => patch({enabled: e.detail.checked})}
-                            aria-label="启用提醒"
-                        />
-                    </IonItem>
-                </IonList>
+                <List className="reminder-enable-list">
+                    <ListItem
+                        disableGutters
+                        secondaryAction={(
+                            <Switch
+                                edge="end"
+                                checked={!!form.enabled}
+                                onChange={(e) => patch({enabled: e.target.checked})}
+                                slotProps={{input: {'aria-label': '启用提醒'}}}
+                            />
+                        )}
+                    >
+                        <ListItemText primary="启用提醒"/>
+                    </ListItem>
+                </List>
 
                 {error ? <div className="form-error">{error}</div> : null}
             </div>
@@ -436,9 +456,15 @@ export default function RemindersPage({status, onBack}) {
     const [enabledFilter, setEnabledFilter] = useState('');
     const [scope, setScope] = useState('');
     const [menuId, setMenuId] = useState('');
+    const [menuAnchor, setMenuAnchor] = useState(null);
     const [editor, setEditor] = useState(null);
     const [confirm, setConfirm] = useState(null);
     const fileRef = useRef(emptyReminderFile());
+
+    const closeMenu = () => {
+        setMenuId('');
+        setMenuAnchor(null);
+    };
 
     useEffect(() => {
         if (!message) return undefined;
@@ -448,7 +474,7 @@ export default function RemindersPage({status, onBack}) {
 
     useAndroidBack(() => {
         if (menuId) {
-            setMenuId('');
+            closeMenu();
             return true;
         }
         return false;
@@ -587,7 +613,7 @@ export default function RemindersPage({status, onBack}) {
     };
 
     const toggleEnabled = async (item) => {
-        setMenuId('');
+        closeMenu();
         const now = Date.now();
         const updated = normalizeReminder({
             ...item,
@@ -664,7 +690,7 @@ export default function RemindersPage({status, onBack}) {
                     <div className="empty-panel">
                         <h2>提醒</h2>
                         <p>请先在「设置」中填写百度网盘应用配置并完成授权。</p>
-                        {onBack ? <IonButton fill="outline" size="small" onClick={onBack}>返回</IonButton> : null}
+                        {onBack ? <Button variant="outlined" size="small" onClick={onBack}>返回</Button> : null}
                     </div>
                 </div>
         );
@@ -674,10 +700,16 @@ export default function RemindersPage({status, onBack}) {
         <div className="page-pad reminders-page">
             <div className="page-header reminders-header">
                 <div className="reminders-header-main">
-                    <IonButton fill="clear" size="small" className="reminders-back-btn" onClick={onBack} aria-label="返回">
-                        <IonIcon slot="start" icon={chevronBackOutline}/>
+                    <Button
+                        variant="text"
+                        size="small"
+                        className="reminders-back-btn"
+                        onClick={onBack}
+                        aria-label="返回"
+                        startIcon={<ChevronLeftIcon/>}
+                    >
                         返回
-                    </IonButton>
+                    </Button>
                     <div>
                         <h2>提醒</h2>
                         <p className="muted reminders-header-desc">
@@ -686,59 +718,70 @@ export default function RemindersPage({status, onBack}) {
                     </div>
                 </div>
                 <div className="reminders-header-actions">
-                    <IonButton fill="outline" size="small" onClick={() => load(true)} disabled={loading}>
+                    <Button variant="outlined" size="small" onClick={() => load(true)} disabled={loading}>
                         {loading ? '刷新中…' : '刷新'}
-                    </IonButton>
-                    <IonButton size="small" onClick={() => setEditor({item: null})}>
+                    </Button>
+                    <Button variant="contained" size="small" onClick={() => setEditor({item: null})}>
                         新建提醒
-                    </IonButton>
+                    </Button>
                 </div>
             </div>
 
             <div className="reminders-toolbar">
-                <IonSearchbar
+                <TextField
                     className="jt-searchbar reminders-search"
                     value={keyword}
-                    onIonInput={(event) => setKeyword(event.detail.value || '')}
+                    onChange={(event) => setKeyword(event.target.value || '')}
                     placeholder="搜索标题或备注"
-                    debounce={0}
-                    aria-label="搜索标题或备注"
+                    slotProps={{
+                        htmlInput: {'aria-label': '搜索标题或备注'},
+                        input: {
+                            startAdornment: (
+                                <InputAdornment position="start">
+                                    <SearchOutlinedIcon fontSize="small"/>
+                                </InputAdornment>
+                            ),
+                        },
+                    }}
                 />
-                <IonSelect
+                <Select
                     className="jt-select reminders-filter"
+                    size="small"
+                    displayEmpty
                     value={typeFilter}
-                    onIonChange={(event) => setTypeFilter(event.detail.value || '')}
-                    aria-label="按重复方式筛选"
-                    interface="popover"
+                    onChange={(event) => setTypeFilter(event.target.value || '')}
+                    inputProps={{'aria-label': '按重复方式筛选'}}
                 >
-                    <IonSelectOption value="">全部重复</IonSelectOption>
+                    <MenuItem value="">全部重复</MenuItem>
                     {TYPE_FILTER_OPTIONS.map((option) => (
-                        <IonSelectOption key={option.value} value={option.value}>{option.label}</IonSelectOption>
+                        <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>
                     ))}
-                </IonSelect>
-                <IonSelect
+                </Select>
+                <Select
                     className="jt-select reminders-filter"
+                    size="small"
+                    displayEmpty
                     value={enabledFilter}
-                    onIonChange={(event) => setEnabledFilter(event.detail.value || '')}
-                    aria-label="按启用状态筛选"
-                    interface="popover"
+                    onChange={(event) => setEnabledFilter(event.target.value || '')}
+                    inputProps={{'aria-label': '按启用状态筛选'}}
                 >
-                    <IonSelectOption value="">全部状态</IonSelectOption>
-                    <IonSelectOption value="enabled">已启用</IonSelectOption>
-                    <IonSelectOption value="disabled">已停用</IonSelectOption>
-                </IonSelect>
-                <IonSelect
+                    <MenuItem value="">全部状态</MenuItem>
+                    <MenuItem value="enabled">已启用</MenuItem>
+                    <MenuItem value="disabled">已停用</MenuItem>
+                </Select>
+                <Select
                     className="jt-select reminders-filter"
+                    size="small"
+                    displayEmpty
                     value={scope}
-                    onIonChange={(event) => setScope(event.detail.value || '')}
-                    aria-label="按范围筛选"
-                    interface="popover"
+                    onChange={(event) => setScope(event.target.value || '')}
+                    inputProps={{'aria-label': '按范围筛选'}}
                 >
-                    <IonSelectOption value="">全部范围</IonSelectOption>
-                    <IonSelectOption value="today">今天</IonSelectOption>
-                    <IonSelectOption value="week">7 天内</IonSelectOption>
-                    <IonSelectOption value="overdue">已过期</IonSelectOption>
-                </IonSelect>
+                    <MenuItem value="">全部范围</MenuItem>
+                    <MenuItem value="today">今天</MenuItem>
+                    <MenuItem value="week">7 天内</MenuItem>
+                    <MenuItem value="overdue">已过期</MenuItem>
+                </Select>
             </div>
 
             <div className="reminders-summary muted small">
@@ -754,17 +797,18 @@ export default function RemindersPage({status, onBack}) {
 
             {loading && file.items.length === 0 ? (
                 <div className="list-state list-state-card">
-                    <IonSpinner name="crescent"/>
+                    <CircularProgress size={24}/>
                     <span>正在加载提醒…</span>
                 </div>
             ) : visibleViews.length === 0 ? (
                 <div className="list-state list-state-card">
-                    <IonIcon icon={notificationsOutline} className="list-state-icon" aria-hidden="true"/>
+                    <NotificationsNoneOutlinedIcon className="list-state-icon" aria-hidden="true"/>
                     {file.items.length > 0 ? (
                         <>
                             <div className="list-state-title">没有符合条件的提醒</div>
                             <div className="muted small">更换搜索关键词或清空筛选条件</div>
-                            <IonButton
+                            <Button
+                                variant="contained"
                                 size="small"
                                 onClick={() => {
                                     setKeyword('');
@@ -774,23 +818,24 @@ export default function RemindersPage({status, onBack}) {
                                 }}
                             >
                                 清空筛选
-                            </IonButton>
+                            </Button>
                         </>
                     ) : (
                         <>
                             <div className="list-state-title">还没有提醒</div>
                             <div className="muted small">创建生日、纪念日或待办提醒，支持农历与重复提醒</div>
-                            <IonButton
+                            <Button
+                                variant="contained"
                                 size="small"
                                 onClick={() => setEditor({item: null})}
                             >
                                 新建提醒
-                            </IonButton>
+                            </Button>
                         </>
                     )}
                 </div>
             ) : (
-                <IonList inset className="reminder-list">
+                <List className="reminder-list">
                     {visibleViews.map((view) => {
                         const row = view.row;
                         const menuOpen = menuId === row.id;
@@ -799,84 +844,108 @@ export default function RemindersPage({status, onBack}) {
                             ? `${view.nextOccurrenceDate} ${weekdayLabel(view.next)}`
                             : (view.expired ? '已过期' : (row.lunar ? '未来 400 天内无对应农历日期' : '—'));
                         const countdownColor = view.countdownDays === 0
-                            ? 'danger'
-                            : (view.countdownDays === 1 ? 'warning' : 'medium');
+                            ? 'error'
+                            : (view.countdownDays === 1 ? 'warning' : 'default');
                         return (
-                            <IonItem
+                            <ListItem
                                 key={row.id}
+                                alignItems="flex-start"
                                 className={row.enabled ? 'reminder-row' : 'reminder-row is-disabled'}
                             >
-                                <IonLabel className="ion-text-wrap reminder-main">
+                                <div className="reminder-main">
                                     <div className="reminder-title-line">
                                         <h3 className="reminder-title">{row.title || '未命名提醒'}</h3>
-                                        <IonBadge color={countdownColor}>{countdown}</IonBadge>
+                                        <Chip size="small" color={countdownColor} label={countdown}/>
                                     </div>
                                     {row.description ? (
                                         <p className="reminder-desc">{row.description}</p>
                                     ) : null}
                                     <div className="reminder-tags">
-                                        <IonBadge color="light" className="jt-badge-text">
-                                            {row.lunar
+                                        <Chip
+                                            size="small"
+                                            className="jt-badge-text"
+                                            label={row.lunar
                                                 ? `农历${lunarText(row.lunarMonth, row.lunarDay, row.lunarLeap)} · 每年`
                                                 : repeatLabel(row)}
-                                        </IonBadge>
-                                        <IonBadge color="light" className="jt-badge-text">{offsetLabel(view.offsets)}</IonBadge>
-                                        {view.dueToday ? <IonBadge color="success">{view.status}</IonBadge> : null}
-                                        {!row.enabled ? <IonBadge color="medium">{view.status}</IonBadge> : null}
+                                        />
+                                        <Chip size="small" className="jt-badge-text" label={offsetLabel(view.offsets)}/>
+                                        {view.dueToday
+                                            ? <Chip size="small" color="success" label={view.status}/>
+                                            : null}
+                                        {!row.enabled
+                                            ? <Chip size="small" color="default" label={view.status}/>
+                                            : null}
                                     </div>
                                     <p className="reminder-meta">
                                         下次：{nextText} · {row.remindAt || '09:00'} 提醒
                                     </p>
-                                </IonLabel>
-                                <div slot="end" className="reminder-side">
-                                    <IonToggle
+                                </div>
+                                <div className="reminder-side">
+                                    <Switch
+                                        size="small"
                                         checked={!!row.enabled}
-                                        onIonChange={() => toggleEnabled(row)}
-                                        aria-label={`${row.enabled ? '停用' : '启用'}提醒「${row.title}」`}
+                                        onChange={() => toggleEnabled(row)}
+                                        slotProps={{input: {'aria-label': `${row.enabled ? '停用' : '启用'}提醒「${row.title}」`}}}
                                     />
-                                    <IonButton
-                                        fill="clear"
-                                        color="medium"
+                                    <IconButton
                                         size="small"
                                         className="jt-more-btn"
-                                        onClick={() => setMenuId(menuOpen ? '' : row.id)}
+                                        onClick={(event) => {
+                                            if (menuOpen) {
+                                                closeMenu();
+                                            } else {
+                                                setMenuId(row.id);
+                                                setMenuAnchor(event.currentTarget);
+                                            }
+                                        }}
                                         aria-label="提醒操作"
                                         title="提醒操作"
                                     >
-                                        <IonIcon slot="icon-only" icon={ellipsisHorizontal}/>
-                                    </IonButton>
+                                        <MoreHorizIcon/>
+                                    </IconButton>
                                 </div>
-                            </IonItem>
+                            </ListItem>
                         );
                     })}
-                </IonList>
+                </List>
             )}
 
-            <IonActionSheet
-                isOpen={!!menuRow}
-                header={menuRow ? (menuRow.title || '提醒操作') : ''}
-                buttons={menuRow ? [
-                    {
-                        text: '编辑提醒',
-                        handler: () => {
-                            const row = menuRow;
-                            setMenuId('');
-                            if (row) setEditor({item: row});
-                        },
-                    },
-                    {
-                        text: '删除提醒',
-                        role: 'destructive',
-                        handler: () => {
-                            const row = menuRow;
-                            setMenuId('');
-                            if (row) setConfirm({item: row});
-                        },
-                    },
-                    {text: '取消', role: 'cancel'},
-                ] : []}
-                onDidDismiss={() => setMenuId('')}
-            />
+            <Menu
+                open={!!menuRow}
+                anchorEl={menuAnchor}
+                onClose={closeMenu}
+                anchorOrigin={{vertical: 'bottom', horizontal: 'right'}}
+                transformOrigin={{vertical: 'top', horizontal: 'right'}}
+            >
+                {menuRow ? (
+                    <>
+                        <Box sx={{px: 2, py: 1, maxWidth: 240}}>
+                            <Typography variant="subtitle2" noWrap>{menuRow.title || '提醒操作'}</Typography>
+                        </Box>
+                        <Divider/>
+                        <MenuItem
+                            onClick={() => {
+                                const row = menuRow;
+                                closeMenu();
+                                if (row) setEditor({item: row});
+                            }}
+                        >
+                            编辑提醒
+                        </MenuItem>
+                        <MenuItem
+                            sx={{color: 'error.main'}}
+                            onClick={() => {
+                                const row = menuRow;
+                                closeMenu();
+                                if (row) setConfirm({item: row});
+                            }}
+                        >
+                            删除提醒
+                        </MenuItem>
+                        <MenuItem onClick={closeMenu}>取消</MenuItem>
+                    </>
+                ) : null}
+            </Menu>
 
             <ReminderEditorModal
                 open={!!editor}

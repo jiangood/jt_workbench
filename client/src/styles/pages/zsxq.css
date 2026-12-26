@@ -1,24 +1,33 @@
 /* 知识星球 */
 .zsxq-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; margin-bottom: 12px; }
 .zsxq-tabs { flex: 0 0 auto; }
-.zsxq-switch { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.zsxq-tabs.MuiToggleButtonGroup-root { flex: 0 0 auto; }
+.zsxq-tabs .MuiToggleButton-root { padding: 4px 14px; min-height: 34px; font-size: 13px; line-height: 1.2; white-space: nowrap; }
+.zsxq-tabs .MuiToggleButton-root.Mui-selected { background: var(--accent-soft); color: var(--accent-strong); border-color: var(--accent); }
+.zsxq-tabs .MuiToggleButton-root.Mui-selected:hover { background: var(--accent-soft); }
+.zsxq-search { flex: 1 1 200px; min-width: 0; max-width: 420px; }
+.zsxq-search .MuiInputBase-root { border-radius: 10px; background: var(--panel); }
+.zsxq-search .MuiInputAdornment-root { color: var(--muted); }
+.zsxq-switch { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.zsxq-switch .MuiSwitch-root { margin: -4px 0; }
 .zsxq-total { margin-left: auto; white-space: nowrap; }
 .zsxq-feed-list { display: flex; flex-direction: column; gap: 10px; }
 .zsxq-feed-more { display: flex; align-items: center; justify-content: center; min-height: 44px; padding: 6px 0; }
 .zsxq-sync-progress { display: flex; align-items: center; gap: 8px; }
-.zsxq-post-card { margin: 0; border-left: 3px solid transparent; }
+.zsxq-post-card.MuiPaper-root { margin: 0; border-left: 3px solid transparent; cursor: pointer; }
 .zsxq-post-card.is-owner, .zsxq-post-detail.is-owner { border-left: 3px solid #d26b8f; }
-.zsxq-post-card ion-card-content { padding: 14px 16px; }
-.zsxq-post-detail { margin: 0 0 12px; }
-.zsxq-post-detail ion-card-content { padding: 14px 16px; }
+.zsxq-card-content.MuiCardContent-root { padding: 14px 16px; }
+.zsxq-card-content.MuiCardContent-root:last-child { padding-bottom: 14px; }
+.zsxq-post-detail.MuiPaper-root { margin: 0 0 12px; }
 .zsxq-comments { margin: 0; }
-.zsxq-comments ion-card-content { padding: 14px 16px; }
 .zsxq-post-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .zsxq-post-author { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .zsxq-author-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
 .zsxq-post-time { flex-shrink: 0; font-size: 11px; color: var(--muted); }
-.zsxq-tag { font-size: 10px; font-weight: 600; text-transform: none; padding: 2px 6px; border-radius: 4px; }
+.zsxq-tag.MuiChip-root { height: 20px; font-size: 10px; font-weight: 600; text-transform: none; border-radius: 4px; }
+.zsxq-tag .MuiChip-label { padding: 0 6px; line-height: 20px; }
 .zsxq-post-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 10px; margin-top: 6px; font-size: 12px; color: var(--muted); }
+.zsxq-post-meta .link-btn.MuiButton-root { min-height: 24px; padding: 0; font-size: 12px; }
 .zsxq-post-title { margin-top: 6px; font-size: 15px; font-weight: 600; line-height: 1.45; }
 .zsxq-post-preview { margin-top: 4px; font-size: 13px; line-height: 1.6; color: #3f5147; white-space: pre-wrap; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .zsxq-post-text, .zsxq-article-content { font-size: 14px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
@@ -40,8 +49,12 @@
 .zsxq-qa-text { font-size: 14px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
 .zsxq-post-files { margin-top: 12px; }
 .zsxq-post-files-head { margin-bottom: 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
-.zsxq-file-list { padding: 0; background: transparent; }
-.zsxq-file-list ion-item { --padding-start: 0; --inner-padding-end: 0; --background: transparent; }
+.zsxq-file-list.MuiList-root { padding: 0; background: transparent; }
+.zsxq-file-list .zsxq-file-item { padding: 8px 0; gap: 8px; align-items: center; }
+.zsxq-file-list .zsxq-file-item:last-child { border-bottom: 0; }
+.zsxq-file-text { flex: 1; min-width: 0; }
+.zsxq-file-text h3 { margin: 0; font-size: 13px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
+.zsxq-file-text p { margin: 2px 0 0; font-size: 12px; line-height: 1.5; color: var(--muted); }
 .zsxq-detail-page { max-width: 820px; }
 .zsxq-detail-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
 .zsxq-detail-top-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
@@ -49,9 +62,19 @@
 .zsxq-detail-title h2 { margin: 0; font-size: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .zsxq-detail-title p { margin: 0; }
 .zsxq-column-desc { margin: 0 0 12px; font-size: 13px; line-height: 1.6; color: var(--muted); }
-.zsxq-toc-index { min-width: 24px; font-size: 12px; font-variant-numeric: tabular-nums; }
-.zsxq-toc-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.zsxq-column-list, .zsxq-toc-list { overflow: hidden; }
+.zsxq-column-list.MuiList-root, .zsxq-toc-list.MuiList-root { margin: 0 0 14px; padding: 0; overflow: hidden; background: var(--panel); border: 1px solid var(--border); border-radius: 14px; }
+.zsxq-column-list .MuiListItem-root:last-child, .zsxq-toc-list .MuiListItem-root:last-child { border-bottom: 0; }
+.zsxq-column-item.MuiListItemButton-root { padding: 10px 14px; gap: 4px; }
+.zsxq-column-icon.MuiListItemIcon-root { min-width: 34px; color: var(--accent); }
+.zsxq-column-text { min-width: 0; }
+.zsxq-column-text h3 { margin: 0; font-size: 14px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
+.zsxq-column-text p { margin: 2px 0 0; font-size: 12px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
+.zsxq-toc-item.MuiListItemButton-root { padding: 10px 14px; gap: 10px; align-items: flex-start; }
+.zsxq-toc-index { min-width: 24px; flex-shrink: 0; font-size: 12px; line-height: 1.5; color: var(--muted); font-variant-numeric: tabular-nums; }
+.zsxq-toc-main { flex: 1; min-width: 0; }
+.zsxq-toc-title.MuiTypography-root { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 0; font-size: 14px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
+.zsxq-toc-time.MuiTypography-root { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+.zsxq-toc-empty-icon.MuiSvgIcon-root { font-size: 32px; color: var(--muted); }
 .zsxq-comments-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .zsxq-comments-head h3 { margin: 0; font-size: 15px; }
 .zsxq-comment-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
@@ -66,10 +89,28 @@
 .zsxq-no-comments { margin-top: 12px; }
 .zsxq-article-nav { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 8px; margin-top: 12px; }
 .zsxq-article-nav > span { text-align: center; }
-.zsxq-article-nav > ion-button:last-child { justify-self: end; }
+.zsxq-article-nav .zsxq-article-next { justify-self: end; }
 .zsxq-image-preview { display: flex; justify-content: center; }
 .zsxq-image-preview img { max-width: 100%; max-height: 70vh; border-radius: 10px; object-fit: contain; }
+.zsxq-menu-header.MuiListSubheader-root {
+    position: static;
+    padding: 8px 16px 4px;
+    max-width: 260px;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--muted);
+    background: transparent;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.zsxq-menu-danger.MuiMenuItem-root { color: var(--danger); }
 .zsxq-setup { padding: 16px; margin: 0; }
+.zsxq-setup h3 { margin: 0 0 8px; font-size: 16px; }
 .zsxq-setup-steps { margin: 0 0 12px; padding-left: 18px; font-size: 13px; line-height: 1.8; }
 .zsxq-cookie-hint { margin-bottom: 8px; line-height: 1.6; }
 .zsxq-config-danger { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
+@media (max-width: 760px) {
+    .zsxq-search { max-width: none; }
+}

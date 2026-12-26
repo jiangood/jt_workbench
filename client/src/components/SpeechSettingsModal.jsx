@@ -1,5 +1,5 @@
 import React from 'react';
-import {IonButton} from '@ionic/react';
+import Button from '@mui/material/Button';
 import {Modal} from './Modal.jsx';
 import {
     SPEECH_SLEEP_OPTIONS,
@@ -39,27 +39,29 @@ export function SpeechSettingsModal({open, onClose}) {
 
     const footer = (
         <>
-            <IonButton
-                fill="clear"
-                color="danger"
+            <Button
+                variant="text"
+                color="error"
+                sx={{minHeight: 44}}
                 onClick={() => {
                     onClose?.();
                     stopSpeech();
                 }}
             >
                 停止听书
-            </IonButton>
-            <IonButton
-                fill="clear"
-                color="medium"
+            </Button>
+            <Button
+                variant="text"
+                color="inherit"
+                sx={{minHeight: 44}}
                 onClick={() => {
                     onClose?.();
                     revealSpeechText();
                 }}
             >
                 查看原文
-            </IonButton>
-            <IonButton onClick={onClose}>完成</IonButton>
+            </Button>
+            <Button variant="contained" sx={{minHeight: 44}} onClick={onClose}>完成</Button>
         </>
     );
 

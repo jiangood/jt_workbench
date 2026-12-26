@@ -1,6 +1,9 @@
 import React from 'react';
-import {IonButton, IonIcon} from '@ionic/react';
-import {optionsOutline} from 'ionicons/icons';
+import Button from '@mui/material/Button';
+import CircularProgress from '@mui/material/CircularProgress';
+import IconButton from '@mui/material/IconButton';
+import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
+import TuneOutlinedIcon from '@mui/icons-material/TuneOutlined';
 import {
     openSpeechSettings,
     revealSpeechText,
@@ -68,8 +71,8 @@ export function ReaderSpeechMiniBar({theme}) {
             : (busyText || (timerText ? `正在朗读 · ${timerText}` : '正在朗读…'));
     return (
         <div className="speech-mini" style={readerThemeStyle(theme)} role="region" aria-label="正在听书">
-            <IonButton
-                fill="clear"
+            <Button
+                color="inherit"
                 className="speech-mini-info speech-mini-info-btn"
                 onClick={() => revealSpeechText()}
                 aria-label="定位当前朗读位置"
@@ -81,18 +84,18 @@ export function ReaderSpeechMiniBar({theme}) {
                         {statusLine}
                     </span>
                 </span>
-            </IonButton>
-            <IonButton
-                fill="clear"
+            </Button>
+            <IconButton
+                color="inherit"
                 className="speech-mini-btn speech-mini-settings"
                 onClick={openSpeechSettings}
                 aria-label="听书设置"
                 title="听书设置"
             >
-                <IonIcon slot="icon-only" icon={optionsOutline}/>
-            </IonButton>
-            <IonButton
-                fill="clear"
+                <TuneOutlinedIcon fontSize="small"/>
+            </IconButton>
+            <IconButton
+                color="inherit"
                 className="speech-mini-btn speech-mini-toggle"
                 onClick={toggleSpeechPlayback}
                 disabled={speech.starting}
@@ -100,8 +103,16 @@ export function ReaderSpeechMiniBar({theme}) {
                 title={paused ? '继续听书' : '暂停听书'}
             >
                 {paused ? <PlayIcon size={20}/> : <PauseIcon/>}
-            </IonButton>
-            <IonButton fill="clear" className="speech-mini-btn speech-mini-close" onClick={stopSpeech} aria-label="停止听书" title="停止听书">×</IonButton>
+            </IconButton>
+            <IconButton
+                color="inherit"
+                className="speech-mini-btn speech-mini-close"
+                onClick={stopSpeech}
+                aria-label="停止听书"
+                title="停止听书"
+            >
+                <CloseRoundedIcon fontSize="small"/>
+            </IconButton>
         </div>
     );
 }
@@ -157,8 +168,8 @@ export function GlobalSpeechMiniBar({className = '', hidden = false}) {
                     </div>
                     <div className="music-mini-sub">{subtitle}</div>
                 </div>
-                <IonButton
-                    fill="clear"
+                <IconButton
+                    color="inherit"
                     className="music-mini-btn"
                     onClick={(event) => {
                         event.stopPropagation();
@@ -169,11 +180,11 @@ export function GlobalSpeechMiniBar({className = '', hidden = false}) {
                     disabled={speech.starting}
                 >
                     {speech.starting || speech.busy === 'buffering' || speech.busy === 'loading'
-                        ? <span className="spinner small"/>
+                        ? <CircularProgress size={16} thickness={5} color="inherit" aria-hidden="true"/>
                         : <>{paused ? <PlayIcon size={18}/> : <PauseIcon size={18}/>}</>}
-                </IonButton>
-                <IonButton
-                    fill="clear"
+                </IconButton>
+                <IconButton
+                    color="inherit"
                     className="music-mini-btn music-mini-close"
                     onClick={(event) => {
                         event.stopPropagation();
@@ -181,7 +192,9 @@ export function GlobalSpeechMiniBar({className = '', hidden = false}) {
                     }}
                     aria-label="停止听书"
                     title="停止听书"
-                >×</IonButton>
+                >
+                    <CloseRoundedIcon fontSize="small"/>
+                </IconButton>
             </div>
         </div>
     );

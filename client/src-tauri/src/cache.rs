@@ -116,7 +116,7 @@ fn clear_generic_cache(app: &AppHandle) -> Result<u64, String> {
 }
 
 /// 清理本机可重新获取的缓存：音乐缓存、书籍离线缓存、界面缓存与更新包。
-/// 保留百度授权、应用配置、AI 配置以及播放/阅读偏好，不清除网盘数据。
+/// 保留百度授权、应用配置以及播放/阅读偏好，不清除网盘数据。
 #[tauri::command]
 pub async fn app_cache_clear(app: AppHandle, keep_music_id: Option<String>) -> Result<Value, String> {
     let music = crate::music::music_cache_clear(app.clone(), keep_music_id)?;

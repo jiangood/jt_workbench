@@ -1,51 +1,47 @@
 import React from 'react';
-import {IonIcon} from '@ionic/react';
-import {
-    chevronDownOutline,
-    closeOutline,
-    cloudDownloadOutline,
-    folderOpenOutline,
-    listOutline,
-    musicalNotes,
-    optionsOutline,
-    pause,
-    play,
-    playSkipBack,
-    playSkipForward,
-    repeatOutline,
-    searchOutline,
-    shuffleOutline,
-    speedometerOutline,
-    timerOutline,
-} from 'ionicons/icons';
+import ChevronDownIcon from '@mui/icons-material/KeyboardArrowDown';
+import CloudDownloadIcon from '@mui/icons-material/CloudDownloadOutlined';
+import CloseIcon from '@mui/icons-material/Close';
+import FolderOpenIcon from '@mui/icons-material/FolderOpen';
+import MusicNoteIcon from '@mui/icons-material/MusicNote';
+import PauseIcon from '@mui/icons-material/Pause';
+import PlayArrowIcon from '@mui/icons-material/PlayArrow';
+import QueueMusicIcon from '@mui/icons-material/QueueMusic';
+import RepeatIcon from '@mui/icons-material/Repeat';
+import SearchIcon from '@mui/icons-material/Search';
+import ShuffleIcon from '@mui/icons-material/Shuffle';
+import SkipNextIcon from '@mui/icons-material/SkipNext';
+import SkipPreviousIcon from '@mui/icons-material/SkipPrevious';
+import SpeedIcon from '@mui/icons-material/Speed';
+import TimerIcon from '@mui/icons-material/TimerOutlined';
+import TuneIcon from '@mui/icons-material/Tune';
 
 const ICONS = {
-    shuffle: shuffleOutline,
-    repeat: repeatOutline,
-    queue: listOutline,
-    speed: speedometerOutline,
-    timer: timerOutline,
-    down: chevronDownOutline,
-    search: searchOutline,
-    close: closeOutline,
-    folder: folderOpenOutline,
-    online: cloudDownloadOutline,
-    fx: optionsOutline,
-    play,
-    pause,
-    prev: playSkipBack,
-    next: playSkipForward,
-    note: musicalNotes,
+    shuffle: ShuffleIcon,
+    repeat: RepeatIcon,
+    queue: QueueMusicIcon,
+    speed: SpeedIcon,
+    timer: TimerIcon,
+    down: ChevronDownIcon,
+    search: SearchIcon,
+    close: CloseIcon,
+    folder: FolderOpenIcon,
+    online: CloudDownloadIcon,
+    fx: TuneIcon,
+    play: PlayArrowIcon,
+    pause: PauseIcon,
+    prev: SkipPreviousIcon,
+    next: SkipNextIcon,
+    note: MusicNoteIcon,
 };
 
 export default function MusicIcon({name, size = 20, className = ''}) {
-    const icon = ICONS[name];
-    if (!icon) return null;
+    const IconComponent = ICONS[name];
+    if (!IconComponent) return null;
     return (
-        <IonIcon
-            icon={icon}
+        <IconComponent
             className={`music-icon ${className}`.trim()}
-            style={{fontSize: `${size}px`}}
+            style={{fontSize: `${size}px`, width: `${size}px`, height: `${size}px`}}
             aria-hidden="true"
         />
     );
