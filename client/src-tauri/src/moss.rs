@@ -871,11 +871,14 @@ fn run_generation_job(app: AppHandle, payload: MossGeneratePayload, cancel: Arc<
 
 #[cfg(target_os = "windows")]
 fn run_install_job(app: AppHandle, cancel: Arc<AtomicBool>) {
-    if let Err(err) = install_models_inner(&app, &cancel) {
-        if is_cancelled(&cancel) || err == CANCELLED_MSG {
-            finish_cancelled(&app);
-        } else {
-            fail_task(&app, &err);
+    match install_models_inner(&app, &cancel) {
+        Ok(result) => finish_success(&app, result, "离线语音模型与运行库已就绪"),
+        Err(err) => {
+            if is_cancelled(&cancel) || err == CANCELLED_MSG {
+                finish_cancelled(&app);
+            } else {
+                fail_task(&app, &err);
+            }
         }
     }
 }
