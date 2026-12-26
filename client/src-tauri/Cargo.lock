@@ -2142,7 +2142,7 @@ dependencies = [
 
 [[package]]
 name = "jt-workbench-client"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "aes-gcm",
  "base64 0.21.7",
