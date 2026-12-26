@@ -343,9 +343,7 @@ class TtsServicePlugin(private val activity: Activity) : Plugin(activity) {
       }
       requestNotificationPermission()
       withService(invoke) { svc ->
-        svc.setVoice(args.sid)
-        svc.setVolume(args.volume)
-        svc.startQueue(chunks, args.title, args.bookTitle)
+        svc.startQueue(chunks, args.title, args.bookTitle, args.sid, args.volume)
       }
     } catch (ex: Exception) {
       val message = ex.message ?: "启动语音朗读失败"

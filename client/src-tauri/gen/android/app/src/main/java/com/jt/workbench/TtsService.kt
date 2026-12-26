@@ -205,8 +205,16 @@ class TtsService : Service() {
 
     /* ---------------- 队列控制 ---------------- */
 
-    fun startQueue(list: List<String>, title: String, bookTitle: String = "") {
+    fun startQueue(
+        list: List<String>,
+        title: String,
+        bookTitle: String = "",
+        voice: Int = TtsModel.DEFAULT_VOICE_INDEX,
+        volume: Float = TtsModel.MIN_VOLUME,
+    ) {
         if (list.isEmpty()) return
+        voiceId = TtsModel.normalizeVoice(voice)
+        volumeGain = volume.coerceIn(TtsModel.MIN_VOLUME, TtsModel.MAX_VOLUME)
         releasePlayer()
         cancelPendingSynth()
         cleanupTempFiles()
@@ -221,6 +229,7 @@ class TtsService : Service() {
         waiting = false
         waitingForBuffer = true
         runId += 1
+        cancelNeuralPrepare()
         acquireWakeLock()
         ensureForeground()
         if (!speaking) return
@@ -575,7 +584,10 @@ class TtsService : Service() {
             }
             val clip = synthClips[cursor]
             if (clip != null) {
-                if (!clip.ready) return
+                if (!clip.ready) {
+                    if (speaking && !paused && !suppressBuffering) emit("buffering")
+                    return
+                }
                 if (clip.skipped) {
                     // 该句没有可发音内容（如纯英文/符号）：直接续读下一句
                     synthClips.remove(cursor)
@@ -885,6 +897,8 @@ class TtsService : Service() {
         waitingForBuffer = false
         chunks.clear()
         cursor = 0
+        label = ""
+        bookTitle = ""
         runId += 1
         cancelNeuralPrepare()
         releasePlayer()
@@ -1102,18 +1116,9 @@ class TtsService : Service() {
                 } else {
                     startForeground(NOTIFICATION_ID, notification)
                 }
-            } catch (_: Exception) {
-                speaking = false
-                waiting = false
-                paused = false
-                pausedByFocus = false
-                waitingForBuffer = false
-                cancelNeuralPrepare()
-                releasePlayer()
-                cancelPendingSynth()
-                abandonAudioFocus()
-                releaseWakeLock()
-                emit("error")
+            } catch (e: Exception) {
+                Log.w(TAG, "启动听书前台服务失败", e)
+                fail("error")
                 return
             }
             foreground = true

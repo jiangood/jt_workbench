@@ -73,6 +73,7 @@ const initialState = {
     volume: loadSpeechVolume(),
     sleepMinutes: 0,
     sleepRemainingMs: 0,
+    settingsOpen: false,
     notice: '',
     modelModal: {
         open: false,
@@ -136,6 +137,7 @@ let noticeTimer = 0;
 let pendingStart = null;
 let lastStartBook = null;
 let lastStartOptions = null;
+let startRequestSeq = 0;
 let lastProgressPersistAt = 0;
 let revealSeq = 0;
 
@@ -199,7 +201,8 @@ function cleanupAfterStop() {
     if (state.status === 'idle'
         && !state.starting
         && !state.book
-        && !state.coverUrl) {
+        && !state.coverUrl
+        && !state.settingsOpen) {
         return;
     }
     setState({
@@ -218,6 +221,9 @@ function cleanupAfterStop() {
         chunkIndex: -1,
         chunkCount: 0,
         chapterCount: 0,
+        sleepMinutes: 0,
+        sleepRemainingMs: 0,
+        settingsOpen: false,
         reveal: null,
     });
 }
@@ -235,6 +241,7 @@ function handlePlayerError(message, code) {
     if (code === 'neural-model-missing' || code === 'neural-model-corrupt') {
         const voice = state.voice;
         setState({
+            settingsOpen: false,
             modelModal: {
                 open: true,
                 intent: 'start',
@@ -869,6 +876,7 @@ export async function startBookSpeech(book, options = {}) {
     if (speech?.active || state.status !== 'idle' || state.starting) {
         stopSpeech();
     }
+    const requestId = ++startRequestSeq;
     const voice = state.voice;
     pendingStart = null;
     setState({starting: true, notice: ''});
@@ -876,10 +884,12 @@ export async function startBookSpeech(book, options = {}) {
     try {
         model = await api.ttsModelStatus(voice);
     } catch (err) {
+        if (requestId !== startRequestSeq) return false;
         setState({starting: false});
         showNotice(`检查离线语音模型失败：${errorText(err)}`);
         return false;
     }
+    if (requestId !== startRequestSeq) return false;
     if (String(model?.status || '') !== 'installed') {
         setState({
             starting: false,
@@ -897,6 +907,7 @@ export async function startBookSpeech(book, options = {}) {
 }
 
 export function stopSpeech() {
+    startRequestSeq += 1;
     pendingStart = null;
     if (speech?.active) {
         try {
@@ -972,6 +983,7 @@ export async function changeSpeechVoice(voice) {
     }
     if (String(model?.status || '') !== 'installed') {
         setState({
+            settingsOpen: false,
             modelModal: {
                 open: true,
                 intent: 'voice',
@@ -982,6 +994,16 @@ export async function changeSpeechVoice(voice) {
         return;
     }
     applySpeechVoice(value);
+}
+
+export function openSpeechSettings() {
+    if (!state.book) return;
+    setState({settingsOpen: true});
+}
+
+export function closeSpeechSettings() {
+    if (!state.settingsOpen) return;
+    setState({settingsOpen: false});
 }
 
 export function setSpeechModelVoice(voice) {

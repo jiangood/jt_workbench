@@ -1,4 +1,5 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
+import {createPortal} from 'react-dom';
 import {IonActionSheet, IonButton, IonRange} from '@ionic/react';
 import ePub from 'epubjs';
 import * as pdfjsLib from 'pdfjs-dist';
@@ -53,6 +54,10 @@ function pdfStageWidthFor(width) {
 }
 
 const IS_ANDROID = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
+
+function readerPortalTarget() {
+    return document.getElementById('jt-reader-root') || document.body;
+}
 let nativeSelectionMenuSuppressed = false;
 
 /** Android WebView 划词时会弹出系统复制/全选工具栏，阅读页内改为隐藏它，只保留 AI 划词栏 */
@@ -1411,7 +1416,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
         setReloadKey((key) => key + 1);
     };
 
-    return (
+    return createPortal(
         <div className="reader-overlay" style={themeStyle(theme)} ref={overlayRef}>
             <ReaderTopBar
                 book={book}
@@ -1482,7 +1487,8 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                 onChange={updatePrefs}
                 onClose={() => setSettingsOpen(false)}
             />
-        </div>
+        </div>,
+        readerPortalTarget(),
     );
 }
 
@@ -2084,7 +2090,7 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
         ? pageSizes.map((size) => Math.max(1, Math.round(stageWidth * (size.height / size.width))))
         : [];
 
-    return (
+    return createPortal(
         <div className="reader-overlay pdf-reader">
             <div className="pdf-topbar">
                 <IonButton fill="clear" className="reader-icon-btn" onClick={onClose} aria-label="返回书架">←</IonButton>
@@ -2195,7 +2201,8 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
                 chapterTitle={pageCount > 0 ? `第 ${pageIndex + 1} / ${pageCount} 页` : 'PDF'}
                 getContext={capturePdfAiContext}
             />
-        </div>
+        </div>,
+        readerPortalTarget(),
     );
 }
 

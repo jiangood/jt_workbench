@@ -1,12 +1,15 @@
 import React from 'react';
-import {IonButton} from '@ionic/react';
+import {IonButton, IonIcon} from '@ionic/react';
+import {optionsOutline} from 'ionicons/icons';
 import {
+    openSpeechSettings,
     revealSpeechText,
     stopSpeech,
     toggleSpeechPlayback,
     useSpeechPlayer,
 } from '../speechPlayer.js';
 import {READER_THEME} from '../books.js';
+import {formatSleepRemaining} from '../speech.js';
 
 function readerThemeStyle(theme) {
     const active = theme || READER_THEME;
@@ -55,6 +58,14 @@ export function ReaderSpeechMiniBar({theme}) {
     if (!speech.book || (speech.status === 'idle' && !speech.starting)) return null;
     const paused = speech.status === 'paused';
     const busyText = paused || speech.starting ? '' : speechBusyLabel(speech.busy);
+    const timerText = Number(speech.sleepMinutes) > 0
+        ? `定时 ${formatSleepRemaining(speech.sleepRemainingMs)}`
+        : '';
+    const statusLine = speech.starting
+        ? '正在准备听书…'
+        : paused
+            ? `已暂停${timerText ? ` · ${timerText}` : ''}`
+            : (busyText || (timerText ? `正在朗读 · ${timerText}` : '正在朗读…'));
     return (
         <div className="speech-mini" style={readerThemeStyle(theme)} role="region" aria-label="正在听书">
             <IonButton
@@ -67,9 +78,18 @@ export function ReaderSpeechMiniBar({theme}) {
                 <span className="speech-mini-info-inner">
                     <span className="speech-mini-title">{speech.chapterTitle || speech.book?.title || '听书'}</span>
                     <span className={`speech-mini-sub${busyText ? ' is-busy' : ''}`}>
-                        {speech.starting ? '正在准备听书…' : (paused ? '已暂停' : (busyText || '正在朗读…'))}
+                        {statusLine}
                     </span>
                 </span>
+            </IonButton>
+            <IonButton
+                fill="clear"
+                className="speech-mini-btn speech-mini-settings"
+                onClick={openSpeechSettings}
+                aria-label="听书设置"
+                title="听书设置"
+            >
+                <IonIcon slot="icon-only" icon={optionsOutline}/>
             </IonButton>
             <IonButton
                 fill="clear"
@@ -92,10 +112,13 @@ export function GlobalSpeechMiniBar({className = '', hidden = false}) {
     if (!speech.book || (speech.status === 'idle' && !speech.starting)) return null;
     const paused = speech.status === 'paused';
     const busyText = paused || speech.starting ? '' : speechBusyLabel(speech.busy);
+    const timerText = Number(speech.sleepMinutes) > 0
+        ? formatSleepRemaining(speech.sleepRemainingMs)
+        : '';
     const subtitle = speech.starting
         ? '正在准备听书…'
         : paused
-            ? '已暂停'
+            ? `已暂停${timerText ? ` · 定时 ${timerText}` : ''}`
             : (busyText || speech.chapterTitle || '正在朗读…');
     const progress = speech.chapterCount > 0 && speech.chapterIndex >= 0
         ? Math.min(100, Math.max(0, ((speech.chapterIndex + 1) / speech.chapterCount) * 100))
@@ -110,13 +133,13 @@ export function GlobalSpeechMiniBar({className = '', hidden = false}) {
                 className="music-mini-body"
                 role="button"
                 tabIndex={0}
-                aria-label="查看当前朗读原文"
-                title="查看当前朗读原文"
-                onClick={() => revealSpeechText()}
+                aria-label="打开听书设置"
+                title="打开听书设置"
+                onClick={openSpeechSettings}
                 onKeyDown={(event) => {
                     if (event.key === 'Enter' || event.key === ' ') {
                         event.preventDefault();
-                        revealSpeechText();
+                        openSpeechSettings();
                     }
                 }}
             >
@@ -130,6 +153,7 @@ export function GlobalSpeechMiniBar({className = '', hidden = false}) {
                 <div className="music-mini-info">
                     <div className="music-mini-title-row">
                         <span className="music-mini-title">{speech.book?.title || '听书'}</span>
+                        {timerText ? <span className="music-mini-time speech-mini-timer">{timerText}</span> : null}
                     </div>
                     <div className="music-mini-sub">{subtitle}</div>
                 </div>

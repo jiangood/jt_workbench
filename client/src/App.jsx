@@ -43,10 +43,12 @@ import MusicMiniBar from './components/MusicMiniBar.jsx';
 import NowPlayingPlayer from './components/NowPlayingPlayer.jsx';
 import {GlobalSpeechMiniBar, SpeechGlobalToast} from './components/SpeechPlayerUi.jsx';
 import {SpeechModelModal} from './components/SpeechModelModal.jsx';
+import {SpeechSettingsModal} from './components/SpeechSettingsModal.jsx';
 import {initMusicPlayer, releaseMusicPlayer, useMusicSelector} from './musicPlayer.js';
 import {setBookProgressAuthorized} from './bookProgress.js';
 import {
     closeSpeechModelModal,
+    closeSpeechSettings,
     confirmSpeechModelReady,
     initSpeechPlayer,
     setSpeechModelVoice,
@@ -358,6 +360,10 @@ export default function App() {
                 ) : null}
 
                 <SpeechGlobalToast/>
+                <SpeechSettingsModal
+                    open={!!speech.settingsOpen}
+                    onClose={closeSpeechSettings}
+                />
                 <SpeechModelModal
                     open={!!speech.modelModal?.open}
                     intent={speech.modelModal?.intent || 'start'}
@@ -367,6 +373,7 @@ export default function App() {
                     onClose={closeSpeechModelModal}
                     onReady={confirmSpeechModelReady}
                 />
+                <div id="jt-reader-root"/>
             </div>
         </IonApp>
     );

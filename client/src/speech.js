@@ -872,6 +872,14 @@ export class SpeechPlayer {
         this.listenerPromise = null
         this.kokoro = null
         this.android = isAndroidClient()
+        this.onVisibilityChange = () => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+                this.lastProgressAt = Date.now()
+            }
+        }
+        if (typeof document !== 'undefined') {
+            document.addEventListener('visibilitychange', this.onVisibilityChange)
+        }
         this.setupListener()
     }
 
@@ -917,6 +925,10 @@ export class SpeechPlayer {
         this.stop()
         this.stopWatchdog()
         this.resetSleepTimer()
+        if (typeof document !== 'undefined' && this.onVisibilityChange) {
+            document.removeEventListener('visibilitychange', this.onVisibilityChange)
+            this.onVisibilityChange = null
+        }
         const handle = this.listener
         this.listener = null
         try {
@@ -1361,6 +1373,8 @@ export class SpeechPlayer {
 
     tick() {
         if (!this.active || this.paused || this.drained) return
+        // 后台/锁屏时 WebView 定时器与事件可能被暂停，恢复可见后再重新计时，避免误判卡死
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
         if (Date.now() - this.lastProgressAt > STALL_MS) {
             this.fail('语音朗读长时间没有响应，请重试', 'error')
         }
