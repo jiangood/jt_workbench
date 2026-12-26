@@ -166,8 +166,6 @@ def _build_parser() -> argparse.ArgumentParser:
     once.add_argument("job", help="任务名：" + " / ".join(JOBS))
     migrate = sub.add_parser("migrate", help="从旧 open-admin 数据库迁移数据到网盘")
     migrate.add_argument("--force", action="store_true", help="忽略已完成标记重新迁移")
-    zsxq = sub.add_parser("zsxq", help="手动执行知识星球任务")
-    zsxq.add_argument("action", choices=["sync", "comments", "backfill"])
     sub.add_parser("status", help="输出配置与数据状态")
     sub.add_parser("auth", help="百度网盘设备码授权")
     sub.add_parser("send-test-mail", help="发送一封测试提醒邮件")
@@ -203,15 +201,9 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:
             print("测试邮件发送失败：" + str(exc))
             return 1
-    if args.command in ("run-once", "zsxq"):
-        mapping = {
-            "sync": "zsxqSync",
-            "comments": "zsxqCommentBackfill",
-            "backfill": "zsxqBackfill",
-        }
-        job_name = mapping.get(args.action, "zsxqSync") if args.command == "zsxq" else args.job
+    if args.command == "run-once":
         try:
-            job = resolve_job(job_name)
+            job = resolve_job(args.job)
         except KeyError as exc:
             print(str(exc))
             return 2

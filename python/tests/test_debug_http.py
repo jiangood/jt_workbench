@@ -31,17 +31,13 @@ def test_debug_http_status_logs_and_actions(settings, monkeypatch):
             data = status.json()
             assert data["paths"]["dbExists"] is True
             assert data["config"]["localCookie"]["present"] is False
-            assert "zsxqSync" in data["scheduler"]["jobs"]
+            assert list(data["scheduler"]["jobs"]) == ["reminderScan"]
 
-            action = client.post(base + "/debug/run?job=zsxqSync", headers={"X-Debug-Token": "wrong"})
+            action = client.post(base + "/debug/run?job=reminderScan", headers={"X-Debug-Token": "wrong"})
             assert action.status_code == 403
 
             actions = client.get(base + "/debug/actions")
             assert actions.json()["tokenRequired"] is True
-
-            reset = client.post(base + "/debug/reset-risk?token=jt-workbench-debug")
-            assert reset.status_code == 200
-            assert reset.json()["ok"] is True
 
             logs = client.get(base + "/logs?limit=10")
             assert logs.status_code == 200

@@ -321,11 +321,23 @@ def resolve_cookie(settings, config) -> str:
     return local
 
 
+def existing_image_key(settings, url: str) -> str | None:
+    """仅查询网盘已存在的图片 key，不下载。"""
+    if not url or not url.startswith("https://images.zsxq.com/"):
+        return None
+    digest = hashlib.sha1(url.encode("utf-8")).hexdigest()
+    prefix = object_storage.namespace_prefix("zsxq-image")
+    for ext in ("jpg", "png", "webp", "gif"):
+        key = f"{prefix}{digest}.{ext}"
+        if image_exists_in_netdisk(settings, key):
+            return key
+    return None
+
+
 def _rewrite_article_images(settings, raw: str | None, verified: set[str] | None = None) -> str:
     source = str(raw or "")
     if not source or "images.zsxq.com" not in source:
         return source
-    from jt_workbench.services import zsxq as zsxq_service
 
     cache: dict[str, str] = {}
 
@@ -336,7 +348,7 @@ def _rewrite_article_images(settings, raw: str | None, verified: set[str] | None
         if not url.startswith("https://images.zsxq.com/"):
             return match.group(0)
         if url not in cache:
-            key = zsxq_service.existing_image_key(settings, url)
+            key = existing_image_key(settings, url)
             name = _ensure_netdisk_image(settings, key or "", verified) if key else ""
             cache[url] = f"/__jtmedia__/{name}" if name else ""
         target = cache[url]

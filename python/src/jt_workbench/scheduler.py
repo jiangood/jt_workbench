@@ -10,7 +10,6 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from jt_workbench.services import reminder as reminder_service
-from jt_workbench.services import zsxq as zsxq_service
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 RUN_HISTORY: deque[dict[str, Any]] = deque(maxlen=80)
@@ -50,41 +49,17 @@ class JobDef:
     hours: tuple[int, ...] | None = None
 
 
-def _run_zsxq_sync(settings, logger) -> str:
-    return zsxq_service.sync_all(settings, settings.session_factory, logger)
-
-
-def _run_zsxq_comment_backfill(settings, logger) -> str:
-    return zsxq_service.backfill_comments_job(settings, settings.session_factory, logger)
-
-
-def _run_zsxq_backfill(settings, logger) -> str:
-    return zsxq_service.backfill_all(settings, settings.session_factory, logger)
-
-
 def _run_reminder_scan(settings, logger) -> str:
     return reminder_service.scan(settings, logger)
 
 
 JOBS: dict[str, JobDef] = {
-    "zsxqSync": JobDef("zsxqSync", "知识星球同步", (0, 15, 30, 45), _run_zsxq_sync),
-    "zsxqCommentBackfill": JobDef(
-        "zsxqCommentBackfill", "知识星球评论回填", (5, 35), _run_zsxq_comment_backfill
-    ),
-    "zsxqBackfill": JobDef("zsxqBackfill", "知识星球历史回填", (20,), _run_zsxq_backfill),
     "reminderScan": JobDef(
         "reminderScan", "提醒邮件扫描", (0, 10, 20, 30, 40, 50), _run_reminder_scan
     ),
 }
 
 ALIASES = {
-    "zsxq-sync": "zsxqSync",
-    "zsxq_sync": "zsxqSync",
-    "zsxq-comments": "zsxqCommentBackfill",
-    "zsxq-backfill": "zsxqBackfill",
-    "zsxq_comments": "zsxqCommentBackfill",
-    "zsxq-comment-backfill": "zsxqCommentBackfill",
-    "zsxq_backfill": "zsxqBackfill",
     "reminder": "reminderScan",
     "reminder-scan": "reminderScan",
 }
@@ -98,9 +73,6 @@ def resolve_job(name: str) -> JobDef:
 
 
 def is_due(job: JobDef, moment: datetime, settings=None) -> bool:
-    if job.name == "zsxqBackfill" and settings is not None:
-        if not settings.get_bool("zsxq.backfill-enabled"):
-            return False
     if job.hours is not None and moment.hour not in job.hours:
         return False
     return moment.minute in job.minutes

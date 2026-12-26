@@ -2,7 +2,7 @@
 
 个人工作台：**跨端客户端 `client/`（Tauri 2 + React + Vite，支持 Windows / Android）+ 极简后台任务 worker `python/`**。
 
-客户端完全以百度网盘为中心，无账号/角色/机构/权限体系、无自建服务端 API；笔记、书籍、音乐、知识星球、提醒、鱼池等用户数据统一保存在百度网盘，本机保留缓存。后台 worker 仅负责定时任务（知识星球同步/回填、提醒邮件）并直接读写百度网盘，不再包含 Web 页面、业务 API 和 open-admin 依赖。
+客户端完全以百度网盘为中心，无账号/角色/机构/权限体系、无自建服务端 API；笔记、书籍、音乐、知识星球、提醒、鱼池等用户数据统一保存在百度网盘，本机保留缓存。后台 worker 仅负责提醒邮件定时扫描并直接读写百度网盘，不再包含 Web 页面、业务 API 和 open-admin 依赖；知识星球同步全部在客户端手动触发。
 
 - 开发 / 约定：`AGENTS.md`
 
@@ -11,7 +11,7 @@
 | 目录 | 说明 |
 |------|------|
 | `client/` | 跨端客户端（Tauri 2 + React + Vite）：笔记、书籍 EPUB/PDF 阅读、听书、音乐曲库与播放、知识星球、提醒、鱼池（自选股行情）、网盘管理与离线缓存；桌面端/Android 应用内更新 |
-| `python/` | 后台任务 worker（`jt-worker` CLI + 容器）：知识星球定时同步/评论回填/历史回填、提醒邮件扫描；无 Web、无 API、无端口 |
+| `python/` | 后台任务 worker（`jt-worker` CLI + 容器）：提醒邮件扫描；无 Web、无 API、无端口 |
 | `deploy/` | Docker Compose 部署基座（worker + Watchtower）；Dockerfile 位于仓库根目录 |
 | `docs/` | 业务与同步说明文档 |
 | `tools/` | 个人研究/辅助脚本（非主程序） |
@@ -45,8 +45,7 @@ ruff check src tests && pytest -q
 SYS_DATA_DIR=./data jt-worker status
 SYS_DATA_DIR=./data jt-worker auth          # 百度设备码授权（新部署需要；旧库可自动导入令牌）
 SYS_DATA_DIR=./data jt-worker run           # 常驻调度
-SYS_DATA_DIR=./data jt-worker run-once zsxqSync
-SYS_DATA_DIR=./data jt-worker zsxq backfill
+SYS_DATA_DIR=./data jt-worker run-once reminderScan
 SYS_DATA_DIR=./data jt-worker migrate       # 从旧 open-admin.db 迁移数据到网盘
 ```
 
@@ -54,21 +53,18 @@ SYS_DATA_DIR=./data jt-worker migrate       # 从旧 open-admin.db 迁移数据�
 
 | 任务 | 调度（Asia/Shanghai） | 说明 |
 |------|------------------------|------|
-| `zsxqSync` | 每 15 分钟（:00 / :15 / :30 / :45） | 增量同步最新话题、检测已知帖删除状态，按 24h 间隔同步专栏 |
-| `zsxqCommentBackfill` | 每 30 分钟（:05 / :35） | 历史评论、楼中楼与评论图片回填 |
-| `zsxqBackfill` | 每小时 :20 | 历史话题/专栏/图片/附件完整回填（可设 `ZSXQ_BACKFILL_ENABLED=false` 关闭） |
 | `reminderScan` | 每 10 分钟 | 读取网盘 `.db/提醒/reminders.json`，按提醒时刻通过 SMTP 发送邮件 |
 
-- 知识星球 Cookie 优先读取网盘 `.db/知识星球/config.json`（客户端可修改），同步/回填结果合并导出到 `.db/知识星球/` 与 `知识星球图片/`；共享进程内锁与风控冷却。
+- 知识星球同步/回填已从服务端移除，全部由客户端手动触发并共享百度网盘 `.db/知识星球/` 与 `知识星球图片/` 数据。
 - 提醒任务只读网盘 sidecar、不回写；已发送状态保存在 `/data/reminder-state.json`，避免重复发送。
-- 首次启动若 `/data/open-admin.db` 存在，会自动从旧库导入配置/百度令牌、复制知识星球表，并把旧 `reminder` / `stock_watch` 数据合并迁移到网盘 `.db/提醒/reminders.json` 与 `.db/鱼池/stocks.json`；旧库保持只读，可回滚。笔记/知识星球/书籍进度/音乐由旧后端或客户端直接维护在网盘。
-- 调试 HTTP（默认监听 `0.0.0.0:8080`，`DEBUG_HTTP_PORT=0` 可关闭）：`GET /health`、`GET /debug`（配置/百度/迁移/知识星球状态与最近任务记录）、`GET /logs?limit=200`（内存日志）；`POST /debug/run?job=zsxqSync`、`POST /debug/zsxq/check`、`POST /debug/reset-risk` 需携带 `token`（默认 `jt-workbench-debug`，可用 `DEBUG_HTTP_TOKEN` 覆盖）。
+- 首次启动若 `/data/open-admin.db` 存在，会自动从旧库导入配置/百度令牌、复制知识星球表并导出到网盘 `.db/知识星球/`，同时把旧 `reminder` / `stock_watch` 数据合并迁移到网盘 `.db/提醒/reminders.json` 与 `.db/鱼池/stocks.json`；旧库保持只读，可回滚。笔记/书籍进度/音乐由旧后端或客户端直接维护在网盘。
+- 调试 HTTP（默认监听 `0.0.0.0:8080`，`DEBUG_HTTP_PORT=0` 可关闭）：`GET /health`、`GET /debug`（配置/百度/迁移/历史知识星球状态与最近任务记录）、`GET /logs?limit=200`（内存日志）；`POST /debug/run?job=reminderScan` 需携带 `token`（默认 `jt-workbench-debug`，可用 `DEBUG_HTTP_TOKEN` 覆盖）。
 
 ### 配置（环境变量优先，其次 `/data/worker-config.json`）
 
 - 百度：`BAIDU_APP_KEY` / `BAIDU_SECRET_KEY` / `BAIDU_APP_NAME` / `BAIDU_CACHE_MAX_MB`，兼容旧 `SYS_FILE_BAIDU_*`；令牌保存在 `/data/baidu-token.json`（或 `BAIDU_ACCESS_TOKEN` / `BAIDU_REFRESH_TOKEN`）。
 - 邮件：`SMTP_HOST` / `SMTP_PORT` / `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_FROM_NAME` / `SMTP_TO` / `SMTP_SSL` / `SMTP_STARTTLS`；未配置 `SMTP_HOST` 时使用 `EMAIL_PROVIDER`（qq/exmail/163/126/outlook/gmail/aliyun）及 `email.username/password/default-to`（可从旧库自动导入）。
-- 知识星球：`ZSXQ_COOKIE` 可作兜底，其余批次/间隔/冷却参数可用 `ZSXQ_HEAD_PAGES`、`ZSXQ_COMMENT_BACKFILL_BATCH`、`ZSXQ_DELETE_CHECK_BATCH` 等环境变量覆盖。
+- 知识星球：仅保留 `ZSXQ_COOKIE` 作为旧库迁移导出时的 Cookie 兜底；服务端不再运行知识星球同步任务。
 - 数据目录：`SYS_DATA_DIR`（默认 `/data`）；旧库路径 `LEGACY_DB_PATH`（默认 `${SYS_DATA_DIR}/open-admin.db`）；worker 本地库 `WORKER_DB_PATH`（默认 `${SYS_DATA_DIR}/worker.db`）。
 
 ## 发布与运维

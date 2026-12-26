@@ -5,7 +5,7 @@
 ## 布局
 
 - `client/`：跨端客户端（Tauri 2 + React + Vite），页面 `client/src/pages/`，Rust 命令 `client/src-tauri/src/`；已含网盘、笔记、书籍 EPUB/PDF 阅读与听书、音乐曲库/播放/在线下载、知识星球、提醒、鱼池（自选股行情）与离线缓存；桌面端 Tauri Updater 自动更新，Android 应用内下载 APK 并调起系统安装
-- `python/`：后台任务 worker（`jt-worker` CLI，依赖 `httpx`、`lunar_python`、`SQLAlchemy`；`src/jt_workbench/` 含配置、模型、调度、CLI 与 `services/`）；定时任务为知识星球同步/评论回填/历史回填与提醒邮件扫描
+- `python/`：后台任务 worker（`jt-worker` CLI，依赖 `httpx`、`lunar_python`、`SQLAlchemy`；`src/jt_workbench/` 含配置、模型、调度、CLI 与 `services/`）；定时任务仅提醒邮件扫描（知识星球同步已全部在客户端完成）
 - `deploy/`：Docker Compose 基座（worker 容器 + Watchtower，无端口、数据卷 `/data`）；仓库根 `Dockerfile` 为 worker 镜像
 - `docs/`：项目与同步说明文档（`docs/zsxq-sync.md`、`docs/notes-netdisk.md`、`docs/book-audio.md` 等）
 - `tools/`：个人研究/辅助脚本（非主程序；`tools/book-audio/` 保留命令行调试与上传脚本，Windows 客户端已内置 MOSS 离线听书生成与管理运行环境）
@@ -29,7 +29,7 @@
 - 客户端无账号体系，百度 OAuth 设备码授权；令牌/配置保存在本机应用数据目录，不写入网盘。
 - 分工红线：**服务端只做采集/定时任务与简单计算**；展示类计算在客户端（Rust/JS）完成。客户端行情请求优先放 Rust 侧（避免 WebView CORS/Referer 限制）。
 - worker 不引入 open-admin、FastAPI Web 服务、Web 静态资源或业务 API；依赖保持精简，配置优先环境变量（其次 `/data/worker-config.json`），日志输出 stdout，单容器单进程运行避免任务重复。
-- 知识星球定时任务与客户端手动同步共享网盘数据；服务端导出必须保留合并逻辑（按话题更新时间合并，不覆盖客户端更新），继续使用进程内锁与风控冷却（1059/40001 指数退避）。
+- 服务端 worker 不再运行知识星球同步任务；知识星球同步/历史回填/评论补齐全部由客户端手动触发并写百度网盘，worker 仅首次迁移旧库时把旧的 `zsxq_*` 数据导出到网盘 `.db/知识星球/`。
 - 提醒邮件任务只读网盘 `.db/提醒/reminders.json`，不回写网盘；发送状态保存在 `/data/reminder-state.json`。邮件/百度令牌等密钥只放本地 `/data` 或环境变量。
 - **上传一律支持分片**：客户端大文件上传继续走百度网盘分片上传实现。
 - **听书朗读**：Android 使用系统 `TextToSpeech`（`synthesizeToFile` + 现有 `MediaPlayer` 队列，保留队列/通知栏/锁屏/定时关闭/暂停继续），Windows 使用 WebView2 `window.speechSynthesis` 系统语音；Android 不再内置 MOSS/ONNX Runtime，历史 `moss-model-*` 与 `vits-model-*` GitHub Release 资产按约定保留不删除（`cleanup-releases.yml` 继续保留这两类 tag）。客户端优先播放百度网盘 `.db/书籍/audio/<书名>/manifest.json` 指向的云端预生成章节音频（逐文件 SHA-256 校验、按句子时间轴高亮），无云端音频或校验失败时回退本地系统 TTS；详见 `docs/book-audio.md`。**Windows 客户端内置 MOSS 离线生成（纯 Rust ONNX）**：`MossAudioModal` + `client/src-tauri/src/moss/`（`model.rs`/`tokenizer.rs`/`books.rs`/`engine.rs`/`generate.rs`）使用 MOSS-TTS-Nano-100M INT8 ONNX 模型（运行时按需下载 11 个文件约 175MB 到应用数据目录 `moss/models/`，逐文件校验大小与 SHA-256，支持多镜像源），使用随安装包内置的 `onnxruntime.dll`（`tauri.windows.conf.json` 资源）与 `ort` 动态加载推理；内置 18 个音色（默认 `Weiguo`），Rust 侧完成 EPUB/PDF 解析、SentencePiece 分词、ONNX 合成与 manifest/WAV 输出并直接分片上传百度网盘 `*.db/书籍/audio/<书名>/`，不依赖 Python/PyTorch/CUDA/ffmpeg（仅 MP3 或非 1.0x 语速需要系统 ffmpeg）；`tools/book-audio/` 仅保留命令行调试/备用。

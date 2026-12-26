@@ -13,23 +13,24 @@ def _moment(hour: int, minute: int) -> datetime:
 
 
 def test_schedule_minutes():
-    assert is_due(JOBS["zsxqSync"], _moment(10, 0)) is True
-    assert is_due(JOBS["zsxqSync"], _moment(10, 15)) is True
-    assert is_due(JOBS["zsxqSync"], _moment(10, 30)) is True
-    assert is_due(JOBS["zsxqSync"], _moment(10, 45)) is True
-    assert is_due(JOBS["zsxqSync"], _moment(10, 10)) is False
-    assert is_due(JOBS["zsxqCommentBackfill"], _moment(10, 5)) is True
-    assert is_due(JOBS["zsxqCommentBackfill"], _moment(10, 35)) is True
-    assert is_due(JOBS["zsxqCommentBackfill"], _moment(10, 10)) is False
-    assert is_due(JOBS["zsxqBackfill"], _moment(10, 20)) is True
     assert is_due(JOBS["reminderScan"], _moment(10, 0)) is True
+    assert is_due(JOBS["reminderScan"], _moment(10, 10)) is True
+    assert is_due(JOBS["reminderScan"], _moment(10, 50)) is True
     assert is_due(JOBS["reminderScan"], _moment(10, 5)) is False
+    assert "zsxqSync" not in JOBS
+    assert "zsxqCommentBackfill" not in JOBS
+    assert "zsxqBackfill" not in JOBS
 
 
 def test_resolve_job_aliases():
-    assert resolve_job("zsxq-sync").name == "zsxqSync"
-    assert resolve_job("zsxq-backfill").name == "zsxqBackfill"
     assert resolve_job("reminder").name == "reminderScan"
+    assert resolve_job("reminder-scan").name == "reminderScan"
+    try:
+        resolve_job("zsxq-sync")
+    except KeyError:
+        pass
+    else:
+        raise AssertionError("zsxq-sync 不应再被调度")
 
 
 def test_scheduler_runs_slot_once(monkeypatch, tmp_path):

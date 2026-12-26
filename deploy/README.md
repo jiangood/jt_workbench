@@ -4,11 +4,11 @@
 
 `release.yml` 在 push `vX.Y.Z` tag（或手动指定 tag）时检查 worker、构建并推送 `:latest` 镜像至 GitHub Container Registry（GHCR），并创建 GitHub Release。镜像地址为 `ghcr.io/jiangood/jt_workbench`（仅 amd64），无端口、无 Web/API；**本地不 docker build**。
 
-- 容器只运行 `jt-worker run`：知识星球同步/评论回填/历史回填 + 提醒邮件扫描。
+- 容器只运行 `jt-worker run`：提醒邮件扫描（知识星球同步已移除，由客户端手动触发）。
 - 数据卷 `./data:/data` 保存 worker SQLite、配置/令牌、提醒发送状态与迁移标记；用户数据（笔记/星球/提醒/鱼池等）在百度网盘。
 - 保持单副本运行，避免定时任务重复执行。
 - Watchtower 监控 `:latest` 自动重建容器；发布后查看 `docker logs workbench` 确认启动与任务日志。
-- 调试 HTTP 默认监听容器 `8080`（compose 映射 `8906:8080`，`DEBUG_HTTP_PORT=0` 可关闭）：`/health`、`/debug`、`/logs`；`POST /debug/run?job=zsxqSync`、`POST /debug/zsxq/check`、`POST /debug/reset-risk` 需带 token（默认 `jt-workbench-debug`，`DEBUG_HTTP_TOKEN` 可覆盖）。
+- 调试 HTTP 默认监听容器 `8080`（compose 映射 `8906:8080`，`DEBUG_HTTP_PORT=0` 可关闭）：`/health`、`/debug`、`/logs`；`POST /debug/run?job=reminderScan` 需带 token（默认 `jt-workbench-debug`，`DEBUG_HTTP_TOKEN` 可覆盖）。
 
 ## 首次从旧 Python 后端（open-admin）切换到 worker
 
@@ -25,8 +25,6 @@
 docker exec workbench jt-worker status
 docker exec workbench jt-worker migrate
 # 手动执行任务
-docker exec workbench jt-worker run-once zsxqSync
-docker exec workbench jt-worker zsxq backfill
 docker exec workbench jt-worker run-once reminderScan
 ```
 
@@ -36,7 +34,7 @@ docker exec workbench jt-worker run-once reminderScan
 
 - 百度网盘：`SYS_FILE_BAIDU_APP_KEY`、`SYS_FILE_BAIDU_SECRET_KEY`、`SYS_FILE_BAIDU_APP_NAME`（默认 `个人工作台`），兼容 `BAIDU_*`；新部署无旧库时可先 `docker exec -it workbench jt-worker auth` 设备码授权。
 - 邮件：`SMTP_HOST`、`SMTP_PORT`、`SMTP_USERNAME`、`SMTP_PASSWORD`、`SMTP_FROM_NAME`、`SMTP_TO`、`SMTP_SSL`、`SMTP_STARTTLS`；或使用旧库导入的 `email.provider` 等配置。
-- 知识星球：优先读取网盘 `.db/知识星球/config.json` 的 Cookie（客户端可更新）；`ZSXQ_BACKFILL_ENABLED=false` 可关闭每小时历史回填，其余参数可用 `ZSXQ_*` 环境变量覆盖。
+- 知识星球：服务端不再运行同步任务；仅首次旧库迁移时可用 `ZSXQ_COOKIE` 作为写入网盘共享 Cookie 的兜底。
 
 ## 线上自动更新（Watchtower）
 

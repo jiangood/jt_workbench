@@ -228,15 +228,6 @@ def _config_summary(settings) -> dict[str, Any]:
     for key in (
         "storage.baidu.app-name",
         "storage.baidu.cache-max-mb",
-        "zsxq.head-pages",
-        "zsxq.page-pause-seconds",
-        "zsxq.topic-pause-seconds",
-        "zsxq.risk-retry-count",
-        "zsxq.risk-retry-pause-seconds",
-        "zsxq.risk-cooldown-minutes",
-        "zsxq.delete-check-batch",
-        "zsxq.backfill-enabled",
-        "zsxq.column-sync-interval-hours",
     ):
         if key in settings.config:
             safe_values[key] = settings.get(key)
@@ -360,22 +351,12 @@ def build_status(settings, logger: logging.Logger | None = None) -> dict[str, An
             "jobs": jobs,
             "recentRuns": recent_runs(),
             "actionsRunning": RUNTIME.actions_running(),
-            "runLockLocked": _run_lock_is_locked(),
         },
         "logs": {"count": len(RUNTIME.logs.tail(LOGS_COUNT_LIMIT))},
     }
 
 
 LOGS_COUNT_LIMIT = 10000
-
-
-def _run_lock_is_locked() -> bool:
-    try:
-        from jt_workbench.services import zsxq as zsxq_service
-
-        return bool(zsxq_service.RUN_LOCK.locked())
-    except Exception:
-        return False
 
 
 def _action_token() -> str:
@@ -411,60 +392,6 @@ def _run_job_action(settings, logger: logging.Logger, job_name: str) -> tuple[in
     return _action_result(
         "run", True, HTTPStatus.ACCEPTED, {"job": job.name, "label": job.label, "message": "已异步触发"}
     )
-
-
-def _reset_risk_action(settings) -> tuple[int, dict[str, Any]]:
-    path = Path(settings.db_path)
-    if not path.is_file():
-        return _action_result("reset-risk", False, HTTPStatus.NOT_FOUND, {"error": "worker 数据库不存在"})
-    try:
-        conn = sqlite3.connect(str(path), timeout=10)
-        try:
-            conn.execute(
-                "delete from zsxq_job_state where state_key in ('risk_until', 'risk_strikes')"
-            )
-            conn.commit()
-        finally:
-            conn.close()
-    except sqlite3.Error as exc:
-        return _action_result("reset-risk", False, HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
-    return _action_result("reset-risk", True, HTTPStatus.OK, {"message": "已清除风控冷却状态"})
-
-
-def _check_zsxq_action(settings, logger: logging.Logger) -> tuple[int, dict[str, Any]]:
-    try:
-        cookie = zsxq_netdisk.resolve_cookie(settings, settings)
-        summary = _cookie_summary(cookie)
-        if not summary.get("hasAccessToken"):
-            return _action_result("zsxq-check", False, HTTPStatus.BAD_REQUEST, {"cookie": summary})
-        from jt_workbench.services import zsxq as zsxq_service
-
-        client = zsxq_service.ZsxqApiClient(
-            cookie,
-            retry_count=settings.get("zsxq.risk-retry-count") or 3,
-            retry_pause_ms=(settings.get("zsxq.risk-retry-pause-seconds") or 3) * 1000,
-            logger=logger,
-        )
-        groups = client.groups()
-        return _action_result(
-            "zsxq-check",
-            True,
-            HTTPStatus.OK,
-            {
-                "cookie": summary,
-                "groupCount": len(groups),
-                "groups": [
-                    {
-                        "groupId": str(group.get("group_id") or ""),
-                        "name": group.get("name"),
-                        "owner": (group.get("owner") or {}).get("name"),
-                    }
-                    for group in groups
-                ],
-            },
-        )
-    except Exception as exc:
-        return _action_result("zsxq-check", False, HTTPStatus.OK, {"error": str(exc)})
 
 
 class DebugHTTPServer(ThreadingHTTPServer):
@@ -556,8 +483,6 @@ class DebugHandler(BaseHTTPRequestHandler):
                 {
                     "actions": {
                         "run": "POST /debug/run?job=<job>&token=<token>",
-                        "zsxqCheck": "POST /debug/zsxq/check?token=<token>",
-                        "resetRisk": "POST /debug/reset-risk?token=<token>",
                     },
                     "tokenRequired": bool(_action_token()),
                 },
@@ -573,16 +498,8 @@ class DebugHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.FORBIDDEN, {"error": "invalid debug token"})
             return
         if path == "/debug/run":
-            job_name = str((query.get("job") or ["zsxqSync"])[0]).strip()
+            job_name = str((query.get("job") or ["reminderScan"])[0]).strip()
             status, payload = _run_job_action(self.settings, self.logger, job_name)
-            self._send_json(status, payload)
-            return
-        if path == "/debug/zsxq/check":
-            status, payload = _check_zsxq_action(self.settings, self.logger)
-            self._send_json(status, payload)
-            return
-        if path == "/debug/reset-risk":
-            status, payload = _reset_risk_action(self.settings)
             self._send_json(status, payload)
             return
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found", "path": path})
