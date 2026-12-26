@@ -13,10 +13,10 @@
 {
   "schema": 1,
   "book": {"filename": "某本书.epub", "size": 123456, "sha256": "...", "version": "baidu-..."},
-  "voice": {"id": "narrator", "label": "说书 · 卫国"},
-  "model": "OpenMOSS-Team/MOSS-TTS-Local-Transformer",
+  "voice": {"id": "Weiguo", "label": "CN 说书"},
+  "model": "MOSS-TTS-Nano-100M-ONNX",
   "speed": 1.0,
-  "sampleRate": 24000,
+  "sampleRate": 48000,
   "chapters": [
     {
       "index": 0,
@@ -24,7 +24,7 @@
       "href": "chapter1.xhtml",
       "audio": "chapters/0000.wav",
       "durationMs": 123456,
-      "sampleRate": 24000,
+      "sampleRate": 48000,
       "sha256": "...",
       "sentences": [
         {"text": "第一句。", "startMs": 0, "endMs": 2310, "paragraphEnd": false}
@@ -38,17 +38,15 @@
 
 ## Windows 客户端内置 MOSS 离线生成（推荐）
 
-Windows 客户端书架页顶部提供 **「MOSS 音频」** 按钮，每本书「更多操作」菜单也有 **「生成 MOSS 听书音频」**：
+Windows 客户端使用**纯 Rust ONNX Runtime** 运行 MOSS-TTS-Nano INT8 模型，无需 Python / PyTorch / CUDA，已完全替代旧的内置 Python 生成流程。书架页顶部提供 **「MOSS 音频」** 按钮，每本书「更多操作」菜单也有 **「生成 MOSS 听书音频」**：
 
-- 在弹窗中选择书籍、MOSS 模型（默认 `OpenMOSS-Team/MOSS-TTS-Local-Transformer` 1.7B，4GB+ 显存推荐；可选 Local-v1.5 4B / 8B / 自定义模型 ID）、参考音色音频（强烈建议 3~10 秒清晰人声）、语速、音频格式、`4bit 量化`（默认勾选，6GB 及以下显存推荐）/ `自动 offload` / `断点续生成` 等。
-- 应用内自动管理运行环境（保存在应用数据目录 `%APPDATA%\com.jt.workbench\moss\`）：
-  - 优先使用本机 Python ≥ 3.10 创建隔离 `venv`；本机没有 Python 时自动下载内置 Python 运行时并安装 pip。
-  - 按需自动安装固定版本依赖（PyTorch 2.9.1 / torchaudio 2.9.1、transformers 5.0.0、numpy、pypdf、accelerate；4bit 量化时安装 bitsandbytes），首次约需下载数 GB。PyTorch 安装源默认自动选择：NVIDIA 算力 ≥ 7.0 使用 CUDA 12.8，Pascal（算力 6.x，如 GTX 10 系列）或无法读取算力时使用 CUDA 12.6；已安装的 PyTorch CUDA 构建与显卡算力不兼容（或旧版默认保存的 cu128 配置遇到老显卡）时，会在准备运行环境/生成前自动重装适配版本。
-  - 模型文件（含 MOSS-Audio-Tokenizer 等编码器）首次加载会自动下载并缓存在 `moss/hf-home`（1.7B 合计约 12GB），默认通过 `https://hf-mirror.com` 下载（可在高级设置中修改 `HF_ENDPOINT`、pip 源、PyTorch 源、本机 Python 路径）。
-  - 6GB 及以下显存请保持勾选 `4bit 量化`：当前 MOSS 自定义 `generate` 循环在逐层 CPU offload（非量化的 fp16/bf16 + accelerate `device_map=auto`）时会因 CPU/GPU 张量混用报错；4bit 量化后权重可完整放入显存并正常合成。
-- 生成过程实时显示进度、阶段和运行日志，可取消；章节音频输出到 `moss/out/<书名>/`，校验通过后（默认勾选“生成后自动上传到百度网盘”）自动分片上传到百度网盘 `.db/书籍/audio/<书名>/`，**先上传章节音频，最后上传 `manifest.json`**；也可取消勾选仅生成到本地。完成后可直接点「播放云端音频」在客户端听书播放器中验证。
-- 无需用户手动调用脚本；`tools/book-audio/generate.py` 由程序内置并在运行时展开执行，命令行脚本仅保留用于调试/备用。
-- 高级设置支持 OpenAI 兼容 TTS 接口地址（`/v1/audio/speech`，用于 8B GGUF Q4 等本地服务），此时不要求安装 PyTorch/transformers，只安装 numpy/pypdf。
+- 在弹窗中选择书籍、音色（18 个内置音色，默认 `Weiguo` CN 说书，另含京味、女声、英文与日文音色）、语速、音频格式（WAV / MP3）与 `断点续生成` / `生成后自动上传`；不再提供参考音频、模型 ID、4bit/offload、OpenAI 接口或 Python 路径等旧设置。
+- **离线模型**：首次下载 11 个文件（约 175 MB，MOSS-TTS-Nano-100M INT8 ONNX + MOSS-Audio-Tokenizer-Nano）到应用数据目录 `%APPDATA%\com.jt.workbench\moss\models\`，逐个校验文件大小与 SHA-256，支持 GitHub 与多个镜像源；下载完成后可完全离线合成。可在弹窗中手动「下载 / 补齐离线模型」或「重新校验离线模型」，直接开始生成时也会自动补齐。
+- **ONNX Runtime**：安装包随附 `onnxruntime.dll`（`tauri.windows.conf.json` 配置为 Windows 资源），运行时会自动从资源目录或程序目录加载，无需用户安装。
+- **生成流程**：内置 EPUB/PDF 解析、按句切分、SentencePiece 分词、按 token 预算分段、ONNX prefill / decode / codec 推理与 48kHz 单声道 WAV 输出；MP3 或非 1.0x 语速需要本机 PATH 中有 `ffmpeg`。章节音频输出到 `moss/out/<书名>/`，进度、阶段和日志实时显示并可取消。
+- **断点续生成**：按模型、音色、语速、格式与书籍 SHA-256 校验已有 manifest 与章节音频，复用校验一致的章节；不匹配时自动重新生成整书。
+- 生成完成后（默认勾选“生成后自动上传到百度网盘”）通过分片上传到百度网盘 `.db/书籍/audio/<书名>/`，**先上传章节音频，最后上传 `manifest.json`**；也可取消勾选仅生成到本地。完成后可直接点「播放云端音频」在客户端听书播放器中验证。
+- 调试/开发时可用环境变量 `JT_MOSS_MODEL_DIR` 指定本地嵌套模型目录、用 `JT_ONNXRUNTIME_DLL` 指定 `onnxruntime.dll` 路径。`tools/book-audio/generate.py` 不再被 Windows 客户端调用，仅作为高配 PC 命令行备用工具保留。
 
 ## 高配 Windows 命令行工具（备用）
 

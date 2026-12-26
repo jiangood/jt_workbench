@@ -3,80 +3,90 @@ import {api, errorText} from '../api.js';
 import {formatBytes} from '../notes.js';
 import {Modal} from './Modal.jsx';
 
-export const MOSS_MODEL_PRESETS = [
-    {
-        value: 'OpenMOSS-Team/MOSS-TTS-Local-Transformer',
-        label: 'MOSS-TTS Local 1.7B（4GB+ 显存推荐，默认 4bit）',
-    },
-    {
-        value: 'OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5',
-        label: 'MOSS-TTS Local-v1.5 4B（6GB+ 显存，建议 4bit）',
-    },
-    {
-        value: 'OpenMOSS-Team/MOSS-TTS',
-        label: 'MOSS-TTS 8B（8GB+ 显存 / 4bit + offload）',
-    },
-];
-const CUSTOM_MODEL = '__custom__';
 const DEFAULT_FORM = {
-    model: 'OpenMOSS-Team/MOSS-TTS-Local-Transformer',
-    referenceAudio: '',
-    voiceId: '',
-    voiceLabel: 'MOSS 本地音色',
+    voiceId: 'Weiguo',
+    voiceLabel: 'CN 说书',
     speed: 1.0,
     audioFormat: 'wav',
-    device: 'auto',
-    dtype: 'auto',
-    loadIn4Bit: true,
-    offload: true,
     resume: true,
     upload: true,
-    maxChars: 80,
-    seed: 2026,
-    apiUrl: '',
-    apiVoice: '',
-    apiKey: '',
-    hfEndpoint: 'https://hf-mirror.com',
-    pipIndex: 'https://pypi.tuna.tsinghua.edu.cn/simple',
-    torchIndex: '',
-    pythonPath: '',
 };
+
+const FALLBACK_VOICES = [
+    {id: 'Junhao', label: 'CN 欢迎关注模思智能', group: '中文男声'},
+    {id: 'Zhiming', label: 'CN 京味胡同闲聊', group: '中文男声'},
+    {id: 'Weiguo', label: 'CN 说书', group: '中文男声'},
+    {id: 'Xiaoyu', label: 'CN 明星', group: '中文女声'},
+    {id: 'Yuewen', label: 'CN 机车', group: '中文女声'},
+    {id: 'Lingyu', label: 'CN 深夜电台', group: '中文女声'},
+    {id: 'Trump', label: 'EN Trump', group: '英文男声'},
+    {id: 'Ava', label: 'EN The Bitter Lesson', group: '英文女声'},
+    {id: 'Bella', label: 'EN A Gentle Reminder', group: '英文女声'},
+    {id: 'Adam', label: 'EN English News', group: '英文男声'},
+    {id: 'Nathan', label: 'EN The Quiet Motion of the World', group: '英文男声'},
+    {id: 'Soyo', label: 'JP Soyo', group: '日文女声'},
+    {id: 'Saki', label: 'JP Saki', group: '日文女声'},
+    {id: 'Mortis', label: 'JP Mortis', group: '日文女声'},
+    {id: 'Umiri', label: 'JP Umiri', group: '日文女声'},
+    {id: 'Mei', label: 'JP Togawa', group: '日文女声'},
+    {id: 'Anon', label: 'JP Anon', group: '日文女声'},
+    {id: 'Arisa', label: 'JP Arisa', group: '日文女声'},
+];
+
+const SPEED_OPTIONS = [0.8, 0.9, 1.0, 1.1, 1.2, 1.5, 2.0];
 
 const PHASE_LABELS = {
     idle: '空闲',
     starting: '准备中',
     preparing: '准备书籍',
-    python: 'Python 环境',
-    check: '检查依赖',
-    install: '安装依赖',
-    model: '加载 MOSS 模型',
+    model: '准备离线模型',
+    ready: '模型就绪',
     parse: '解析书籍',
     chapter: '合成章节',
     synth: '合成语音',
     reuse: '复用已完成章节',
-    generated: '准备上传',
     upload: '上传百度网盘',
+    generated: '已生成到本地',
     done: '已完成',
     error: '失败',
     cancelled: '已取消',
 };
 
 function mergeConfig(raw) {
-    return {...DEFAULT_FORM, ...(raw && typeof raw === 'object' ? raw : {})};
+    const source = raw && typeof raw === 'object' ? raw : {};
+    return {
+        ...DEFAULT_FORM,
+        voiceId: typeof source.voiceId === 'string' && source.voiceId ? source.voiceId : DEFAULT_FORM.voiceId,
+        voiceLabel: typeof source.voiceLabel === 'string' ? source.voiceLabel : DEFAULT_FORM.voiceLabel,
+        speed: Number.isFinite(Number(source.speed)) && Number(source.speed) > 0
+            ? Number(source.speed)
+            : DEFAULT_FORM.speed,
+        audioFormat: source.audioFormat === 'mp3' ? 'mp3' : 'wav',
+        resume: source.resume !== false,
+        upload: source.upload !== false,
+    };
 }
 
 function phaseLabel(phase, kind) {
-    if (kind === 'runtime' && (phase === 'python' || phase === 'check' || phase === 'install' || phase === 'ready')) {
-        return phase === 'install' ? '安装运行环境' : phase === 'python' ? '准备 Python' : phase === 'ready' ? '环境就绪' : '检查环境';
+    if (kind === 'runtime') {
+        if (phase === 'model') return '下载/校验离线模型';
+        if (phase === 'ready' || phase === 'done') return '模型就绪';
     }
     return PHASE_LABELS[phase] || phase || '';
 }
 
-function runtimeTitle(runtime) {
-    if (!runtime) return '尚未检测';
-    if (runtime.ready) return 'MOSS 运行环境已就绪';
-    if (runtime.installed) return 'MOSS 运行环境待补齐依赖';
-    return '尚未准备 MOSS 运行环境';
+function groupVoices(voices) {
+    const groups = [];
+    const index = new Map();
+    for (const voice of voices) {
+        const key = voice.group || '其他';
+        if (!index.has(key)) {
+            index.set(key, groups.length);
+            groups.push({group: key, items: []});
+        }
+        groups[index.get(key)].items.push(voice);
+    }
+    return groups;
 }
 
 export default function MossAudioModal({open, books = [], initialBookId = '', onClose, onPlayCloud}) {
@@ -88,8 +98,6 @@ export default function MossAudioModal({open, books = [], initialBookId = '', on
     const [error, setError] = useState('');
     const [notice, setNotice] = useState('');
     const [starting, setStarting] = useState(false);
-    const [showAdvanced, setShowAdvanced] = useState(false);
-    const [picking, setPicking] = useState(false);
     const logRef = useRef(null);
     const aliveRef = useRef(true);
     const prevActiveRef = useRef(false);
@@ -101,7 +109,7 @@ export default function MossAudioModal({open, books = [], initialBookId = '', on
         };
     }, []);
 
-    const refreshRuntime = useCallback(async (applyConfig = false) => {
+    const refreshStatus = useCallback(async (applyConfig = false) => {
         setStatusLoading(true);
         try {
             const data = await api.mossStatus();
@@ -125,15 +133,13 @@ export default function MossAudioModal({open, books = [], initialBookId = '', on
         setError('');
         setNotice('');
         setStarting(false);
-        setShowAdvanced(false);
-        setPicking(false);
         setTask(null);
         setBookId((current) => {
             if (initialBookId && books.some((item) => item.id === initialBookId)) return initialBookId;
             if (current && books.some((item) => item.id === current)) return current;
             return books[0]?.id || '';
         });
-        void refreshRuntime(true);
+        void refreshStatus(true);
         api.mossTaskStatus().then((snapshot) => {
             if (aliveRef.current && snapshot && (snapshot.taskId || 0) > 0) setTask(snapshot);
         }).catch(() => {});
@@ -179,9 +185,9 @@ export default function MossAudioModal({open, books = [], initialBookId = '', on
         const wasActive = prevActiveRef.current;
         prevActiveRef.current = active;
         if (wasActive && !active) {
-            void refreshRuntime(false);
+            void refreshStatus(false);
         }
-    }, [task?.active, open, refreshRuntime]);
+    }, [task?.active, open, refreshStatus]);
 
     useEffect(() => {
         const el = logRef.current;
@@ -196,51 +202,36 @@ export default function MossAudioModal({open, books = [], initialBookId = '', on
         () => books.find((item) => item.id === bookId) || null,
         [books, bookId],
     );
+    const voices = useMemo(() => {
+        const raw = status?.voices;
+        return Array.isArray(raw) && raw.length ? raw : FALLBACK_VOICES;
+    }, [status]);
+    const voiceGroups = useMemo(() => groupVoices(voices), [voices]);
+    const model = status?.model || null;
     const runtime = status?.runtime || null;
     const platformSupported = status ? status.platformSupported !== false : true;
+    const modelReady = !!model?.installed;
+    const runtimeReady = !!runtime?.available;
+    const ready = platformSupported && modelReady && runtimeReady;
     const taskActive = !!task?.active;
     const taskVisible = !!task && ((task.taskId || 0) > 0 || taskActive || task.phase !== 'idle');
     const percent = Number.isFinite(Number(task?.percent)) ? Math.max(0, Math.min(100, Number(task.percent))) : null;
-    const modelIsPreset = MOSS_MODEL_PRESETS.some((item) => item.value === form.model);
-    const modelSelectValue = modelIsPreset ? form.model : CUSTOM_MODEL;
-    const gpu = runtime?.gpu || null;
-    const probe = runtime?.probe || null;
-    const missing = Array.isArray(runtime?.missing) ? runtime.missing : [];
     const result = task?.result || null;
     const resultBook = result?.bookId ? books.find((item) => item.id === result.bookId) : null;
-    const useApiMode = String(form.apiUrl || '').trim() !== '';
-    const ready = !!runtime?.ready;
+    const installing = taskActive && task?.kind === 'runtime';
+    const speedValue = Number(form.speed || 1);
+    const needsFfmpeg = form.audioFormat === 'mp3' || Math.abs(speedValue - 1.0) > 1e-3;
 
-    const chooseModel = (value) => {
-        if (value === CUSTOM_MODEL) {
-            setForm((prev) => ({...prev, model: modelIsPreset ? '' : prev.model}));
-            return;
-        }
-        setForm((prev) => ({...prev, model: value, loadIn4Bit: true, offload: true}));
+    const chooseVoice = (voiceId) => {
+        const voice = voices.find((item) => item.id === voiceId);
+        setForm((prev) => ({
+            ...prev,
+            voiceId,
+            voiceLabel: voice?.label || prev.voiceLabel,
+        }));
     };
 
-    const pickReferenceAudio = async () => {
-        if (picking) return;
-        setPicking(true);
-        try {
-            const [{open: openDialog}] = await Promise.all([import('@tauri-apps/plugin-dialog')]);
-            const selected = await openDialog({
-                multiple: false,
-                directory: false,
-                title: '选择参考音色音频（3~10 秒清晰人声）',
-                filters: [{name: '音频文件', extensions: ['wav', 'mp3', 'flac', 'm4a', 'ogg']}],
-            });
-            if (typeof selected === 'string' && selected.trim()) {
-                update({referenceAudio: selected});
-            }
-        } catch (err) {
-            setError(`选择参考音频失败：${errorText(err)}`);
-        } finally {
-            setPicking(false);
-        }
-    };
-
-    const installRuntime = async () => {
+    const installModels = async () => {
         if (taskActive || starting) return;
         setError('');
         setNotice('');
@@ -265,10 +256,6 @@ export default function MossAudioModal({open, books = [], initialBookId = '', on
             setError('请先选择一本书');
             return;
         }
-        if (!String(form.model || '').trim() && !useApiMode) {
-            setError('请填写 MOSS 模型 ID');
-            return;
-        }
         setError('');
         setNotice('');
         setStarting(true);
@@ -287,6 +274,9 @@ export default function MossAudioModal({open, books = [], initialBookId = '', on
             });
             if (!aliveRef.current) return;
             setTask(snapshot);
+            if (!config.upload) {
+                setNotice('已按本地模式开始生成，完成后不会上传百度网盘');
+            }
         } catch (err) {
             if (aliveRef.current) setError(errorText(err));
         } finally {
@@ -314,7 +304,7 @@ export default function MossAudioModal({open, books = [], initialBookId = '', on
     return (
         <Modal
             open={open}
-            title="MOSS 离线听书音频"
+            title="MOSS 离线听书音频（ONNX）"
             onClose={taskActive ? undefined : onClose}
             width={760}
             maskClassName="moss-modal-mask"
@@ -371,49 +361,42 @@ export default function MossAudioModal({open, books = [], initialBookId = '', on
                 <section className="moss-section">
                     <div className="moss-section-head">
                         <h3>生成设置</h3>
-                        <button className="link-btn" type="button" onClick={() => void refreshRuntime(false)} disabled={statusLoading || taskActive}>
-                            {statusLoading ? '检测中…' : '重新检测环境'}
+                        <button className="link-btn" type="button" onClick={() => void refreshStatus(false)} disabled={statusLoading || taskActive}>
+                            {statusLoading ? '检测中…' : '重新检测模型'}
                         </button>
                     </div>
 
                     <div className="moss-form-grid">
                         <label>
-                            <span>MOSS 模型</span>
+                            <span>内置音色（18 个）</span>
                             <select
                                 className="select"
-                                value={modelSelectValue}
-                                onChange={(e) => chooseModel(e.target.value)}
+                                value={form.voiceId}
+                                onChange={(e) => chooseVoice(e.target.value)}
                                 disabled={taskActive}
                             >
-                                {MOSS_MODEL_PRESETS.map((item) => (
-                                    <option key={item.value} value={item.value}>{item.label}</option>
+                                {voiceGroups.map(({group, items}) => (
+                                    <optgroup key={group} label={group}>
+                                        {items.map((voice) => (
+                                            <option key={voice.id} value={voice.id}>{voice.label}</option>
+                                        ))}
+                                    </optgroup>
                                 ))}
-                                <option value={CUSTOM_MODEL}>自定义模型 ID…</option>
                             </select>
-                            {!modelIsPreset ? (
-                                <input
-                                    className="input"
-                                    value={form.model || ''}
-                                    onChange={(e) => update({model: e.target.value})}
-                                    placeholder="例如 OpenMOSS-Team/MOSS-TTS-Local-Transformer"
-                                    disabled={taskActive}
-                                    spellCheck={false}
-                                />
-                            ) : null}
                         </label>
                         <label>
                             <span>语速</span>
                             <select
                                 className="select"
-                                value={String(form.speed ?? 1)}
+                                value={String(speedValue)}
                                 onChange={(e) => update({speed: Number(e.target.value)})}
                                 disabled={taskActive}
                             >
-                                {[0.8, 0.9, 1.0, 1.1, 1.2, 1.5, 2.0].map((value) => (
+                                {SPEED_OPTIONS.map((value) => (
                                     <option key={value} value={String(value)}>{value}x</option>
                                 ))}
-                                {![0.8, 0.9, 1.0, 1.1, 1.2, 1.5, 2.0].includes(Number(form.speed || 1)) ? (
-                                    <option value={String(form.speed)}>{Number(form.speed || 1)}x</option>
+                                {!SPEED_OPTIONS.includes(speedValue) ? (
+                                    <option value={String(speedValue)}>{speedValue}x</option>
                                 ) : null}
                             </select>
                         </label>
@@ -421,67 +404,27 @@ export default function MossAudioModal({open, books = [], initialBookId = '', on
                             <span>音频格式</span>
                             <select
                                 className="select"
-                                value={form.audioFormat || 'wav'}
+                                value={form.audioFormat}
                                 onChange={(e) => update({audioFormat: e.target.value})}
                                 disabled={taskActive}
                             >
-                                <option value="wav">WAV（无需额外工具）</option>
+                                <option value="wav">WAV（推荐，无需外部工具）</option>
                                 <option value="mp3">MP3（需要本机 ffmpeg）</option>
                             </select>
                         </label>
                         <label>
-                            <span>音色名称</span>
+                            <span>音色说明</span>
                             <input
                                 className="input"
-                                value={form.voiceLabel || ''}
-                                onChange={(e) => update({voiceLabel: e.target.value})}
-                                placeholder="在听书播放器中显示的音色名称"
-                                disabled={taskActive}
+                                value={form.voiceLabel}
+                                readOnly
+                                tabIndex={-1}
+                                aria-label="当前音色说明"
                             />
-                        </label>
-                        <label className="moss-span-2">
-                            <span>参考音色音频（可选，建议 3~10 秒清晰人声）</span>
-                            <div className="moss-ref-row">
-                                <input
-                                    className="input"
-                                    value={form.referenceAudio || ''}
-                                    onChange={(e) => update({referenceAudio: e.target.value})}
-                                    placeholder="留空使用 MOSS 默认音色；可选择 wav/mp3 参考音频"
-                                    disabled={taskActive}
-                                    spellCheck={false}
-                                />
-                                <button type="button" className="btn" onClick={pickReferenceAudio} disabled={picking || taskActive}>
-                                    {picking ? '选择中…' : '选择文件'}
-                                </button>
-                                {form.referenceAudio ? (
-                                    <button type="button" className="btn" onClick={() => update({referenceAudio: ''})} disabled={taskActive}>清除</button>
-                                ) : null}
-                            </div>
                         </label>
                     </div>
 
-                    <p className="field-hint">
-                        本地模型首次加载会自动下载模型与音频编码器（Local 1.7B 合计约 12GB，需保持网络与磁盘空间充足）；已有本地模型缓存后不会重复下载。
-                    </p>
                     <div className="moss-checks">
-                        <label className="moss-check">
-                            <input
-                                type="checkbox"
-                                checked={!!form.loadIn4Bit}
-                                onChange={(e) => update({loadIn4Bit: e.target.checked})}
-                                disabled={taskActive || useApiMode}
-                            />
-                            <span>4bit 量化（推荐，4~6GB 显存低显存友好，需要 bitsandbytes）</span>
-                        </label>
-                        <label className="moss-check">
-                            <input
-                                type="checkbox"
-                                checked={!!form.offload}
-                                onChange={(e) => update({offload: e.target.checked})}
-                                disabled={taskActive || useApiMode}
-                            />
-                            <span>自动 offload 到 CPU（低显存推荐）</span>
-                        </label>
                         <label className="moss-check">
                             <input
                                 type="checkbox"
@@ -502,154 +445,62 @@ export default function MossAudioModal({open, books = [], initialBookId = '', on
                         </label>
                     </div>
 
-                    <button type="button" className="link-btn moss-advanced-toggle" onClick={() => setShowAdvanced((value) => !value)}>
-                        {showAdvanced ? '收起高级设置' : '展开高级设置（接口地址 / 下载源 / Python 路径）'}
-                    </button>
-                    {showAdvanced ? (
-                        <div className="moss-form-grid moss-advanced">
-                            <label className="moss-span-2">
-                                <span>OpenAI 兼容 TTS 接口地址（可选，留空使用内置本地 MOSS）</span>
-                                <input
-                                    className="input"
-                                    value={form.apiUrl || ''}
-                                    onChange={(e) => update({apiUrl: e.target.value})}
-                                    placeholder="例如 http://127.0.0.1:8080/v1/audio/speech（适合 8B GGUF 低显存服务）"
-                                    disabled={taskActive}
-                                    spellCheck={false}
-                                />
-                            </label>
-                            <label>
-                                <span>接口 voice 参数（可选）</span>
-                                <input
-                                    className="input"
-                                    value={form.apiVoice || ''}
-                                    onChange={(e) => update({apiVoice: e.target.value})}
-                                    disabled={taskActive || !useApiMode}
-                                    spellCheck={false}
-                                />
-                            </label>
-                            <label>
-                                <span>接口 API Key（可选）</span>
-                                <input
-                                    className="input"
-                                    type="password"
-                                    value={form.apiKey || ''}
-                                    onChange={(e) => update({apiKey: e.target.value})}
-                                    disabled={taskActive}
-                                    spellCheck={false}
-                                    autoComplete="off"
-                                />
-                            </label>
-                            <label>
-                                <span>模型下载源 HF_ENDPOINT</span>
-                                <input
-                                    className="input"
-                                    value={form.hfEndpoint || ''}
-                                    onChange={(e) => update({hfEndpoint: e.target.value})}
-                                    placeholder="https://hf-mirror.com"
-                                    disabled={taskActive}
-                                    spellCheck={false}
-                                />
-                            </label>
-                            <label>
-                                <span>pip 安装源</span>
-                                <input
-                                    className="input"
-                                    value={form.pipIndex || ''}
-                                    onChange={(e) => update({pipIndex: e.target.value})}
-                                    disabled={taskActive}
-                                    spellCheck={false}
-                                />
-                            </label>
-                            <label>
-                                <span>PyTorch 安装源</span>
-                                <input
-                                    className="input"
-                                    value={form.torchIndex || ''}
-                                    onChange={(e) => update({torchIndex: e.target.value})}
-                                    placeholder="留空自动选择（老显卡用 CUDA 12.6 / 新显卡用 CUDA 12.8 / 无 NVIDIA 用 pip 源）"
-                                    disabled={taskActive}
-                                    spellCheck={false}
-                                />
-                            </label>
-                            <label>
-                                <span>本机 Python 路径（可选）</span>
-                                <input
-                                    className="input"
-                                    value={form.pythonPath || ''}
-                                    onChange={(e) => update({pythonPath: e.target.value})}
-                                    placeholder="留空自动查找本机 Python 或下载内置运行时"
-                                    disabled={taskActive}
-                                    spellCheck={false}
-                                />
-                            </label>
-                        </div>
-                    ) : null}
+                    <p className="field-hint">
+                        纯 Rust ONNX Runtime 推理，无需 Python / PyTorch / CUDA；首次使用仅下载约 {model ? formatBytes(Number(model.totalBytes)) : '175 MB'} 的 INT8 模型并校验 SHA-256，之后可完全离线生成。
+                        {needsFfmpeg ? ' 当前选择的 MP3 或非 1.0x 语速需要本机 PATH 中有 ffmpeg。' : ''}
+                    </p>
                 </section>
 
                 <section className="moss-section">
                     <div className="moss-section-head">
-                        <h3>运行环境</h3>
-                        <span className={`moss-badge${ready ? ' is-ready' : runtime?.installed ? ' is-warn' : ''}`}>
-                            {statusLoading ? '检测中…' : runtimeTitle(runtime)}
+                        <h3>离线模型与运行库</h3>
+                        <span className={`moss-badge${ready ? ' is-ready' : (model || runtime) ? ' is-warn' : ''}`}>
+                            {statusLoading ? '检测中…' : (ready ? '已就绪，可离线生成' : (modelReady && !runtimeReady ? '缺少 ONNX Runtime' : '尚未下载模型'))}
                         </span>
                     </div>
-                    {runtime ? (
+                    {model || runtime ? (
                         <>
                             <div className="moss-env-grid">
                                 <div>
-                                    <span className="moss-env-label">显卡</span>
-                                    <strong>
-                                        {gpu?.hasNvidia
-                                            ? `${gpu.name || 'NVIDIA GPU'}${Number(gpu.computeCap) > 0 ? ` · 算力 ${Number(gpu.computeCap).toFixed(1)}` : ''}${gpu.memoryMb ? ` · ${Math.round(gpu.memoryMb / 1024 * 10) / 10}GB 显存` : ''}`
-                                            : '未检测到 NVIDIA 显卡'}
+                                    <span className="moss-env-label">语音模型</span>
+                                    <strong>MOSS-TTS-Nano-100M INT8 ONNX</strong>
+                                </div>
+                                <div>
+                                    <span className="moss-env-label">模型文件</span>
+                                    <strong className={modelReady ? 'moss-ok-text' : 'moss-warn-text'}>
+                                        {model ? `${Number(model.presentFiles || 0)}/${Number(model.totalFiles || 0)} · ${formatBytes(Number(model.presentBytes || 0))}/${formatBytes(Number(model.totalBytes || 0))}` : '未知'}
                                     </strong>
                                 </div>
                                 <div>
-                                    <span className="moss-env-label">Python</span>
-                                    <strong>
-                                        {runtime.interpreter
-                                            ? `${runtime.interpreter.kind === 'venv' ? '隔离环境' : runtime.interpreter.kind === 'embedded' ? '内置 Python' : '本机 Python'} ${runtime.interpreter.version}`
-                                            : runtime.basePython
-                                                ? `将使用本机 Python ${runtime.basePython.version} 创建隔离环境`
-                                                : '未找到本机 Python，将自动下载内置运行时'}
-                                    </strong>
-                                </div>
-                                <div>
-                                    <span className="moss-env-label">依赖</span>
-                                    <strong className={ready ? 'moss-ok-text' : 'moss-warn-text'}>
-                                        {ready ? '已就绪' : (missing.length ? `待安装：${missing.join('、')}` : '尚未准备')}
+                                    <span className="moss-env-label">ONNX Runtime</span>
+                                    <strong className={runtimeReady ? 'moss-ok-text' : 'moss-warn-text'}>
+                                        {runtimeReady ? 'onnxruntime.dll 已就绪' : '缺少 onnxruntime.dll'}
                                     </strong>
                                 </div>
                             </div>
-                            {runtime.message ? <p className="field-hint">{runtime.message}</p> : null}
-                            {probe?.cudaAvailable === false && !runtime?.cudaIncompatible && !useApiMode ? (
-                                <p className="field-hint warn">当前 PyTorch 未检测到可用 CUDA（可能为 CPU 版本、显卡驱动不兼容或显存被占用）；如为 CPU 版本，准备运行环境时会自动重装适配的 CUDA 版本，若仍失败请更新显卡驱动。</p>
-                            ) : null}
-                            {probe?.cudaKernelOk === false && !runtime?.cudaIncompatible && !useApiMode ? (
-                                <p className="field-hint warn">
-                                    当前 PyTorch（CUDA {probe?.cudaVersion || '未知'}）不支持此显卡算力 {gpu?.computeCap ? Number(gpu.computeCap).toFixed(1) : (probe?.gpuComputeCap || '未知')}；生成时会自动重装适配版本（Pascal / GTX 10 系列自动改用 CUDA 12.6）。
-                                </p>
-                            ) : null}
-                            {gpu?.hasNvidia && Number(gpu.memoryMb || 0) > 0 && Number(gpu.memoryMb) < 7000 && !form.loadIn4Bit && !useApiMode ? (
-                                <p className="field-hint warn">当前显存较小，建议勾选“4bit 量化”（6GB 及以下仅开启 offload 可能因多设备推理报错，推荐 4bit）；或改用 1.7B 模型。</p>
-                            ) : null}
+                            {model?.message ? <p className="field-hint">{model.message}</p> : null}
+                            {model?.dir ? <p className="field-hint">模型目录：<code>{model.dir}</code></p> : null}
+                            {runtime && !runtimeReady && runtime.message ? <p className="field-hint warn">{runtime.message}</p> : null}
                             <div className="moss-env-actions">
                                 <button
                                     type="button"
                                     className="btn"
-                                    onClick={installRuntime}
+                                    onClick={installModels}
                                     disabled={taskActive || starting || statusLoading || !status}
                                 >
-                                    {taskActive && task?.kind === 'runtime' ? '正在准备运行环境…' : (ready ? '重新校验/修复运行环境' : '准备运行环境')}
+                                    {installing
+                                        ? '正在下载/校验模型…'
+                                        : (ready ? '重新校验离线模型' : '下载 / 补齐离线模型')}
                                 </button>
                                 <span className="field-hint">
-                                    首次准备会根据上表自动创建隔离环境并安装 PyTorch / transformers 等依赖（约数 GB）；之后无需重复安装。
+                                    {ready
+                                        ? '模型与运行库均已通过校验，可直接离线合成。'
+                                        : '也可以直接点击“生成并上传”，开始时会自动下载缺失模型。'}
                                 </span>
                             </div>
                         </>
                     ) : (
-                        <p className="field-hint">{statusLoading ? '正在检测环境…' : '尚未检测运行环境'}</p>
+                        <p className="field-hint">{statusLoading ? '正在检测离线模型…' : '尚未检测离线模型'}</p>
                     )}
                 </section>
 
@@ -659,7 +510,7 @@ export default function MossAudioModal({open, books = [], initialBookId = '', on
                 {taskVisible ? (
                     <section className="moss-section moss-task-section">
                         <div className="moss-section-head">
-                            <h3>{task.kind === 'runtime' ? '运行环境准备' : 'MOSS 音频生成'}</h3>
+                            <h3>{task.kind === 'runtime' ? '离线模型准备' : 'MOSS 音频生成'}</h3>
                             <span className="muted small">{phaseLabel(task.phase, task.kind)}</span>
                         </div>
                         <div className="moss-progress-row">
@@ -680,6 +531,7 @@ export default function MossAudioModal({open, books = [], initialBookId = '', on
                                         {result.uploaded === false ? (result.localDir || '') : (result.remoteDir || '')}
                                         {result.files ? ` · ${result.files} 个文件` : ''}
                                         {result.bytes ? ` · ${formatBytes(Number(result.bytes))}` : ''}
+                                        {result.voiceLabel ? ` · ${result.voiceLabel}` : ''}
                                         {result.model ? ` · ${result.model}` : ''}
                                     </p>
                                 </div>
