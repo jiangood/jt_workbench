@@ -397,11 +397,11 @@ fn pick_android_asset(assets: &[ReleaseAsset]) -> Option<ReleaseAsset> {
         .cloned()
 }
 
-async fn fetch_release_from(url: &str) -> Result<Release, String> {
+async fn fetch_release_from(url: &str, timeout: Duration) -> Result<Release, String> {
     let resp = update_client()
         .get(url)
         .header("Accept", "application/vnd.github+json")
-        .timeout(Duration::from_secs(12))
+        .timeout(timeout)
         .send()
         .await
         .map_err(|e| format!("检查更新失败：网络错误（{e}）"))?;
@@ -419,7 +419,8 @@ async fn fetch_release_from(url: &str) -> Result<Release, String> {
     }
 }
 
-/// 并发请求 GitHub 直连与多个镜像，返回最先成功的结果，避免单个源卡住检查。
+/// 并发请求 GitHub 直连与多个镜像，返回最先成功的结果，避免单个源卡住检查；
+/// 全部失败后再回退普通直连重试一次。
 async fn fetch_release() -> Result<Release, String> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Result<Release, String>>();
     let mut urls = vec![API_URL.to_string()];
@@ -429,12 +430,11 @@ async fn fetch_release() -> Result<Release, String> {
     for url in urls {
         let tx = tx.clone();
         tauri::async_runtime::spawn(async move {
-            let _ = tx.send(fetch_release_from(&url).await);
+            let _ = tx.send(fetch_release_from(&url, Duration::from_secs(10)).await);
         });
     }
     drop(tx);
-    let mut last_err = String::from("检查更新失败：网络错误");
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
@@ -442,15 +442,13 @@ async fn fetch_release() -> Result<Release, String> {
         }
         match tokio::time::timeout(remaining, rx.recv()).await {
             Ok(Some(Ok(release))) => return Ok(release),
-            Ok(Some(Err(err))) => last_err = err,
+            Ok(Some(Err(_))) => {}
             Ok(None) => break,
-            Err(_) => {
-                last_err = "检查更新失败：网络超时".into();
-                break;
-            }
+            Err(_) => break,
         }
     }
-    Err(last_err)
+    // 镜像与直连并发均失败时，回退正常直连单独重试
+    fetch_release_from(API_URL, Duration::from_secs(15)).await
 }
 
 #[allow(dead_code)]
@@ -1106,15 +1104,38 @@ async fn download_update_file(
     target: &Path,
     expected_size: Option<u64>,
 ) -> Result<u64, String> {
-    let (primary, probe) = pick_download_source(candidates).await?;
-    let total = probe.total.or(expected_size).filter(|size| *size > 0);
-    let ordered = rotate_candidates(candidates, primary);
-    if probe.supports_range && total.is_some_and(|size| size > MIN_SEGMENT_BYTES) {
-        if let Some(size) = total {
-            return download_segmented(app, &ordered, size, target).await;
+    if let Ok((primary, probe)) = pick_download_source(candidates).await {
+        let total = probe.total.or(expected_size).filter(|size| *size > 0);
+        let ordered = rotate_candidates(candidates, primary);
+        if probe.supports_range && total.is_some_and(|size| size > MIN_SEGMENT_BYTES) {
+            if let Some(size) = total {
+                match download_segmented(app, &ordered, size, target).await {
+                    Ok(size) => return Ok(size),
+                    Err(err) if err == ANDROID_CANCEL_MESSAGE || download_cancelled() => {
+                        return Err(ANDROID_CANCEL_MESSAGE.into());
+                    }
+                    // 分片/镜像下载失败时回退普通单连接，优先 GitHub 直连
+                    Err(_) => {
+                        return download_single(app, candidates, target, total, expected_size)
+                            .await;
+                    }
+                }
+            }
         }
+        return download_single(app, &ordered, target, total, expected_size).await;
     }
-    download_single(app, &ordered, target, total, expected_size).await
+    // 所有加速源探测失败时，回退到普通单连接直连重试
+    if download_cancelled() {
+        return Err(ANDROID_CANCEL_MESSAGE.into());
+    }
+    download_single(
+        app,
+        candidates,
+        target,
+        expected_size.filter(|size| *size > 0),
+        expected_size,
+    )
+    .await
 }
 
 #[allow(dead_code)]
