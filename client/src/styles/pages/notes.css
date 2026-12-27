@@ -11,8 +11,11 @@
 .side-count .MuiChip-label { padding: 0 6px; }
 .side-item.active.MuiButton-root { background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; }
 .side-item.active .side-count.MuiChip-root { color: var(--accent-strong); border-color: transparent; font-weight: 600; }
+.notes-side-filters { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.notes-folder-section { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .folder-list { flex: 1; overflow: auto; }
 .folder-list.group-tag-list { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 6px; padding: 2px 4px 6px; }
+.folder-mobile-list { display: none; }
 .group-tag.MuiChip-root { max-width: 100%; height: 28px; font-size: 12px; background: var(--panel); border-color: var(--border); color: var(--text); }
 .group-tag.MuiChip-root:hover { background: var(--panel-hover); }
 .group-tag.active.MuiChip-root { background: var(--accent-soft); color: var(--accent-strong); border-color: var(--accent-border); }
@@ -90,15 +93,28 @@
     .notes-layout { flex-direction: column; }
     .notes-layout:not(.editing) .note-editor { display: none; }
     .notes-layout.editing .notes-sidebar, .notes-layout.editing .notes-list { display: none; }
-    .notes-sidebar { width: 100%; flex-direction: row; align-items: center; gap: 6px; padding: 10px 16px 10px 10px; scroll-padding-right: 16px; border-right: none; border-bottom: 1px solid var(--border); overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    .notes-sidebar { width: 100%; flex-direction: column; align-items: stretch; gap: 6px; padding: 10px 12px 8px; border-right: none; border-bottom: 1px solid var(--border); overflow: visible; }
+    .notes-side-filters { flex-direction: row; align-items: center; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+    .notes-side-filters::-webkit-scrollbar { display: none; }
     .notes-sidebar .side-item.MuiButton-root { border: 1px solid var(--border); background: var(--panel); border-radius: 999px; padding: 6px 12px; }
     .notes-sidebar .side-item.MuiButton-root.active { border-color: var(--accent-border); background: var(--accent-soft); }
     .notes-sidebar .side-title { display: none; }
     .notes-sidebar .side-item { width: auto; flex-shrink: 0; white-space: nowrap; }
     .notes-sidebar .side-item.MuiButton-root { width: auto; min-height: 34px; }
-    .side-manage-btn.MuiButton-root { margin: 0; font-size: 13px; }
+    .side-manage-btn.MuiButton-root { margin: 0; font-size: 13px; border-top: none; }
+    .notes-folder-section { flex: 0 0 auto; min-height: 0; }
     .folder-list { display: flex; flex: 0 0 auto; overflow: visible; }
-    .folder-list.group-tag-list { flex-wrap: nowrap; padding: 0; }
+    .folder-list.group-tag-list { display: none; }
+    .folder-mobile-list.MuiList-root { display: flex; flex-direction: column; gap: 2px; max-height: min(30vh, 220px); margin: 0 -4px; padding: 0; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
+    .folder-mobile-item.MuiListItemButton-root { min-height: 40px; padding: 6px 8px; gap: 8px; border-radius: 8px; font-size: 13px; color: var(--text); }
+    .folder-mobile-item.MuiListItemButton-root:hover { background: var(--panel-hover); }
+    .folder-mobile-item.MuiListItemButton-root.active { background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; }
+    .folder-mobile-icon { display: inline-flex; align-items: center; flex-shrink: 0; color: var(--muted); }
+    .folder-mobile-item.active .folder-mobile-icon { color: var(--accent-strong); }
+    .folder-mobile-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+    .folder-mobile-list .side-count.MuiChip-root { background: var(--panel-soft); }
+    .folder-mobile-item.active .side-count.MuiChip-root { color: var(--accent-strong); border-color: transparent; }
+    .folder-mobile-list .side-empty { width: 100%; }
     .notes-list { width: 100%; flex: 1; border-right: none; }
     .note-editor { padding: 12px; }
     .editor-back.MuiButton-root { display: inline-flex; }
@@ -112,6 +128,7 @@
 }
 @media (pointer: coarse) {
     .side-manage-btn.MuiButton-root { min-height: 44px; }
+    .folder-mobile-item.MuiListItemButton-root { min-height: 44px; }
     .list-toolbar .list-refresh-btn.MuiIconButton-root { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
     .list-toolbar .MuiButton-root { min-height: 44px; }
     .folder-manage-actions .MuiIconButton-root { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }

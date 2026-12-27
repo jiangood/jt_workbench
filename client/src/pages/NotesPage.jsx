@@ -679,67 +679,95 @@ export default function NotesPage({status}) {
         <div className={`notes-layout ${draft ? 'editing' : ''}`}>
             <aside className="notes-sidebar">
                 <div className="side-title">笔记</div>
-                <Button
-                    variant="text"
-                    color="inherit"
-                    className={`side-item ${view === VIEW_ALL ? 'active' : ''}`}
-                    aria-pressed={view === VIEW_ALL}
-                    onClick={() => setView(VIEW_ALL)}
-                >
-                    <span className="side-item-inner">
-                        <span>全部笔记</span>
-                        <Chip size="small" label={activeCount} className="side-count"/>
-                    </span>
-                </Button>
-                <Button
-                    variant="text"
-                    color="inherit"
-                    className={`side-item ${view === VIEW_STARRED ? 'active' : ''}`}
-                    aria-pressed={view === VIEW_STARRED}
-                    onClick={() => setView(VIEW_STARRED)}
-                >
-                    <span className="side-item-inner">
-                        <span>加星</span>
-                        <Chip size="small" label={starredCount} className="side-count"/>
-                    </span>
-                </Button>
-                <Button
-                    variant="text"
-                    color="inherit"
-                    className={`side-item ${view === VIEW_TRASH ? 'active' : ''}`}
-                    aria-pressed={view === VIEW_TRASH}
-                    onClick={() => setView(VIEW_TRASH)}
-                >
-                    <span className="side-item-inner">
-                        <span>回收站</span>
-                        <Chip size="small" label={trashCount} className="side-count"/>
-                    </span>
-                </Button>
-
-                <div className="side-title row">
-                    <span>文件夹</span>
+                <div className="notes-side-filters">
+                    <Button
+                        variant="text"
+                        color="inherit"
+                        className={`side-item ${view === VIEW_ALL ? 'active' : ''}`}
+                        aria-pressed={view === VIEW_ALL}
+                        onClick={() => setView(VIEW_ALL)}
+                    >
+                        <span className="side-item-inner">
+                            <span>全部笔记</span>
+                            <Chip size="small" label={activeCount} className="side-count"/>
+                        </span>
+                    </Button>
+                    <Button
+                        variant="text"
+                        color="inherit"
+                        className={`side-item ${view === VIEW_STARRED ? 'active' : ''}`}
+                        aria-pressed={view === VIEW_STARRED}
+                        onClick={() => setView(VIEW_STARRED)}
+                    >
+                        <span className="side-item-inner">
+                            <span>加星</span>
+                            <Chip size="small" label={starredCount} className="side-count"/>
+                        </span>
+                    </Button>
+                    <Button
+                        variant="text"
+                        color="inherit"
+                        className={`side-item ${view === VIEW_TRASH ? 'active' : ''}`}
+                        aria-pressed={view === VIEW_TRASH}
+                        onClick={() => setView(VIEW_TRASH)}
+                    >
+                        <span className="side-item-inner">
+                            <span>回收站</span>
+                            <Chip size="small" label={trashCount} className="side-count"/>
+                        </span>
+                    </Button>
                 </div>
-                <div className="folder-list group-tag-list">
-                    {folders.length === 0 ? (
-                        <div className="side-empty">暂无文件夹</div>
-                    ) : folders.map((folder) => {
-                        const path = folderPathOf(index.folders, folder.id);
-                        const active = view === folder.id;
-                        return (
-                            <Chip
-                                key={folder.id}
-                                size="small"
-                                clickable
-                                className={`group-tag ${active ? 'active' : ''}`}
-                                label={`${path} · ${countForFolder(folder.id)}`}
-                                title={path}
-                                variant={active ? 'filled' : 'outlined'}
-                                color={active ? 'primary' : 'default'}
-                                aria-current={active ? 'true' : undefined}
-                                onClick={() => setView(folder.id)}
-                            />
-                        );
-                    })}
+
+                <div className="notes-folder-section">
+                    <div className="side-title row">
+                        <span>文件夹</span>
+                    </div>
+                    <div className="folder-list group-tag-list">
+                        {folders.length === 0 ? (
+                            <div className="side-empty">暂无文件夹</div>
+                        ) : folders.map((folder) => {
+                            const path = folderPathOf(index.folders, folder.id);
+                            const active = view === folder.id;
+                            return (
+                                <Chip
+                                    key={folder.id}
+                                    size="small"
+                                    clickable
+                                    className={`group-tag ${active ? 'active' : ''}`}
+                                    label={`${path} · ${countForFolder(folder.id)}`}
+                                    title={path}
+                                    variant={active ? 'filled' : 'outlined'}
+                                    color={active ? 'primary' : 'default'}
+                                    aria-current={active ? 'true' : undefined}
+                                    onClick={() => setView(folder.id)}
+                                />
+                            );
+                        })}
+                    </div>
+                    <List dense disablePadding className="folder-mobile-list">
+                        {folders.length === 0 ? (
+                            <div className="side-empty">暂无文件夹</div>
+                        ) : folders.map((folder) => {
+                            const path = folderPathOf(index.folders, folder.id);
+                            const active = view === folder.id;
+                            return (
+                                <ListItemButton
+                                    key={folder.id}
+                                    className={`folder-mobile-item ${active ? 'active' : ''}`}
+                                    selected={active}
+                                    aria-current={active ? 'true' : undefined}
+                                    title={path}
+                                    onClick={() => setView(folder.id)}
+                                >
+                                    <span className="folder-mobile-icon">
+                                        <FolderOutlinedIcon fontSize="small" aria-hidden="true"/>
+                                    </span>
+                                    <span className="folder-mobile-name">{path}</span>
+                                    <Chip size="small" label={countForFolder(folder.id)} className="side-count"/>
+                                </ListItemButton>
+                            );
+                        })}
+                    </List>
                 </div>
                 <Button
                     variant="text"
