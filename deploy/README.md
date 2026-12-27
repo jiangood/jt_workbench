@@ -17,8 +17,8 @@
 | `GET /`、`GET /health`、`GET /healthz` | 无 | 存活检查（兼容旧监控字段） |
 | `GET /api/v1/config/baidu` | Bearer 访问密码 | 下发百度应用配置（AppKey / SecretKey / 产品名称，不含百度令牌） |
 | `GET /api/v1/status` | Bearer 访问密码 | 配置/百度授权/提醒任务状态 |
-| `PUT /api/v1/apps/android?version=X.Y.Z[&notes=...][&sha256=...]` | Bearer 访问密码 | 请求体为 APK 原始字节流：发布并更新最新 Android 版本（保留最近 3 个 APK，禁止回退到更低版本） |
-| `GET /api/v1/apps/android` | Bearer 访问密码 | 查看当前 Android APK 发布信息 |
+| `PUT /api/v1/apps/android?version=X.Y.Z[&notes=...][&sha256=...]` | 无（暂为公开接口） | 请求体为 APK 原始字节流：发布并更新最新 Android 版本（保留最近 3 个 APK，禁止回退到更低版本） |
+| `GET /api/v1/apps/android` | 无（暂为公开接口） | 查看当前 Android APK 发布信息 |
 | `GET /downloads/android/latest.json` | 无 | 公开的 Android 更新元数据（版本、说明、大小、SHA256、下载路径） |
 | `GET /downloads/android/latest.apk` | 无 | 公开下载最新 APK，支持 HTTP Range（分片/断点续传） |
 
@@ -30,14 +30,14 @@
 ### Android APK 发布
 
 - 客户端「设置 → 关于与更新 → 更新来源」可切换 Android 更新来源：关闭时走 GitHub Releases（镜像加速），开启后从服务端地址检查并下载 APK（自动使用「服务端地址」配置，默认 `https://jt.soulsoup.cn`）。
-- 发布 tag 时 `clients.yml` 会自动上传 APK 到自建服务端；需要在 GitHub 仓库配置 Secrets `JT_SERVER_PASSWORD`（与服务端环境变量 `pwd` 一致），可选 Variables `JT_SERVER_URL`（默认 `https://jt.soulsoup.cn`）。未配置密码时自动跳过。
+- 发布 tag 时 `clients.yml` 会自动上传 APK 到自建服务端；可选 Variables `JT_SERVER_URL`（默认 `https://jt.soulsoup.cn`）。APK 上传/下载接口目前为公开接口，无需密码。
 - 手动发布：
   ```bash
-  curl -X PUT -H "Authorization: Bearer <pwd>" \
-    --data-binary @jt-workbench-2.25.0-android-arm64.apk \
+  curl -X PUT --data-binary @jt-workbench-2.25.0-android-arm64.apk \
     "https://jt.soulsoup.cn/api/v1/apps/android?version=2.25.0"
   curl -sS https://jt.soulsoup.cn/downloads/android/latest.json
   ```
+- 公开上传接口意味着任何能访问服务端的人都能发布更高版本 APK；后续需要时再恢复 Bearer 鉴权。
 - APK 与 `latest.json` 保存在 `/data/apps/android/`，随 `/data` 卷持久化；上传会校验 ZIP 文件头与可选 `sha256`，并清理只保留最新 3 个 APK。
 
 ## 从 Python worker 升级

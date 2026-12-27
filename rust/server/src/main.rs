@@ -252,7 +252,7 @@ fn cmd_config(base: &PathBuf, rest: &[String]) -> i32 {
 async fn run_server(data_dir: PathBuf) -> Result<(), String> {
     let _settings = Settings::load(Some(&data_dir))?;
     if current_password().is_none() {
-        log_warn!("未设置环境变量 pwd，服务端配置中心接口将保持锁定（/api/v1/* 返回 503）");
+        log_warn!("未设置环境变量 pwd，配置中心接口将保持锁定（/api/v1/config/baidu、/api/v1/status 返回 503；APK 公开接口不受影响）");
     }
     let client = build_http_client();
     let baidu = Arc::new(BaiduRemote::new(data_dir.clone(), client.clone()));

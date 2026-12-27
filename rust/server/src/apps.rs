@@ -1,5 +1,5 @@
 use crate::config::{read_json_file, shanghai_now, write_json_private};
-use crate::http::{auth_ok, json_response, AppState};
+use crate::http::{json_response, AppState};
 use crate::{log_info, log_warn};
 use axum::body::{Body, Bytes};
 use axum::extract::{Query, State};
@@ -181,16 +181,12 @@ async fn prune_old_versions(dir: &Path, current_file: &str) {
 }
 
 /// PUT /api/v1/apps/android?version=X.Y.Z[&notes=...][&sha256=...]
-/// 请求体为 APK 原始字节流，需要 Bearer 访问密码。
+/// 请求体为 APK 原始字节流（公开接口，暂不需要鉴权）。
 pub async fn upload_android_apk(
     State(state): State<AppState>,
-    headers: HeaderMap,
     Query(query): Query<UploadQuery>,
     body: Body,
 ) -> Response {
-    if let Err(resp) = auth_ok(&headers) {
-        return resp;
-    }
     let Some(version) = normalize_version(&query.version) else {
         return json_response(
             StatusCode::BAD_REQUEST,
@@ -388,14 +384,8 @@ pub async fn upload_android_apk(
     )
 }
 
-/// GET /api/v1/apps/android（需 Bearer 密码）：查看当前发布信息。
-pub async fn get_android_release_auth(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = auth_ok(&headers) {
-        return resp;
-    }
+/// GET /api/v1/apps/android（公开）：查看当前发布信息。
+pub async fn get_android_release(State(state): State<AppState>) -> Response {
     match load_release(&state.data_dir) {
         Ok(Some(release)) => json_response(
             StatusCode::OK,
@@ -670,7 +660,6 @@ mod tests {
 
     #[tokio::test]
     async fn upload_download_and_range_flow() {
-        std::env::set_var("pwd", "test-secret");
         let dir = temp_dir("apk");
         let app = test_router(&dir);
         let apk = b"PK\x03\x04fake-apk-content-for-test";
@@ -689,27 +678,21 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
 
-        let (status, _, _) = collect(
+        let (status, _, body) = collect(
             app.clone()
-                .oneshot(put_request("/api/v1/apps/android?version=2.25.0", None, apk))
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/v1/apps/android")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
                 .await
                 .unwrap(),
         )
         .await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-
-        let (status, _, _) = collect(
-            app.clone()
-                .oneshot(put_request(
-                    "/api/v1/apps/android?version=2.25.0",
-                    Some("wrong"),
-                    apk,
-                ))
-                .await
-                .unwrap(),
-        )
-        .await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(status, StatusCode::OK);
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["configured"], false);
 
         let expected_sha = sha256_hex(apk);
         let uri = format!(
@@ -717,7 +700,7 @@ mod tests {
         );
         let (status, _, body) = collect(
             app.clone()
-                .oneshot(put_request(&uri, Some("test-secret"), apk))
+                .oneshot(put_request(&uri, None, apk))
                 .await
                 .unwrap(),
         )
@@ -728,6 +711,23 @@ mod tests {
         assert_eq!(value["release"]["notes"], "测试版");
         assert_eq!(value["release"]["sha256"], expected_sha);
         assert_eq!(value["release"]["size"], apk.len());
+
+        let (status, _, body) = collect(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/v1/apps/android")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["configured"], true);
+        assert_eq!(value["release"]["version"], "2.25.0");
 
         let (status, headers, body) = collect(
             app.clone()
@@ -845,7 +845,7 @@ mod tests {
             app.clone()
                 .oneshot(put_request(
                     &format!("/api/v1/apps/android?version=2.26.0&sha256={}", "0".repeat(64)),
-                    Some("test-secret"),
+                    None,
                     apk,
                 ))
                 .await
@@ -858,7 +858,7 @@ mod tests {
             app.clone()
                 .oneshot(put_request(
                     "/api/v1/apps/android?version=bad",
-                    Some("test-secret"),
+                    None,
                     apk,
                 ))
                 .await
@@ -871,7 +871,7 @@ mod tests {
             app.clone()
                 .oneshot(put_request(
                     "/api/v1/apps/android?version=2.26.0",
-                    Some("test-secret"),
+                    None,
                     b"not-a-zip",
                 ))
                 .await
@@ -884,7 +884,7 @@ mod tests {
             app.clone()
                 .oneshot(put_request(
                     "/api/v1/apps/android?version=2.24.0",
-                    Some("test-secret"),
+                    None,
                     apk,
                 ))
                 .await
@@ -899,7 +899,7 @@ mod tests {
                 app.clone()
                     .oneshot(put_request(
                         &format!("/api/v1/apps/android?version={version}"),
-                        Some("test-secret"),
+                        None,
                         apk,
                     ))
                     .await

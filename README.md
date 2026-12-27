@@ -52,8 +52,8 @@ SYS_DATA_DIR=./data cargo run -p jt-server -- run-once reminderScan
 | 能力 | 说明 |
 |------|------|
 | `reminderScan` | 每 10 分钟（Asia/Shanghai）：读取网盘 `.db/提醒/reminders.json`，按提醒时刻通过 SMTP 发送邮件；只读网盘、不回写，发送状态保存在 `/data/reminder-state.json` |
-| 配置中心 API | 容器内 `8080`（线上 Caddy 反代 `https://jt.soulsoup.cn`）：`GET /api/v1/config/baidu`、`GET /api/v1/status`、`PUT /api/v1/apps/android` 需 `Authorization: Bearer <访问密码>`；公开 `/`、`/health`、`/healthz` 探活、`/downloads/android/latest.json` 与 `/downloads/android/latest.apk`（支持 Range） |
-| Android APK 托管 | APK 与 `latest.json` 保存在 `/data/apps/android/`，保留最近 3 个版本；`clients.yml` 发布 tag 时通过 `secrets.JT_SERVER_PASSWORD` 自动上传（可选 `vars.JT_SERVER_URL`），客户端设置页可切换更新来源 |
+| 配置中心 API | 容器内 `8080`（线上 Caddy 反代 `https://jt.soulsoup.cn`）：`GET /api/v1/config/baidu`、`GET /api/v1/status` 需 `Authorization: Bearer <访问密码>`；公开 `/`、`/health`、`/healthz` 探活、`/api/v1/apps/android`（上传/查看，暂不鉴权）、`/downloads/android/latest.json` 与 `/downloads/android/latest.apk`（支持 Range） |
+| Android APK 托管 | APK 与 `latest.json` 保存在 `/data/apps/android/`，保留最近 3 个版本；`clients.yml` 发布 tag 时自动上传（可选 `vars.JT_SERVER_URL`），客户端设置页可切换更新来源 |
 | 共享 crate | `jt-baidu` 被客户端 `src-tauri` 复用（认证/令牌刷新/设备码/错误分类/stat/read 等）；`jt-reminder` 承载提醒解析、重复规则、农历匹配与邮件 HTML |
 
 - 知识星球同步/回填已从服务端移除，全部由客户端手动触发并共享百度网盘 `.db/知识星球/` 与 `知识星球图片/` 数据。

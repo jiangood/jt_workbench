@@ -147,7 +147,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/status", get(get_status))
         .route(
             "/api/v1/apps/android",
-            get(crate::apps::get_android_release_auth).put(crate::apps::upload_android_apk),
+            get(crate::apps::get_android_release).put(crate::apps::upload_android_apk),
         )
         .route(
             "/downloads/android/latest.json",
