@@ -14,6 +14,7 @@ import {api, errorText} from './api.js';
 import {ensureBookProgressLoaded, getBookProgressFile, updateBookProgress} from './bookProgress.js';
 import {registerSpeechStopper, stopMusicForSpeech} from './playbackBus.js';
 import {
+    DEFAULT_SPEECH_SLEEP_MINUTES,
     DEFAULT_SPEECH_VOICE_OPTION,
     SpeechPlayer,
     domToText,
@@ -843,6 +844,7 @@ async function beginBookSpeech(book, options = {}, voice = state.voice) {
             showNotice('无法启动语音朗读');
             return false;
         }
+        player.setSleepTimer(DEFAULT_SPEECH_SLEEP_MINUTES);
         nextSession.progressReady = true;
         lastProgressPersistAt = 0;
         persistSpeechProgress({force: true});

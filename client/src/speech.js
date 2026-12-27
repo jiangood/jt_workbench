@@ -17,6 +17,9 @@ const STALL_MS = 120000
 export const DEFAULT_SPEECH_VOICE = ''
 export const DEFAULT_SPEECH_VOICE_OPTION = {value: '', label: '系统默认', hint: '跟随系统语音设置'}
 
+/** 开始听书时默认开启的定时关闭时长（分钟） */
+export const DEFAULT_SPEECH_SLEEP_MINUTES = 30
+
 /** 定时关闭可选时长（分钟） */
 export const SPEECH_SLEEP_OPTIONS = [
     {value: 0, label: '关闭'},
