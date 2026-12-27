@@ -24,7 +24,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: jtmedia: http://jtmedia.localhost https://jtmedia.localhost; font-src 'self' data:; media-src 'self' blob: jtaudio: http://jtaudio.localhost https://jtaudio.localhost; connect-src ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' blob:; img-src 'self' data: blob: https: jtmedia: http://jtmedia.localhost https://jtmedia.localhost; font-src 'self' data: blob:; media-src 'self' blob: jtaudio: http://jtaudio.localhost https://jtaudio.localhost; frame-src 'self' blob:; connect-src ipc: http://ipc.localhost"
     }
   },
   "bundle": {
