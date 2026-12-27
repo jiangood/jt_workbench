@@ -8,6 +8,8 @@ use serde_json::{json, Value};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
+#[cfg(target_os = "windows")]
+use tauri::Manager;
 use tauri::AppHandle;
 
 const MPV_FORMAT_FLAG: c_int = 3;
