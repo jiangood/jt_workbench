@@ -12,7 +12,6 @@ import ListItemIcon from '@mui/material/ListItemIcon';
 import ListItemText from '@mui/material/ListItemText';
 import Menu from '@mui/material/Menu';
 import MenuItem from '@mui/material/MenuItem';
-import Select from '@mui/material/Select';
 import Typography from '@mui/material/Typography';
 import ArrowBackOutlinedIcon from '@mui/icons-material/ArrowBackOutlined';
 import ArrowDownwardOutlinedIcon from '@mui/icons-material/ArrowDownwardOutlined';
@@ -28,6 +27,7 @@ import {save} from '@tauri-apps/plugin-dialog';
 import {api, errorText} from '../api.js';
 import {formatBytes} from '../notes.js';
 import {ConfirmModal, Modal, PromptModal} from '../components/Modal.jsx';
+import {BackSelect} from '../components/BackSelect.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
 
 const TEXT_EXTS = new Set(['md', 'txt', 'json', 'lrc', 'csv', 'log', 'yml', 'yaml', 'xml', 'html', 'js', 'ts', 'css']);
@@ -402,7 +402,7 @@ export default function NetdiskPage({status}) {
                 </Breadcrumbs>
                 <div className="toolbar-actions">
                     <div className="netdisk-sort">
-                        <Select
+                        <BackSelect
                             className="jt-select netdisk-sort-select"
                             size="small"
                             value={sort.key}
@@ -415,7 +415,7 @@ export default function NetdiskPage({status}) {
                             {NETDISK_SORTS.map((option) => (
                                 <MenuItem key={option.key} value={option.key}>{option.label}</MenuItem>
                             ))}
-                        </Select>
+                        </BackSelect>
                         <IconButton
                             size="small"
                             className="netdisk-sort-dir jt-icon-btn"

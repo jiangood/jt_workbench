@@ -51,6 +51,7 @@ import {
     useBookProgressSyncError,
 } from '../bookProgress.js';
 import {ConfirmModal} from '../components/Modal.jsx';
+import {BackSelectField} from '../components/BackSelect.jsx';
 import BookReader from '../components/BookReader.jsx';
 import {extractBookCover} from '../bookCovers.js';
 import {useAndroidBack} from '../useAndroidBack.js';
@@ -870,13 +871,15 @@ export default function BooksPage({status}) {
                     value={keyword}
                     onChange={(event) => setKeyword(event.target.value || '')}
                     placeholder="搜索书名或文件名"
-                    inputProps={{'aria-label': '搜索书名或文件名'}}
-                    InputProps={{
-                        startAdornment: (
-                            <InputAdornment position="start">
-                                <SearchIcon fontSize="small"/>
-                            </InputAdornment>
-                        ),
+                    slotProps={{
+                        htmlInput: {'aria-label': '搜索书名或文件名'},
+                        input: {
+                            startAdornment: (
+                                <InputAdornment position="start">
+                                    <SearchIcon fontSize="small"/>
+                                </InputAdornment>
+                            ),
+                        },
                     }}
                 />
                 <ToggleButtonGroup
@@ -897,20 +900,19 @@ export default function BooksPage({status}) {
                 </ToggleButtonGroup>
                 <div className="books-toolbar-end">
                     <div className="books-sort">
-                        <TextField
+                        <BackSelectField
                             className="jt-select books-sort-select"
-                            select
                             value={sort.key}
                             onChange={(event) => {
                                 const option = BOOK_SORTS.find((item) => item.key === event.target.value);
                                 if (option) setSort({key: option.key, dir: option.defaultDir});
                             }}
-                            inputProps={{'aria-label': '排序方式'}}
+                            slotProps={{select: {inputProps: {'aria-label': '排序方式'}}}}
                         >
                             {BOOK_SORTS.map((option) => (
                                 <MenuItem key={option.key} value={option.key}>{option.label}</MenuItem>
                             ))}
-                        </TextField>
+                        </BackSelectField>
                         <Button
                             variant="outlined"
                             size="small"

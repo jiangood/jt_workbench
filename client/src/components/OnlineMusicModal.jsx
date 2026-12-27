@@ -3,7 +3,6 @@ import Button from '@mui/material/Button';
 import CircularProgress from '@mui/material/CircularProgress';
 import LinearProgress from '@mui/material/LinearProgress';
 import MenuItem from '@mui/material/MenuItem';
-import Select from '@mui/material/Select';
 import TextField from '@mui/material/TextField';
 import ToggleButton from '@mui/material/ToggleButton';
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
@@ -11,6 +10,7 @@ import {api, errorText} from '../api.js';
 import {formatBytes} from '../notes.js';
 import {MUSIC_ONLINE_QUALITY_CACHE, formatDurationSeconds} from '../music.js';
 import {Modal} from './Modal.jsx';
+import {BackSelect} from './BackSelect.jsx';
 import MusicIcon from './MusicIcons.jsx';
 
 const SOURCE_LABELS = {
@@ -337,7 +337,7 @@ export default function OnlineMusicModal({
                             }
                         }}
                         placeholder="输入歌名、歌手，例如：晴天 周杰伦"
-                        inputProps={{'aria-label': '在线搜索歌曲关键词'}}
+                        slotProps={{htmlInput: {'aria-label': '在线搜索歌曲关键词'}}}
                         disabled={!!busy}
                     />
                     <Button
@@ -374,7 +374,7 @@ export default function OnlineMusicModal({
                     </ToggleButtonGroup>
                     <label className="online-quality">
                         <span>下载音质（MP3）</span>
-                        <Select
+                        <BackSelect
                             className="jt-select online-quality-select"
                             variant="outlined"
                             size="small"
@@ -390,7 +390,7 @@ export default function OnlineMusicModal({
                             {QUALITY_OPTIONS.map((option) => (
                                 <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>
                             ))}
-                        </Select>
+                        </BackSelect>
                     </label>
                 </div>
 

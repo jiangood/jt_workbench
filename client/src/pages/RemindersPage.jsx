@@ -13,7 +13,6 @@ import ListItem from '@mui/material/ListItem';
 import ListItemText from '@mui/material/ListItemText';
 import Menu from '@mui/material/Menu';
 import MenuItem from '@mui/material/MenuItem';
-import Select from '@mui/material/Select';
 import Switch from '@mui/material/Switch';
 import TextField from '@mui/material/TextField';
 import ToggleButton from '@mui/material/ToggleButton';
@@ -27,6 +26,7 @@ import {api, errorText} from '../api.js';
 import {readCloudText} from '../cloudData.js';
 import {newId} from '../notes.js';
 import {ConfirmModal, Modal} from '../components/Modal.jsx';
+import {BackSelect, BackSelectField} from '../components/BackSelect.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
 import {
     LUNAR_DAYS,
@@ -269,8 +269,7 @@ function ReminderEditorModal({open, item, onClose, onSave}) {
                 {form.lunar ? (
                     <>
                         <div className="reminder-inline">
-                            <TextField
-                                select
+                            <BackSelectField
                                 className="jt-select reminder-lunar-select"
                                 label="农历月份"
                                 value={form.lunarMonth === '' ? '' : String(form.lunarMonth)}
@@ -284,9 +283,8 @@ function ReminderEditorModal({open, item, onClose, onSave}) {
                                 {LUNAR_MONTH_OPTIONS.map((option) => (
                                     <MenuItem key={option.value} value={String(option.value)}>{option.label}</MenuItem>
                                 ))}
-                            </TextField>
-                            <TextField
-                                select
+                            </BackSelectField>
+                            <BackSelectField
                                 className="jt-select reminder-lunar-select"
                                 label="农历日期"
                                 value={form.lunarDay === '' ? '' : String(form.lunarDay)}
@@ -300,7 +298,7 @@ function ReminderEditorModal({open, item, onClose, onSave}) {
                                 {LUNAR_DAY_OPTIONS.map((option) => (
                                     <MenuItem key={option.value} value={String(option.value)}>{option.label}</MenuItem>
                                 ))}
-                            </TextField>
+                            </BackSelectField>
                             <FormControlLabel
                                 className="jt-checkbox"
                                 control={(
@@ -329,8 +327,7 @@ function ReminderEditorModal({open, item, onClose, onSave}) {
                             onChange={(e) => patch({eventDate: e.target.value || ''})}
                             slotProps={{inputLabel: {shrink: true}}}
                         />
-                        <TextField
-                            select
+                        <BackSelectField
                             className="jt-select reminder-date-input"
                             label="重复方式"
                             value={form.type || ''}
@@ -344,7 +341,7 @@ function ReminderEditorModal({open, item, onClose, onSave}) {
                             {TYPE_OPTIONS.map((option) => (
                                 <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>
                             ))}
-                        </TextField>
+                        </BackSelectField>
                     </>
                 )}
 
@@ -744,7 +741,7 @@ export default function RemindersPage({status, onBack}) {
                         },
                     }}
                 />
-                <Select
+                <BackSelect
                     className="jt-select reminders-filter"
                     size="small"
                     displayEmpty
@@ -756,8 +753,8 @@ export default function RemindersPage({status, onBack}) {
                     {TYPE_FILTER_OPTIONS.map((option) => (
                         <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>
                     ))}
-                </Select>
-                <Select
+                </BackSelect>
+                <BackSelect
                     className="jt-select reminders-filter"
                     size="small"
                     displayEmpty
@@ -768,8 +765,8 @@ export default function RemindersPage({status, onBack}) {
                     <MenuItem value="">全部状态</MenuItem>
                     <MenuItem value="enabled">已启用</MenuItem>
                     <MenuItem value="disabled">已停用</MenuItem>
-                </Select>
-                <Select
+                </BackSelect>
+                <BackSelect
                     className="jt-select reminders-filter"
                     size="small"
                     displayEmpty
@@ -781,7 +778,7 @@ export default function RemindersPage({status, onBack}) {
                     <MenuItem value="today">今天</MenuItem>
                     <MenuItem value="week">7 天内</MenuItem>
                     <MenuItem value="overdue">已过期</MenuItem>
-                </Select>
+                </BackSelect>
             </div>
 
             <div className="reminders-summary muted small">

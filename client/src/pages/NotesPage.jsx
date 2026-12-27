@@ -37,6 +37,7 @@ import {
     safeSegment,
 } from '../notes.js';
 import {ConfirmModal, PasswordModal, PromptModal} from '../components/Modal.jsx';
+import {BackSelectField} from '../components/BackSelect.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
 
 const VIEW_ALL = 'all';
@@ -888,8 +889,7 @@ export default function NotesPage({status}) {
                         <div className="editor-meta">
                             <label className="inline-label">
                                 <span>目录</span>
-                                <TextField
-                                    select
+                                <BackSelectField
                                     className="jt-select notes-folder-select"
                                     value={draft.folderId || ''}
                                     onChange={(event) => patchDraft({folderId: event.target.value || null})}
@@ -902,7 +902,7 @@ export default function NotesPage({status}) {
                                             {folderPathOf(index.folders, folder.id)}
                                         </MenuItem>
                                     ))}
-                                </TextField>
+                                </BackSelectField>
                             </label>
                             <FormControlLabel
                                 className="jt-checkbox"

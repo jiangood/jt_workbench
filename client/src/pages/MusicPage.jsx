@@ -108,7 +108,7 @@ function TagEditorModal({editor, onClose, onChange, onSave}) {
                                 value={editor.title ?? ''}
                                 onChange={(event) => onChange('title', event.target.value || '')}
                                 placeholder="请输入歌名"
-                                inputProps={{maxLength: 256}}
+                                slotProps={{htmlInput: {maxLength: 256}}}
                                 disabled={saving}
                             />
                             <div className="form-grid music-tag-grid">
@@ -120,7 +120,7 @@ function TagEditorModal({editor, onClose, onChange, onSave}) {
                                     value={editor.artist ?? ''}
                                     onChange={(event) => onChange('artist', event.target.value || '')}
                                     placeholder="可留空"
-                                    inputProps={{maxLength: 256}}
+                                    slotProps={{htmlInput: {maxLength: 256}}}
                                     disabled={saving}
                                 />
                                 <TextField
@@ -131,7 +131,7 @@ function TagEditorModal({editor, onClose, onChange, onSave}) {
                                     value={editor.album ?? ''}
                                     onChange={(event) => onChange('album', event.target.value || '')}
                                     placeholder="可留空"
-                                    inputProps={{maxLength: 256}}
+                                    slotProps={{htmlInput: {maxLength: 256}}}
                                     disabled={saving}
                                 />
                             </div>
@@ -790,13 +790,15 @@ export default function MusicPage({status}) {
                             }
                         }}
                         placeholder="搜索歌名、歌手、专辑或文件夹"
-                        inputProps={{'aria-label': '搜索歌名、歌手、专辑或文件夹'}}
-                        InputProps={{
-                            startAdornment: (
-                                <InputAdornment position="start">
-                                    <SearchIcon fontSize="small" aria-hidden="true"/>
-                                </InputAdornment>
-                            ),
+                        slotProps={{
+                            htmlInput: {'aria-label': '搜索歌名、歌手、专辑或文件夹'},
+                            input: {
+                                startAdornment: (
+                                    <InputAdornment position="start">
+                                        <SearchIcon fontSize="small" aria-hidden="true"/>
+                                    </InputAdornment>
+                                ),
+                            },
                         }}
                     />
                 </div>

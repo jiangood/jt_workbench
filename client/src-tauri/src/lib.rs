@@ -99,6 +99,8 @@ pub fn run() {
             });
         })
         .setup(|app| {
+            // 旧版 AI 配置可能保存 API Key，功能移除后清理残留文件。
+            store::cleanup_legacy_ai_config(app.handle());
             tasks::init(app.handle());
             // Windows 端恢复托盘模式偏好并创建系统托盘图标；开机自启动且开启静默启动时隐藏主窗口。
             desktop::setup(app.handle());

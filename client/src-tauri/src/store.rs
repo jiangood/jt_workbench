@@ -49,6 +49,13 @@ pub fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// 旧版 AI 助手配置（可能含 API Key）在功能移除后不再使用，启动时尽力清理。
+pub fn cleanup_legacy_ai_config(app: &AppHandle) {
+    if let Ok(dir) = app_data_dir(app) {
+        let _ = fs::remove_file(dir.join("ai-config.json"));
+    }
+}
+
 fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(app_data_dir(app)?.join("baidu-config.json"))
 }
