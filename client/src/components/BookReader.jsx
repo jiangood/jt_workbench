@@ -16,14 +16,12 @@ import FormatSizeIcon from '@mui/icons-material/FormatSize';
 import MenuIcon from '@mui/icons-material/Menu';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import PauseIconMUI from '@mui/icons-material/Pause';
-import TuneOutlinedIcon from '@mui/icons-material/TuneOutlined';
 import * as pdfjsLib from 'pdfjs-dist';
 import PdfWorker from '../pdfWorker.js?worker';
-import {pdfPageTextFromItems} from '../pdfText.js';
 import {api, errorText} from '../api.js';
 import {ReaderSpeechMiniBar} from './SpeechPlayerUi.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
-import {domToText, speechSupported, splitSpeechTextDetailed} from '../speech.js';
+import {domRangeForTextOffsets, speechChunksForDom, speechSupported} from '../speech.js';
 import {startBookSpeech, toggleSpeechPlayback, useSpeechPlayer} from '../speechPlayer.js';
 import {
     DEFAULT_READER_PREFS,
@@ -64,6 +62,44 @@ function flattenToc(items, depth = 0, out = []) {
         if (Array.isArray(item?.subitems) && item.subitems.length) flattenToc(item.subitems, Math.min(4, depth + 1), out);
     }
     return out;
+}
+
+const epubSpeechChunkCache = new WeakMap();
+function epubDocumentRoot(doc) {
+    return doc?.body || doc?.documentElement || null;
+}
+function epubSpeechChunks(doc, title) {
+    const root = epubDocumentRoot(doc);
+    if (!root) return [];
+    const cached = epubSpeechChunkCache.get(root);
+    if (cached && cached.title === (title || '')) return cached.chunks;
+    const chunks = speechChunksForDom(root, title || '');
+    epubSpeechChunkCache.set(root, {title: title || '', chunks});
+    return chunks;
+}
+/** 旧书封面常带 preserveAspectRatio="none"，在受限版心里会被拉扁，改为等比缩放 */
+function fixCoverAspect(doc) {
+    try {
+        const body = doc?.body;
+        const svg = body?.querySelector('svg');
+        if (!svg?.getAttribute('viewBox')) return;
+        if (String(body.textContent || '').trim()) return;
+        if (doc.querySelectorAll('img, svg, table, p, h1, h2, h3').length !== 1) return;
+        if (String(svg.getAttribute('preserveAspectRatio') || '').trim().toLowerCase() !== 'none') return;
+        svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+    } catch {
+        /* 结构异常：保持原书样式 */
+    }
+}
+function gapPercentFor(marginKey) {
+    if (marginKey === 'narrow') return 4;
+    if (marginKey === 'wide') return 8;
+    return 6;
+}
+/** 没有内容路径的 CFI 只定位到章节开头，进度恢复时可优先使用百分比 */
+function isSectionOnlyCfi(cfi) {
+    const value = String(cfi || '').trim();
+    return !value || !value.includes('!') || /!\s*\)?$/.test(value);
 }
 function themeStyle(theme) {
     return {
@@ -216,6 +252,7 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
     const [toc, setToc] = useState([]);
     const [tocOpen, setTocOpen] = useState(false);
     const [settingsOpen, setSettingsOpen] = useState(false);
+    const [controlsVisible, setControlsVisible] = useState(true);
     const [progress, setProgress] = useState(safeProgress(book?.progress));
     const [locationLabel, setLocationLabel] = useState('');
     const [busySpeech, setBusySpeech] = useState(false);
@@ -224,9 +261,11 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
     const viewRef = useRef(null); // foliate-view element
     const epubBookRef = useRef(null);
     const pdfDocRef = useRef(null);
-    const pdfScrollRef = useRef(null);
     const pdfCanvasHostRef = useRef(null);
     const lastLocationRef = useRef(null);
+    const lastReportRef = useRef({cfi: '', progress: -1, ts: 0});
+    const hasRelocatedRef = useRef(false);
+    const zoneHandlerRef = useRef(null);
     const progressRef = useRef(safeProgress(book?.progress));
     const mountedRef = useRef(true);
     const speech = useSpeechPlayer();
@@ -238,11 +277,29 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
     const isEpub = String(book?.format || '').toLowerCase() === 'epub';
     const isPdf = String(book?.format || '').toLowerCase() === 'pdf';
 
-    // Report progress to parent (debounced by caller/store)
-    const reportProgress = useCallback((patch) => {
-        if (!onProgress) return;
-        onProgress({bookId: book?.id, r2Key: book?.r2Key, ...patch});
-    }, [onProgress, book?.id, book?.r2Key]);
+    // Report progress to parent: (r2Key, patch) 与 BooksPage.handleReaderProgress 保持一致
+    const reportProgress = useCallback((patch, options = {}) => {
+        if (!onProgress || !book?.r2Key) return;
+        const now = Date.now();
+        const cleanPct = safeProgress(patch?.progress);
+        const cfi = patch?.readCfi || '';
+        const last = lastReportRef.current;
+        if (!options.force && last.cfi === cfi && last.progress === cleanPct && now - last.ts < 900) return;
+        lastReportRef.current = {cfi, progress: cleanPct, ts: now};
+        const next = {
+            progress: cleanPct,
+            readCfi: cfi || null,
+            readCfiVersion: cfi ? (book?.version || null) : null,
+            readChapter: patch?.readChapter || null,
+            lastReadAt: patch?.lastReadAt || now,
+        };
+        if (patch?.status) next.status = patch.status;
+        if (options.allowFinish !== false && cleanPct >= 100) {
+            next.status = 'read';
+            next.finishedAt = now;
+        }
+        onProgress(book.r2Key, next);
+    }, [onProgress, book?.r2Key, book?.version]);
 
     // --- EPUB (foliate-js kernel) ---
     const applyEpubStyles = useCallback(() => {
@@ -251,15 +308,17 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
         const t = themeByKey();
         if (!view?.renderer) return;
         const margin = marginOf(p.margin);
+        const gapPct = gapPercentFor(p.margin);
         const family = p.family === 'serif'
             ? '"Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", Georgia, serif'
             : '"Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", system-ui, -apple-system, sans-serif';
         // Readest-like layout attributes
         view.renderer.setAttribute('flow', p.flow === 'scrolled' ? 'scrolled' : 'paginated');
-        view.renderer.setAttribute('gap', `${Math.max(3, Math.round(margin * 0.8))}%`);
+        view.renderer.setAttribute('gap', `${gapPct}%`);
         view.renderer.setAttribute('margin', `${margin}px`);
         view.renderer.setAttribute('max-inline-size', '720px');
         view.renderer.setAttribute('max-block-size', '100%');
+        view.renderer.setAttribute('max-column-count', '2');
         view.renderer.setStyles?.(`
             @namespace epub "http://www.idpf.org/2007/ops";
             html { color-scheme: ${t.key === 'night' ? 'dark' : 'light'}; }
@@ -267,16 +326,39 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
                 background: ${t.bg} !important;
                 color: ${t.fg} !important;
             }
+            body * { color: inherit !important; }
             body {
                 font-family: ${family} !important;
                 font-size: ${Number(p.fontSize) || 21}px !important;
                 line-height: ${Number(p.lineHeight) || 1.75} !important;
+                overflow-wrap: anywhere;
+                word-wrap: break-word;
+                -webkit-text-size-adjust: 100%;
             }
             p { margin: 0 0 0.85em !important; }
-            a, a * { color: ${t.link || '#1f6f54'} !important; }
-            img, svg, image, video { max-width: 100% !important; height: auto !important; }
-            blockquote { border-left: 3px solid ${t.sub} !important; color: ${t.sub} !important; padding-left: .9em; }
-            pre, code { background: ${t.panel} !important; border-radius: 6px; }
+            h1, h2, h3, h4, h5, h6 { line-height: 1.4 !important; color: ${t.fg} !important; }
+            h1 { font-size: 1.45em !important; }
+            h2 { font-size: 1.28em !important; }
+            h3 { font-size: 1.14em !important; }
+            a, a * { color: ${t.link || '#1f6f54'} !important; text-decoration: none; }
+            img, video { max-width: 100% !important; height: auto !important; object-fit: contain; }
+            svg, image { max-width: 100% !important; }
+            blockquote {
+                margin: 0.8em 0 !important;
+                padding: 0.2em 0 0.2em 0.9em !important;
+                border-left: 3px solid ${t.sub} !important;
+                color: ${t.sub} !important;
+            }
+            blockquote * { color: ${t.sub} !important; }
+            pre, code {
+                font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important;
+                background: ${t.panel} !important;
+                border-radius: 6px;
+            }
+            pre { padding: 10px 12px !important; overflow-x: auto !important; font-size: 0.86em !important; }
+            code { padding: 1px 4px !important; }
+            table { max-width: 100% !important; border-collapse: collapse !important; }
+            td, th { border: 1px solid ${t.border} !important; padding: 4px 6px !important; }
             ::selection { background: ${t.accentSoft || 'rgba(31,111,84,.2)'}; }
         `);
     }, []);
@@ -293,6 +375,9 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
         async function openEpub() {
             setLoading(true);
             setError('');
+            lastLocationRef.current = null;
+            lastReportRef.current = {cfi: '', progress: -1, ts: 0};
+            hasRelocatedRef.current = false;
             try {
                 const bytes = await api.bookGetFile(book.id, book.path, book.version, book.format);
                 if (cancelled) return;
@@ -321,43 +406,93 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
                     lastLocationRef.current = d;
                     const frac = typeof d.fraction === 'number' ? d.fraction : null;
                     const pct = frac != null ? safeProgress(frac * 100) : null;
-                    const chapter = d.tocItem?.label ? String(d.tocItem.label).trim() : '';
-                    const tocHref = d.tocItem?.href ? String(d.tocItem.href) : (d.section?.href ? String(d.section.href) : '');
+                    const sectionIndex = Number(d.section?.current);
+                    const sectionHref = Number.isFinite(sectionIndex)
+                        ? String(bookObj.sections?.[sectionIndex]?.id || bookObj.sections?.[sectionIndex]?.href || '')
+                        : '';
+                    const tocHref = d.tocItem?.href ? String(d.tocItem.href) : sectionHref;
                     if (tocHref) setActiveTocHref(normalizeHref(tocHref));
+                    const tocMatch = !d.tocItem?.label && tocHref
+                        ? tocItems.find((item) => normalizeHref(item.href) === normalizeHref(tocHref))
+                        : null;
+                    const chapter = d.tocItem?.label
+                        ? String(d.tocItem.label).trim()
+                        : (tocMatch?.label || (Number.isFinite(sectionIndex) ? `第 ${sectionIndex + 1} 章` : ''));
                     if (pct != null) {
+                        const isInitial = !hasRelocatedRef.current;
+                        hasRelocatedRef.current = true;
+                        progressRef.current = pct;
                         setProgress(pct);
                         setLocationLabel(chapter);
                         reportProgress({
                             progress: pct,
-                            cfi: d.cfi || null,
+                            readCfi: d.cfi || null,
                             readChapter: chapter || null,
-                            location: d.cfi || null,
-                        });
+                        }, {allowFinish: !isInitial});
                     } else if (chapter) {
                         setLocationLabel(chapter);
                     }
                 }, {signal: ac.signal});
 
-                view.addEventListener('load', () => {
+                view.addEventListener('load', (e) => {
                     if (cancelled) return;
+                    const doc = e.detail?.doc;
+                    fixCoverAspect(doc);
                     applyEpubStyles();
+                    try {
+                        doc?.addEventListener('click', (event) => {
+                            if (cancelled || event.defaultPrevented) return;
+                            if (event.target?.closest?.('a, button, input, textarea, select')) return;
+                            const selection = doc.defaultView?.getSelection?.()?.toString?.();
+                            if (selection && selection.trim()) return;
+                            const width = doc.documentElement?.clientWidth || doc.defaultView?.innerWidth || window.innerWidth;
+                            const x = event.clientX;
+                            if (x < width * 0.28) zoneHandlerRef.current?.('left');
+                            else if (x > width * 0.72) zoneHandlerRef.current?.('right');
+                            else zoneHandlerRef.current?.('center');
+                        }, {signal: ac.signal});
+                    } catch {
+                        /* 个别环境不支持信号清理：旧文档销毁后监听自然失效 */
+                    }
                 }, {signal: ac.signal});
 
                 await view.open(bookObj);
                 if (cancelled) return;
                 applyEpubStyles();
 
-                const last = book?.cfi || book?.location || null;
-                if (last) {
-                    try { await view.init({lastLocation: last}); }
-                    catch { await view.init({showTextStart: true}); }
-                } else if (typeof book?.progress === 'number' && book.progress > 0 && book.progress < 100) {
-                    try { await view.goToFraction(book.progress / 100); }
-                    catch { await view.init({showTextStart: true}); }
-                } else {
-                    await view.init({showTextStart: true});
+                const initialProgress = safeProgress(book?.progress);
+                const versionOk = !book?.readCfiVersion || book.readCfiVersion === book.version;
+                const initialCfi = book?.readCfi && versionOk ? book.readCfi : '';
+                let restored = false;
+                if (initialCfi && !isSectionOnlyCfi(initialCfi)) {
+                    try {
+                        const resolved = await view.goTo(initialCfi);
+                        restored = !!(resolved && Number.isInteger(resolved.index) && resolved.index >= 0);
+                    } catch {
+                        restored = false;
+                    }
                 }
-                if (!cancelled) setLoading(false);
+                if (!restored && initialProgress > 0 && initialProgress < 100) {
+                    try {
+                        await view.goToFraction(initialProgress / 100);
+                        restored = true;
+                    } catch {
+                        restored = false;
+                    }
+                }
+                if (!restored && initialCfi && isSectionOnlyCfi(initialCfi)) {
+                    try {
+                        const resolved = await view.goTo(initialCfi);
+                        restored = !!(resolved && Number.isInteger(resolved.index) && resolved.index >= 0);
+                    } catch {
+                        restored = false;
+                    }
+                }
+                if (!restored) await view.init({showTextStart: true});
+                if (!cancelled) {
+                    setLoading(false);
+                    onCacheUpdated?.(book.id);
+                }
             } catch (err) {
                 if (!cancelled) {
                     setError(errorText(err));
@@ -430,7 +565,11 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
                 } catch { /* no outline */ }
 
                 // initial page
-                const initial = Math.max(1, Math.min(doc.numPages, Math.round(((Number(book?.progress) || 0) / 100) * doc.numPages) || 1));
+                const versionOk = !book?.readCfiVersion || book.readCfiVersion === book.version;
+                const cfiPageMatch = versionOk ? String(book?.readCfi || '').match(/^#page=(\d+)$/) : null;
+                const initial = cfiPageMatch
+                    ? clamp(Number(cfiPageMatch[1]), 1, doc.numPages)
+                    : Math.max(1, Math.min(doc.numPages, Math.round(((Number(book?.progress) || 0) / 100) * doc.numPages) || 1));
                 setPdfPage(initial);
                 if (!cancelled) setLoading(false);
                 // render after state settles
@@ -526,8 +665,9 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
                 const total = pdfDocRef.current?.numPages || pdfNumPages || 1;
                 setPdfPage(current);
                 const pct = safeProgress((current / Math.max(1, total)) * 100);
+                progressRef.current = pct;
                 setProgress(pct);
-                reportProgress({progress: pct, cfi: `#page=${current}`, readChapter: `第 ${current} 页`, location: `#page=${current}`});
+                reportProgress({progress: pct, readCfi: `#page=${current}`, readChapter: `第 ${current} 页`});
             });
         };
         host.addEventListener('scroll', onScroll, {passive: true});
@@ -563,9 +703,17 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
         try {
             // startBookSpeech loads/parses the book itself (epub/pdf) and uses system TTS.
             const opts = {};
-            if (isEpub && lastLocationRef.current?.cfi) opts.readCfi = lastLocationRef.current.cfi;
+            if (isEpub) {
+                // 用 foliate 当前 spine 序号作为起点，避免 foliate CFI 与 epubjs 解析不一致
+                const sectionIndex = Number(lastLocationRef.current?.section?.current);
+                if (Number.isFinite(sectionIndex) && sectionIndex >= 0) opts.startIndex = sectionIndex;
+            }
             if (isPdf && pdfPage > 0) opts.startIndex = Math.max(0, pdfPage - 1);
-            await startBookSpeech({...book, title: title || book?.title || '书籍'}, opts);
+            await startBookSpeech({
+                ...book,
+                title: title || book?.title || '书籍',
+                progress: progressRef.current,
+            }, opts);
         } catch (e) {
             console.warn('TTS start failed', e);
         } finally {
@@ -573,25 +721,6 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
         }
     }, [ttsForThisBook, busySpeech, isEpub, isPdf, book, title, pdfPage]);
 
-    // Rough follow-along: when system TTS advances chapters, keep reader near current chapter/page.
-    useEffect(() => {
-        if (!ttsForThisBook) return;
-        if (speech.status !== 'speaking' && speech.status !== 'loading') return;
-        const idx = Number(speech.chapterIndex);
-        if (!Number.isFinite(idx) || idx < 0) return;
-        if (isEpub) {
-            const sec = epubBookRef.current?.sections?.[idx];
-            const href = sec?.href || sec?.id;
-            if (href) {
-                try { viewRef.current?.goTo?.(href); } catch { /* ignore */ }
-            }
-        } else if (isPdf) {
-            // speech chapterIndex is page index for PDF sessions
-            pdfGoToPage(idx + 1);
-        }
-    }, [ttsForThisBook, speech.status, speech.chapterIndex, isEpub, isPdf, pdfGoToPage]);
-
-    // EPUB TTS highlight: best-effort sentence/chunk highlight in foliate view.
     const clearTtsHighlight = useCallback(() => {
         const view = viewRef.current;
         const contents = view?.renderer?.getContents?.() || [];
@@ -600,136 +729,112 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
         }
     }, []);
 
+    // PDF 听书跟随：speech.chapterIndex 对 PDF 是页序号
+    useEffect(() => {
+        if (!ttsForThisBook || !isPdf) return;
+        if (speech.status !== 'speaking' && speech.status !== 'loading') return;
+        const idx = Number(speech.chapterIndex);
+        if (!Number.isFinite(idx) || idx < 0) return;
+        pdfGoToPage(idx + 1);
+    }, [ttsForThisBook, speech.status, speech.chapterIndex, isPdf, pdfGoToPage]);
+
+    // EPUB 听书跟随：按与听书相同的切块偏移定位当前句，高亮并翻到对应页
     useEffect(() => {
         if (!isEpub || !ttsForThisBook) {
             clearTtsHighlight();
-            return;
+            return undefined;
+        }
+        if (speech.status === 'idle') {
+            clearTtsHighlight();
+            return undefined;
         }
         const view = viewRef.current;
         const idx = Number(speech.chapterIndex);
-        const chunkText = String(speech.text || '').trim();
-        if (!view?.renderer || !Number.isFinite(idx) || idx < 0 || !chunkText) {
+        const chunkIdx = Number(speech.chunkIndex);
+        if (!view?.renderer || !Number.isFinite(idx) || idx < 0) {
             clearTtsHighlight();
-            return;
+            return undefined;
         }
+        if (speech.status === 'paused') return undefined;
 
         let cancelled = false;
-        const timer = setTimeout(() => {
-            if (cancelled) return;
-            try {
-                const contents = view.renderer.getContents?.() || [];
-                const content = contents.find((c) => c.index === idx) || contents[0];
-                const doc = content?.doc;
-                const overlayer = content?.overlayer;
-                if (!doc || !overlayer) return;
-
-                // Build text-node map.
-                const walker = doc.createTreeWalker(doc.body || doc.documentElement, NodeFilter.SHOW_TEXT);
-                const nodes = [];
-                let full = '';
-                while (walker.nextNode()) {
-                    const node = walker.currentNode;
-                    const value = String(node.nodeValue || '');
-                    if (!value) continue;
-                    const start = full.length;
-                    full += value;
-                    nodes.push({node, start, end: full.length});
+        const waitFrame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+        const run = async () => {
+            clearTtsHighlight();
+            if (!view.renderer) return;
+            let content = view.renderer.getContents?.().find((c) => Number(c.index) === idx);
+            if (!content) {
+                const sec = epubBookRef.current?.sections?.[idx];
+                const href = sec?.href || sec?.id;
+                if (!href) return;
+                try { await view.goTo(href); } catch { /* ignore */ }
+                if (cancelled) return;
+                for (let attempt = 0; attempt < 12; attempt += 1) {
+                    await waitFrame();
+                    if (cancelled) return;
+                    content = view.renderer.getContents?.().find((c) => Number(c.index) === idx);
+                    if (content?.doc) break;
                 }
-                if (!full || !nodes.length) { clearTtsHighlight(); return; }
-
-                // Normalize for matching (collapse whitespace).
-                const normFull = full.replace(/\s+/g, ' ');
-                const normNeedle = chunkText.replace(/\s+/g, ' ').trim();
-                if (!normNeedle) { clearTtsHighlight(); return; }
-
-                // Estimate start position by chunk index ratio.
-                const total = Math.max(1, Number(speech.chunkCount) || 1);
-                const chunkIdx = clamp(Number(speech.chunkIndex) || 0, 0, total - 1);
-                const approx = Math.floor((chunkIdx / total) * normFull.length);
-
-                let pos = -1;
-                // Search near approx first, then global.
-                const windowStart = Math.max(0, approx - 400);
-                pos = normFull.indexOf(normNeedle, windowStart);
-                if (pos < 0 || pos > approx + Math.max(800, normNeedle.length * 4)) {
-                    const globalPos = normFull.indexOf(normNeedle);
-                    if (globalPos >= 0) pos = globalPos;
-                }
-                if (pos < 0) {
-                    // try shorter prefix
-                    const shortNeedle = normNeedle.slice(0, Math.min(24, normNeedle.length)).trim();
-                    if (shortNeedle.length >= 6) {
-                        pos = normFull.indexOf(shortNeedle, windowStart);
-                        if (pos < 0) pos = normFull.indexOf(shortNeedle);
-                    }
-                }
-                if (pos < 0) { clearTtsHighlight(); return; }
-
-                // Map normalized pos back to original string pos (approx by counting chars).
-                const mapNormToOrig = (target) => {
-                    let ni = 0;
-                    let oi = 0;
-                    while (oi < full.length && ni < target) {
-                        const ch = full[oi];
-                        const isWs = /\s/.test(ch);
-                        if (isWs) {
-                            // skip collapsed whitespace in original
-                            oi++;
-                            while (oi < full.length && /\s/.test(full[oi])) oi++;
-                            ni++; // one space in normalized
-                        } else {
-                            oi++;
-                            ni++;
-                        }
-                    }
-                    return oi;
-                };
-                const origStart = clamp(mapNormToOrig(pos), 0, full.length);
-                const origEnd = clamp(mapNormToOrig(pos + normNeedle.length), origStart + 1, full.length);
-
-                const findNodePos = (offset) => {
-                    for (const n of nodes) {
-                        if (offset >= n.start && offset < n.end) return {node: n.node, offset: offset - n.start};
-                        if (offset === n.end) return {node: n.node, offset: n.node.nodeValue.length};
-                    }
-                    const last = nodes[nodes.length - 1];
-                    return {node: last.node, offset: last.node.nodeValue.length};
-                };
-                const s = findNodePos(origStart);
-                const e = findNodePos(origEnd);
-                const range = doc.createRange();
-                range.setStart(s.node, s.offset);
-                range.setEnd(e.node, e.offset);
-
-                clearTtsHighlight();
-                overlayer.add('__tts__', range, Overlayer?.highlight ? Overlayer.highlight : ((rects) => {
-                    const g = doc.createElementNS('http://www.w3.org/2000/svg', 'g');
-                    g.setAttribute('fill', 'rgba(255, 235, 59, 0.35)');
-                    for (const {left, top, width, height} of rects) {
-                        const el = doc.createElementNS('http://www.w3.org/2000/svg', 'rect');
-                        el.setAttribute('x', left);
-                        el.setAttribute('y', top);
-                        el.setAttribute('width', width);
-                        el.setAttribute('height', height);
-                        g.append(el);
-                    }
-                    return g;
-                }), {color: 'rgba(255, 220, 80, 0.35)'});
-            } catch {
-                /* ignore highlight errors */
             }
-        }, 120);
-
+            if (cancelled || !content?.doc) return;
+            if (!Number.isFinite(chunkIdx) || chunkIdx < 0) return;
+            const chunks = epubSpeechChunks(content.doc, speech.chapterTitle || '');
+            const chunk = chunks[chunkIdx];
+            if (!chunk || chunk.start == null || chunk.end == null) return;
+            const range = domRangeForTextOffsets(epubDocumentRoot(content.doc), chunk.start, chunk.end);
+            if (!range) return;
+            try {
+                content.overlayer?.add('__tts__', range, Overlayer.highlight, {color: 'rgba(255, 220, 80, 0.35)'});
+            } catch {
+                /* 覆盖层尚未就绪 */
+            }
+            try {
+                if (typeof view.renderer.scrollToAnchor === 'function') {
+                    await view.renderer.scrollToAnchor(range, true);
+                }
+            } catch {
+                /* 无法滚动时保持当前页 */
+            }
+        };
+        const timer = setTimeout(() => { if (!cancelled) void run(); }, 80);
         return () => { cancelled = true; clearTimeout(timer); };
-    }, [isEpub, ttsForThisBook, speech.chapterIndex, speech.chunkIndex, speech.text, speech.chunkCount, clearTtsHighlight]);
+    }, [
+        isEpub,
+        ttsForThisBook,
+        speech.status,
+        speech.chapterIndex,
+        speech.chunkIndex,
+        speech.chapterTitle,
+        speech.reveal?.token,
+        clearTtsHighlight,
+    ]);
 
     // --- UI handlers ---
     const onCloseReader = useCallback(() => {
         // persist final progress
         const p = progressRef.current;
-        reportProgress({progress: p, status: p >= 100 ? 'read' : (p > 0 ? 'reading' : 'unread')});
+        const versionOk = !book?.readCfiVersion || book.readCfiVersion === book.version;
+        const lastCfi = isEpub
+            ? (lastLocationRef.current?.cfi || (book?.readCfi && versionOk ? book.readCfi : null))
+            : (isPdf ? `#page=${pdfPage || 1}` : null);
+        reportProgress({
+            progress: p,
+            readCfi: lastCfi,
+            readChapter: locationLabel || null,
+            status: p >= 100 ? 'read' : (p > 0 ? 'reading' : 'unread'),
+        }, {force: true, allowFinish: false});
         onClose?.();
-    }, [onClose, reportProgress]);
+    }, [
+        onClose,
+        reportProgress,
+        isEpub,
+        isPdf,
+        book?.readCfi,
+        book?.readCfiVersion,
+        book?.version,
+        locationLabel,
+        pdfPage,
+    ]);
 
     useAndroidBack(() => {
         if (settingsOpen) { setSettingsOpen(false); return true; }
@@ -747,6 +852,15 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
         if (isEpub) return epubNext();
         if (isPdf) return pdfGoToPage((pdfPage || 1) + 1);
     }, [isEpub, isPdf, epubNext, pdfGoToPage, pdfPage]);
+
+    zoneHandlerRef.current = (zone) => {
+        if (zone === 'center') {
+            setControlsVisible((visible) => !visible);
+            return;
+        }
+        if (zone === 'left') goPrev();
+        else if (zone === 'right') goNext();
+    };
 
     const onProgressSlider = useCallback((_, value) => {
         const pct = clamp(Number(value) || 0, 0, 100);
@@ -778,7 +892,7 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
     const flow = prefs.flow || 'paginated';
 
     const content = (
-        <div className="reader-shell reader-shell-readest" style={themeStyle(theme)} data-flow={isEpub ? flow : 'scrolled'}>
+        <div className={`reader-shell reader-shell-readest ${controlsVisible ? '' : 'controls-hidden'}`} style={themeStyle(theme)} data-flow={isEpub ? flow : 'scrolled'}>
             {/* Top bar - Readest-like */}
             <header className="reader-topbar rd-topbar">
                 <div className="rd-topbar-left">

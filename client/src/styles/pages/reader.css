@@ -313,3 +313,9 @@
 
 /* foliate-view host */
 .rd-foliate-view::part(filter) { /* no-op, reserved */ }
+
+/* 点击正文中间隐藏顶栏/底栏，进入沉浸阅读 */
+.reader-shell-readest.controls-hidden .rd-topbar,
+.reader-shell-readest.controls-hidden .rd-bottombar {
+  display: none;
+}
