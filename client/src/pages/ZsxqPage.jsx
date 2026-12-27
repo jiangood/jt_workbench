@@ -266,6 +266,7 @@ export default function ZsxqPage({onNavigate}) {
     const [syncTopicBusy, setSyncTopicBusy] = useState(false);
     const [downloadingFile, setDownloadingFile] = useState('');
     const [imagePreview, setImagePreview] = useState(null);
+    const [detailNavBusy, setDetailNavBusy] = useState(false);
     const detailSeqRef = useRef(0);
     const lastDetailIdRef = useRef('');
     const detailMenuButtonRef = useRef(null);
@@ -409,20 +410,22 @@ export default function ZsxqPage({onNavigate}) {
                 page: pageNo,
                 size: PAGE_SIZE,
             });
-            if (seq !== feedSeqRef.current) return;
+            if (seq !== feedSeqRef.current) return [];
             const rows = Array.isArray(data?.content) ? data.content : [];
             setItems((prev) => (reset ? rows : [...prev, ...rows]));
             setTotal(Number(data?.totalElements ?? data?.total ?? rows.length) || 0);
             setPage(pageNo);
             setHasMore(!!data?.hasMore);
+            return rows;
         } catch (err) {
-            if (seq !== feedSeqRef.current) return;
+            if (seq !== feedSeqRef.current) return [];
             setListError(errorText(err));
             if (reset) {
                 setItems([]);
                 setTotal(0);
                 setHasMore(false);
             }
+            return [];
         } finally {
             if (seq === feedSeqRef.current) {
                 setListInitial(false);
@@ -464,6 +467,7 @@ export default function ZsxqPage({onNavigate}) {
         setImagePreview(null);
         setCommentsExpanded(false);
         setDetailOwnerOnly(false);
+        setDetailNavBusy(false);
     }, []);
 
     const closeColumn = useCallback(() => {
@@ -482,6 +486,13 @@ export default function ZsxqPage({onNavigate}) {
         loadToc(column);
     };
 
+    const scrollDetailToTop = () => {
+        window.requestAnimationFrame(() => {
+            const content = document.querySelector('.jt-content');
+            if (content) content.scrollTop = 0;
+        });
+    };
+
     const openTopic = async (topicOrId) => {
         const id = typeof topicOrId === 'string'
             ? topicOrId
@@ -489,6 +500,7 @@ export default function ZsxqPage({onNavigate}) {
         if (!id) return;
         const seq = ++detailSeqRef.current;
         lastDetailIdRef.current = id;
+        scrollDetailToTop();
         setDetail(null);
         setDetailLoading(true);
         setDetailError('');
@@ -514,6 +526,39 @@ export default function ZsxqPage({onNavigate}) {
             if (seq === detailSeqRef.current) setDetailLoading(false);
         }
     };
+
+    const navigateDetail = useCallback(async (direction) => {
+        if (detailNavBusy || !direction) return;
+        const currentId = String(detail?.topicId || lastDetailIdRef.current || '');
+        if (!currentId) return;
+        if (openedColumn) {
+            const index = toc.findIndex((entry) => entry.id === currentId);
+            if (index < 0) return;
+            const target = toc[index + direction];
+            if (target?.id) openTopic(target.id);
+            return;
+        }
+        const index = items.findIndex((item) => String(item.topicId || '') === currentId);
+        if (index < 0) return;
+        const targetIndex = index + direction;
+        if (targetIndex >= 0 && targetIndex < items.length) {
+            const target = items[targetIndex];
+            if (target?.topicId) openTopic(target.topicId);
+            return;
+        }
+        if (direction > 0 && targetIndex >= items.length && hasMore && !listLoading) {
+            const seq = detailSeqRef.current;
+            setDetailNavBusy(true);
+            try {
+                const rows = await fetchFeed({pageNo: page + 1, reset: false});
+                if (detailSeqRef.current !== seq) return;
+                const next = rows[0];
+                if (next?.topicId) await openTopic(next.topicId);
+            } finally {
+                setDetailNavBusy(false);
+            }
+        }
+    }, [detailNavBusy, detail?.topicId, openedColumn, toc, items, hasMore, listLoading, fetchFeed, page]);
 
     const openConfigModal = () => {
         setHeaderMenuOpen(false);
@@ -798,6 +843,49 @@ export default function ZsxqPage({onNavigate}) {
         priority: 50,
     });
 
+    useEffect(() => {
+        if (!detail || detailLoading || imagePreview || detailMenuOpen || configOpen || confirm) return undefined;
+        const onKeyDown = (event) => {
+            if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+            const target = event.target;
+            if (target instanceof HTMLElement) {
+                if (target.isContentEditable) return;
+                const tag = target.tagName;
+                if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+            }
+            const currentId = String(detail.topicId || '');
+            if (!currentId) return;
+            const direction = event.key === 'ArrowLeft' ? -1 : 1;
+            if (openedColumn) {
+                const index = toc.findIndex((entry) => entry.id === currentId);
+                if (index < 0 || !toc[index + direction]?.id) return;
+            } else {
+                const index = items.findIndex((item) => String(item.topicId || '') === currentId);
+                if (index < 0) return;
+                if (direction < 0 && index <= 0) return;
+                if (direction > 0 && index >= items.length - 1 && !(hasMore && !listLoading)) return;
+            }
+            event.preventDefault();
+            navigateDetail(direction);
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [
+        detail,
+        detailLoading,
+        imagePreview,
+        detailMenuOpen,
+        configOpen,
+        confirm,
+        openedColumn,
+        toc,
+        items,
+        hasMore,
+        listLoading,
+        navigateDetail,
+    ]);
+
     const articleHtml = useMemo(
         () => sanitizeArticleHtml(detail?.articleContent, detail?.articleTitle),
         [detail?.articleContent, detail?.articleTitle],
@@ -964,8 +1052,23 @@ export default function ZsxqPage({onNavigate}) {
         const columnIndex = openedColumn
             ? toc.findIndex((entry) => entry.id === topicId)
             : -1;
+        const feedIndex = !openedColumn
+            ? items.findIndex((item) => String(item.topicId || '') === String(topicId || ''))
+            : -1;
         const prevEntry = columnIndex > 0 ? toc[columnIndex - 1] : null;
         const nextEntry = columnIndex >= 0 && columnIndex < toc.length - 1 ? toc[columnIndex + 1] : null;
+        const showDetailNav = openedColumn
+            ? toc.length > 0
+            : (items.length > 1 || (items.length > 0 && hasMore));
+        const prevDisabled = openedColumn
+            ? !prevEntry
+            : feedIndex <= 0;
+        const nextDisabled = openedColumn
+            ? !nextEntry
+            : (feedIndex < 0 || (feedIndex >= items.length - 1 && !(hasMore && !listLoading)));
+        const navPosition = openedColumn
+            ? (columnIndex >= 0 ? `${columnIndex + 1} / ${toc.length}` : '')
+            : (feedIndex >= 0 ? `${feedIndex + 1} / ${Math.max(total, items.length)}` : '');
         return (
             <div className="page-pad zsxq-page zsxq-detail-page">
                 <div className="zsxq-detail-top">
@@ -1194,29 +1297,29 @@ export default function ZsxqPage({onNavigate}) {
                             <div className="muted small zsxq-no-comments">暂无评论</div>
                         )}
 
-                        {openedColumn && toc.length ? (
+                        {showDetailNav ? (
                             <div className="zsxq-article-nav">
                                 <Button
                                     variant="outlined"
                                     size="small"
-                                    onClick={() => prevEntry && openTopic(prevEntry.id)}
-                                    disabled={!prevEntry}
+                                    onClick={() => navigateDetail(-1)}
+                                    disabled={prevDisabled || detailNavBusy}
                                     startIcon={<ChevronLeftIcon/>}
                                 >
-                                    上一篇
+                                    {openedColumn ? '上一篇' : '上一条'}
                                 </Button>
                                 <span className="muted small">
-                                    {columnIndex >= 0 ? `${columnIndex + 1} / ${toc.length}` : ''}
+                                    {detailNavBusy ? '加载中…' : navPosition}
                                 </span>
                                 <Button
                                     variant="outlined"
                                     size="small"
                                     className="zsxq-article-next"
-                                    onClick={() => nextEntry && openTopic(nextEntry.id)}
-                                    disabled={!nextEntry}
+                                    onClick={() => navigateDetail(1)}
+                                    disabled={nextDisabled || detailNavBusy}
                                     endIcon={<ChevronRightIcon/>}
                                 >
-                                    下一篇
+                                    {openedColumn ? '下一篇' : '下一条'}
                                 </Button>
                             </div>
                         ) : null}
