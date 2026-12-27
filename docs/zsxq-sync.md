@@ -12,7 +12,7 @@
 
 - 打开知识星球页时先从网盘拉取共享配置与已同步数据（离线或失败时回退本机缓存），不会自动向知识星球接口同步新帖。
 - 抓取新内容仅在用户点击「同步 / 历史回填 / 单帖同步」时触发，网盘数据也可点击「刷新」手动重拉。
-- 客户端使用知识星球 Token（`config.json` 的 `token` 字段，兼容旧 `cookie` 字段中的 `zsxq_access_token`）作为 `authorization` 请求头直连 `api.zsxq.com`；维护自己的风控冷却并在页面提示，同步遵循风控退避；更换 Token 后请刷新页面以使用新凭据。
+- 客户端使用知识星球凭据（`config.json` 的 `token` 字段，兼容旧 `cookie` 字段中的 `zsxq_access_token`；输入完整 Cookie 或 Token 均可）直连 `api.zsxq.com`。普通接口（星球/话题/评论/专栏）按网页端真实请求发送：`Cookie: abtest_env=product; zsxq_access_token=<token>` + `x-timestamp` / `x-signature`（`SHA1(完整 URL + 空格 + 秒级时间戳 + 空格 + x-request-id)`）+ 浏览器页面请求头，`x-version=2.102.0`；仅附件 `/v2/files/{id}/download_url` 使用 App `authorization` token（`xiaomiquan/2.83.0 SDK/1.0.0`）。客户端维护自己的风控冷却并在页面提示，同步遵循风控退避；更换 Token 后请刷新页面以使用新凭据。
 - **历史回填任务中心（仅桌面端）**：知识星球页的「历史回填」按钮会创建「知识星球历史回填」任务并跳转到「任务」页；也可在任务页手动添加。任务队列与日志保存在本机 `%APPDATA%\com.jt.workbench\tasks\tasks.json`，实时显示回填进度与日志；支持取消、删除与「继续任务」（失败 / 取消 / 风控冷却 / 客户端退出后从已保存游标恢复）。回填任务使用本机串行任务队列，无法与页面手动同步同时运行。
 
 ## 网盘共享数据
