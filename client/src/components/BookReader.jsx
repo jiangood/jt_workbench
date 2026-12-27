@@ -17,7 +17,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import PdfWorker from '../pdfWorker.js?worker';
 import {pdfPageTextFromItems} from '../pdfText.js';
 import {api, errorText} from '../api.js';
-import {Modal} from './Modal.jsx';
+import {Modal, PromptModal} from './Modal.jsx';
 import {ReaderSpeechMiniBar} from './SpeechPlayerUi.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
 import {domRangeForTextOffsets, speechChunksForDom, speechSupported, splitSpeechTextDetailed} from '../speech.js';
@@ -1532,13 +1532,27 @@ function PdfPage({
         const viewHeight = stage.clientHeight || window.innerHeight || 1;
         const comfortTop = stage.scrollTop + viewHeight * 0.2;
         const comfortBottom = stage.scrollTop + viewHeight * 0.78;
-        if (top >= comfortTop && bottom <= comfortBottom) return;
-        const desired = Math.max(0, top - viewHeight * 0.32);
-        const behavior = Math.abs(desired - stage.scrollTop) > viewHeight * 2 ? 'auto' : 'smooth';
+        const desiredTop = Math.max(0, top - viewHeight * 0.32);
+        let desiredLeft = stage.scrollLeft;
+        if (stage.scrollWidth > stage.clientWidth + 2) {
+            const minLeft = Math.min(...rects.map((rect) => rect.left));
+            const maxRight = Math.max(...rects.map((rect) => rect.left + rect.width));
+            const left = stage.scrollLeft + (slotRect.left - stageRect.left) + minLeft;
+            const right = stage.scrollLeft + (slotRect.left - stageRect.left) + maxRight;
+            const viewWidth = stage.clientWidth || window.innerWidth || 1;
+            if (left < stage.scrollLeft + 12 || right > stage.scrollLeft + viewWidth - 12) {
+                desiredLeft = Math.max(0, left - viewWidth * 0.12);
+            }
+        }
+        const verticalOk = top >= comfortTop && bottom <= comfortBottom;
+        const horizontalOk = Math.abs(desiredLeft - stage.scrollLeft) < 1;
+        if (verticalOk && horizontalOk) return;
+        const behavior = Math.abs(desiredTop - stage.scrollTop) > viewHeight * 2 ? 'auto' : 'smooth';
         try {
-            stage.scrollTo({top: desired, behavior});
+            stage.scrollTo({top: verticalOk ? stage.scrollTop : desiredTop, left: desiredLeft, behavior});
         } catch {
-            stage.scrollTop = desired;
+            if (!verticalOk) stage.scrollTop = desiredTop;
+            stage.scrollLeft = desiredLeft;
         }
     }, [speechActive, speechChunkIndex, layerVersion]);
 
@@ -1575,6 +1589,14 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
     const [pageCount, setPageCount] = useState(0);
     const [pageSizes, setPageSizes] = useState(null);
     const [stageWidth, setStageWidth] = useState(() => pdfStageWidthFor(window.innerWidth || 800));
+    const [zoom, setZoom] = useState(1);
+    const [compact, setCompact] = useState(() => (
+        typeof window !== 'undefined'
+        && !!window.matchMedia?.('(max-width: 760px), (pointer: coarse)').matches
+    ));
+    const [chromeHidden, setChromeHidden] = useState(false);
+    const [jumpOpen, setJumpOpen] = useState(false);
+    const [pinchPreview, setPinchPreview] = useState(0);
     const [renderRange, setRenderRange] = useState({start: 0, end: 0});
     const [speechAvailable] = useState(() => speechSupported());
     const speech = useSpeechPlayer();
@@ -1595,9 +1617,73 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
     const onCacheUpdatedRef = useRef(onCacheUpdated);
     const lastReportRef = useRef({progress: -1, ts: 0});
     const initialRef = useRef({progress: safeProgress(book.progress)});
+    const zoomRef = useRef(1);
+    const applyZoomRef = useRef(null);
+    const compactRef = useRef(compact);
+    const zoomAnchorRef = useRef(null);
 
     useEffect(() => { onProgressRef.current = onProgress; }, [onProgress]);
     useEffect(() => { onCacheUpdatedRef.current = onCacheUpdated; }, [onCacheUpdated]);
+    useEffect(() => { zoomRef.current = zoom; }, [zoom]);
+    useEffect(() => { compactRef.current = compact; }, [compact]);
+    useEffect(() => {
+        if (typeof window === 'undefined' || !window.matchMedia) return undefined;
+        const query = window.matchMedia('(max-width: 760px), (pointer: coarse)');
+        const update = () => setCompact(!!query.matches);
+        update();
+        query.addEventListener?.('change', update);
+        return () => query.removeEventListener?.('change', update);
+    }, []);
+
+    const applyZoom = useCallback((nextZoom, anchorStageX, anchorStageY) => {
+        const value = clamp(Math.round(Number(nextZoom) * 100) / 100, 1, 3);
+        const current = zoomRef.current;
+        if (!Number.isFinite(value) || Math.abs(value - current) < 0.01) return;
+        const stage = stageRef.current;
+        if (!stage) return;
+        const active = clamp(currentPageRef.current, 0, Math.max(0, pageCount - 1));
+        const slot = slotsRef.current[active];
+        const stageRect = stage.getBoundingClientRect();
+        const sx = anchorStageX ?? stage.clientWidth / 2;
+        const sy = anchorStageY ?? stage.clientHeight / 2;
+        if (slot) {
+            const slotRect = slot.getBoundingClientRect();
+            const slotLeft = slotRect.left - stageRect.left + stage.scrollLeft;
+            const slotTop = slotRect.top - stageRect.top + stage.scrollTop;
+            zoomAnchorRef.current = {
+                index: active,
+                relX: (stage.scrollLeft + sx - slotLeft) / current,
+                relY: (stage.scrollTop + sy - slotTop) / current,
+                viewportX: sx,
+                viewportY: sy,
+            };
+        } else {
+            zoomAnchorRef.current = null;
+        }
+        zoomRef.current = value;
+        setZoom(value);
+    }, [pageCount]);
+    applyZoomRef.current = applyZoom;
+
+    useEffect(() => {
+        const anchor = zoomAnchorRef.current;
+        if (!anchor || !pageSizes) return undefined;
+        zoomAnchorRef.current = null;
+        const raf = requestAnimationFrame(() => {
+            const stage = stageRef.current;
+            const slot = slotsRef.current[anchor.index];
+            if (!stage || !slot) return;
+            const stageRect = stage.getBoundingClientRect();
+            const slotRect = slot.getBoundingClientRect();
+            const slotLeft = slotRect.left - stageRect.left + stage.scrollLeft;
+            const slotTop = slotRect.top - stageRect.top + stage.scrollTop;
+            const targetLeft = slotLeft + anchor.relX * zoom;
+            const targetTop = slotTop + anchor.relY * zoom;
+            stage.scrollLeft = Math.max(0, targetLeft - anchor.viewportX);
+            stage.scrollTop = Math.max(0, targetTop - anchor.viewportY);
+        });
+        return () => cancelAnimationFrame(raf);
+    }, [zoom, pageSizes]);
 
     const pushProgress = useCallback((pct, force = false) => {
         const clean = safeProgress(pct);
@@ -1648,6 +1734,12 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
         setPageCount(0);
         setPageIndex(0);
         setPageSizes(null);
+        setZoom(1);
+        zoomRef.current = 1;
+        setChromeHidden(false);
+        setJumpOpen(false);
+        setPinchPreview(0);
+        zoomAnchorRef.current = null;
         setRenderRange({start: 0, end: 0});
         currentPageRef.current = 0;
         pendingScrollRef.current = null;
@@ -1722,6 +1814,133 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
             pdfRef.current = null;
         };
     }, [book.id, book.path, book.version, book.format, reloadKey, pushProgress]);
+
+    // 移动端手势：双指缩放、双击切换缩放、单击显隐工具栏
+    useEffect(() => {
+        const stage = stageRef.current;
+        if (!stage) return undefined;
+        let pinching = false;
+        let pinchStartDistance = 1;
+        let pinchStartZoom = 1;
+        let pinchZoom = 1;
+        let lastCx = 0;
+        let lastCy = 0;
+        let singleStart = null;
+        let lastTap = null;
+        let tapTimer = 0;
+        let previewRaf = 0;
+        let previewValue = 0;
+        const distance = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+        const publishPreview = (value) => {
+            previewValue = value;
+            if (previewRaf) return;
+            previewRaf = requestAnimationFrame(() => {
+                previewRaf = 0;
+                setPinchPreview(previewValue);
+            });
+        };
+        const onTouchStart = (event) => {
+            if (event.touches.length === 2) {
+                if (tapTimer) {
+                    window.clearTimeout(tapTimer);
+                    tapTimer = 0;
+                }
+                singleStart = null;
+                lastTap = null;
+                pinching = true;
+                pinchStartDistance = Math.max(1, distance(event.touches[0], event.touches[1]));
+                pinchStartZoom = zoomRef.current;
+                pinchZoom = pinchStartZoom;
+                lastCx = (event.touches[0].clientX + event.touches[1].clientX) / 2;
+                lastCy = (event.touches[0].clientY + event.touches[1].clientY) / 2;
+                publishPreview(pinchZoom);
+                if (event.cancelable) event.preventDefault();
+                return;
+            }
+            if (event.touches.length === 1 && !pinching) {
+                const touch = event.touches[0];
+                singleStart = {x: touch.clientX, y: touch.clientY, time: Date.now()};
+            }
+        };
+        const onTouchMove = (event) => {
+            if (pinching && event.touches.length >= 2) {
+                if (event.cancelable) event.preventDefault();
+                const ratio = distance(event.touches[0], event.touches[1]) / pinchStartDistance;
+                pinchZoom = clamp(pinchStartZoom * ratio, 1, 3);
+                lastCx = (event.touches[0].clientX + event.touches[1].clientX) / 2;
+                lastCy = (event.touches[0].clientY + event.touches[1].clientY) / 2;
+                publishPreview(pinchZoom);
+                return;
+            }
+            if (singleStart && event.touches.length === 1) {
+                const touch = event.touches[0];
+                if (Math.hypot(touch.clientX - singleStart.x, touch.clientY - singleStart.y) > 10) {
+                    singleStart = null;
+                    if (tapTimer) {
+                        window.clearTimeout(tapTimer);
+                        tapTimer = 0;
+                        lastTap = null;
+                    }
+                }
+            }
+        };
+        const finishPinch = () => {
+            pinching = false;
+            publishPreview(0);
+            if (Math.abs(pinchZoom - zoomRef.current) > 0.02) {
+                const rect = stage.getBoundingClientRect();
+                applyZoomRef.current?.(pinchZoom, lastCx - rect.left, lastCy - rect.top);
+            }
+        };
+        const onTouchEnd = (event) => {
+            if (pinching) {
+                if (event.touches.length < 2) finishPinch();
+                return;
+            }
+            if (event.touches.length > 0 || !singleStart || !event.changedTouches?.[0]) return;
+            const touch = event.changedTouches[0];
+            const moved = Math.hypot(touch.clientX - singleStart.x, touch.clientY - singleStart.y);
+            const elapsed = Date.now() - singleStart.time;
+            singleStart = null;
+            if (moved > 12 || elapsed > 500) return;
+            if (!compactRef.current) return;
+            const now = Date.now();
+            if (lastTap && now - lastTap.time < 320
+                && Math.hypot(touch.clientX - lastTap.x, touch.clientY - lastTap.y) < 44) {
+                if (tapTimer) {
+                    window.clearTimeout(tapTimer);
+                    tapTimer = 0;
+                }
+                lastTap = null;
+                const rect = stage.getBoundingClientRect();
+                const nextZoom = zoomRef.current > 1.05 ? 1 : 2;
+                applyZoomRef.current?.(nextZoom, touch.clientX - rect.left, touch.clientY - rect.top);
+                return;
+            }
+            lastTap = {x: touch.clientX, y: touch.clientY, time: now};
+            tapTimer = window.setTimeout(() => {
+                tapTimer = 0;
+                lastTap = null;
+                if (compactRef.current) setChromeHidden((value) => !value);
+            }, 300);
+        };
+        const onTouchCancel = () => {
+            singleStart = null;
+            if (pinching) finishPinch();
+        };
+        stage.addEventListener('touchstart', onTouchStart, {passive: false});
+        stage.addEventListener('touchmove', onTouchMove, {passive: false});
+        stage.addEventListener('touchend', onTouchEnd, {passive: false});
+        stage.addEventListener('touchcancel', onTouchCancel, {passive: false});
+        return () => {
+            if (tapTimer) window.clearTimeout(tapTimer);
+            if (previewRaf) cancelAnimationFrame(previewRaf);
+            stage.removeEventListener('touchstart', onTouchStart);
+            stage.removeEventListener('touchmove', onTouchMove);
+            stage.removeEventListener('touchend', onTouchEnd);
+            stage.removeEventListener('touchcancel', onTouchCancel);
+        };
+    }, []);
 
     useEffect(() => {
         if (loading || error || !pageSizes || pageCount <= 0) return undefined;
@@ -1810,7 +2029,7 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
             if (frameRef.current) cancelAnimationFrame(frameRef.current);
             frameRef.current = 0;
         };
-    }, [loading, error, pageSizes, pageCount, stageWidth, pushProgress]);
+    }, [loading, error, pageSizes, pageCount, stageWidth, zoom, chromeHidden, pushProgress]);
 
     const goPage = (nextIndex, options = {}) => {
         if (loading || error || pageCount <= 0) return;
@@ -1830,6 +2049,7 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
         const slot = slotsRef.current[index];
         if (stage && slot) {
             const top = slot.getBoundingClientRect().top - stage.getBoundingClientRect().top + stage.scrollTop - 10;
+            stage.scrollLeft = 0;
             stage.scrollTo({top: Math.max(0, top), behavior: instant ? 'auto' : 'smooth'});
         }
     };
@@ -1915,12 +2135,23 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
 
     const percent = pageCount <= 1 ? (pageCount === 1 ? 100 : 0) : safeProgress((pageIndex / (pageCount - 1)) * 100);
     const pixelRatio = typeof window !== 'undefined' ? Math.min(3, window.devicePixelRatio || 1) : 1;
+    const pageWidth = Math.max(1, Math.round(stageWidth * zoom));
+    // 放大时限制画布分辨率，避免手机上同时渲染多页高分辨率画布占用过多内存
+    const renderPixelRatio = Math.max(0.5, Math.min(pixelRatio, 1600 / pageWidth));
     const pageHeights = pageSizes
-        ? pageSizes.map((size) => Math.max(1, Math.round(stageWidth * (size.height / size.width))))
+        ? pageSizes.map((size) => Math.max(1, Math.round(pageWidth * (size.height / size.width))))
         : [];
 
     return createPortal(
-        <div className="reader-overlay pdf-reader">
+        <div className={`reader-overlay pdf-reader${compact ? ' is-compact' : ''}${chromeHidden ? ' chrome-hidden' : ''}`}>
+            {compact && chromeHidden && pageCount > 0 ? (
+                <div className="pdf-immersive-badge" aria-hidden="true">
+                    {pageIndex + 1} / {pageCount}
+                </div>
+            ) : null}
+            {pinchPreview > 0 ? (
+                <div className="pdf-pinch-hint" aria-hidden="true">{Math.round(pinchPreview * 100)}%</div>
+            ) : null}
             <div className="pdf-topbar">
                 <IconButton
                     className="reader-icon-btn"
@@ -1953,7 +2184,7 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
                 {loading ? <ReaderLoading text={loadingText}/> : null}
                 {!loading && error ? <ReaderError error={error} onRetry={retry} onClose={onClose}/> : null}
                 {!loading && !error && pageSizes ? (
-                    <div className="pdf-pages" ref={pagesRef} style={{width: `${stageWidth}px`}}>
+                    <div className="pdf-pages" ref={pagesRef} style={{width: `${pageWidth}px`}}>
                         {pageSizes.map((size, index) => {
                             const height = pageHeights[index];
                             const shouldRender = index >= renderRange.start && index <= renderRange.end;
@@ -1961,16 +2192,16 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
                                 <div
                                     key={index}
                                     className="pdf-page-slot"
-                                    style={{height: `${height}px`}}
+                                    style={{width: `${pageWidth}px`, height: `${height}px`}}
                                     ref={(el) => { slotsRef.current[index] = el; }}
                                 >
                                     {shouldRender ? (
                                         <PdfPage
                                             pdf={pdfRef.current}
                                             pageIndex={index}
-                                            width={stageWidth}
+                                            width={pageWidth}
                                             height={height}
-                                            pixelRatio={pixelRatio}
+                                            pixelRatio={renderPixelRatio}
                                             onError={handlePageError}
                                             speechActive={
                                                 speechForBook
@@ -1989,6 +2220,40 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
                     </div>
                 ) : null}
             </div>
+            {compact && !chromeHidden ? (
+                <div className="pdf-zoom-bar" role="group" aria-label="页面缩放">
+                    <button
+                        type="button"
+                        className="pdf-zoom-btn"
+                        onClick={() => applyZoom(zoom - 0.25)}
+                        disabled={loading || !!error || zoom <= 1.001}
+                        aria-label="缩小"
+                        title="缩小"
+                    >
+                        −
+                    </button>
+                    <button
+                        type="button"
+                        className="pdf-zoom-btn pdf-zoom-value"
+                        onClick={() => applyZoom(1)}
+                        disabled={loading || !!error}
+                        aria-label="恢复适合宽度"
+                        title="恢复适合宽度"
+                    >
+                        {Math.round(zoom * 100)}%
+                    </button>
+                    <button
+                        type="button"
+                        className="pdf-zoom-btn"
+                        onClick={() => applyZoom(zoom + 0.25)}
+                        disabled={loading || !!error || zoom >= 2.999}
+                        aria-label="放大"
+                        title="放大"
+                    >
+                        +
+                    </button>
+                </div>
+            ) : null}
             <div className="reader-bottom pdf-bottom">
                 <div className="reader-bottom-head">
                     <span className="reader-bottom-title">
@@ -2021,7 +2286,17 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
                     >
                         上一页
                     </Button>
-                    <span className="reader-chapter-count">{pageCount > 0 ? `${pageIndex + 1} / ${pageCount}` : '—'}</span>
+                    <Button
+                        className="reader-page-jump"
+                        color="inherit"
+                        size="small"
+                        disabled={pageCount <= 0 || loading || !!error}
+                        onClick={() => setJumpOpen(true)}
+                        aria-label="跳转页码"
+                        title="跳转页码"
+                    >
+                        {pageCount > 0 ? `第 ${pageIndex + 1} / ${pageCount} 页` : '—'}
+                    </Button>
                     <Button
                         variant="outlined"
                         size="small"
@@ -2033,6 +2308,22 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
                     </Button>
                 </div>
             </div>
+            <PromptModal
+                open={jumpOpen}
+                title="跳转到页码"
+                label={pageCount > 0 ? `请输入 1 - ${pageCount} 之间的页码` : '请输入页码'}
+                initialValue={pageCount > 0 ? String(pageIndex + 1) : ''}
+                confirmText="跳转"
+                onCancel={() => setJumpOpen(false)}
+                onConfirm={(value) => {
+                    const page = Number(String(value).trim());
+                    if (!Number.isInteger(page) || page < 1 || page > pageCount) {
+                        throw new Error(`请输入 1 - ${pageCount} 之间的页码`);
+                    }
+                    setJumpOpen(false);
+                    goPage(page - 1, {instant: true});
+                }}
+            />
         </div>,
         readerPortalTarget(),
     );
