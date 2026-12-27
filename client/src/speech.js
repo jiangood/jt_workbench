@@ -302,9 +302,18 @@ export function splitSpeechTextDetailed(text, max = MAX_CHUNK) {
         }
         while (rest.length > max) {
             let cut = max
-            // 尽量在标点 / 空白处断开，避免把词语切成两半
+            // 尽量在标点 / 空白处断开，避免把词语或数字（如 5 190、1,000）切成两半
             for (let i = max; i > max * 0.6; i--) {
-                if (/[。！？!?；;，,、：:\s]/.test(rest[i - 1])) {
+                const ch = rest[i - 1]
+                const prevCh = rest[i - 2] || ''
+                const nextCh = rest[i] || ''
+                if (ch === ' ' || ch === '\t') {
+                    if (/\d/.test(prevCh) && /\d/.test(nextCh)) continue
+                    cut = i
+                    break
+                }
+                if (ch === ',' && /\d/.test(prevCh) && /\d/.test(nextCh)) continue
+                if (/[。！？!?；;，,、：:]/.test(ch)) {
                     cut = i
                     break
                 }

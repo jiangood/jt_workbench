@@ -11,6 +11,7 @@ import ePub, {EpubCFI} from 'epubjs';
 import * as pdfjsLib from 'pdfjs-dist';
 import PdfWorker from './pdfWorker.js?worker';
 import {api, errorText} from './api.js';
+import {pdfPageText} from './pdfText.js';
 import {ensureBookProgressLoaded, getBookProgressFile, updateBookProgress} from './bookProgress.js';
 import {registerSpeechStopper, stopMusicForSpeech} from './playbackBus.js';
 import {
@@ -674,12 +675,7 @@ async function loadPdfSession(book, options, token) {
         const page = await pdf.getPage(index + 1);
         if (token !== sessionToken) return null;
         const content = await page.getTextContent();
-        let text = '';
-        for (const item of content?.items || []) {
-            const str = String(item?.str || '');
-            if (str) text += str;
-            if (item?.hasEOL) text += '\n';
-        }
+        const text = pdfPageText(content?.items || []);
         const title = `第 ${index + 1} / ${total} 页`;
         const detailed = splitSpeechTextDetailed(text);
         const chunks = detailed.map((item) => item.text);

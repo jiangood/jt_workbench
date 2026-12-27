@@ -15,6 +15,7 @@ import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
 import ePub from 'epubjs';
 import * as pdfjsLib from 'pdfjs-dist';
 import PdfWorker from '../pdfWorker.js?worker';
+import {pdfPageTextFromItems} from '../pdfText.js';
 import {api, errorText} from '../api.js';
 import {Modal} from './Modal.jsx';
 import {ReaderSpeechMiniBar} from './SpeechPlayerUi.jsx';
@@ -1479,22 +1480,15 @@ function PdfPage({
         const items = textItemsRef.current;
         const spans = textSpansRef.current;
         if (!items.length || !spans.length) return;
-        let raw = '';
+        const pageText = pdfPageTextFromItems(items);
         const segments = [];
-        let spanCursor = 0;
-        for (const item of items) {
-            const str = String(item?.str || '');
-            if (item && item.str !== undefined) {
-                const span = spans[spanCursor];
-                spanCursor += 1;
-                if (str && span?.firstChild) {
-                    segments.push({start: raw.length, end: raw.length + str.length, node: span.firstChild});
-                }
+        for (const part of pageText.segments) {
+            const span = spans[part.ordinal];
+            if (span?.firstChild) {
+                segments.push({start: part.start, end: part.end, node: span.firstChild});
             }
-            raw += str;
-            if (item?.hasEOL) raw += '\n';
         }
-        const chunks = splitSpeechTextDetailed(raw);
+        const chunks = splitSpeechTextDetailed(pageText.text);
         const chunk = chunks[speechChunkIndex];
         if (!chunk) {
             setHighlightRects((prev) => (prev.length ? [] : prev));
