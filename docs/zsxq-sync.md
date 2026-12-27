@@ -1,12 +1,12 @@
 # 知识星球同步、回填与网盘数据
 
-知识星球的同步、历史回填、单帖同步与评论补齐全部由客户端（`client/`）在页面中手动触发，并直接读写百度网盘 `.db/知识星球/` 与 `知识星球图片/` 数据。后台 worker（`python/`）不再运行任何知识星球定时同步任务，仅保留提醒邮件扫描与首次旧库迁移。
+知识星球的同步、历史回填、单帖同步与评论补齐全部由客户端（`client/`）在页面中手动触发，并直接读写百度网盘 `.db/知识星球/` 与 `知识星球图片/` 数据。后台服务（`rust/` 的 `jt-server`）不再运行任何知识星球定时同步任务，仅保留提醒邮件扫描与服务端配置中心。
 
 ## 服务端职责
 
 - 定时任务只有 `reminderScan`（每 10 分钟）：读取网盘 `.db/提醒/reminders.json` 并发送提醒邮件，详见 `README.md`。
 - 知识星球相关的服务端同步/回填代码（`zsxqSync`、`zsxqCommentBackfill`、`zsxqBackfill`、`jt-worker zsxq ...` 命令、调试 HTTP 的 `/debug/zsxq/check` 与 `/debug/reset-risk` 接口及相关 `ZSXQ_*` 调优参数）已移除。
-- 首次启动且 `/data/open-admin.db` 存在时，迁移仍会把旧库 `zsxq_*` 表数据一次性导出到网盘 `.db/知识星球/`（合并逻辑按 `updateTime` 保留较新内容，不覆盖客户端更新），并在旧配置含 `zsxq.cookie`（或设置 `ZSXQ_COOKIE`）时写入共享 Cookie。迁移完成后 worker 不再访问知识星球接口。
+- 旧库 `open-admin.db` 的 `zsxq_*` 数据导出迁移已由历史 Python worker 完成；Rust `jt-server` 直接复用现有网盘 `.db/知识星球/` 数据，不再访问旧 SQLite 或知识星球接口。
 
 ## 客户端同步
 

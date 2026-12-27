@@ -2190,6 +2190,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "jt-baidu"
+version = "2.55.0"
+dependencies = [
+ "reqwest",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "jt-workbench-client"
 version = "2.55.0"
 dependencies = [
@@ -2200,6 +2209,7 @@ dependencies = [
  "flate2",
  "getrandom 0.2.17",
  "hex",
+ "jt-baidu",
  "lofty",
  "md-5",
  "pbkdf2 0.12.2",

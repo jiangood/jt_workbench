@@ -1,0 +1,11 @@
+[package]
+name = "jt-baidu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Shared Baidu Netdisk auth/HTTP helpers for jt-workbench client and server"
+
+[dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "form", "query"] }
+serde_json = "1"
+url = "2"

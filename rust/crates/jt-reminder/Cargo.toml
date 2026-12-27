@@ -1,0 +1,10 @@
+[package]
+name = "jt-reminder"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Shared reminder recurrence/lunar/HTML logic for jt-workbench"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+serde_json = "1"

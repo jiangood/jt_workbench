@@ -12,6 +12,8 @@ export const api = {
     },
     status: () => invoke('baidu_status'),
     saveConfig: (payload) => invoke('save_config', {payload}),
+    serverConfigSync: (payload) => invoke('server_config_sync', payload),
+    setConfigSource: (mode) => invoke('set_config_source', {mode}),
     oauthStart: () => invoke('baidu_oauth_start'),
     oauthPoll: () => invoke('baidu_oauth_poll'),
     logout: () => invoke('baidu_logout'),

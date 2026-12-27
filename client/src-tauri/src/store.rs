@@ -5,6 +5,18 @@ use tauri::{AppHandle, Manager};
 
 pub const DEFAULT_APP_NAME: &str = "个人工作台";
 pub const DEFAULT_REDIRECT_URI: &str = "http://127.0.0.1:17890/callback";
+pub const DEFAULT_SERVER_URL: &str = "https://jt.soulsoup.cn";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerBaiduConfig {
+    #[serde(default)]
+    pub app_key: String,
+    #[serde(default)]
+    pub secret_key: String,
+    #[serde(default)]
+    pub app_name: String,
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,6 +29,19 @@ pub struct AppConfig {
     pub app_name: String,
     #[serde(default)]
     pub redirect_uri: String,
+    /// 配置来源："local"（默认本机）或 "server"（服务端配置中心，缓存到本机）。
+    #[serde(default)]
+    pub config_source: String,
+    #[serde(default)]
+    pub server_url: String,
+    /// 服务端访问密码（仅存本机应用数据目录，不回传前端）。
+    #[serde(default)]
+    pub device_token: String,
+    #[serde(default)]
+    pub server_config: Option<ServerBaiduConfig>,
+    /// 上次同步服务端配置的时间戳（毫秒）。
+    #[serde(default)]
+    pub server_synced_at: f64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -94,6 +119,36 @@ fn with_defaults(mut cfg: AppConfig) -> AppConfig {
     cfg
 }
 
+pub fn is_server_mode(cfg: &AppConfig) -> bool {
+    cfg.config_source.trim().eq_ignore_ascii_case("server")
+}
+
+/// 当前生效的百度配置：本机模式用本地字段，服务端模式用缓存的配置中心配置。
+pub fn effective_config(cfg: &AppConfig) -> AppConfig {
+    if !is_server_mode(cfg) {
+        return cfg.clone();
+    }
+    let cached = cfg.server_config.as_ref();
+    AppConfig {
+        app_key: cached
+            .map(|c| c.app_key.trim().to_string())
+            .unwrap_or_default(),
+        secret_key: cached
+            .map(|c| c.secret_key.trim().to_string())
+            .unwrap_or_default(),
+        app_name: cached
+            .map(|c| c.app_name.trim().trim_matches('/').to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| DEFAULT_APP_NAME.to_string()),
+        redirect_uri: cfg.redirect_uri.clone(),
+        config_source: cfg.config_source.clone(),
+        server_url: cfg.server_url.clone(),
+        device_token: String::new(),
+        server_config: cfg.server_config.clone(),
+        server_synced_at: cfg.server_synced_at,
+    }
+}
+
 pub fn load_config(app: &AppHandle) -> Result<AppConfig, String> {
     let path = config_path(app)?;
     if !path.is_file() {
@@ -168,4 +223,57 @@ pub fn cache_get(app: AppHandle, key: String) -> Result<Option<String>, String> 
 pub fn cache_set(app: AppHandle, key: String, value: String) -> Result<(), String> {
     let path = cache_file(&app, &key)?;
     write_private(&path, &value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_config_defaults_to_local_mode() {
+        let cfg: AppConfig = serde_json::from_str(
+            r#"{"appKey":"k","secretKey":"s","appName":"个人工作台","redirectUri":"http://127.0.0.1:17890/callback"}"#,
+        )
+        .unwrap();
+        assert!(!is_server_mode(&cfg));
+        let effective = effective_config(&cfg);
+        assert_eq!(effective.app_key, "k");
+        assert_eq!(effective.secret_key, "s");
+    }
+
+    #[test]
+    fn server_mode_uses_cached_config_and_ignores_local_fields() {
+        let cfg = AppConfig {
+            app_key: "local-k".into(),
+            secret_key: "local-s".into(),
+            app_name: "本机".into(),
+            config_source: "server".into(),
+            server_url: DEFAULT_SERVER_URL.into(),
+            device_token: "pw".into(),
+            server_config: Some(ServerBaiduConfig {
+                app_key: "server-k".into(),
+                secret_key: "server-s".into(),
+                app_name: "个人工作台".into(),
+            }),
+            server_synced_at: 123.0,
+            ..Default::default()
+        };
+        let effective = effective_config(&cfg);
+        assert_eq!(effective.app_key, "server-k");
+        assert_eq!(effective.secret_key, "server-s");
+        assert_eq!(effective.app_name, "个人工作台");
+        assert!(effective.device_token.is_empty());
+    }
+
+    #[test]
+    fn server_mode_without_cache_has_empty_effective_keys() {
+        let cfg = AppConfig {
+            config_source: "server".into(),
+            app_name: "x".into(),
+            ..Default::default()
+        };
+        let effective = effective_config(&cfg);
+        assert!(effective.app_key.is_empty());
+        assert!(effective.secret_key.is_empty());
+    }
 }

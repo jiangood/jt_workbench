@@ -145,6 +145,8 @@ pub fn run() {
             stock::stock_quotes,
             baidu::baidu_status,
             baidu::save_config,
+            baidu::server_config_sync,
+            baidu::set_config_source,
             baidu::baidu_logout,
             baidu::open_external,
             baidu::baidu_oauth_start,

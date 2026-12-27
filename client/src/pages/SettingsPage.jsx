@@ -31,6 +31,7 @@ import {clearAutoCacheQueue, useMusicSelector} from '../musicPlayer.js';
 import {useAndroidBack} from '../useAndroidBack.js';
 
 const DEFAULT_APP_NAME = '个人工作台';
+const DEFAULT_SERVER_URL = 'https://jt.soulsoup.cn';
 const RELEASES_URL = 'https://github.com/jiangood/jt_workbench/releases/latest';
 const PLATFORM_LABELS = {
     android: 'Android',
@@ -176,6 +177,14 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
     const [error, setError] = useState('');
     const [configOpen, setConfigOpen] = useState(false);
     const [configError, setConfigError] = useState('');
+    const [serverOpen, setServerOpen] = useState(false);
+    const [serverForm, setServerForm] = useState({
+        serverUrl: status?.serverUrl || DEFAULT_SERVER_URL,
+        deviceToken: '',
+    });
+    const [serverError, setServerError] = useState('');
+    const [serverBusy, setServerBusy] = useState('');
+    const [appNameConfirm, setAppNameConfirm] = useState(null);
     const [device, setDevice] = useState(null);
     const [qrFailed, setQrFailed] = useState(false);
     const [baiduOpen, setBaiduOpen] = useState(() => !status?.authorized);
@@ -207,6 +216,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
     const activeTrackId = useMusicSelector((value) => value.currentTrack?.id || null);
 
     const readonlyAppName = status?.appName || DEFAULT_APP_NAME;
+    const configSource = status?.configSource === 'server' ? 'server' : 'local';
     const isConfigured = !!status?.configured;
     const isAuthorized = !!status?.authorized;
     const platformLabel = PLATFORM_LABELS[appMeta.platform] || appMeta.platform || '桌面端';
@@ -655,6 +665,98 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
         return true;
     }, {enabled: !!device});
 
+    const openServerEditor = () => {
+        setServerForm({
+            serverUrl: status?.serverUrl || DEFAULT_SERVER_URL,
+            deviceToken: '',
+        });
+        setServerError('');
+        setServerOpen(true);
+    };
+
+    const closeServerEditor = () => {
+        if (serverBusy === 'sync') return;
+        setServerOpen(false);
+        setServerError('');
+    };
+
+    const syncServerConfig = async (allowAppNameChange = false) => {
+        const serverUrl = serverForm.serverUrl.trim();
+        const deviceToken = serverForm.deviceToken.trim();
+        if (!serverUrl) {
+            setServerError('请填写服务端地址');
+            return;
+        }
+        if (!deviceToken && !status?.hasDeviceToken) {
+            setServerError('请填写服务端访问密码');
+            return;
+        }
+        setServerBusy('sync');
+        setServerError('');
+        setError('');
+        setMessage('');
+        try {
+            const result = await api.serverConfigSync({
+                serverUrl,
+                deviceToken,
+                allowAppNameChange,
+            });
+            if (result?.status === 'needsAppNameConfirm') {
+                setAppNameConfirm({
+                    currentAppName: result.currentAppName,
+                    nextAppName: result.nextAppName,
+                });
+                return;
+            }
+            onStatus(result);
+            setServerOpen(false);
+            setServerForm((prev) => ({...prev, deviceToken: ''}));
+            setMessage('已同步服务端配置并切换为服务端配置模式');
+        } catch (err) {
+            setServerError(errorText(err));
+        } finally {
+            setServerBusy('');
+        }
+    };
+
+    const confirmAppNameChange = async () => {
+        if (!appNameConfirm) return;
+        setServerBusy('sync');
+        setError('');
+        try {
+            const result = await api.serverConfigSync({
+                serverUrl: serverForm.serverUrl.trim(),
+                deviceToken: serverForm.deviceToken.trim(),
+                allowAppNameChange: true,
+            });
+            setAppNameConfirm(null);
+            onStatus(result);
+            setServerOpen(false);
+            setServerForm((prev) => ({...prev, deviceToken: ''}));
+            setMessage(`已确认切换服务端应用目录（/apps/${appNameConfirm.nextAppName}）`);
+        } catch (err) {
+            setAppNameConfirm(null);
+            setServerError(errorText(err));
+        } finally {
+            setServerBusy('');
+        }
+    };
+
+    const switchConfigSource = async (mode) => {
+        setBusy('source');
+        setError('');
+        setMessage('');
+        try {
+            const next = await api.setConfigSource(mode);
+            onStatus(next);
+            setMessage(mode === 'server' ? '已切换到服务端配置（使用本机缓存）' : '已切换到本机配置');
+        } catch (err) {
+            setError(errorText(err));
+        } finally {
+            setBusy('');
+        }
+    };
+
     const doLogout = async () => {
         setBusy('logout');
         setError('');
@@ -726,7 +828,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
             <div className="page-header settings-header">
                 <div>
                     <h2>设置</h2>
-                    <p className="muted">个人使用，无服务端、无账号体系；数据以百度网盘为中心。</p>
+                    <p className="muted">个人使用，无账号体系；数据以百度网盘为中心，可选用服务端配置中心。</p>
                 </div>
             </div>
 
@@ -998,9 +1100,61 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                     <List disablePadding className="settings-accordion-list">
                         <ListItem className="settings-item" alignItems="flex-start">
                             <Box className="settings-item-label">
+                                <Typography component="h3" variant="subtitle2">配置来源</Typography>
+                                <Typography component="p" variant="body2">
+                                    {configSource === 'server'
+                                        ? `服务端配置中心 ${status.serverUrl || DEFAULT_SERVER_URL}${status.serverSyncedAt ? `（同步于 ${new Date(status.serverSyncedAt).toLocaleString()}）` : ''}，已缓存到本机，离线时继续使用缓存配置。`
+                                        : '使用本机配置，不依赖服务端即可运行。'}
+                                </Typography>
+                            </Box>
+                            <Chip
+                                label={configSource === 'server' ? '服务端' : '本机'}
+                                color={configSource === 'server' ? 'info' : 'default'}
+                                size="small"
+                                className="settings-status-chip"
+                            />
+                        </ListItem>
+                        <ListItem className="settings-item" alignItems="flex-start">
+                            <div className="settings-actions settings-accordion-actions">
+                                <Button
+                                    variant="outlined"
+                                    size="small"
+                                    onClick={openServerEditor}
+                                    disabled={!!busy || serverBusy === 'sync'}
+                                >
+                                    {configSource === 'server' ? '同步/更新服务端配置' : '使用服务端配置'}
+                                </Button>
+                                {configSource === 'server' ? (
+                                    <Button
+                                        variant="text"
+                                        size="small"
+                                        onClick={() => switchConfigSource('local')}
+                                        disabled={!!busy || serverBusy === 'sync'}
+                                    >
+                                        切换到本机配置
+                                    </Button>
+                                ) : status?.serverCacheAvailable ? (
+                                    <Button
+                                        variant="text"
+                                        size="small"
+                                        onClick={() => switchConfigSource('server')}
+                                        disabled={!!busy || serverBusy === 'sync'}
+                                    >
+                                        切回服务端缓存
+                                    </Button>
+                                ) : null}
+                            </div>
+                        </ListItem>
+                    </List>
+
+                    <List disablePadding className="settings-accordion-list">
+                        <ListItem className="settings-item" alignItems="flex-start">
+                            <Box className="settings-item-label">
                                 <Typography component="h3" variant="subtitle2">应用配置</Typography>
                                 <Typography component="p" variant="body2">
-                                    在百度网盘开放平台创建应用后填写；凭据与授权令牌仅保存在本机应用数据目录。
+                                    {configSource === 'server'
+                                        ? '应用配置来自服务端配置中心并缓存到本机；授权令牌仍仅保存在本机应用数据目录。'
+                                        : '在百度网盘开放平台创建应用后填写；凭据与授权令牌仅保存在本机应用数据目录。'}
                                 </Typography>
                             </Box>
                             <Chip
@@ -1024,7 +1178,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                                     <Box className="settings-item-label">
                                         <Typography component="p" variant="body2">SecretKey</Typography>
                                         <Typography component="h3" variant="subtitle2">
-                                            {status.hasSecretKey ? '已保存（仅本机）' : '未保存'}
+                                            {status.hasSecretKey ? (configSource === 'server' ? '已缓存（来自服务端）' : '已保存（仅本机）') : '未保存'}
                                         </Typography>
                                     </Box>
                                 </ListItem>
@@ -1046,7 +1200,18 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                         ) : null}
                     </List>
 
-                    {isConfigured ? (
+                    {configSource === 'server' ? (
+                        <div className="settings-actions settings-accordion-actions">
+                            <Button variant="outlined" size="small" onClick={openServerEditor} disabled={!!busy}>
+                                更新服务端配置
+                            </Button>
+                            {!status.hasSecretKey ? (
+                                <Typography component="span" variant="body2" className="small" sx={{color: 'warning.main'}}>
+                                    服务端配置缺少 SecretKey，请重新同步
+                                </Typography>
+                            ) : null}
+                        </div>
+                    ) : isConfigured ? (
                         <div className="settings-actions settings-accordion-actions">
                             <Button variant="outlined" size="small" onClick={openConfigEditor} disabled={!!busy}>
                                 修改配置
@@ -1228,6 +1393,64 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
             <div className="settings-footer">
                 个人工作台客户端 v{currentVersion} · {platformLabel} · 数据保存在百度网盘与本机应用数据目录
             </div>
+
+            <Modal
+                open={serverOpen}
+                title="服务端配置中心"
+                onClose={serverBusy === 'sync' ? undefined : closeServerEditor}
+                width={480}
+                footer={(
+                    <>
+                        <Button color="inherit" onClick={closeServerEditor} disabled={serverBusy === 'sync'}>取消</Button>
+                        <Button variant="contained" onClick={() => syncServerConfig(false)} disabled={serverBusy === 'sync'}>
+                            {serverBusy === 'sync' ? '同步中…' : '同步并启用'}
+                        </Button>
+                    </>
+                )}
+            >
+                {serverError ? <div className="banner error" role="alert">{serverError}</div> : null}
+                <div className="settings-form">
+                    <SettingsTextField
+                        label="服务端地址"
+                        value={serverForm.serverUrl}
+                        onChange={(value) => {
+                            if (serverError) setServerError('');
+                            setServerForm((prev) => ({...prev, serverUrl: value}));
+                        }}
+                        placeholder={DEFAULT_SERVER_URL}
+                        autoComplete="off"
+                        disabled={serverBusy === 'sync'}
+                    />
+                    <PasswordField
+                        label="访问密码"
+                        value={serverForm.deviceToken}
+                        onChange={(value) => {
+                            if (serverError) setServerError('');
+                            setServerForm((prev) => ({...prev, deviceToken: value}));
+                        }}
+                        placeholder={status?.hasDeviceToken ? '已保存，留空则不修改' : '服务端访问密码'}
+                        autoComplete="new-password"
+                        disabled={serverBusy === 'sync'}
+                    />
+                </div>
+                <p className="field-hint" style={{marginTop: 10}}>
+                    服务端仅下发百度应用配置（AppKey / SecretKey / 产品名称），不保存本机授权令牌；客户端仍需完成设备码授权。同步后配置会缓存到本机，服务端不可用时继续使用缓存。
+                </p>
+            </Modal>
+
+            <ConfirmModal
+                open={!!appNameConfirm}
+                title="确认切换应用目录"
+                message={appNameConfirm
+                    ? `服务端产品名称由「${appNameConfirm.currentAppName}」变为「${appNameConfirm.nextAppName}」，切换后网盘根目录将从 /apps/${appNameConfirm.currentAppName} 变为 /apps/${appNameConfirm.nextAppName}。原目录数据不会被删除，但客户端会显示新目录内容；确认切换吗？`
+                    : ''}
+                confirmText="确认切换"
+                busy={serverBusy === 'sync'}
+                onCancel={() => {
+                    if (serverBusy !== 'sync') setAppNameConfirm(null);
+                }}
+                onConfirm={confirmAppNameChange}
+            />
 
             <Modal
                 open={configOpen}

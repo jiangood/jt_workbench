@@ -14,8 +14,8 @@ const files = {
   lock: path.join(clientDir, 'package-lock.json'),
   conf: path.join(clientDir, 'src-tauri', 'tauri.conf.json'),
   cargo: path.join(clientDir, 'src-tauri', 'Cargo.toml'),
-  pyProject: path.join(rootDir, 'python', 'pyproject.toml'),
-  pyInit: path.join(rootDir, 'python', 'src', 'jt_workbench', '__init__.py'),
+  rustCargo: path.join(rootDir, 'rust', 'Cargo.toml'),
+  rustLock: path.join(rootDir, 'rust', 'Cargo.lock'),
   versionFile: path.join(rootDir, 'VERSION'),
 }
 const pkg = JSON.parse(fs.readFileSync(files.pkg, 'utf8'))
@@ -42,13 +42,21 @@ try {
   fs.writeFileSync(cargoLockPath, nextLock)
 } catch { /* 旧分支可能没有 lock */ }
 try {
-  const pyProject = fs.readFileSync(files.pyProject, 'utf8')
-  fs.writeFileSync(files.pyProject, pyProject.replace(/(^\[project\][\s\S]*?\nversion\s*=\s*")[^"]+(")/m, `$1${version}$2`))
-} catch { /* 旧分支可能没有 python 目录 */ }
+  const rustCargo = fs.readFileSync(files.rustCargo, 'utf8')
+  fs.writeFileSync(files.rustCargo, rustCargo.replace(/(\[workspace\.package\][\s\S]*?\nversion\s*=\s*")[^"]+(")/, `$1${version}$2`))
+} catch { /* 旧分支可能没有 rust 目录 */ }
 try {
-  const pyInit = fs.readFileSync(files.pyInit, 'utf8')
-  fs.writeFileSync(files.pyInit, pyInit.replace(/__version__\s*=\s*"[^"]+"/, `__version__ = "${version}"`))
-} catch { /* 旧分支可能没有 python 目录 */ }
+  let rustLock = fs.readFileSync(files.rustLock, 'utf8')
+  for (const name of ['jt-baidu', 'jt-reminder', 'jt-server']) {
+    const re = new RegExp(`(\\[\\[package\\]\\]\r?\nname = "${name}"\r?\nversion = ")[^"]+(")`)
+    const next = rustLock.replace(re, `$1${version}$2`)
+    if (next === rustLock && !new RegExp(`name = "${name}"\\r?\\nversion = "${version}"`).test(rustLock)) {
+      throw new Error(`package not found: ${name}`)
+    }
+    rustLock = next
+  }
+  fs.writeFileSync(files.rustLock, rustLock)
+} catch { /* 旧分支可能没有 rust/Cargo.lock */ }
 try {
   fs.writeFileSync(files.versionFile, version + '\n')
 } catch { /* 根 VERSION 文件 */ }

@@ -1,14 +1,7 @@
-# 构建上下文：python/ worker
+# 构建上下文：rust/ jt-server（Rust 多阶段构建）
 **/node_modules
 client
-**/__pycache__
-**/*.pyc
-python/.venv
-python/.pytest_cache
-python/.ruff_cache
-python/data
-python/dist
-python/build
+**/target
 data
 deploy
 .github

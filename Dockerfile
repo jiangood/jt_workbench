@@ -1,24 +1,29 @@
-# jt_workbench 后台任务 worker（无 Web/无 API/无端口）
-FROM python:3.11-slim
+# jt_workbench 后台服务（Rust jt-server）：提醒邮件定时任务 + 认证配置中心 API
+FROM rust:1-bookworm AS builder
 
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    TZ=Asia/Shanghai \
+WORKDIR /src
+COPY rust/Cargo.toml rust/Cargo.lock ./
+COPY rust/crates ./crates
+COPY rust/server ./server
+RUN cargo build --release --locked -p jt-server
+
+FROM debian:bookworm-slim
+
+ENV TZ=Asia/Shanghai \
     SYS_DATA_DIR=/data
 
 WORKDIR /app
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends tzdata \
+    && apt-get install -y --no-install-recommends tzdata ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime \
     && echo $TZ > /etc/timezone
 
-COPY python/pyproject.toml ./python/
-COPY python/src ./python/src
-RUN pip install --no-cache-dir ./python
+COPY --from=builder /src/target/release/jt-server /usr/local/bin/jt-server
 
 RUN mkdir -p /data
 VOLUME ["/data"]
+EXPOSE 8080
 
-CMD ["jt-worker", "run"]
+CMD ["jt-server", "run"]
