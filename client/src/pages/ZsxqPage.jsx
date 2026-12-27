@@ -284,6 +284,7 @@ export default function ZsxqPage({onNavigate}) {
     const [configError, setConfigError] = useState('');
     const [configSaving, setConfigSaving] = useState(false);
     const [qrLoginBusy, setQrLoginBusy] = useState(false);
+    const [appPlatform, setAppPlatform] = useState('');
     const [confirm, setConfirm] = useState(null);
     const [confirmBusy, setConfirmBusy] = useState(false);
 
@@ -305,6 +306,20 @@ export default function ZsxqPage({onNavigate}) {
     useEffect(() => () => {
         if (messageTimerRef.current) window.clearTimeout(messageTimerRef.current);
     }, []);
+
+    useEffect(() => {
+        let disposed = false;
+        api.appInfo()
+            .then((info) => {
+                if (!disposed) setAppPlatform(String(info?.platform || ''));
+            })
+            .catch(() => {});
+        return () => {
+            disposed = true;
+        };
+    }, []);
+
+    const desktopQrLogin = ['windows', 'macos', 'linux'].includes(appPlatform);
 
     const refreshOverview = useCallback(async () => {
         try {
@@ -890,22 +905,26 @@ export default function ZsxqPage({onNavigate}) {
                 {message ? <div className={`banner ${messageKind}`} role={messageKind === 'error' ? 'alert' : 'status'}>{message}</div> : null}
                 <Card variant="outlined" className="zsxq-setup">
                     <h3>连接知识星球</h3>
-                    <div className="zsxq-qr-login">
-                        <Button
-                            variant="contained"
-                            startIcon={<QrCode2OutlinedIcon/>}
-                            onClick={startQrLogin}
-                            disabled={qrLoginBusy || configSaving}
-                        >
-                            {qrLoginBusy ? '等待扫码确认…' : '微信扫码登录'}
-                        </Button>
-                        <span className="field-hint">
-                            点击后弹出内嵌扫码窗口，用微信扫码并在手机上确认，会自动保存 Token 并同步到百度网盘。
-                        </span>
-                    </div>
-                    <div className="zsxq-login-divider">或手动粘贴 Token</div>
+                    {desktopQrLogin ? (
+                        <>
+                            <div className="zsxq-qr-login">
+                                <Button
+                                    variant="contained"
+                                    startIcon={<QrCode2OutlinedIcon/>}
+                                    onClick={startQrLogin}
+                                    disabled={qrLoginBusy || configSaving}
+                                >
+                                    {qrLoginBusy ? '等待扫码确认…' : '微信扫码登录'}
+                                </Button>
+                                <span className="field-hint">
+                                    点击后弹出内嵌扫码窗口，用微信扫码并在手机上确认，会自动保存 Token 并同步到百度网盘。
+                                </span>
+                            </div>
+                            <div className="zsxq-login-divider">或手动粘贴 Token</div>
+                        </>
+                    ) : null}
                     <ol className="zsxq-setup-steps">
-                        <li>也可以粘贴知识星球 Token（兼容 <code>Bearer</code> 前缀或含 <code>zsxq_access_token</code> 的 Cookie 文本）。</li>
+                        <li>{desktopQrLogin ? '也可以' : '请'}粘贴知识星球 Token（兼容 <code>Bearer</code> 前缀或含 <code>zsxq_access_token</code> 的 Cookie 文本）。</li>
                         <li>客户端以 Cookie + 网页端签名直连 <code>api.zsxq.com</code>；Token 会保存到百度网盘应用目录 <code>.db/知识星球/config.json</code>（本机保留一份缓存）。</li>
                     </ol>
                     <TextField
@@ -1569,23 +1588,27 @@ export default function ZsxqPage({onNavigate}) {
                     </>
                 )}
             >
-                <div className="zsxq-qr-login">
-                    <Button
-                        variant="contained"
-                        startIcon={<QrCode2OutlinedIcon/>}
-                        onClick={startQrLogin}
-                        disabled={qrLoginBusy || configSaving}
-                    >
-                        {qrLoginBusy ? '等待扫码确认…' : '微信扫码登录'}
-                    </Button>
-                    <span className="field-hint">
-                        弹出内嵌扫码窗口，用微信扫码并确认后自动更换 Token 并同步到百度网盘。
-                    </span>
-                </div>
-                <div className="zsxq-login-divider">或手动粘贴 Token</div>
+                {desktopQrLogin ? (
+                    <>
+                        <div className="zsxq-qr-login">
+                            <Button
+                                variant="contained"
+                                startIcon={<QrCode2OutlinedIcon/>}
+                                onClick={startQrLogin}
+                                disabled={qrLoginBusy || configSaving}
+                            >
+                                {qrLoginBusy ? '等待扫码确认…' : '微信扫码登录'}
+                            </Button>
+                            <span className="field-hint">
+                                弹出内嵌扫码窗口，用微信扫码并确认后自动更换 Token 并同步到百度网盘。
+                            </span>
+                        </div>
+                        <div className="zsxq-login-divider">或手动粘贴 Token</div>
+                    </>
+                ) : null}
                 <div className="field-hint zsxq-cookie-hint">
                     粘贴知识星球 Token（兼容 <code>Bearer</code> 前缀或含 <code>zsxq_access_token</code> 的 Cookie 文本）。客户端以 Cookie + 网页端签名直连 <code>api.zsxq.com</code>，保存后会写入百度网盘 <code>.db/知识星球/config.json</code>，本机保留缓存副本。
-                    {overview?.configured ? ' 当前已配置 Token，粘贴新的 Token 或扫码登录以更换。' : ''}
+                    {overview?.configured ? ` 当前已配置 Token，粘贴新的 Token${desktopQrLogin ? '或扫码登录' : ''}以更换。` : ''}
                 </div>
                 <TextField
                     className="jt-input"

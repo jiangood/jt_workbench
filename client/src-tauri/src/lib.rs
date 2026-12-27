@@ -80,8 +80,7 @@ pub fn run() {
         .plugin(music_service::init())
         .plugin(tts_service::init())
         .plugin(update_service::init())
-        .plugin(task_service::init())
-        .plugin(zsxq_login::init());
+        .plugin(task_service::init());
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     builder

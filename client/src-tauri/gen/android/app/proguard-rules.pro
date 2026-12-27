@@ -22,6 +22,3 @@
 
 # 听书已改用系统 TextToSpeech，不再需要保留 ONNX Runtime / sherpa-onnx 原生类；
 # 后续新增 JNI/native 依赖时，仍须为按固定类名、字段名、方法名访问的类补充 -keep 规则。
-# 知识星球扫码登录插件：Rust 侧按固定类名反射注册，需保留类与 @InvokeArg 注解字段。
--keep class com.jt.workbench.ZsxqLoginPlugin { *; }
--keep class com.jt.workbench.ZsxqLoginArgs { *; }

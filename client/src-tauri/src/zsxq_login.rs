@@ -1,11 +1,4 @@
-#[cfg(target_os = "android")]
-use serde_json::Value;
-
 pub(crate) const WECHAT_APPID: &str = "wxa8d63c1238079ec4";
-
-#[cfg(target_os = "android")]
-static ANDROID_HANDLE: std::sync::OnceLock<tauri::plugin::PluginHandle<tauri::Wry>> =
-    std::sync::OnceLock::new();
 
 /// 微信开放平台网站扫码登录地址（state 为 32 位随机十六进制）。
 pub(crate) fn qrconnect_url(state: &str) -> String {
@@ -14,22 +7,8 @@ pub(crate) fn qrconnect_url(state: &str) -> String {
     )
 }
 
-/// 注册 Android 内嵌 WebView 扫码登录插件；桌面端直接使用 WebviewWindow。
-pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
-    tauri::plugin::Builder::new("zsxq-login")
-        .setup(|_app, _api| {
-            #[cfg(target_os = "android")]
-            {
-                let handle =
-                    _api.register_android_plugin("com.jt.workbench", "ZsxqLoginPlugin")?;
-                let _ = ANDROID_HANDLE.set(handle);
-            }
-            Ok(())
-        })
-        .build()
-}
-
-/// 在内嵌 WebView 中打开微信扫码页，等待跳转到 `wx.zsxq.com/load?code=...` 后返回授权 code。
+/// Windows/桌面端：在内嵌 WebviewWindow 中打开微信扫码页，等待跳转到
+/// `wx.zsxq.com/load?code=...` 后返回授权 code。
 #[cfg(desktop)]
 pub async fn open_qr_login(
     app: tauri::AppHandle,
@@ -106,41 +85,11 @@ pub async fn open_qr_login(
     result
 }
 
-#[cfg(target_os = "android")]
-pub async fn open_qr_login(
-    app: tauri::AppHandle,
-    qr_url: &str,
-    expected_state: &str,
-) -> Result<String, String> {
-    let _ = app;
-    let handle = ANDROID_HANDLE
-        .get()
-        .ok_or_else(|| "扫码登录窗口未初始化".to_string())?;
-    let value = handle
-        .run_mobile_plugin_async::<Value>("openQrLogin", serde_json::json!({ "url": qr_url }))
-        .await
-        .map_err(|e| format!("{e}"))?;
-    let code = value
-        .get("code")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    let state = value.get("state").and_then(Value::as_str).unwrap_or("");
-    if code.is_empty() {
-        return Err("未获取到微信授权码".to_string());
-    }
-    if !state.is_empty() && state != expected_state {
-        return Err("登录状态校验失败，请重新扫码".to_string());
-    }
-    Ok(code)
-}
-
-#[cfg(not(any(target_os = "android", desktop)))]
+#[cfg(not(desktop))]
 pub async fn open_qr_login(
     _app: tauri::AppHandle,
     _qr_url: &str,
     _expected_state: &str,
 ) -> Result<String, String> {
-    Err("当前平台不支持扫码登录".to_string())
+    Err("当前平台不支持扫码登录，请手动粘贴 Token".to_string())
 }
