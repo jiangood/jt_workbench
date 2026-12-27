@@ -107,6 +107,7 @@ export const api = {
     ttsNext: () => invoke('tts_next'),
     ttsSetVoice: (voice) => invoke('tts_set_voice', {voice: String(voice || '')}),
     ttsSetSleepTimer: (minutes) => invoke('tts_set_sleep_timer', {minutes}),
+    ttsSetKeepAwake: (enabled) => invoke('tts_set_keep_awake', {enabled: !!enabled}),
     ttsListVoices: () => invoke('tts_list_voices'),
     musicAutoLyrics: (id, overwrite = false) =>
         invoke('music_auto_lyrics', {id: id || null, overwrite: !!overwrite}),

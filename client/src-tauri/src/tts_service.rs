@@ -146,6 +146,16 @@ pub async fn tts_set_sleep_timer(minutes: i64) -> Result<(), String> {
     Ok(())
 }
 
+/// 桌面端听书播放时保持屏幕常亮；暂停/停止/结束时恢复系统原有息屏策略。
+#[tauri::command]
+pub async fn tts_set_keep_awake(enabled: bool) -> Result<(), String> {
+    #[cfg(desktop)]
+    crate::desktop::set_keep_awake(enabled);
+    #[cfg(not(desktop))]
+    let _ = enabled;
+    Ok(())
+}
+
 /// 读取系统语音引擎可用音色列表（Android 原生 TextToSpeech；Windows 由前端读取 speechSynthesis）。
 #[tauri::command]
 pub async fn tts_list_voices() -> Result<Value, String> {

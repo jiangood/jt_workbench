@@ -177,6 +177,56 @@ pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     }
 }
 
+/// 桌面端听书时保持屏幕常亮：开启时阻止系统关闭显示器/进入睡眠，关闭后恢复系统原有息屏策略。
+/// `SetThreadExecutionState` 的状态绑定在调用线程上，因此固定在一个后台线程中执行开启/恢复。
+#[cfg(target_os = "windows")]
+pub fn set_keep_awake(enabled: bool) {
+    use std::sync::mpsc::{self, Sender};
+    use std::sync::{Mutex, OnceLock};
+
+    const ES_CONTINUOUS: u32 = 0x8000_0000;
+    const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
+    const ES_DISPLAY_REQUIRED: u32 = 0x0000_0002;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetThreadExecutionState(es_flags: u32) -> u32;
+    }
+
+    static CHANNEL: OnceLock<Mutex<Option<Sender<bool>>>> = OnceLock::new();
+    let lock = CHANNEL.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<bool>();
+        let spawned = std::thread::Builder::new()
+            .name("jt-keep-awake".to_string())
+            .spawn(move || {
+                let mut active = false;
+                while let Ok(next) = rx.recv() {
+                    if next == active {
+                        continue;
+                    }
+                    active = next;
+                    let flags = if active {
+                        ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+                    } else {
+                        ES_CONTINUOUS
+                    };
+                    unsafe {
+                        SetThreadExecutionState(flags);
+                    }
+                }
+            });
+        Mutex::new(if spawned.is_ok() { Some(tx) } else { None })
+    });
+    if let Ok(guard) = lock.lock() {
+        if let Some(sender) = guard.as_ref() {
+            let _ = sender.send(enabled);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_keep_awake(_enabled: bool) {}
+
 /// 显示并聚焦主窗口（托盘点击/菜单、二次启动均复用）。
 pub fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {

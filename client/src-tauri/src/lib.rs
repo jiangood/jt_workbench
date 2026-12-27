@@ -220,6 +220,7 @@ pub fn run() {
             tts_service::tts_next,
             tts_service::tts_set_voice,
             tts_service::tts_set_sleep_timer,
+            tts_service::tts_set_keep_awake,
             tts_service::tts_list_voices,
             update::check_update,
             update::clear_update_cache,

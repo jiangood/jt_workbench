@@ -727,6 +727,8 @@ export class SpeechPlayer {
         this.listener = null
         this.listenerPromise = null
         this.web = null
+        this.keepAwake = false
+        this.keepAwakeSeq = 0
         this.android = isAndroidClient()
         this.onVisibilityChange = () => {
             if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
@@ -795,7 +797,23 @@ export class SpeechPlayer {
         }
     }
 
+    syncKeepAwake() {
+        if (this.android || !isTauriClient()) return
+        const enabled = this.active && !this.paused
+        if (enabled === this.keepAwake) return
+        const seq = this.keepAwakeSeq + 1
+        this.keepAwakeSeq = seq
+        this.keepAwake = enabled
+        Promise.resolve(api.ttsSetKeepAwake(enabled)).catch(() => {
+            // 调用失败时恢复标记，下次状态变化后重试
+            if (this.keepAwakeSeq === seq && this.keepAwake === enabled) {
+                this.keepAwake = !enabled
+            }
+        })
+    }
+
     emit() {
+        this.syncKeepAwake()
         try {
             this.onState?.(this.status)
         } catch {
