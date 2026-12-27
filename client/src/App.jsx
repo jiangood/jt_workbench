@@ -310,7 +310,7 @@ export default function App() {
                                     />
                                     <MusicMiniBar
                                         className="music-mini-header"
-                                        hidden={playerOpen}
+                                        hidden={playerOpen || speechActive}
                                         onOpen={() => {
                                             if (activeTrackId) setPlayerOpen(true);
                                         }}
@@ -324,7 +324,7 @@ export default function App() {
                                         aria-label={status.authorized ? '百度网盘已连接' : '尚未授权'}
                                     >
                                         <span className={`jt-status-dot ${status.authorized ? 'is-ok' : ''}`.trim()}/>
-                                        <span>{status.authorized ? '已连接' : '未授权'}</span>
+                                        <span className="jt-connection-label">{status.authorized ? '已连接' : '未授权'}</span>
                                     </Button>
                                 </div>
                             </div>

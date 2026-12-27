@@ -408,7 +408,7 @@ function ReminderEditorModal({open, item, onClose, onSave}) {
                                     addCustomOffset();
                                 }
                             }}
-                            slotProps={{htmlInput: {min: 1, max: 3650, step: 1}}}
+                            slotProps={{htmlInput: {min: 1, max: 3650, step: 1, 'aria-label': '自定义提前天数'}}}
                         />
                         <Button
                             variant="outlined"

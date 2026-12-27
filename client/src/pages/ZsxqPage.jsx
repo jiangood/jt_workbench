@@ -90,9 +90,20 @@ function RichText({raw}) {
     );
 }
 
-function MediaImage({mediaKey, alt = '图片', className = '', onClick}) {
+function MediaImage({mediaKey, alt = '图片', className = '', onClick, previewLabel}) {
     const src = mediaUrl(mediaKey);
     if (!src) return null;
+    const interactiveProps = onClick ? {
+        role: 'button',
+        tabIndex: 0,
+        'aria-label': previewLabel || `预览${alt}`,
+        onKeyDown: (event) => {
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            event.preventDefault();
+            event.stopPropagation();
+            onClick(event);
+        },
+    } : {};
     return (
         <img
             className={className}
@@ -100,6 +111,7 @@ function MediaImage({mediaKey, alt = '图片', className = '', onClick}) {
             alt={alt}
             loading="lazy"
             onClick={onClick}
+            {...interactiveProps}
         />
     );
 }
@@ -114,6 +126,7 @@ function ImageGrid({keys, onPreview, small = false}) {
                     key={`${key}-${index}`}
                     mediaKey={key}
                     alt={`图片 ${index + 1}`}
+                    previewLabel={`预览图片 ${index + 1}`}
                     className="zsxq-grid-image"
                     onClick={onPreview ? (event) => {
                         event.stopPropagation();
@@ -1350,6 +1363,7 @@ export default function ZsxqPage({onNavigate}) {
                             onChange={(event) => setKeyword(event.target.value || '')}
                             placeholder="搜索帖子内容"
                             slotProps={{
+                                htmlInput: {'aria-label': '搜索帖子内容'},
                                 input: {
                                     startAdornment: (
                                         <InputAdornment position="start">
@@ -1390,6 +1404,7 @@ export default function ZsxqPage({onNavigate}) {
                             onChange={(event) => setColumnKeyword(event.target.value || '')}
                             placeholder="搜索专栏名称 / 简介"
                             slotProps={{
+                                htmlInput: {'aria-label': '搜索专栏名称 / 简介'},
                                 input: {
                                     startAdornment: (
                                         <InputAdornment position="start">

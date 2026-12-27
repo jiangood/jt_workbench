@@ -61,6 +61,50 @@ export default function NowPlayingPlayer({onClose}) {
     const seekRef = React.useRef(null);
     const lyricsRef = React.useRef(null);
     const activeLineRef = React.useRef(null);
+    const overlayRef = React.useRef(null);
+
+    React.useEffect(() => {
+        const previous = document.activeElement;
+        overlayRef.current?.focus();
+        return () => {
+            if (previous && typeof previous.focus === 'function' && document.contains(previous)) {
+                try {
+                    previous.focus();
+                } catch {
+                    // 忽略已卸载元素的聚焦异常
+                }
+            }
+        };
+    }, []);
+
+    React.useEffect(() => {
+        const handleKeyDown = (event) => {
+            if (event.key !== 'Escape' || event.defaultPrevented) return;
+            if (showQueue) {
+                event.preventDefault();
+                setShowQueue(false);
+                return;
+            }
+            if (showSpeed) {
+                event.preventDefault();
+                setShowSpeed(false);
+                return;
+            }
+            if (showSleep) {
+                event.preventDefault();
+                setShowSleep(false);
+                return;
+            }
+            if (showFx) {
+                event.preventDefault();
+                setShowFx(false);
+                return;
+            }
+            onClose?.();
+        };
+        window.addEventListener('keydown', handleKeyDown);
+        return () => window.removeEventListener('keydown', handleKeyDown);
+    }, [showQueue, showSpeed, showSleep, showFx, onClose]);
 
     React.useEffect(() => {
         if (!track) onClose();
@@ -158,7 +202,7 @@ export default function NowPlayingPlayer({onClose}) {
     const openQueue = () => setShowQueue(true);
 
     return (
-        <div className="now-playing-overlay" role="dialog" aria-modal="true" aria-label="正在播放">
+        <div className="now-playing-overlay" role="dialog" aria-modal="true" aria-label="正在播放" tabIndex={-1} ref={overlayRef} style={{outline: 'none'}}>
             <div className="now-playing-inner">
                 <div className="now-playing-head">
                     <IconButton color="primary" className="reader-icon-btn" onClick={onClose} aria-label="收起播放器">
@@ -490,7 +534,7 @@ export default function NowPlayingPlayer({onClose}) {
                                         const ok = setAudioFxEnabled(!fx.enabled);
                                         if (!ok) setFxError('unsupported');
                                     }}
-                                    inputProps={{'aria-label': '启用音效'}}
+                                    slotProps={{input: {'aria-label': '启用音效'}}}
                                 />
                             )}
                         >

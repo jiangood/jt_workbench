@@ -1,5 +1,7 @@
 /* 全局样式与设计变量 */
 :root {
+    --jt-safe-top: env(safe-area-inset-top, 0px);
+    --jt-safe-bottom: env(safe-area-inset-bottom, 0px);
     --border: #e2e7e3;
     --panel: #ffffff;
     --bg: #f4f6f4;
@@ -13,6 +15,11 @@
     --danger-soft: #fdecea;
     --warn: #8a5a00;
     --warn-soft: #fff5dc;
+}
+/* Android edge-to-edge 下 WebView 可能拿不到 safe-area 环境变量，按系统栏最小高度兜底 */
+:root.jt-android {
+    --jt-safe-top: max(env(safe-area-inset-top, 0px), 24px);
+    --jt-safe-bottom: max(env(safe-area-inset-bottom, 0px), 16px);
 }
 
 * { box-sizing: border-box; }
@@ -29,7 +36,7 @@ code {
 .muted { color: var(--muted); }
 .small { font-size: 12px; }
 .hidden-file-input { display: none; }
-.link-btn { padding-left: 0; padding-right: 0; text-transform: none; }
+.link-btn.MuiButton-root { padding-left: 0; padding-right: 0; text-transform: none; }
 .confirm-text { font-size: 14px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* 自定义交互元素的可见键盘焦点 */
 .book-card:focus-visible,
@@ -52,13 +59,13 @@ code {
 
 /* 通用页面骨架 */
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
-.jt-icon-btn {
+.jt-icon-btn.MuiIconButton-root {
     width: 40px;
     height: 40px;
     margin: 0;
     padding: 0;
 }
-.jt-more-btn {
+.jt-more-btn.MuiIconButton-root {
     width: 40px;
     height: 40px;
     margin: 0;
@@ -167,23 +174,15 @@ code {
 .music-mini-btn.MuiIconButton-root { width: 34px; height: 34px; }
 @media (pointer: coarse) {
     .book-tool-btn { width: 40px; height: 40px; }
-    .music-mini-btn.MuiIconButton-root { width: 40px; height: 40px; }
+    .reader-icon-btn { width: 44px; height: 44px; }
+    .music-mini-btn.MuiIconButton-root { width: 44px; height: 44px; }
     .jt-header-btn { width: 44px; height: 44px; }
 }
-/* Android edge-to-edge 下 WebView 可能拿不到 safe-area 环境变量，按系统栏最小高度兜底 */
-.jt-android .reader-top,
-.jt-android .pdf-topbar {
-    padding-top: calc(4px + max(env(safe-area-inset-top, 0px), 24px));
-}
-.jt-android .jt-modal-header {
-    padding-top: calc(10px + max(env(safe-area-inset-top, 0px), 24px));
-}
-.jt-android .reader-bottom,
-.jt-android .pdf-bottom {
-    padding-bottom: calc(10px + max(env(safe-area-inset-bottom, 0px), 16px));
-}
-.jt-android .speech-global-toast {
-    top: calc(14px + max(env(safe-area-inset-top, 0px), 24px));
+/* Android edge-to-edge：安全区变量已通过 --jt-safe-top / --jt-safe-bottom 生效 */
+/* 桌面端迷你播放条固定于顶部右侧，为笔记页（非 .page-pad 骨架）预留空间 */
+@media (min-width: 900px) {
+    .jt-shell.has-mini .notes-layout { padding-top: 68px; }
+    .jt-shell.has-both-mini .notes-layout { padding-top: 104px; }
 }
 @media (prefers-reduced-motion: reduce) {
     .progress-fill, .music-mini-progress > div { transition: none; }

@@ -3,6 +3,7 @@ import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Checkbox from '@mui/material/Checkbox';
 import Chip from '@mui/material/Chip';
+import CircularProgress from '@mui/material/CircularProgress';
 import Divider from '@mui/material/Divider';
 import FormControlLabel from '@mui/material/FormControlLabel';
 import IconButton from '@mui/material/IconButton';
@@ -18,6 +19,7 @@ import AddIcon from '@mui/icons-material/Add';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
+import RefreshIcon from '@mui/icons-material/Refresh';
 import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
 import StarIcon from '@mui/icons-material/Star';
 import {api, errorText} from '../api.js';
@@ -727,9 +729,9 @@ export default function NotesPage({status}) {
                         className="jt-searchbar notes-search"
                         value={keyword}
                         onChange={(event) => setKeyword(event.target.value || '')}
-                        placeholder="搜索标题 / 当前笔记…"
+                        placeholder="搜索标题或内容"
                         slotProps={{
-                            htmlInput: {'aria-label': '搜索标题或当前笔记'},
+                            htmlInput: {'aria-label': '搜索标题或内容'},
                             input: {
                                 startAdornment: (
                                     <InputAdornment position="start">
@@ -739,9 +741,18 @@ export default function NotesPage({status}) {
                             },
                         }}
                     />
-                    <Button variant="outlined" size="small" onClick={() => loadIndex(true)} disabled={loading}>
-                        {loading ? '刷新中…' : '刷新'}
-                    </Button>
+                    <IconButton
+                        size="small"
+                        className="list-refresh-btn"
+                        onClick={() => loadIndex(true)}
+                        disabled={loading}
+                        title={loading ? '刷新中…' : '刷新笔记'}
+                        aria-label={loading ? '刷新中…' : '刷新笔记'}
+                    >
+                        {loading
+                            ? <CircularProgress size={16} color="inherit" aria-hidden="true"/>
+                            : <RefreshIcon fontSize="small"/>}
+                    </IconButton>
                     <Button variant="contained" size="small" onClick={newNote} disabled={view === VIEW_TRASH}>
                         新建
                     </Button>

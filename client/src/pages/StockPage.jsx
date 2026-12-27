@@ -18,6 +18,7 @@ import {api, errorText} from '../api.js';
 import {readCloudText} from '../cloudData.js';
 import {newId} from '../notes.js';
 import {ConfirmModal, Modal} from '../components/Modal.jsx';
+import {useAndroidBack} from '../useAndroidBack.js';
 import {
     CODE_PATTERN,
     SIGNAL_CFG,
@@ -241,7 +242,7 @@ function StockEditorModal({open, item, existingTags, onClose, onSave}) {
                                 checked={!!form.enabled}
                                 onChange={(e) => patch({enabled: e.target.checked})}
                                 disabled={saving}
-                                inputProps={{'aria-label': '启用自选股'}}
+                                slotProps={{input: {'aria-label': '启用自选股'}}}
                             />
                         )}
                     >
@@ -278,6 +279,12 @@ export default function StockPage({status}) {
     const [confirm, setConfirm] = useState(null);
     const [actionMenu, setActionMenu] = useState(null);
     const fileRef = useRef(emptyStockFile());
+
+    useAndroidBack(() => {
+        if (!actionMenu) return false;
+        setActionMenu(null);
+        return true;
+    }, {enabled: !!actionMenu});
 
     useEffect(() => {
         if (!message) return undefined;
@@ -691,24 +698,24 @@ export default function StockPage({status}) {
                         <table className="stock-table">
                             <thead>
                             <tr>
-                                <th>名称</th>
-                                <th>代码</th>
-                                <th>信号</th>
-                                <th>标签</th>
-                                <th>现价</th>
-                                <th>入场</th>
-                                <th>重仓</th>
-                                <th>止盈 1</th>
-                                <th>止盈 2</th>
-                                <th>年初</th>
-                                <th>股息率</th>
-                                <th>市盈率</th>
-                                <th>市净率</th>
-                                <th>控股股东</th>
-                                <th>实控人</th>
-                                <th>昨日</th>
-                                <th>更新</th>
-                                <th>操作</th>
+                                <th className="col-name">名称</th>
+                                <th className="col-code">代码</th>
+                                <th className="col-signal">信号</th>
+                                <th className="col-tags">标签</th>
+                                <th className="num col-price">现价</th>
+                                <th className="num">入场</th>
+                                <th className="num">重仓</th>
+                                <th className="num">止盈 1</th>
+                                <th className="num">止盈 2</th>
+                                <th className="num">年初</th>
+                                <th className="num">股息率</th>
+                                <th className="num">市盈率</th>
+                                <th className="num">市净率</th>
+                                <th className="col-shareholder">控股股东</th>
+                                <th className="col-controller">实控人</th>
+                                <th className="num">昨日</th>
+                                <th className="col-updated">更新</th>
+                                <th className="col-actions">操作</th>
                             </tr>
                             </thead>
                             <tbody>
@@ -718,17 +725,17 @@ export default function StockPage({status}) {
                                 const disabled = item.enabled === false;
                                 return (
                                     <tr key={item.id} className={disabled ? 'is-disabled' : ''}>
-                                        <td>
+                                        <td className="col-name">
                                             <div className="stock-name">{item.name || '—'}</div>
                                             {disabled ? <Chip size="small" label="停用" className="stock-status-chip"/> : null}
                                         </td>
-                                        <td className="mono">
+                                        <td className="mono col-code">
                                             {item.code
                                                 ? item.code.replace(/^(sh|sz|bj)/i, '')
                                                 : <Chip size="small" color="warning" label="待确认" className="stock-status-chip"/>}
                                         </td>
-                                        <td>{renderSignal(item)}</td>
-                                        <td>
+                                        <td className="col-signal">{renderSignal(item)}</td>
+                                        <td className="col-tags">
                                             <div className="stock-tags">
                                                 {splitTags(item.tag).map((tag) => (
                                                     <Chip
@@ -747,7 +754,7 @@ export default function StockPage({status}) {
                                                 ))}
                                             </div>
                                         </td>
-                                        <td>{renderPrice(item)}</td>
+                                        <td className="num col-price">{renderPrice(item)}</td>
                                         <td className="num">{fmtNum(item.entryPrice) || '—'}{renderDiff(item, item.entryPrice)}</td>
                                         <td className="num">{fmtNum(item.heavyPrice) || '—'}{renderDiff(item, item.heavyPrice)}</td>
                                         <td className="num tp">{fmtNum(item.tp1) || '—'}{item.tp1 && pd?.price >= item.tp1 ? ' ✓' : ''}</td>
@@ -756,13 +763,13 @@ export default function StockPage({status}) {
                                         <td className="num">{div != null ? `${fmtNum(div)}%` : '—'}</td>
                                         <td className="num">{fmtNum(pd?.pe) || '—'}</td>
                                         <td className="num">{fmtNum(pd?.pb) || '—'}</td>
-                                        <td className="text-cell">{item.controllingShareholder || '—'}</td>
-                                        <td className="text-cell">{item.actualController || '—'}</td>
+                                        <td className="text-cell col-shareholder">{item.controllingShareholder || '—'}</td>
+                                        <td className="text-cell col-controller">{item.actualController || '—'}</td>
                                         <td className={`num ${item.prevChg > 0 ? 'up' : (item.prevChg < 0 ? 'down' : '')}`}>
                                             {item.prevChg != null ? `${item.prevChg > 0 ? '+' : ''}${Number(item.prevChg).toFixed(2)}%` : '—'}
                                         </td>
-                                        <td className="small-cell">{item.updDate || '—'}</td>
-                                        <td>
+                                        <td className="small-cell col-updated">{item.updDate || '—'}</td>
+                                        <td className="col-actions">
                                             <div className="stock-row-actions">
                                                 <IconButton
                                                     size="small"

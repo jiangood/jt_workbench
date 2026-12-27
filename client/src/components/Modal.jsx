@@ -1,4 +1,4 @@
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import Button from '@mui/material/Button';
 import Dialog from '@mui/material/Dialog';
 import DialogActions from '@mui/material/DialogActions';
@@ -18,7 +18,7 @@ export function Modal({open, title, onClose, children, footer, width = 460, mask
     useAndroidBack(() => {
         onClose?.();
         return true;
-    }, {enabled: open && !!onClose, priority: 100});
+    }, {enabled: open, priority: 100});
     return (
         <Dialog
             open={open}
@@ -27,11 +27,20 @@ export function Modal({open, title, onClose, children, footer, width = 460, mask
             maxWidth={false}
             className={`jt-modal jt-modal-${width <= 380 ? 'sm' : 'md'} ${maskClassName}`.trim()}
             PaperProps={{
-                sx: {
-                    width: width <= 380 ? 'min(420px, 92vw)' : 'min(560px, 94vw)',
+                sx: fullScreen ? {
+                    width: '100%',
+                    height: '100%',
+                    maxWidth: 'none',
+                    maxHeight: 'none',
+                    m: 0,
+                    borderRadius: 0,
+                    display: 'flex',
+                    flexDirection: 'column',
+                } : {
+                    width: `min(${width}px, 94vw)`,
                     maxWidth: 'none',
                     maxHeight: '86vh',
-                    borderRadius: fullScreen ? 0 : '18px',
+                    borderRadius: '18px',
                     display: 'flex',
                     flexDirection: 'column',
                 },
@@ -44,7 +53,7 @@ export function Modal({open, title, onClose, children, footer, width = 460, mask
                     alignItems: 'center',
                     justifyContent: 'space-between',
                     gap: 1,
-                    pt: `calc(10px + env(safe-area-inset-top, 0px))`,
+                    pt: 'calc(10px + var(--jt-safe-top, 0px))',
                     pr: 1,
                 }}
             >
@@ -59,8 +68,8 @@ export function Modal({open, title, onClose, children, footer, width = 460, mask
                 <div className="jt-modal-body">{children}</div>
             </DialogContent>
             {footer ? (
-                <DialogActions className="jt-modal-footer" sx={{px: 0, py: 0, borderTop: '1px solid', borderColor: 'divider'}}>
-                    <div className="jt-modal-foot" style={{width: '100%'}}>{footer}</div>
+                <DialogActions className="jt-modal-footer" sx={{px: 0, pt: 0, pb: 'calc(10px + var(--jt-safe-bottom, 0px))', borderTop: '1px solid', borderColor: 'divider'}}>
+                    <div className="jt-modal-foot" style={{width: '100%', paddingBottom: 0}}>{footer}</div>
                 </DialogActions>
             ) : null}
         </Dialog>
@@ -70,33 +79,45 @@ export function Modal({open, title, onClose, children, footer, width = 460, mask
 export function PromptModal({open, title, label, initialValue = '', confirmText = '确定', busy = false, onCancel, onConfirm}) {
     const [value, setValue] = useState(initialValue || '');
     const [error, setError] = useState('');
+    const [pending, setPending] = useState(false);
+    const pendingRef = useRef(false);
     useEffect(() => {
         if (open) {
             setValue(initialValue || '');
             setError('');
+        } else {
+            pendingRef.current = false;
+            setPending(false);
         }
     }, [open, initialValue]);
+    const processing = busy || pending;
     const submit = async () => {
+        if (processing || pendingRef.current) return;
         const trimmed = value.trim();
         if (!trimmed) {
             setError('请输入内容');
             return;
         }
+        pendingRef.current = true;
+        setPending(true);
         try {
             await onConfirm(trimmed);
         } catch (err) {
             setError(typeof err === 'string' ? err : err?.message || String(err));
+        } finally {
+            pendingRef.current = false;
+            setPending(false);
         }
     };
     return (
         <Modal
             open={open}
             title={title}
-            onClose={busy ? undefined : onCancel}
+            onClose={processing ? undefined : onCancel}
             footer={(
                 <>
-                    <Button color="inherit" onClick={onCancel} disabled={busy}>取消</Button>
-                    <Button variant="contained" onClick={submit} disabled={busy}>{busy ? '处理中…' : confirmText}</Button>
+                    <Button color="inherit" onClick={onCancel} disabled={processing}>取消</Button>
+                    <Button variant="contained" onClick={submit} disabled={processing}>{processing ? '处理中…' : confirmText}</Button>
                 </>
             )}
         >
@@ -111,7 +132,7 @@ export function PromptModal({open, title, label, initialValue = '', confirmText 
                 onKeyDown={(event) => {
                     if (event.key === 'Enter' && !event.nativeEvent?.isComposing) submit();
                 }}
-                disabled={busy}
+                disabled={processing}
                 autoFocus
             />
             {error ? <div className="form-error" role="alert">{error}</div> : null}
@@ -120,16 +141,38 @@ export function PromptModal({open, title, label, initialValue = '', confirmText 
 }
 
 export function ConfirmModal({open, title, message, confirmText = '确定', danger = false, busy = false, onCancel, onConfirm}) {
+    const [pending, setPending] = useState(false);
+    const pendingRef = useRef(false);
+    useEffect(() => {
+        if (!open) {
+            pendingRef.current = false;
+            setPending(false);
+        }
+    }, [open]);
+    const processing = busy || pending;
+    const handleConfirm = async () => {
+        if (busy || pendingRef.current) return;
+        pendingRef.current = true;
+        setPending(true);
+        try {
+            await onConfirm?.();
+        } catch (err) {
+            console.error('确认操作失败', err);
+        } finally {
+            pendingRef.current = false;
+            setPending(false);
+        }
+    };
     return (
         <Modal
             open={open}
             title={title}
-            onClose={busy ? undefined : onCancel}
+            onClose={processing ? undefined : onCancel}
             footer={(
                 <>
-                    <Button color="inherit" onClick={onCancel} disabled={busy}>取消</Button>
-                    <Button color={danger ? 'error' : 'primary'} variant="contained" onClick={onConfirm} disabled={busy}>
-                        {busy ? '处理中…' : confirmText}
+                    <Button color="inherit" onClick={onCancel} disabled={processing}>取消</Button>
+                    <Button color={danger ? 'error' : 'primary'} variant="contained" onClick={handleConfirm} disabled={processing}>
+                        {processing ? '处理中…' : confirmText}
                     </Button>
                 </>
             )}
@@ -142,32 +185,44 @@ export function ConfirmModal({open, title, message, confirmText = '确定', dang
 export function PasswordModal({open, title, message, busy = false, onCancel, onConfirm}) {
     const [password, setPassword] = useState('');
     const [error, setError] = useState('');
+    const [pending, setPending] = useState(false);
+    const pendingRef = useRef(false);
     useEffect(() => {
         if (open) {
             setPassword('');
             setError('');
+        } else {
+            pendingRef.current = false;
+            setPending(false);
         }
     }, [open]);
+    const processing = busy || pending;
     const submit = async () => {
+        if (processing || pendingRef.current) return;
         if (!password) {
             setError('请输入密码');
             return;
         }
+        pendingRef.current = true;
+        setPending(true);
         try {
             await onConfirm(password);
         } catch (err) {
             setError(typeof err === 'string' ? err : err?.message || String(err));
+        } finally {
+            pendingRef.current = false;
+            setPending(false);
         }
     };
     return (
         <Modal
             open={open}
             title={title}
-            onClose={busy ? undefined : onCancel}
+            onClose={processing ? undefined : onCancel}
             footer={(
                 <>
-                    <Button color="inherit" onClick={onCancel} disabled={busy}>取消</Button>
-                    <Button variant="contained" onClick={submit} disabled={busy}>{busy ? '处理中…' : '解锁'}</Button>
+                    <Button color="inherit" onClick={onCancel} disabled={processing}>取消</Button>
+                    <Button variant="contained" onClick={submit} disabled={processing}>{processing ? '处理中…' : '解锁'}</Button>
                 </>
             )}
         >
@@ -183,7 +238,7 @@ export function PasswordModal({open, title, message, busy = false, onCancel, onC
                 onKeyDown={(event) => {
                     if (event.key === 'Enter' && !event.nativeEvent?.isComposing) submit();
                 }}
-                disabled={busy}
+                disabled={processing}
                 placeholder="输入密码"
                 autoFocus
             />

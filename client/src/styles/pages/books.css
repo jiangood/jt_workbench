@@ -1,9 +1,9 @@
 /* 书籍 */
 .books-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
 .books-search { order: 1; flex: 1 1 220px; max-width: 360px; min-width: 0; }
-.books-toolbar-end { order: 2; display: flex; align-items: center; gap: 8px; margin-left: auto; }
-.books-filter { order: 3; flex: 0 0 100%; width: 100%; }
-.books-filter .MuiToggleButton-root { flex: 1 1 0; min-height: 36px; padding: 6px 10px; font-size: 13px; }
+.books-toolbar-end { order: 3; display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.books-filter { order: 2; flex: 0 0 auto; width: auto; max-width: 100%; }
+.books-filter .MuiToggleButton-root { flex: 0 0 auto; min-width: 76px; min-height: 36px; padding: 6px 12px; font-size: 13px; }
 .books-sort { display: flex; align-items: center; gap: 6px; }
 .books-sort-dir, .netdisk-sort-dir { width: 36px; height: 36px; margin: 0; }
 .books-sort-dir.MuiButton-root { width: 36px; height: 36px; min-width: 36px; min-height: 36px; padding: 0; }
@@ -30,7 +30,7 @@
     color: #fff;
     background: linear-gradient(155deg, var(--cover-a, #4a8f76), var(--cover-b, #2c5a49));
 }
-.book-cover-format { font-size: 9px; font-weight: 600; letter-spacing: 0.12em; opacity: 0.8; }
+.book-cover-format { font-size: 10px; font-weight: 600; letter-spacing: 0.12em; opacity: 0.8; }
 .book-cover-title { font-size: 13px; font-weight: 600; line-height: 1.35; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; word-break: break-word; }
 .book-cover-progress { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: rgba(255, 255, 255, 0.3); }
 .book-cover-progress > span { display: block; height: 100%; background: rgba(255, 255, 255, 0.92); }
@@ -39,7 +39,7 @@
 .book-cover-caching { inset: 0; flex-direction: column; }
 .book-info { padding: 6px 2px 0; min-width: 0; }
 .book-title { font-size: 13px; font-weight: 600; line-height: 1.35; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; word-break: break-word; }
-.book-meta { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-top: 2px; font-size: 11px; color: var(--muted); }
+.book-meta { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-top: 2px; font-size: 12px; color: var(--muted); }
 .book-progress { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .book-progress-reading { color: var(--accent); }
 .book-progress-read { color: #4a617d; }
@@ -58,10 +58,16 @@
 
 /* 书籍响应式 */
 @media (max-width: 760px) {
-    .book-grid { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 14px 10px; }
+    .book-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 14px 12px; }
+    .books-search { max-width: none; }
+    .books-filter { flex: 1 1 100%; width: 100%; max-width: none; }
+    .books-filter .MuiToggleButton-root { flex: 1 1 0; min-width: 0; }
+    .book-card-actions .book-tool-download { display: none; }
+    .book-tool-btn.MuiIconButton-root { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
     .book-cover-title { font-size: 12px; }
     .book-title { font-size: 12px; }
 }
 @media (pointer: coarse) {
-    .book-tool-btn.MuiIconButton-root { width: 40px; height: 40px; min-width: 40px; min-height: 40px; }
+    .book-tool-btn { width: 44px; height: 44px; }
+    .book-tool-btn.MuiIconButton-root { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
 }

@@ -1,5 +1,5 @@
 /* 设置 */
-.settings-page { max-width: 880px; }
+.settings-page { max-width: 1040px; }
 .settings-section.MuiPaper-root { margin: 0 0 14px; border: 1px solid var(--border); border-radius: 14px; overflow: hidden; background: var(--panel); }
 .settings-list.MuiList-root { padding: 0; }
 .settings-list-header.MuiListSubheader-root {

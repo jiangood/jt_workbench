@@ -85,8 +85,8 @@
 .jt-page-host { display: flex; flex-direction: column; height: 100%; min-height: 100%; }
 
 .jt-shell .jt-mobile-header, .jt-shell .jt-mobile-footer { display: none; }
-.jt-main .jt-mobile-toolbar { min-height: auto; padding: env(safe-area-inset-top, 0px) 0 0; }
-.jt-mobile-bar { display: flex; align-items: center; gap: 8px; padding: 0 12px; min-height: var(--jt-mobile-bar-height); }
+.jt-main .jt-mobile-toolbar { width: 100%; max-width: 100%; min-height: auto; padding: var(--jt-safe-top) 0 0; }
+.jt-mobile-bar { display: flex; align-items: center; gap: 8px; width: 100%; max-width: 100%; min-width: 0; padding: 0 12px; min-height: var(--jt-mobile-bar-height); }
 .jt-mobile-brand { display: flex; align-items: center; gap: 8px; min-width: 0; flex-shrink: 0; }
 .jt-mobile-brand .brand-mark { width: 32px; height: 32px; }
 .jt-mobile-brand .jt-brand-text { min-width: 0; }
@@ -104,6 +104,7 @@
 .jt-sidebar .jt-header-btn.is-active,
 .jt-mobile-header .jt-header-btn.is-active { color: var(--accent); }
 .jt-shell .jt-connection-btn {
+    flex-shrink: 0;
     min-height: 36px;
     height: 36px;
     margin: 0;
@@ -125,8 +126,8 @@
 .jt-splash-status { display: flex; align-items: center; gap: 8px; }
 
 .jt-shell .jt-tabbar {
-    height: calc(var(--jt-tabbar-height) + env(safe-area-inset-bottom, 0px));
-    padding-bottom: env(safe-area-inset-bottom, 0px);
+    height: calc(var(--jt-tabbar-height) + var(--jt-safe-bottom));
+    padding-bottom: var(--jt-safe-bottom);
     background: var(--panel);
     border-top: 1px solid var(--border);
 }
@@ -178,4 +179,14 @@
 
 @media (max-width: 420px) {
     .jt-mobile-brand .jt-brand-text { display: none; }
+    .jt-mobile-bar { gap: 6px; padding: 0 8px; }
+    .jt-mobile-actions { gap: 4px; }
+    .jt-shell .jt-connection-btn {
+        width: 44px;
+        min-width: 44px;
+        padding: 0;
+        gap: 0;
+        justify-content: center;
+    }
+    .jt-shell .jt-connection-btn > .jt-connection-label { display: none; }
 }
