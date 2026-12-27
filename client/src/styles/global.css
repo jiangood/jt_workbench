@@ -1,21 +1,100 @@
-/* 全局样式与设计变量 */
+/* 全局样式与设计变量（亮色 / 跟随系统暗色） */
 :root {
     --jt-safe-top: env(safe-area-inset-top, 0px);
     --jt-safe-bottom: env(safe-area-inset-bottom, 0px);
-    --border: #e2e7e3;
+
+    /* 表面与文字 */
+    --bg: #f2f5f3;
     --panel: #ffffff;
-    --bg: #f4f6f4;
-    --panel-soft: #f7f9f8;
-    --text: #1f2a24;
-    --muted: #5a6a61;
+    --panel-soft: #f6f9f7;
+    --panel-hover: #edf4f0;
+    --text: #17231d;
+    --text-soft: #2f4036;
+    --muted: #5d6e64;
+
+    /* 品牌与语义色 */
     --accent: #1f6f54;
-    --accent-strong: #1b624a;
-    --accent-soft: #e7f3ed;
-    --danger: #c0392b;
-    --danger-soft: #fdecea;
+    --accent-hover: #195c46;
+    --accent-strong: #185a45;
+    --accent-soft: #e3f1ea;
+    --accent-border: rgba(31, 111, 84, 0.22);
+    --on-accent: #ffffff;
+    --danger: #bf3b2c;
+    --danger-soft: #fcebe8;
+    --danger-border: rgba(191, 59, 44, 0.22);
     --warn: #8a5a00;
-    --warn-soft: #fff5dc;
+    --warn-soft: #fdf3dc;
+    --warn-border: rgba(166, 106, 0, 0.24);
+    --success: #2a8a58;
+    --info: #3d6d8f;
+    --owner: #c55a80;
+    --up: #d1242f;
+    --down: #16794a;
+
+    /* 边框、徽标与浮层 */
+    --border: #dfe6e1;
+    --border-strong: #cbd7cf;
+    --badge-bg: #edf2ee;
+    --badge-fg: #3c5146;
+    --scrim: rgba(12, 20, 15, 0.46);
+    --toast-bg: rgba(22, 36, 29, 0.92);
+    --toast-fg: #ffffff;
+    --log-bg: #10201a;
+    --log-fg: #d5e8de;
+
+    /* 阴影与焦点 */
+    --shadow-sm: 0 1px 2px rgba(16, 32, 24, 0.05), 0 2px 8px rgba(16, 32, 24, 0.04);
+    --shadow-md: 0 6px 20px rgba(16, 32, 24, 0.08), 0 1px 3px rgba(16, 32, 24, 0.05);
+    --shadow-lg: 0 22px 56px rgba(12, 24, 18, 0.18);
+    --focus-ring: rgba(31, 111, 84, 0.35);
+    --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
 }
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bg: #0e1411;
+        --panel: #151d19;
+        --panel-soft: #1a241f;
+        --panel-hover: #1f2b25;
+        --text: #e8f0eb;
+        --text-soft: #c7d5cc;
+        --muted: #9db0a5;
+
+        --accent: #49b88e;
+        --accent-hover: #5ac79d;
+        --accent-strong: #7adbb5;
+        --accent-soft: rgba(73, 184, 142, 0.16);
+        --accent-border: rgba(73, 184, 142, 0.34);
+        --on-accent: #04180f;
+        --danger: #f08074;
+        --danger-soft: rgba(240, 128, 116, 0.14);
+        --danger-border: rgba(240, 128, 116, 0.32);
+        --warn: #e7b25a;
+        --warn-soft: rgba(231, 178, 90, 0.14);
+        --warn-border: rgba(231, 178, 90, 0.3);
+        --success: #57c98f;
+        --info: #7cb3d6;
+        --owner: #e38aa9;
+        --up: #f97066;
+        --down: #3ecf8e;
+
+        --border: #27342d;
+        --border-strong: #38493f;
+        --badge-bg: #1f2b25;
+        --badge-fg: #b9cbc1;
+        --scrim: rgba(0, 0, 0, 0.62);
+        --toast-bg: #273a31;
+        --toast-fg: #ecf4ef;
+        --log-bg: #0a120f;
+        --log-fg: #cfe5d9;
+
+        --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+        --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.4);
+        --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.55);
+        --focus-ring: rgba(73, 184, 142, 0.45);
+    }
+}
+
 /* Android edge-to-edge 下 WebView 可能拿不到 safe-area 环境变量，按系统栏最小高度兜底 */
 :root.jt-android {
     --jt-safe-top: max(env(safe-area-inset-top, 0px), 24px);
@@ -24,36 +103,65 @@
 
 * { box-sizing: border-box; }
 html, body, #root { width: 100%; height: 100%; margin: 0; }
-body { overflow: hidden; font-size: 14px; line-height: 1.5; }
-code {
+html { -webkit-text-size-adjust: 100%; }
+body {
+    overflow: hidden;
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--text);
+    background: var(--bg);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+}
+::selection { background: var(--accent-soft); color: var(--accent-strong); }
+* { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }
+*::-webkit-scrollbar-track { background: transparent; }
+
+code, pre {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 12px;
+}
+code {
     background: var(--panel-soft);
     border: 1px solid var(--border);
-    border-radius: 5px;
-    padding: 1px 5px;
+    border-radius: 6px;
+    padding: 1px 6px;
+    color: var(--text-soft);
 }
+a { color: var(--accent); }
 .muted { color: var(--muted); }
 .small { font-size: 12px; }
 .hidden-file-input { display: none; }
 .link-btn.MuiButton-root { padding-left: 0; padding-right: 0; text-transform: none; }
 .confirm-text { font-size: 14px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+
 /* 自定义交互元素的可见键盘焦点 */
 .book-card:focus-visible,
 .folder:focus-visible,
 .music-mini-body:focus-visible,
 .speech-model-voice:focus-visible,
 .speech-settings-choice:focus-visible,
+.side-item.folder:focus-visible,
+.jt-tabbar .MuiBottomNavigationAction-root:focus-visible,
 [role="button"]:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
+}
+.MuiButtonBase-root:focus-visible,
+.MuiButton-root:focus-visible,
+.MuiIconButton-root:focus-visible,
+.MuiListItemButton-root:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
 }
 
 /* MUI 控件轻量修正 */
 .jt-input { width: 100%; }
 .jt-select { min-width: 0; }
 .jt-searchbar { min-width: 0; }
-.jt-modal-body { padding: 8px 16px 14px; }
+.jt-modal-body { padding: 10px 16px 14px; }
 .jt-modal-foot { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 10px 14px; }
 .moss-section-head > .MuiButton-root { flex-shrink: 0; white-space: nowrap; }
 
@@ -80,8 +188,8 @@ code {
     white-space: normal;
     border-radius: 6px;
     padding: 2px 7px;
-    background: #eef2ef;
-    color: #43594d;
+    background: var(--badge-bg);
+    color: var(--badge-fg);
     border: 1px solid var(--border);
 }
 .list-state {
@@ -99,20 +207,48 @@ code {
 .list-state-card {
     background: var(--panel);
     border: 1px solid var(--border);
-    border-radius: 14px;
+    border-radius: 16px;
+    box-shadow: var(--shadow-sm);
     margin-bottom: 14px;
 }
 .list-state-icon { font-size: 30px; color: var(--muted); }
 .list-state-title { font-size: 15px; font-weight: 600; color: var(--text); }
-.page-pad { width: 100%; max-width: 1040px; margin: 0 auto; padding: 20px 24px 36px; }
-.page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
-.page-header h2 { margin: 0 0 4px; font-size: 22px; font-weight: 700; }
-.page-header p { margin: 0; font-size: 13px; }
-.banner { padding: 9px 12px; border-radius: 9px; margin-bottom: 10px; font-size: 13px; border: 1px solid transparent; }
-.banner.error { background: var(--danger-soft); color: var(--danger); border-color: rgba(192, 57, 43, 0.18); }
-.banner.info { background: var(--accent-soft); color: var(--accent-strong); border-color: rgba(31, 111, 84, 0.18); }
-.banner.warn { background: var(--warn-soft); color: var(--warn); border-color: rgba(166, 106, 0, 0.18); }
-.field-hint { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.page-pad {
+    width: 100%;
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 24px 28px 40px;
+}
+.page-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+    margin-bottom: 18px;
+}
+.page-header h2 {
+    margin: 0 0 4px;
+    font-size: 24px;
+    font-weight: 700;
+    line-height: 1.25;
+    letter-spacing: -0.01em;
+    color: var(--text);
+}
+.page-header p { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.55; }
+.page-header code { font-size: 11.5px; }
+.banner {
+    padding: 10px 14px;
+    border-radius: 12px;
+    margin-bottom: 12px;
+    font-size: 13px;
+    line-height: 1.55;
+    border: 1px solid transparent;
+}
+.banner.error { background: var(--danger-soft); color: var(--danger); border-color: var(--danger-border); }
+.banner.info { background: var(--accent-soft); color: var(--accent-strong); border-color: var(--accent-border); }
+.banner.warn { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-border); }
+.field-hint { color: var(--muted); font-size: 12px; line-height: 1.55; }
 .form-error { color: var(--danger); font-size: 12px; margin-top: 6px; }
 .moss-section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
 .moss-section-head h3 { margin: 0 0 2px; font-size: 15px; }
@@ -136,9 +272,17 @@ code {
     padding: 32px 16px;
     text-align: center;
     color: var(--muted);
-    border: 1px dashed var(--border);
-    border-radius: 14px;
+    border: 1px dashed var(--border-strong);
+    border-radius: 18px;
     background: var(--panel);
+}
+.empty-panel h2 { margin: 0; font-size: 18px; color: var(--text); }
+
+/* 页面进入动效（尊重减少动效偏好） */
+.jt-page-host > * { animation: jt-page-enter 0.2s var(--ease); }
+@keyframes jt-page-enter {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: none; }
 }
 
 /* 自定义加载指示 */
@@ -146,7 +290,7 @@ code {
     display: inline-block;
     width: 18px;
     height: 18px;
-    border: 2px solid rgba(31, 111, 84, 0.25);
+    border: 2px solid var(--accent-border);
     border-top-color: var(--accent);
     border-radius: 50%;
     animation: jt-spin 0.8s linear infinite;
@@ -158,9 +302,9 @@ code {
 
 /* 通用响应式 */
 @media (max-width: 760px) {
-    .page-pad { padding: 14px 14px 28px; }
-    .page-header { flex-direction: column; align-items: stretch; gap: 8px; margin-bottom: 10px; }
-    .page-header h2 { font-size: 20px; }
+    .page-pad { padding: 16px 14px 30px; }
+    .page-header { flex-direction: column; align-items: stretch; gap: 10px; margin-bottom: 14px; }
+    .page-header h2 { font-size: 21px; }
     .books-search, .music-search, .zsxq-search, .stock-search, .reminders-search, .notes-search { max-width: none; }
     .form-grid { grid-template-columns: 1fr; }
 }
@@ -187,4 +331,5 @@ code {
 @media (prefers-reduced-motion: reduce) {
     .progress-fill, .music-mini-progress > div { transition: none; }
     .spinner { animation-duration: 2.4s; }
+    .jt-page-host > * { animation: none; }
 }

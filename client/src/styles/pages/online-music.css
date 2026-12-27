@@ -9,7 +9,7 @@
 .online-quality { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); }
 .online-quality-select.MuiSelect-root { min-width: 180px; }
 .online-results { display: flex; flex-direction: column; gap: 6px; max-height: 46vh; overflow-y: auto; }
-.online-result-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 9px; }
+.online-result-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel-soft); }
 .online-result-main { flex: 1; min-width: 0; }
 .online-result-title-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .online-result-title { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
@@ -18,9 +18,9 @@
 .online-source-badge, .online-paid-badge { font-size: 10px; padding: 1px 6px; border-radius: 4px; background: var(--panel-soft); border: 1px solid var(--border); color: var(--muted); }
 .online-paid-badge { background: var(--warn-soft); color: var(--warn); }
 .online-empty { padding: 24px; text-align: center; color: var(--muted); font-size: 13px; display: flex; align-items: center; justify-content: center; gap: 8px; }
-.online-current { padding: 10px 12px; background: var(--panel-soft); border: 1px solid var(--border); border-radius: 9px; display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.online-current { padding: 10px 12px; background: var(--panel-soft); border: 1px solid var(--border); border-radius: 12px; display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
 .online-current-title { font-weight: 600; font-size: 13px; }
 .online-progress { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .online-progress-track.MuiLinearProgress-root { flex: 1 0 100%; height: 5px; border-radius: 3px; }
-.online-confirm { padding: 10px 12px; background: var(--warn-soft); border: 1px solid rgba(166, 106, 0, 0.25); border-radius: 9px; font-size: 12px; display: flex; flex-direction: column; gap: 8px; }
+.online-confirm { padding: 10px 12px; background: var(--warn-soft); border: 1px solid var(--warn-border); border-radius: 10px; font-size: 12px; display: flex; flex-direction: column; gap: 8px; }
 .online-confirm-actions { display: flex; gap: 8px; justify-content: flex-end; }

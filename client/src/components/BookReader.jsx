@@ -448,6 +448,9 @@ function themeStyle(theme) {
         '--reader-sub': theme.sub,
         '--reader-border': theme.border,
         '--reader-panel': theme.panel,
+        '--reader-accent': theme.accent || '#1f6f54',
+        '--reader-accent-soft': theme.accentSoft || 'rgba(31, 111, 84, 0.12)',
+        '--reader-highlight-blend': theme.highlightBlend || 'multiply',
     };
 }
 

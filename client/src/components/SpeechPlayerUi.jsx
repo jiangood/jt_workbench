@@ -11,17 +11,19 @@ import {
     toggleSpeechPlayback,
     useSpeechPlayer,
 } from '../speechPlayer.js';
-import {READER_THEME} from '../books.js';
+import {themeByKey} from '../books.js';
 import {formatSleepRemaining} from '../speech.js';
 
 function readerThemeStyle(theme) {
-    const active = theme || READER_THEME;
+    const active = theme || themeByKey();
     return {
         '--reader-bg': active.bg,
         '--reader-fg': active.fg,
         '--reader-sub': active.sub,
         '--reader-border': active.border,
         '--reader-panel': active.panel,
+        '--reader-accent': active.accent || '#1f6f54',
+        '--reader-accent-soft': active.accentSoft || 'rgba(31, 111, 84, 0.12)',
     };
 }
 

@@ -234,6 +234,7 @@ export default function App() {
                 </div>
 
                 <div className="jt-side-nav">
+                    <div className="jt-side-label">工作台</div>
                     <List disablePadding>
                         {navPages.map((item) => {
                             const Icon = item.icon;

@@ -1,8 +1,8 @@
 /* 应用外壳（移动优先 + 桌面侧栏） */
 :root {
-    --jt-sidebar-width: 224px;
-    --jt-mobile-bar-height: 56px;
-    --jt-tabbar-height: 58px;
+    --jt-sidebar-width: 236px;
+    --jt-mobile-bar-height: 58px;
+    --jt-tabbar-height: 62px;
 }
 
 .jt-shell.app-shell {
@@ -11,15 +11,17 @@
     width: 100%;
     height: 100%;
     background: var(--bg);
+    color: var(--text);
     overflow: hidden;
 }
 
+/* ---------- 桌面侧栏 ---------- */
 .jt-sidebar {
     width: var(--jt-sidebar-width);
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
-    padding: 16px 12px 12px;
+    padding: 18px 12px 12px;
     background: var(--panel);
     border-right: 1px solid var(--border);
     color: var(--text);
@@ -29,67 +31,114 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 2px 6px 16px;
+    padding: 2px 6px 18px;
 }
 
 .brand-mark {
-    width: 34px;
-    height: 34px;
+    width: 36px;
+    height: 36px;
     flex-shrink: 0;
     display: block;
-    border-radius: 9px;
+    border-radius: 10px;
+    box-shadow: var(--shadow-sm);
 }
 
 .jt-brand-text { min-width: 0; flex: 1; }
-.jt-brand-title { font-size: 15px; font-weight: 700; line-height: 1.3; }
-.jt-brand-sub { font-size: 11px; color: var(--muted); }
+.jt-brand-title { font-size: 15px; font-weight: 700; line-height: 1.3; letter-spacing: 0.01em; }
+.jt-brand-sub { margin-top: 1px; font-size: 11px; color: var(--muted); }
 
-.jt-side-nav { flex: 1; overflow: auto; }
+.jt-side-label {
+    padding: 0 12px 8px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+    text-transform: uppercase;
+}
+
+.jt-side-nav { flex: 1; min-height: 0; overflow: auto; }
 .jt-shell .jt-nav-item {
-    margin-bottom: 3px;
+    position: relative;
+    margin-bottom: 4px;
     padding: 0 12px;
     min-height: 44px;
     border-radius: 12px;
     background: transparent;
-    color: #3a4a41;
+    color: var(--text-soft);
     font-size: 14px;
+    font-weight: 500;
+    transition: background-color 0.16s var(--ease), color 0.16s var(--ease);
 }
-.jt-shell .jt-nav-item:hover { background: #f1f6f3; }
-.jt-shell .jt-nav-item.is-active { background: var(--accent-soft); color: var(--accent-strong); }
+.jt-shell .jt-nav-item:hover { background: var(--panel-hover); }
+.jt-shell .jt-nav-item.is-active { background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; }
 .jt-shell .jt-nav-item.is-active:hover { background: var(--accent-soft); }
-.jt-shell .jt-nav-item .jt-nav-icon { min-width: 30px; color: var(--accent); }
-.jt-shell .jt-nav-item .MuiSvgIcon-root { font-size: 20px; }
+.jt-shell .jt-nav-item.is-active::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 11px;
+    bottom: 11px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--accent);
+}
+.jt-shell .jt-nav-item .jt-nav-icon { min-width: 32px; color: var(--muted); }
+.jt-shell .jt-nav-item:hover .jt-nav-icon { color: var(--text-soft); }
+.jt-shell .jt-nav-item.is-active .jt-nav-icon { color: var(--accent); }
+.jt-shell .jt-nav-item .MuiSvgIcon-root { font-size: 21px; }
 .jt-shell .jt-nav-item .MuiListItemText-primary { font-size: 14px; font-weight: inherit; line-height: 1.4; color: inherit; }
 .jt-shell .jt-nav-item.is-active .MuiListItemText-primary { font-weight: 600; }
 
 .jt-side-foot { padding-top: 10px; border-top: 1px solid var(--border); }
 .jt-side-status { margin-top: 8px; }
 .jt-shell .jt-status-item {
-    min-height: 36px;
-    padding: 4px 10px;
+    min-height: 40px;
+    padding: 6px 12px;
     gap: 8px;
-    border-radius: 10px;
-    background: #f4f7f5;
+    border-radius: 12px;
+    background: var(--panel-soft);
+    border: 1px solid var(--border);
     color: var(--muted);
     font-size: 12px;
+    transition: background-color 0.16s var(--ease), border-color 0.16s var(--ease);
 }
-.jt-shell .jt-status-item:hover { background: #eaf1ed; }
+.jt-shell .jt-status-item:hover { background: var(--panel-hover); border-color: var(--border-strong); }
 .jt-shell .jt-status-item .MuiListItemText-root { margin: 0; }
 .jt-shell .jt-status-item .MuiListItemText-primary { font-size: 12px; color: inherit; line-height: 1.4; }
-.jt-status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #d09a3e; flex-shrink: 0; }
-.jt-status-dot.is-ok { background: #2f9e6b; }
+.jt-status-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--warn);
+    flex-shrink: 0;
+    box-shadow: 0 0 0 3px var(--warn-soft);
+}
+.jt-status-dot.is-ok { background: var(--success); box-shadow: 0 0 0 3px var(--accent-soft); }
 
+/* ---------- 主区域 ---------- */
 .jt-main { position: relative; flex: 1; min-width: 0; height: 100%; overflow: hidden; }
 .jt-page { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; background: var(--bg); }
 .jt-content { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; background: var(--bg); }
 .jt-page-host { display: flex; flex-direction: column; height: 100%; min-height: 100%; }
 
+/* ---------- 移动端顶栏 ---------- */
 .jt-shell .jt-mobile-header, .jt-shell .jt-mobile-footer { display: none; }
 .jt-main .jt-mobile-toolbar { width: 100%; max-width: 100%; min-height: auto; padding: var(--jt-safe-top) 0 0; }
-.jt-mobile-bar { display: flex; align-items: center; gap: 8px; width: 100%; max-width: 100%; min-width: 0; padding: 0 12px; min-height: var(--jt-mobile-bar-height); }
+.jt-mobile-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    padding: 0 12px;
+    min-height: var(--jt-mobile-bar-height);
+}
 .jt-mobile-brand { display: flex; align-items: center; gap: 8px; min-width: 0; flex-shrink: 0; }
-.jt-mobile-brand .brand-mark { width: 32px; height: 32px; }
+.jt-mobile-brand .brand-mark { width: 32px; height: 32px; border-radius: 9px; }
 .jt-mobile-brand .jt-brand-text { min-width: 0; }
+.jt-mobile-brand .jt-brand-title { font-size: 14px; }
 .jt-mobile-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex: 1; min-width: 0; }
 .jt-sidebar .jt-header-btn,
 .jt-mobile-header .jt-header-btn {
@@ -101,6 +150,8 @@
     padding: 0;
     color: var(--muted);
 }
+.jt-sidebar .jt-header-btn:hover,
+.jt-mobile-header .jt-header-btn:hover { background: var(--panel-hover); color: var(--text); }
 .jt-sidebar .jt-header-btn.is-active,
 .jt-mobile-header .jt-header-btn.is-active { color: var(--accent); }
 .jt-shell .jt-connection-btn {
@@ -108,39 +159,62 @@
     min-height: 36px;
     height: 36px;
     margin: 0;
-    padding: 0 10px;
-    gap: 6px;
+    padding: 0 12px;
+    gap: 7px;
     border-radius: 999px;
-    background: #f4f7f5;
+    background: var(--panel-soft);
+    border: 1px solid var(--border);
     color: var(--muted);
     font-size: 12px;
     font-weight: 600;
     line-height: 1;
     white-space: nowrap;
 }
-.jt-shell .jt-connection-btn:hover { background: #eaf1ed; }
+.jt-shell .jt-connection-btn:hover { background: var(--panel-hover); border-color: var(--border-strong); }
 
+/* ---------- 启动页 ---------- */
 .jt-splash { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; background: var(--bg); }
-.jt-splash-card { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 28px 34px; background: var(--panel); border-radius: 18px; text-align: center; }
-.jt-splash-card .brand-mark { width: 56px; height: 56px; border-radius: 14px; }
+.jt-splash-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: 30px 36px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 22px;
+    box-shadow: var(--shadow-md);
+    text-align: center;
+}
+.jt-splash-card .brand-mark { width: 56px; height: 56px; border-radius: 15px; }
 .jt-splash-status { display: flex; align-items: center; gap: 8px; }
 
+/* ---------- 移动端底部导航 ---------- */
 .jt-shell .jt-tabbar {
     height: calc(var(--jt-tabbar-height) + var(--jt-safe-bottom));
     padding-bottom: var(--jt-safe-bottom);
     background: var(--panel);
     border-top: 1px solid var(--border);
+    box-shadow: 0 -4px 16px rgba(12, 24, 18, 0.04);
 }
 .jt-shell .jt-tabbar .MuiBottomNavigationAction-root {
     min-width: 0;
-    min-height: 44px;
-    padding: 4px 4px 0;
+    min-height: 48px;
+    padding: 6px 2px 4px;
     color: var(--muted);
     font-size: 11px;
+    gap: 2px;
 }
 .jt-shell .jt-tabbar .MuiBottomNavigationAction-root.Mui-selected { color: var(--accent); }
-.jt-shell .jt-tabbar .MuiBottomNavigationAction-root .MuiSvgIcon-root { font-size: 22px; }
-.jt-shell .jt-tabbar .MuiBottomNavigationAction-label { font-size: 11px; margin-top: 2px; line-height: 1.2; }
+.jt-shell .jt-tabbar .MuiBottomNavigationAction-root .MuiSvgIcon-root {
+    font-size: 22px;
+    padding: 4px 14px;
+    border-radius: 999px;
+    box-sizing: content-box;
+    transition: background-color 0.18s var(--ease), color 0.18s var(--ease);
+}
+.jt-shell .jt-tabbar .MuiBottomNavigationAction-root.Mui-selected .MuiSvgIcon-root { background: var(--accent-soft); }
+.jt-shell .jt-tabbar .MuiBottomNavigationAction-label { font-size: 11px; margin-top: 0; line-height: 1.2; }
 .jt-shell .jt-tabbar .MuiBottomNavigationAction-label.Mui-selected { font-size: 11px; font-weight: 600; }
 
 @media (max-width: 899px) {
@@ -162,8 +236,8 @@
         min-width: 44px;
         min-height: 44px;
     }
-    .jt-shell .jt-connection-btn { height: 44px; min-height: 44px; }
-    .jt-shell .jt-tabbar .MuiBottomNavigationAction-root { min-height: 48px; }
+    .jt-shell .jt-connection-btn { height: 40px; min-height: 40px; }
+    .jt-shell .jt-tabbar .MuiBottomNavigationAction-root { min-height: 52px; }
 }
 
 @media (pointer: coarse) {
@@ -189,4 +263,10 @@
         justify-content: center;
     }
     .jt-shell .jt-connection-btn > .jt-connection-label { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .jt-shell .jt-nav-item,
+    .jt-shell .jt-status-item,
+    .jt-shell .jt-tabbar .MuiBottomNavigationAction-root .MuiSvgIcon-root { transition: none; }
 }

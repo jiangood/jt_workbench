@@ -15,7 +15,34 @@ export const READER_THEME = {
     sub: '#4A6154',
     border: '#BBD9C1',
     panel: '#D9EBDC',
+    link: '#1f6f54',
+    accent: '#1f6f54',
+    accentSoft: 'rgba(31, 111, 84, 0.12)',
+    highlightBlend: 'multiply',
 };
+
+const READER_THEME_DARK = {
+    key: 'night',
+    label: '夜间绿',
+    bg: '#131d18',
+    fg: '#dbe7df',
+    sub: '#9fb3a7',
+    border: '#26372e',
+    panel: '#18241e',
+    link: '#6fc9a4',
+    accent: '#57c79a',
+    accentSoft: 'rgba(87, 199, 154, 0.16)',
+    highlightBlend: 'screen',
+};
+
+function prefersDarkReader() {
+    try {
+        if (typeof document === 'undefined') return false;
+        return document.documentElement.dataset.theme === 'dark';
+    } catch {
+        return false;
+    }
+}
 
 export const READER_FONT_FAMILIES = [
     {key: 'default', label: '默认'},
@@ -52,7 +79,7 @@ export const DEFAULT_READER_PREFS = {
 };
 
 export function themeByKey() {
-    return READER_THEME;
+    return prefersDarkReader() ? READER_THEME_DARK : READER_THEME;
 }
 
 export function marginOf(key) {
@@ -332,7 +359,7 @@ export function createReaderCss(prefs) {
             overflow-wrap: anywhere;
         }
         body * { color: inherit !important; }
-        a, a * { color: #2b7a5c !important; text-decoration: none; }
+        a, a * { color: ${theme.link || '#1f6f54'} !important; text-decoration: none; }
         img, svg, video, canvas, iframe, image { max-width: 100% !important; }
         img {
             height: auto !important;

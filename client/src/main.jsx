@@ -1,11 +1,12 @@
 import './polyfills.js';
-import React from 'react';
+import React, {useEffect, useMemo} from 'react';
 import {createRoot} from 'react-dom/client';
 import {ThemeProvider} from '@mui/material/styles';
 import CssBaseline from '@mui/material/CssBaseline';
 
 import App from './App.jsx';
-import theme from './ui/muiTheme.js';
+import {createAppTheme} from './ui/muiTheme.js';
+import {useColorMode} from './ui/colorMode.js';
 import './styles/app.css';
 import './ui/shell.css';
 
@@ -16,9 +17,22 @@ if (typeof document !== 'undefined') {
     if (isTauri && /Android/i.test(ua)) document.documentElement.classList.add('jt-android');
 }
 
-createRoot(document.getElementById('root')).render(
-    <ThemeProvider theme={theme}>
-        <CssBaseline/>
-        <App/>
-    </ThemeProvider>
-);
+function Root() {
+    const mode = useColorMode();
+    const theme = useMemo(() => createAppTheme(mode), [mode]);
+
+    useEffect(() => {
+        const root = document.documentElement;
+        root.dataset.theme = mode;
+        root.style.colorScheme = mode;
+    }, [mode]);
+
+    return (
+        <ThemeProvider theme={theme}>
+            <CssBaseline/>
+            <App/>
+        </ThemeProvider>
+    );
+}
+
+createRoot(document.getElementById('root')).render(<Root/>);

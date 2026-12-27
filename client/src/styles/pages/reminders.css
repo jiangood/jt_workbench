@@ -6,7 +6,8 @@
 .reminders-search { flex: 1 1 220px; min-width: 0; max-width: 360px; }
 .reminders-filter { width: 120px; flex-shrink: 0; }
 .reminders-summary { margin-bottom: 10px; }
-.reminder-list.MuiList-root { margin-top: 0; margin-bottom: 14px; padding: 4px; background: var(--panel); border: 1px solid var(--border); border-radius: 14px; }
+.reminder-list.MuiList-root { margin-top: 0; margin-bottom: 14px; padding: 6px; background: var(--panel); border: 1px solid var(--border); border-radius: 16px; box-shadow: var(--shadow-sm); }
+.reminder-row.MuiListItem-root + .reminder-row.MuiListItem-root { border-top: 1px solid var(--border); }
 .reminder-row.MuiListItem-root { align-items: flex-start; gap: 8px; padding: 10px 8px 10px 12px; }
 .reminder-row.is-disabled .reminder-main { opacity: 0.65; }
 .reminder-main { flex: 1; min-width: 0; }
@@ -30,7 +31,7 @@
 .reminder-inline .jt-checkbox { margin-right: 0; }
 .reminder-form .reminder-segment { display: flex; width: 100%; }
 .reminder-form .reminder-segment .MuiToggleButton-root { flex: 1; }
-.reminder-preview { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; background: var(--panel-soft); border: 1px solid var(--border); border-radius: 8px; font-size: 12px; color: var(--muted); }
+.reminder-preview { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; background: var(--panel-soft); border: 1px solid var(--border); border-radius: 10px; font-size: 12px; color: var(--muted); }
 .reminder-offsets { display: flex; flex-wrap: wrap; gap: 8px 14px; }
 .reminder-offsets .jt-checkbox { margin-right: 0; }
 .reminder-custom-offset .MuiButton-root { flex-shrink: 0; }

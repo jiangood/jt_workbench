@@ -1,13 +1,13 @@
 /* 设置 */
 .settings-page { max-width: 1040px; }
-.settings-section.MuiPaper-root { margin: 0 0 14px; border: 1px solid var(--border); border-radius: 14px; overflow: hidden; background: var(--panel); }
+.settings-section.MuiPaper-root { margin: 0 0 16px; border: 1px solid var(--border); border-radius: 16px; overflow: hidden; background: var(--panel); box-shadow: var(--shadow-sm); }
 .settings-list.MuiList-root { padding: 0; }
 .settings-list-header.MuiListSubheader-root {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 12px 16px 6px;
+    padding: 14px 16px 8px;
     font-size: 13px;
     font-weight: 700;
     line-height: 1.4;
@@ -35,7 +35,7 @@
 }
 .settings-accordion.MuiAccordion-root { background: var(--panel); box-shadow: none; }
 .settings-accordion.MuiAccordion-root::before { display: none; }
-.settings-accordion-summary.MuiAccordionSummary-root { padding: 6px 8px 6px 16px; }
+.settings-accordion-summary.MuiAccordionSummary-root { padding: 6px 8px 6px 16px; border-radius: 12px; }
 .settings-accordion-summary .MuiAccordionSummary-content,
 .settings-accordion-summary.Mui-expanded .MuiAccordionSummary-content { margin: 8px 0; min-width: 0; }
 .settings-accordion-summary-content { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; }
@@ -53,7 +53,7 @@
 .settings-progress .MuiLinearProgress-bar { border-radius: 999px; }
 .settings-form { display: flex; flex-direction: column; gap: 14px; padding: 4px 0; }
 .settings-footer, .stock-footer { text-align: center; color: var(--muted); font-size: 12px; padding: 8px 0; line-height: 1.6; }
-.progress-track { height: 7px; background: #e3ebe6; border-radius: 999px; overflow: hidden; margin-bottom: 6px; }
+.progress-track { height: 7px; background: var(--border); border-radius: 999px; overflow: hidden; margin-bottom: 6px; }
 .progress-fill { height: 100%; background: var(--accent); border-radius: 999px; transition: width 0.2s; }
 .release-notes { width: 100%; max-height: 200px; overflow: auto; padding: 8px 10px; background: var(--panel-soft); border: 1px solid var(--border); border-radius: 8px; font-size: 12px; line-height: 1.5; white-space: normal; }
 .release-notes-empty { height: 4px; }
@@ -68,6 +68,7 @@
     line-height: inherit;
 }
 .device-auth { margin: 8px 16px 4px; padding: 12px; text-align: center; background: var(--panel-soft); border: 1px dashed var(--border); border-radius: 10px; }
-.device-code { margin: 6px auto 10px; padding: 6px 10px; background: #fff; border: 1px solid var(--border); border-radius: 8px; font-family: ui-monospace, Menlo, monospace; font-size: 22px; font-weight: 700; letter-spacing: 0.14em; user-select: all; }
-.device-qr { display: block; width: 168px; height: 168px; object-fit: contain; margin: 10px auto; padding: 6px; border: 1px solid var(--border); border-radius: 8px; background: #fff; }
+.device-code { margin: 6px auto 10px; padding: 6px 10px; background: var(--panel-soft); border: 1px solid var(--border); border-radius: 10px; font-family: ui-monospace, Menlo, monospace; font-size: 22px; font-weight: 700; letter-spacing: 0.14em; user-select: all; }
+/* 二维码需保持白底以保证扫码识别 */
+.device-qr { display: block; width: 168px; height: 168px; object-fit: contain; margin: 10px auto; padding: 6px; border: 1px solid var(--border); border-radius: 10px; background: #fff; }
 .device-auth .actions { justify-content: center; }
