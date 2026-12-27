@@ -106,7 +106,9 @@ export default function App() {
     const activeTrackId = useMusicSelector((value) => value.currentTrack?.id || null);
     const speech = useSpeechPlayer();
     const speechActive = !!speech.book && (speech.status !== 'idle' || speech.starting);
-    const hasMini = !!activeTrackId || speechActive;
+    const hasMusicMini = !!activeTrackId;
+    const hasSpeechMini = speechActive;
+    const hasMini = hasMusicMini || hasSpeechMini;
     const navPages = isAndroidClient() ? PAGES : [...PAGES, TASK_PAGE];
 
     const navigate = useCallback((next) => {
@@ -244,7 +246,7 @@ export default function App() {
     const openSettings = () => navigate('settings');
 
     return (
-        <Box className={`app-shell jt-shell ${hasMini ? 'has-mini' : ''} ${activeTrackId && speechActive ? 'has-both-mini' : ''}`.trim()}>
+        <Box className={`app-shell jt-shell ${hasMini ? 'has-mini' : ''} ${hasMusicMini ? 'has-music-mini' : ''} ${hasSpeechMini ? 'has-speech-mini' : ''} ${hasMusicMini && hasSpeechMini ? 'has-both-mini' : ''}`.trim()}>
             <Box component="aside" className="jt-sidebar jt-chrome" aria-label="侧边栏">
                 <div className="jt-brand-row">
                     <BrandLogo className="brand-mark"/>
@@ -405,13 +407,6 @@ export default function App() {
                                         className="music-mini-header speech-mini-header"
                                         hidden={playerOpen}
                                     />
-                                    <MusicMiniBar
-                                        className="music-mini-header"
-                                        hidden={playerOpen || speechActive}
-                                        onOpen={() => {
-                                            if (activeTrackId) setPlayerOpen(true);
-                                        }}
-                                    />
                                     <BellButton active={page === 'reminders'} onClick={() => navigate('reminders')}/>
                                     <Button
                                         variant="text"
@@ -442,7 +437,7 @@ export default function App() {
             />
 
             <MusicMiniBar
-                className="music-mini-dock"
+                className="music-mini-player-dock"
                 hidden={playerOpen}
                 onOpen={() => {
                     if (activeTrackId) setPlayerOpen(true);

@@ -23,6 +23,8 @@ import {formatBytes} from '../notes.js';
 import {
     MUSIC_DIR,
     MUSIC_LIST_CACHE,
+    artworkVariant,
+    compareNames,
     folderViewData,
     extensionOf,
     formatDurationSeconds,
@@ -52,16 +54,27 @@ import MusicIcon from '../components/MusicIcons.jsx';
 import OnlineMusicModal from '../components/OnlineMusicModal.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
 
-const QUALITY_COLORS = {
-    hires: 'info',
-    lossless: 'primary',
-    high: 'secondary',
-    standard: 'default',
-    low: 'error',
-};
+const MUSIC_TABS = [
+    {key: 'songs', label: '歌曲', icon: 'songs'},
+    {key: 'albums', label: '专辑', icon: 'album'},
+    {key: 'artists', label: '艺术家', icon: 'artist'},
+    {key: 'folders', label: '文件夹', icon: 'folder'},
+];
 
-function qualityBadgeColor(tier) {
-    return QUALITY_COLORS[String(tier || '').toLowerCase()] || 'default';
+function trackArtistName(track) {
+    return String(track?.artist || '').trim() || '未知歌手';
+}
+
+function trackAlbumName(track) {
+    return String(track?.album || '').trim() || '未知专辑';
+}
+
+function groupKey(value) {
+    return String(value || '').trim().toLowerCase();
+}
+
+function groupInitial(name) {
+    return Array.from(String(name || '').trim())[0]?.toUpperCase() || '乐';
 }
 
 function TagEditorModal({editor, onClose, onChange, onSave}) {
@@ -157,7 +170,8 @@ export default function MusicPage({status}) {
     const [message, setMessage] = useState('');
     const [messageKind, setMessageKind] = useState('info');
     const [keyword, setKeyword] = useState('');
-    const [searchOpen, setSearchOpen] = useState(false);
+    const [viewTab, setViewTab] = useState('songs');
+    const [collection, setCollection] = useState(null);
     const searchInputRef = useRef(null);
     const headerMenuBtnRef = useRef(null);
     const rowMenuAnchorRef = useRef(null);
@@ -267,6 +281,9 @@ export default function MusicPage({status}) {
             setError('');
             setOffline(false);
             setFolderPath('');
+            setViewTab('songs');
+            setCollection(null);
+            setKeyword('');
             setMenuTrackId('');
             setHeaderMenuOpen(false);
             setOnlineModal(null);
@@ -282,17 +299,14 @@ export default function MusicPage({status}) {
         [tracks, cacheInfo],
     );
 
-    useEffect(() => {
-        if (!searchOpen) return;
-        searchInputRef.current?.setFocus?.();
-        searchInputRef.current?.focus?.();
-    }, [searchOpen]);
-
     const searching = !!keyword.trim();
-    const closeSearch = useCallback(() => {
-        setSearchOpen(false);
+    const clearSearch = useCallback(() => {
         setKeyword('');
+        searchInputRef.current?.focus?.();
     }, []);
+
+    const sortedAllTracks = useMemo(() => sortTracksByName(mergedTracks), [mergedTracks]);
+
     const searchTracks = useMemo(() => {
         const kw = keyword.trim().toLowerCase();
         if (!kw) return null;
@@ -302,20 +316,92 @@ export default function MusicPage({status}) {
         }));
     }, [mergedTracks, keyword]);
 
+    const albumGroups = useMemo(() => {
+        const groups = new Map();
+        for (const track of mergedTracks) {
+            const name = trackAlbumName(track);
+            const key = groupKey(name);
+            let group = groups.get(key);
+            if (!group) {
+                group = {key, name, tracks: [], artists: new Map()};
+                groups.set(key, group);
+            }
+            group.tracks.push(track);
+            const artist = trackArtistName(track);
+            group.artists.set(artist, (group.artists.get(artist) || 0) + 1);
+        }
+        return [...groups.values()].map((group) => {
+            const tracks = sortTracksByName(group.tracks);
+            const rankedArtists = [...group.artists.entries()].sort((a, b) => b[1] - a[1]);
+            return {
+                key: group.key,
+                name: group.name,
+                artist: rankedArtists[0]?.[0] || '未知歌手',
+                tracks,
+                count: tracks.length,
+                artworkTrack: tracks[0],
+            };
+        }).sort((a, b) => compareNames(a.name, b.name));
+    }, [mergedTracks]);
+
+    const artistGroups = useMemo(() => {
+        const groups = new Map();
+        for (const track of mergedTracks) {
+            const name = trackArtistName(track);
+            const key = groupKey(name);
+            let group = groups.get(key);
+            if (!group) {
+                group = {key, name, tracks: [], albums: new Set()};
+                groups.set(key, group);
+            }
+            group.tracks.push(track);
+            group.albums.add(groupKey(trackAlbumName(track)));
+        }
+        return [...groups.values()].map((group) => {
+            const tracks = sortTracksByName(group.tracks);
+            return {
+                key: group.key,
+                name: group.name,
+                tracks,
+                count: tracks.length,
+                albumCount: group.albums.size,
+                artworkTrack: tracks[0],
+            };
+        }).sort((a, b) => compareNames(a.name, b.name));
+    }, [mergedTracks]);
+
+    const collectionGroup = useMemo(() => {
+        if (!collection) return null;
+        if (collection.type === 'album') {
+            return albumGroups.find((group) => group.key === collection.key) || null;
+        }
+        return artistGroups.find((group) => group.key === collection.key) || null;
+    }, [collection, albumGroups, artistGroups]);
+
+    const collectionTracks = collectionGroup?.tracks || null;
+
+    useEffect(() => {
+        if (collection && !collectionGroup && mergedTracks.length > 0) {
+            setCollection(null);
+        }
+    }, [collection, collectionGroup, mergedTracks.length]);
+
     const folderView = useMemo(
         () => folderViewData(mergedTracks, folderPath),
         [mergedTracks, folderPath],
     );
 
-    const visibleTracks = useMemo(() => {
-        if (searchTracks) return searchTracks;
-        return orderedTracksForFolderView(mergedTracks, folderPath);
-    }, [searchTracks, mergedTracks, folderPath]);
+    const rootFolderCount = useMemo(
+        () => folderViewData(mergedTracks, '').folders.length,
+        [mergedTracks],
+    );
 
     const playableTracks = useMemo(() => {
         if (searchTracks) return searchTracks;
-        return folderView.songs;
-    }, [searchTracks, folderView]);
+        if (collectionTracks) return collectionTracks;
+        if (viewTab === 'folders') return folderView.songs;
+        return sortedAllTracks;
+    }, [searchTracks, collectionTracks, viewTab, folderView, sortedAllTracks]);
 
     useEffect(() => {
         if (!folderPath) return;
@@ -370,6 +456,21 @@ export default function MusicPage({status}) {
         setMenuTrackId('');
         if (!playableTracks.length) return;
         playShuffled(playableTracks);
+    };
+
+    const switchTab = (nextTab) => {
+        setMenuTrackId('');
+        setKeyword('');
+        setCollection(null);
+        setViewTab(nextTab);
+        if (nextTab === 'folders') setFolderPath('');
+    };
+
+    const openCollection = (type, key) => {
+        setMenuTrackId('');
+        setKeyword('');
+        setCollection({type, key});
+        setViewTab(type === 'album' ? 'albums' : 'artists');
     };
 
     const openFolder = (path) => {
@@ -681,8 +782,12 @@ export default function MusicPage({status}) {
             setMenuTrackId('');
             return true;
         }
-        if (searchOpen) {
-            closeSearch();
+        if (keyword) {
+            clearSearch();
+            return true;
+        }
+        if (collection) {
+            setCollection(null);
             return true;
         }
         if (folderPath) {
@@ -690,7 +795,7 @@ export default function MusicPage({status}) {
             return true;
         }
         return false;
-    }, {enabled: headerMenuOpen || !!menuTrackId || searchOpen || !!folderPath});
+    }, {enabled: headerMenuOpen || !!menuTrackId || !!keyword || !!collection || !!folderPath});
 
     if (!status?.authorized) {
         return (
@@ -704,7 +809,7 @@ export default function MusicPage({status}) {
     }
 
     const rootPath = status?.rootPath || '/apps/个人工作台';
-    const menuTrack = menuTrackId ? (visibleTracks.find((track) => track.id === menuTrackId) || null) : null;
+    const menuTrack = menuTrackId ? (mergedTracks.find((track) => track.id === menuTrackId) || null) : null;
     const menuTrackInfo = menuTrack ? trackCacheInfo(menuTrack, cacheInfo) : null;
     const menuCached = Number(menuTrackInfo?.cachedSize || 0) > 0;
     const menuStale = menuCached && !!menuTrackInfo?.cacheStale;
@@ -717,94 +822,425 @@ export default function MusicPage({status}) {
         menuTrack.hasLrc ? (menuTrackInfo?.lyricCached ? '歌词已缓存' : '歌词未缓存') : '',
     ].filter(Boolean).join(' · ') : '';
 
+    const tabCounts = {
+        songs: sortedAllTracks.length,
+        albums: albumGroups.length,
+        artists: artistGroups.length,
+        folders: rootFolderCount,
+    };
+    let summaryText = '';
+    if (searching) {
+        summaryText = `找到 ${searchTracks?.length || 0} 首`;
+    } else if (collection && collectionGroup) {
+        summaryText = `${collectionGroup.name} · ${collectionTracks?.length || 0} 首`;
+    } else if (viewTab === 'songs') {
+        summaryText = `共 ${sortedAllTracks.length} 首歌曲`;
+    } else if (viewTab === 'albums') {
+        summaryText = `共 ${albumGroups.length} 张专辑`;
+    } else if (viewTab === 'artists') {
+        summaryText = `共 ${artistGroups.length} 位艺术家`;
+    } else {
+        summaryText = folderPath
+            ? `${folderView.folders.length} 个文件夹 · ${folderView.songs.length} 首`
+            : `${folderView.folders.length} 个文件夹 · ${mergedTracks.length} 首`;
+    }
+
+    const renderTrackRow = (track) => {
+        const info = trackCacheInfo(track, cacheInfo);
+        const cached = Number(info.cachedSize || 0) > 0;
+        const stale = cached && !!info.cacheStale;
+        const current = currentTrack?.id === track.id;
+        const preparing = current && isPreparing;
+        const streaming = current && isStreaming && !isPreparing;
+        const playing = current && isPlaying && !isPreparing;
+        const formatInfo = formatSupportInfo(track.format || track.filename);
+        const quality = trackAudioQuality(track, info);
+        const qualityTitle = qualitySummary(track, info);
+        const qualityKnown = quality.tier !== 'unknown';
+        const menuOpen = menuTrackId === track.id;
+        const progressPercent = current && isPreparing
+            ? (downloadProgress?.percent ?? 0)
+            : null;
+        const statusText = preparing
+            ? `缓存中${progressPercent != null ? ` ${progressPercent}%` : ''}`
+            : current && playerError
+                ? '无法播放'
+                : streaming
+                    ? (playing ? '在线播放' : isBuffering ? '在线缓冲中' : '在线播放已暂停')
+                    : playing ? '播放中' : isBuffering ? '缓冲中' : '已暂停';
+        return (
+            <ListItemButton
+                key={track.id}
+                className={`music-row${current ? ' is-current' : ''}`}
+                onClick={() => handleRowClick(track)}
+            >
+                <div className="music-row-art">
+                    <MusicArtwork track={track} size="row"/>
+                    {current ? (
+                        <span className={`music-row-playing${playing ? ' is-playing' : ''}`} aria-hidden="true">
+                            <i/><i/><i/>
+                        </span>
+                    ) : null}
+                </div>
+                <div className="music-row-main">
+                    <div className="music-row-title-line">
+                        <h3 className="music-row-title">{track.title || '未命名音乐'}</h3>
+                        {current ? (
+                            <span
+                                className={`music-row-state${playerError ? ' is-error' : ''}`}
+                                title={playerError || statusText}
+                            >
+                                {statusText}
+                            </span>
+                        ) : null}
+                        {formatInfo.supported === false ? (
+                            <Chip
+                                size="small"
+                                className="music-pill"
+                                color="warning"
+                                label={`${String(track.format || 'audio').toUpperCase()} !`}
+                                title={formatInfo.hint || undefined}
+                            />
+                        ) : null}
+                    </div>
+                    <div className="music-row-sub">
+                        <span className="music-row-sub-text">{trackSubtitle(track)}</span>
+                        {qualityKnown ? (
+                            <span
+                                className={`music-quality-tag is-${String(quality.tier || '').toLowerCase()}`}
+                                title={qualityTitle}
+                            >
+                                {qualityTierLabel(quality.tier)}
+                            </span>
+                        ) : null}
+                        {cached ? (
+                            <span className="music-row-cache" title={stale ? '已缓存（有新版本）' : '已缓存，可离线播放'}>
+                                <MusicIcon name="cache" size={13}/>
+                                <span>{stale ? '待更新' : '已缓存'}</span>
+                            </span>
+                        ) : null}
+                        {track.folder ? (
+                            <span className="music-row-folder" title={`${MUSIC_DIR}/${track.folder}`}>
+                                {track.folder}
+                            </span>
+                        ) : null}
+                    </div>
+                </div>
+                <div className="music-row-end">
+                    {Number(track.duration) > 0 ? (
+                        <span className="music-duration">{formatDurationSeconds(track.duration)}</span>
+                    ) : null}
+                    <IconButton
+                        size="small"
+                        className="jt-more-btn"
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            rowMenuAnchorRef.current = event.currentTarget;
+                            setMenuTrackId(menuOpen ? '' : track.id);
+                        }}
+                        aria-label="歌曲操作"
+                    >
+                        <MoreHorizIcon/>
+                    </IconButton>
+                </div>
+            </ListItemButton>
+        );
+    };
+
+    const renderTrackList = (items) => (
+        <List disablePadding className="music-list">
+            {(items || []).map((track) => renderTrackRow(track))}
+        </List>
+    );
+
+    const renderCurrentTab = () => {
+        if (searchTracks) {
+            if (!searchTracks.length) {
+                return (
+                    <div className="list-state list-state-card">
+                        <SearchIcon className="list-state-icon" style={{fontSize: 30}} aria-hidden="true"/>
+                        <div className="list-state-title">没有找到匹配的音乐</div>
+                        <div className="muted small">换个关键词试试，或清空搜索条件</div>
+                        <Button size="small" variant="contained" onClick={clearSearch}>清空搜索</Button>
+                    </div>
+                );
+            }
+            return renderTrackList(searchTracks);
+        }
+
+        if (viewTab === 'albums') {
+            if (collection && collectionGroup) {
+                return (
+                    <>
+                        <div className="music-collection-head">
+                            <div className="music-collection-cover">
+                                <MusicArtwork track={collectionGroup.artworkTrack} size="card"/>
+                            </div>
+                            <div className="music-collection-copy">
+                                <span className="music-collection-kind">专辑</span>
+                                <h3>{collectionGroup.name}</h3>
+                                <p>{collectionGroup.artist} · {collectionGroup.count} 首歌曲</p>
+                            </div>
+                            <Button
+                                size="small"
+                                variant="outlined"
+                                className="music-collection-back"
+                                startIcon={<ChevronLeftIcon/>}
+                                onClick={() => setCollection(null)}
+                            >
+                                返回专辑
+                            </Button>
+                        </div>
+                        {renderTrackList(collectionTracks)}
+                    </>
+                );
+            }
+            if (!albumGroups.length) {
+                return (
+                    <div className="list-state list-state-card">
+                        <MusicIcon name="album" size={30} className="list-state-icon"/>
+                        <div className="list-state-title">暂无专辑信息</div>
+                        <div className="muted small">为音频文件补充专辑标签后，会在这里自动归类</div>
+                    </div>
+                );
+            }
+            return (
+                <div className="music-collection-grid music-album-grid">
+                    {albumGroups.map((group) => (
+                        <button
+                            key={group.key}
+                            type="button"
+                            className="music-album-card"
+                            onClick={() => openCollection('album', group.key)}
+                        >
+                            <div className="music-album-art">
+                                <MusicArtwork track={group.artworkTrack} size="card"/>
+                            </div>
+                            <div className="music-album-name">{group.name}</div>
+                            <div className="music-album-sub">{group.artist} · {group.count} 首</div>
+                        </button>
+                    ))}
+                </div>
+            );
+        }
+
+        if (viewTab === 'artists') {
+            if (collection && collectionGroup) {
+                return (
+                    <>
+                        <div className="music-collection-head">
+                            <div className="music-collection-cover">
+                                <span className={`music-collection-avatar music-art-${artworkVariant(collectionGroup.artworkTrack)}`}>
+                                    {groupInitial(collectionGroup.name)}
+                                </span>
+                            </div>
+                            <div className="music-collection-copy">
+                                <span className="music-collection-kind">艺术家</span>
+                                <h3>{collectionGroup.name}</h3>
+                                <p>{collectionGroup.count} 首歌曲 · {collectionGroup.albumCount} 张专辑</p>
+                            </div>
+                            <Button
+                                size="small"
+                                variant="outlined"
+                                className="music-collection-back"
+                                startIcon={<ChevronLeftIcon/>}
+                                onClick={() => setCollection(null)}
+                            >
+                                返回艺术家
+                            </Button>
+                        </div>
+                        {renderTrackList(collectionTracks)}
+                    </>
+                );
+            }
+            if (!artistGroups.length) {
+                return (
+                    <div className="list-state list-state-card">
+                        <MusicIcon name="artist" size={30} className="list-state-icon"/>
+                        <div className="list-state-title">暂无艺术家信息</div>
+                        <div className="muted small">为音频文件补充歌手标签后，会在这里自动归类</div>
+                    </div>
+                );
+            }
+            return (
+                <div className="music-artist-grid">
+                    {artistGroups.map((group) => (
+                        <button
+                            key={group.key}
+                            type="button"
+                            className="music-artist-card"
+                            onClick={() => openCollection('artist', group.key)}
+                        >
+                            <span className={`music-artist-avatar music-art-${artworkVariant(group.artworkTrack)}`}>
+                                {groupInitial(group.name)}
+                            </span>
+                            <span className="music-artist-main">
+                                <span className="music-artist-name">{group.name}</span>
+                                <span className="music-artist-sub">{group.count} 首 · {group.albumCount} 张专辑</span>
+                            </span>
+                        </button>
+                    ))}
+                </div>
+            );
+        }
+
+        if (viewTab === 'folders') {
+            return (
+                <>
+                    {folderPath ? (
+                        <div className="music-folder-nav">
+                            <Button
+                                size="small"
+                                className="music-folder-back"
+                                onClick={goParentFolder}
+                                aria-label="返回上级文件夹"
+                                startIcon={<ChevronLeftIcon/>}
+                            >
+                                返回
+                            </Button>
+                            <Breadcrumbs className="music-breadcrumb" aria-label="当前文件夹">
+                                <Link
+                                    component="button"
+                                    type="button"
+                                    underline="hover"
+                                    color="inherit"
+                                    onClick={(event) => {
+                                        event.preventDefault();
+                                        setFolderPath('');
+                                    }}
+                                >
+                                    音乐
+                                </Link>
+                                {normalizeFolderPath(folderPath).split('/').filter(Boolean).map((part, index, parts) => {
+                                    const path = parts.slice(0, index + 1).join('/');
+                                    const last = index === parts.length - 1;
+                                    return last ? (
+                                        <Typography key={path} variant="body2" color="text.primary" className="music-breadcrumb-current">
+                                            {part}
+                                        </Typography>
+                                    ) : (
+                                        <Link
+                                            key={path}
+                                            component="button"
+                                            type="button"
+                                            underline="hover"
+                                            color="inherit"
+                                            onClick={(event) => {
+                                                event.preventDefault();
+                                                setFolderPath(path);
+                                            }}
+                                        >
+                                            {part}
+                                        </Link>
+                                    );
+                                })}
+                            </Breadcrumbs>
+                        </div>
+                    ) : null}
+                    {listEntries.length === 0 ? (
+                        <div className="list-state list-state-card">
+                            <FolderOpenIcon className="list-state-icon" style={{fontSize: 30}} aria-hidden="true"/>
+                            <div className="list-state-title">当前文件夹为空</div>
+                            <div className="muted small">返回上级文件夹，或刷新曲库后重试</div>
+                            <Button size="small" variant="contained" onClick={() => load(true)} disabled={loading}>刷新</Button>
+                        </div>
+                    ) : (
+                        <List disablePadding className="music-list">
+                            {listEntries.map((entry) => {
+                                if (entry.type === 'folder') {
+                                    const folder = entry.folder;
+                                    return (
+                                        <ListItemButton
+                                            key={`folder:${folder.path}`}
+                                            className="music-folder-row"
+                                            onClick={() => openFolder(folder.path)}
+                                        >
+                                            <span className="music-folder-icon-wrap">
+                                                <FolderOpenIcon className="music-folder-icon" aria-hidden="true"/>
+                                            </span>
+                                            <ListItemText
+                                                primary={<span className="music-folder-name">{folder.name}</span>}
+                                                secondary={<span className="music-folder-count">{folder.count} 首</span>}
+                                            />
+                                            <ChevronLeftIcon className="music-folder-arrow" aria-hidden="true"/>
+                                        </ListItemButton>
+                                    );
+                                }
+                                return renderTrackRow(entry.track);
+                            })}
+                        </List>
+                    )}
+                </>
+            );
+        }
+
+        if (!sortedAllTracks.length) return null;
+        return renderTrackList(sortedAllTracks);
+    };
+
     return (
         <div className="page-pad music-page">
-            <div className="page-header music-header">
-                <div>
-                    <h2>音乐</h2>
-                    <p className="muted music-header-desc">
-                        递归读取百度网盘 <code>{rootPath}/{MUSIC_DIR}</code> 目录（含子文件夹），支持在线缓存、歌词同步与睡眠定时。
-                    </p>
+            <section className="music-hero" aria-labelledby="music-hero-title">
+                <div className="music-hero-top">
+                    <div className="music-hero-copy">
+                        <span className="music-hero-eyebrow">
+                            <MusicIcon name="songs" size={14}/>
+                            <span>音乐库</span>
+                        </span>
+                        <h2 id="music-hero-title">音乐</h2>
+                        <p className="music-hero-desc">
+                            读取百度网盘 <code>{rootPath}/{MUSIC_DIR}</code>，支持在线缓存、歌词同步与睡眠定时。
+                        </p>
+                    </div>
+                    <div className="music-hero-actions">
+                        <Button
+                            className="music-online-btn"
+                            variant="contained"
+                            startIcon={<MusicIcon name="online" size={18}/>}
+                            onClick={() => openOnlineSearch(null)}
+                        >
+                            在线下载
+                        </Button>
+                        <IconButton
+                            className="music-hero-icon-btn"
+                            onClick={() => load(true)}
+                            disabled={loading}
+                            aria-label="刷新曲库"
+                            title="刷新曲库"
+                        >
+                            {loading
+                                ? <CircularProgress size={18} color="inherit" aria-hidden="true"/>
+                                : <MusicIcon name="refresh" size={20}/>}
+                        </IconButton>
+                        <Button
+                            ref={headerMenuBtnRef}
+                            className="music-hero-more"
+                            variant="outlined"
+                            onClick={() => setHeaderMenuOpen((value) => !value)}
+                            aria-label="更多操作"
+                            endIcon={<MoreHorizIcon/>}
+                        >
+                            更多
+                        </Button>
+                    </div>
                 </div>
-                <div className="music-header-actions">
-                    <Button
-                        className="music-play-all"
-                        variant="contained"
-                        onClick={handlePlayAll}
-                        disabled={!playableTracks.length || (currentInView && isPreparing)}
-                        title={playAllLabel}
-                        aria-label={playAllLabel}
-                    >
-                        {currentInView && isPreparing
-                            ? <CircularProgress size={16} color="inherit" aria-hidden="true"/>
-                            : <MusicIcon name={currentInView && isPlaying ? 'pause' : 'play'} size={18}/>}
-                    </Button>
-                    <Button
-                        className="music-shuffle-play"
-                        variant="outlined"
-                        onClick={handleShufflePlay}
-                        disabled={!playableTracks.length || (currentInView && isPreparing)}
-                        title={`随机播放当前列表（${playableTracks.length} 首）`}
-                        aria-label="随机播放当前列表"
-                    >
-                        <MusicIcon name="shuffle" size={18}/>
-                    </Button>
-                    <Button variant="outlined" size="small" onClick={() => load(true)} disabled={loading}>
-                        {loading ? '刷新中…' : '刷新'}
-                    </Button>
-                    <Button
-                        ref={headerMenuBtnRef}
-                        variant="outlined"
-                        size="small"
-                        onClick={() => setHeaderMenuOpen((value) => !value)}
-                        aria-label="更多操作"
-                        endIcon={<MoreHorizIcon/>}
-                    >
-                        更多
-                    </Button>
-                </div>
-            </div>
 
-            <div className={`music-toolbar ${searchOpen || searching ? 'search-open' : ''}`}>
-                <IconButton
-                    color="primary"
-                    size="small"
-                    className="music-online-toggle"
-                    onClick={() => openOnlineSearch(null)}
-                    aria-label="在线全网搜索下载歌曲"
-                    title="在线全网搜索下载歌曲"
-                >
-                    <MusicIcon name="online" size={18}/>
-                </IconButton>
-                <IconButton
-                    color="primary"
-                    size="small"
-                    className="music-search-toggle"
-                    onClick={() => {
-                        if (searchOpen || searching) {
-                            closeSearch();
-                        } else {
-                            setSearchOpen(true);
-                        }
-                    }}
-                    aria-label={searchOpen || searching ? '关闭搜索' : '搜索音乐'}
-                    title={searchOpen || searching ? '关闭搜索' : '搜索音乐'}
-                >
-                    <MusicIcon name={searchOpen || searching ? 'close' : 'search'} size={18}/>
-                </IconButton>
-                <div className={`music-search ${searchOpen || searching ? 'is-open' : ''}`.trim()}>
+                <div className="music-hero-stats">
+                    <span><strong>{mergedTracks.length}</strong> 首歌曲</span>
+                    <span><strong>{albumGroups.length}</strong> 张专辑</span>
+                    <span><strong>{artistGroups.length}</strong> 位艺术家</span>
+                    <span><strong>{cachedCount}</strong> 首已缓存</span>
+                </div>
+
+                <div className="music-search-row">
                     <TextField
                         inputRef={searchInputRef}
-                        className="jt-searchbar"
+                        className="jt-searchbar music-search-input"
                         value={keyword}
                         onChange={(event) => setKeyword(event.target.value || '')}
                         onKeyDown={(event) => {
                             if (event.key !== 'Escape') return;
-                            if (keyword) {
-                                setKeyword('');
-                            } else {
-                                closeSearch();
-                            }
+                            if (keyword) setKeyword('');
                         }}
                         placeholder="搜索歌名、歌手、专辑或文件夹"
                         slotProps={{
@@ -815,65 +1251,69 @@ export default function MusicPage({status}) {
                                         <SearchIcon fontSize="small" aria-hidden="true"/>
                                     </InputAdornment>
                                 ),
+                                endAdornment: keyword ? (
+                                    <InputAdornment position="end">
+                                        <IconButton
+                                            size="small"
+                                            className="music-search-clear"
+                                            onClick={clearSearch}
+                                            aria-label="清空搜索"
+                                            title="清空搜索"
+                                        >
+                                            <MusicIcon name="close" size={16}/>
+                                        </IconButton>
+                                    </InputAdornment>
+                                ) : null,
                             },
                         }}
                     />
                 </div>
-                <div className="music-summary muted small">
-                    {searching ? `找到 ${visibleTracks.length} 首` : `共 ${visibleTracks.length} 首`}
-                </div>
+            </section>
+
+            <div className="music-tabs" role="tablist" aria-label="音乐库分类">
+                {MUSIC_TABS.map((tab) => (
+                    <button
+                        key={tab.key}
+                        type="button"
+                        role="tab"
+                        aria-selected={viewTab === tab.key}
+                        className={`music-tab-btn${viewTab === tab.key ? ' is-active' : ''}`}
+                        onClick={() => switchTab(tab.key)}
+                    >
+                        <MusicIcon name={tab.icon} size={17}/>
+                        <span>{tab.label}</span>
+                        <span className="music-tab-count">{tabCounts[tab.key]}</span>
+                    </button>
+                ))}
             </div>
 
-            {folderPath && !searching ? (
-                <div className="music-folder-nav">
+            <div className="music-list-bar">
+                <div className="music-list-actions">
                     <Button
-                        size="small"
-                        className="music-folder-back"
-                        onClick={goParentFolder}
-                        aria-label="返回上级文件夹"
-                        startIcon={<ChevronLeftIcon/>}
+                        className="music-play-all"
+                        variant="contained"
+                        onClick={handlePlayAll}
+                        disabled={!playableTracks.length || (currentInView && isPreparing)}
+                        title={playAllLabel}
+                        aria-label={playAllLabel}
+                        startIcon={currentInView && isPreparing
+                            ? <CircularProgress size={16} color="inherit" aria-hidden="true"/>
+                            : <MusicIcon name={currentInView && isPlaying ? 'pause' : 'play'} size={20}/>}
                     >
-                        返回
+                        {playAllLabel}
                     </Button>
-                    <Breadcrumbs className="music-breadcrumb" aria-label="当前文件夹">
-                        <Link
-                            component="button"
-                            type="button"
-                            underline="hover"
-                            color="inherit"
-                            onClick={(event) => {
-                                event.preventDefault();
-                                setFolderPath('');
-                            }}
-                        >
-                            音乐
-                        </Link>
-                        {normalizeFolderPath(folderPath).split('/').filter(Boolean).map((part, index, parts) => {
-                            const path = parts.slice(0, index + 1).join('/');
-                            const last = index === parts.length - 1;
-                            return last ? (
-                                <Typography key={path} variant="body2" color="text.primary" className="music-breadcrumb-current">
-                                    {part}
-                                </Typography>
-                            ) : (
-                                <Link
-                                    key={path}
-                                    component="button"
-                                    type="button"
-                                    underline="hover"
-                                    color="inherit"
-                                    onClick={(event) => {
-                                        event.preventDefault();
-                                        setFolderPath(path);
-                                    }}
-                                >
-                                    {part}
-                                </Link>
-                            );
-                        })}
-                    </Breadcrumbs>
+                    <IconButton
+                        className="music-shuffle-play"
+                        onClick={handleShufflePlay}
+                        disabled={!playableTracks.length || (currentInView && isPreparing)}
+                        title={`随机播放当前列表（${playableTracks.length} 首）`}
+                        aria-label="随机播放当前列表"
+                    >
+                        <MusicIcon name="shuffle" size={20}/>
+                    </IconButton>
                 </div>
-            ) : null}
+                <div className="music-summary">{summaryText}</div>
+            </div>
 
             {offline ? <div className="banner warn" role="status">离线缓存模式：曲库列表与已缓存歌曲来自本机，联网后可刷新同步网盘。</div> : null}
             {error ? <div className="banner error" role="alert">{error}</div> : null}
@@ -883,145 +1323,14 @@ export default function MusicPage({status}) {
                     <CircularProgress size={22} aria-hidden="true"/>
                     <span>正在加载音乐…</span>
                 </div>
-            ) : visibleTracks.length === 0 ? (
+            ) : mergedTracks.length === 0 ? (
                 <div className="list-state list-state-card">
-                    {keyword.trim() ? (
-                        <>
-                            <SearchIcon className="list-state-icon" style={{fontSize: 30}} aria-hidden="true"/>
-                            <div className="list-state-title">没有找到匹配的音乐</div>
-                            <div className="muted small">换个关键词试试，或清空搜索条件</div>
-                            <Button size="small" variant="contained" onClick={() => setKeyword('')}>清空搜索</Button>
-                        </>
-                    ) : (
-                        <>
-                            <MusicNoteOutlinedIcon className="list-state-icon" style={{fontSize: 30}} aria-hidden="true"/>
-                            <div className="list-state-title">音乐库为空</div>
-                            <div className="muted small">请在「网盘」中上传音频文件到「音乐」目录，或直接在百度网盘 App 中增删文件</div>
-                            <Button size="small" variant="contained" onClick={() => load(true)} disabled={loading}>刷新</Button>
-                        </>
-                    )}
+                    <MusicNoteOutlinedIcon className="list-state-icon" style={{fontSize: 30}} aria-hidden="true"/>
+                    <div className="list-state-title">音乐库为空</div>
+                    <div className="muted small">请在「网盘」中上传音频文件到「音乐」目录，或使用在线下载添加歌曲</div>
+                    <Button size="small" variant="contained" onClick={() => load(true)} disabled={loading}>刷新</Button>
                 </div>
-            ) : (
-                <List disablePadding className="music-list">
-                    {listEntries.map((entry) => {
-                        if (entry.type === 'folder') {
-                            const folder = entry.folder;
-                            return (
-                                <ListItemButton
-                                    key={`folder:${folder.path}`}
-                                    className="music-folder-row"
-                                    onClick={() => openFolder(folder.path)}
-                                >
-                                    <FolderOpenIcon color="primary" className="music-folder-icon" aria-hidden="true"/>
-                                    <ListItemText
-                                        primary={<span className="music-folder-name">{folder.name}</span>}
-                                        secondary={<span className="music-folder-count">{folder.count} 首</span>}
-                                    />
-                                </ListItemButton>
-                            );
-                        }
-                        const track = entry.track;
-                        const info = trackCacheInfo(track, cacheInfo);
-                        const cached = Number(info.cachedSize || 0) > 0;
-                        const stale = cached && !!info.cacheStale;
-                        const current = currentTrack?.id === track.id;
-                        const preparing = current && isPreparing;
-                        const streaming = current && isStreaming && !isPreparing;
-                        const playing = current && isPlaying && !isPreparing;
-                        const formatInfo = formatSupportInfo(track.format || track.filename);
-                        const quality = trackAudioQuality(track, info);
-                        const qualityTitle = qualitySummary(track, info);
-                        const qualityKnown = quality.tier !== 'unknown';
-                        const menuOpen = menuTrackId === track.id;
-                        const progressPercent = current && isPreparing
-                            ? (downloadProgress?.percent ?? 0)
-                            : null;
-                        const statusText = preparing
-                            ? `缓存中${progressPercent != null ? ` ${progressPercent}%` : ''}`
-                            : current && playerError
-                                ? '无法播放'
-                                : streaming
-                                    ? (playing ? '在线播放' : isBuffering ? '在线缓冲中' : '在线播放已暂停')
-                                    : playing ? '播放中' : isBuffering ? '缓冲中' : '已暂停';
-                        const statusColor = preparing
-                            ? 'primary'
-                            : current && playerError
-                                ? 'error'
-                                : streaming
-                                    ? (playing ? 'success' : 'warning')
-                                    : playing ? 'success' : 'default';
-                        return (
-                            <ListItemButton
-                                key={track.id}
-                                className={`music-row${current ? ' is-current' : ''}`}
-                                onClick={() => handleRowClick(track)}
-                            >
-                                <div className="music-row-art">
-                                    <MusicArtwork track={track} size="row"/>
-                                    {current ? (
-                                        <span className="music-current-badge" aria-hidden="true">
-                                            <MusicIcon name={playing ? 'note' : 'pause'} size={10}/>
-                                        </span>
-                                    ) : null}
-                                </div>
-                                <div className="music-row-main">
-                                    <div className="music-row-title-line">
-                                        <h3 className="music-row-title">{track.title || '未命名音乐'}</h3>
-                                        {current ? (
-                                            <Chip
-                                                size="small"
-                                                className="music-pill"
-                                                color={statusColor}
-                                                label={statusText}
-                                                title={current && playerError ? playerError : undefined}
-                                            />
-                                        ) : null}
-                                    </div>
-                                    <div className="music-row-sub">
-                                        <span className="music-row-sub-text">{trackSubtitle(track)}</span>
-                                        <Chip
-                                            size="small"
-                                            className="music-pill"
-                                            color={formatInfo.supported === false ? 'warning' : 'default'}
-                                            label={`${String(track.format || 'audio').toUpperCase()}${formatInfo.supported === false ? ' !' : ''}`}
-                                            title={formatInfo.hint || undefined}
-                                        />
-                                        {qualityKnown ? (
-                                            <Chip
-                                                size="small"
-                                                className="music-pill"
-                                                color={qualityBadgeColor(quality.tier)}
-                                                label={qualityTierLabel(quality.tier)}
-                                                title={qualityTitle}
-                                            />
-                                        ) : null}
-                                        {Number(track.duration) > 0 ? (
-                                            <span className="music-duration">{formatDurationSeconds(track.duration)}</span>
-                                        ) : null}
-                                    </div>
-                                    {track.folder ? (
-                                        <p className="music-row-meta" title={`${MUSIC_DIR}/${track.folder}`}>
-                                            {track.folder}
-                                        </p>
-                                    ) : null}
-                                </div>
-                                <IconButton
-                                    size="small"
-                                    className="jt-more-btn"
-                                    onClick={(event) => {
-                                        event.stopPropagation();
-                                        rowMenuAnchorRef.current = event.currentTarget;
-                                        setMenuTrackId(menuOpen ? '' : track.id);
-                                    }}
-                                    aria-label="歌曲操作"
-                                >
-                                    <MoreHorizIcon/>
-                                </IconButton>
-                            </ListItemButton>
-                        );
-                    })}
-                </List>
-            )}
+            ) : renderCurrentTab()}
 
             <Menu
                 open={headerMenuOpen}

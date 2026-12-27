@@ -1,13 +1,19 @@
 import React from 'react';
+import AlbumIcon from '@mui/icons-material/AlbumOutlined';
 import ChevronDownIcon from '@mui/icons-material/KeyboardArrowDown';
+import CloudDoneIcon from '@mui/icons-material/CloudDoneOutlined';
 import CloudDownloadIcon from '@mui/icons-material/CloudDownloadOutlined';
 import CloseIcon from '@mui/icons-material/Close';
 import FolderOpenIcon from '@mui/icons-material/FolderOpen';
 import HeadphonesIcon from '@mui/icons-material/HeadphonesOutlined';
+import LibraryMusicIcon from '@mui/icons-material/LibraryMusicOutlined';
+import LyricsIcon from '@mui/icons-material/LyricsOutlined';
 import MusicNoteIcon from '@mui/icons-material/MusicNote';
 import PauseIcon from '@mui/icons-material/Pause';
+import PersonOutlineIcon from '@mui/icons-material/PersonOutline';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import QueueMusicIcon from '@mui/icons-material/QueueMusic';
+import RefreshIcon from '@mui/icons-material/RefreshRounded';
 import RepeatIcon from '@mui/icons-material/Repeat';
 import SearchIcon from '@mui/icons-material/Search';
 import ShuffleIcon from '@mui/icons-material/Shuffle';
@@ -28,6 +34,12 @@ const ICONS = {
     close: CloseIcon,
     folder: FolderOpenIcon,
     online: CloudDownloadIcon,
+    refresh: RefreshIcon,
+    cache: CloudDoneIcon,
+    songs: LibraryMusicIcon,
+    album: AlbumIcon,
+    artist: PersonOutlineIcon,
+    lyrics: LyricsIcon,
     fx: TuneIcon,
     output: HeadphonesIcon,
     play: PlayArrowIcon,

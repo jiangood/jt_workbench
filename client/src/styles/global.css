@@ -337,7 +337,7 @@ a { color: var(--accent); }
     .jt-header-btn { width: 44px; height: 44px; }
 }
 @media (min-width: 900px) {
-    .jt-shell.has-mini .notes-layout { padding-top: 68px; }
+    .jt-shell.has-speech-mini .notes-layout { padding-top: 68px; }
     .jt-shell.has-both-mini .notes-layout { padding-top: 134px; }
 }
 @media (prefers-reduced-motion: reduce) {

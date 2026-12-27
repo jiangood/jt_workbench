@@ -3,7 +3,7 @@ import CircularProgress from '@mui/material/CircularProgress';
 import IconButton from '@mui/material/IconButton';
 import CloseIcon from '@mui/icons-material/Close';
 import {playSibling, stopAndClear, togglePlayPause, toggleShuffle, useMusicPlayer} from '../musicPlayer.js';
-import {currentLyricIndex, formatClock, trackSubtitle} from '../music.js';
+import {artworkVariant, currentLyricIndex, formatClock, trackSubtitle} from '../music.js';
 import MusicArtwork from './MusicArtwork.jsx';
 import MusicIcon from './MusicIcons.jsx';
 
@@ -28,7 +28,11 @@ export default function MusicMiniBar({onOpen, hidden = false, className = ''}) {
     const timeText = state.durationMs > 0 ? `${formatClock(state.positionMs)} / ${formatClock(state.durationMs)}` : '';
 
     return (
-        <div className={`music-mini ${className} ${hidden ? 'is-hidden' : ''}`.trim()} role="region" aria-label="正在播放">
+        <div
+            className={`music-mini music-mini-player music-mini-art-${artworkVariant(track)} ${className} ${hidden ? 'is-hidden' : ''}`.trim()}
+            role="region"
+            aria-label="正在播放"
+        >
             <div className="music-mini-progress">
                 <div style={{width: `${progress}%`}}/>
             </div>
@@ -39,7 +43,7 @@ export default function MusicMiniBar({onOpen, hidden = false, className = ''}) {
                     onClick={onOpen}
                     aria-label={`打开播放器：${track.title || '未命名音乐'}`}
                 >
-                    <MusicArtwork track={track} size="xs"/>
+                    <MusicArtwork track={track} size="mini"/>
                     <div className="music-mini-info">
                         <div className="music-mini-title-row">
                             <span className="music-mini-title">{track.title || '未命名音乐'}</span>
@@ -69,7 +73,7 @@ export default function MusicMiniBar({onOpen, hidden = false, className = ''}) {
                 <IconButton
                     color="primary"
                     size="small"
-                    className="music-mini-btn"
+                    className="music-mini-btn music-mini-play"
                     onClick={(event) => {
                         event.stopPropagation();
                         togglePlayPause();

@@ -31,7 +31,7 @@ import {
     updatePlaybackSpeed,
     useMusicPlayer,
 } from '../musicPlayer.js';
-import {currentLyricIndex, qualitySummary, qualityTierLabel, trackAudioQuality, trackCacheInfo, trackSubtitle} from '../music.js';
+import {artworkVariant, currentLyricIndex, qualitySummary, qualityTierLabel, trackAudioQuality, trackCacheInfo, trackSubtitle} from '../music.js';
 import {
     EQ_BANDS,
     EQ_GAIN_MAX,
@@ -53,6 +53,7 @@ export default function NowPlayingPlayer({onClose}) {
     const state = useMusicPlayer();
     const track = state.currentTrack;
     const [followLyrics, setFollowLyrics] = React.useState(true);
+    const [viewMode, setViewMode] = React.useState('cover');
     const [showQueue, setShowQueue] = React.useState(false);
     const [showSpeed, setShowSpeed] = React.useState(false);
     const [showSleep, setShowSleep] = React.useState(false);
@@ -177,9 +178,12 @@ export default function NowPlayingPlayer({onClose}) {
 
     const lines = state.lyricLines || [];
     const lyricIndex = lines.length ? currentLyricIndex(lines, state.positionMs) : -1;
+    const currentLyricText = lines.length
+        ? (lyricIndex >= 0 ? lines[lyricIndex].text : lines[0].text)
+        : '';
 
     React.useEffect(() => {
-        if (!followLyrics || lyricIndex < 0) return;
+        if (viewMode !== 'lyrics' || !followLyrics || lyricIndex < 0) return;
         const container = lyricsRef.current;
         const active = activeLineRef.current;
         if (!container || !active) return;
@@ -204,7 +208,7 @@ export default function NowPlayingPlayer({onClose}) {
         } else {
             container.scrollTop = top;
         }
-    }, [lyricIndex, followLyrics, lines, track?.id]);
+    }, [lyricIndex, followLyrics, lines, track?.id, viewMode]);
 
     const handleLyricsScroll = React.useCallback(() => {
         if (Date.now() - programmaticScrollRef.current < 900) return;
@@ -288,16 +292,50 @@ export default function NowPlayingPlayer({onClose}) {
     };
 
     const openQueue = () => setShowQueue(true);
+    const toggleViewMode = () => {
+        setViewMode((mode) => {
+            const next = mode === 'cover' ? 'lyrics' : 'cover';
+            if (next === 'lyrics') setFollowLyrics(true);
+            return next;
+        });
+    };
+    const coverLyricText = state.lyricLoading
+        ? '正在加载歌词…'
+        : (currentLyricText || (track.hasLrc ? '轻触封面查看歌词' : '该歌曲暂未附带歌词'));
+    const artVariant = artworkVariant(track);
 
     return (
-        <div className="now-playing-overlay" role="dialog" aria-modal="true" aria-label="正在播放" tabIndex={-1} ref={overlayRef} style={{outline: 'none'}}>
+        <div
+            className={`now-playing-overlay np-art-${artVariant}`}
+            role="dialog"
+            aria-modal="true"
+            aria-label="正在播放"
+            tabIndex={-1}
+            ref={overlayRef}
+            style={{outline: 'none'}}
+        >
+            <div className="now-playing-bg" aria-hidden="true">
+                <span className="now-playing-glow glow-a"/>
+                <span className="now-playing-glow glow-b"/>
+                <div className="now-playing-cover-blur">
+                    <MusicArtwork track={track} size="hero"/>
+                </div>
+            </div>
+
             <div className="now-playing-inner">
                 <div className="now-playing-head">
-                    <IconButton color="primary" className="reader-icon-btn" onClick={onClose} aria-label="收起播放器">
-                        <MusicIcon name="down" size={24}/>
+                    <IconButton className="np-icon-btn" onClick={onClose} aria-label="收起播放器" title="收起播放器">
+                        <MusicIcon name="down" size={25}/>
                     </IconButton>
-                    <div className="now-playing-head-title">正在播放</div>
-                    <span className="now-playing-head-spacer"/>
+                    <div className="now-playing-head-copy">
+                        <span className="now-playing-head-title">正在播放</span>
+                        <span className="now-playing-head-sub">
+                            {state.queue.length} 首队列{state.isStreaming ? ' · 在线播放' : ''}
+                        </span>
+                    </div>
+                    <IconButton className="np-icon-btn" onClick={openQueue} aria-label="播放队列" title="播放队列">
+                        <MusicIcon name="queue" size={22}/>
+                    </IconButton>
                 </div>
 
                 {notice ? (
@@ -307,8 +345,45 @@ export default function NowPlayingPlayer({onClose}) {
                     </div>
                 ) : null}
 
-                <div className="now-playing-stage">
-                    {lines.length ? (
+                <div className={`now-playing-stage is-${viewMode}`}>
+                    <button
+                        type="button"
+                        className="np-stage-toggle"
+                        onClick={toggleViewMode}
+                        aria-label={viewMode === 'lyrics' ? '切换到封面' : '切换到歌词'}
+                    >
+                        <MusicIcon name={viewMode === 'lyrics' ? 'album' : 'lyrics'} size={16}/>
+                        <span>{viewMode === 'lyrics' ? '封面' : '歌词'}</span>
+                    </button>
+
+                    {viewMode === 'cover' ? (
+                        <div className="np-cover-view">
+                            <div className="np-cover-wrap">
+                                <button
+                                    type="button"
+                                    className="np-cover-btn"
+                                    onClick={() => {
+                                        setFollowLyrics(true);
+                                        setViewMode('lyrics');
+                                    }}
+                                    aria-label="查看歌词"
+                                    title="查看歌词"
+                                >
+                                    <MusicArtwork track={track} size="hero"/>
+                                </button>
+                            </div>
+                            <button
+                                type="button"
+                                className={`np-lyric-teaser${currentLyricText && !state.lyricLoading ? ' has-lyric' : ''}`}
+                                onClick={() => {
+                                    setFollowLyrics(true);
+                                    setViewMode('lyrics');
+                                }}
+                            >
+                                {coverLyricText}
+                            </button>
+                        </div>
+                    ) : lines.length ? (
                         <>
                             <div
                                 className="music-lyrics"
@@ -357,7 +432,7 @@ export default function NowPlayingPlayer({onClose}) {
                                 </>
                             ) : (
                                 <>
-                                    <MusicIcon name="note" size={34} className="music-lyrics-empty-icon"/>
+                                    <MusicIcon name="note" size={36} className="music-lyrics-empty-icon"/>
                                     <span className="music-lyrics-empty-title">暂无歌词</span>
                                     <span className="music-lyrics-empty-hint">
                                         {track.hasLrc ? '歌词文件读取失败' : '该歌曲暂未附带歌词'}
@@ -368,130 +443,146 @@ export default function NowPlayingPlayer({onClose}) {
                     )}
                 </div>
 
-                <div className="now-playing-info">
-                    <div className="now-playing-title">{track.title || '未命名音乐'}</div>
-                    <div className="now-playing-sub">
-                        {trackSubtitle(track)} · {statusText}{state.shuffleEnabled ? ' · 随机播放' : ''}
-                    </div>
-                    {qualityText && audioQuality.tier !== 'unknown' ? (
-                        <div className="now-playing-quality">
-                            <Chip
-                                size="small"
-                                className="music-pill"
-                                color={QUALITY_COLORS[String(audioQuality.tier || '').toLowerCase()] || 'default'}
-                                label={qualityTierLabel(audioQuality.tier)}
-                            />
-                            <span className="muted small">{qualityText}</span>
+                <div className="now-playing-details">
+                    <div className="now-playing-info">
+                        <div className="now-playing-title">{track.title || '未命名音乐'}</div>
+                        <div className="now-playing-sub">{trackSubtitle(track)}</div>
+                        <div className="now-playing-meta">
+                            <span className={`np-meta-chip${isPlaying ? ' is-playing' : ''}`}>
+                                <span className="np-status-dot" aria-hidden="true"/>
+                                <span>{statusText}{state.shuffleEnabled ? ' · 随机' : ''}</span>
+                            </span>
+                            {qualityText && audioQuality.tier !== 'unknown' ? (
+                                <span className="np-meta-quality">
+                                    <span className={`np-quality-tag is-${String(audioQuality.tier || '').toLowerCase()}`}>
+                                        {qualityTierLabel(audioQuality.tier)}
+                                    </span>
+                                    <span>{qualityText}</span>
+                                </span>
+                            ) : null}
                         </div>
-                    ) : null}
-                </div>
-
-                <div className="now-playing-progress">
-                    <Slider
-                        className="jt-player-range"
-                        min={0}
-                        max={sliderMax}
-                        step={100}
-                        value={Math.min(sliderMax, Math.max(0, isPreparing ? 0 : shownPosition))}
-                        onChange={(event, value) => onSeekInput(Number(value))}
-                        onChangeCommitted={commitSeek}
-                        disabled={!durationMs || isPreparing}
-                        aria-label="播放进度"
-                    />
-                    <div className="now-playing-times">
-                        <span>{formatPlayTime(isPreparing ? 0 : shownPosition)}</span>
-                        <span>{formatPlayTime(durationMs)}</span>
                     </div>
-                </div>
 
-                <div className="now-playing-controls">
-                    <IconButton
-                        color="primary"
-                        className={`player-mode-btn ${state.shuffleEnabled ? 'is-active' : ''}`}
-                        onClick={toggleShuffle}
-                        aria-label={state.shuffleEnabled ? '随机播放已开启' : '随机播放已关闭'}
-                        aria-pressed={state.shuffleEnabled}
-                        title={state.shuffleEnabled ? '随机播放已开启' : '随机播放'}
-                    >
-                        <MusicIcon name="shuffle" size={20}/>
-                    </IconButton>
-                    <IconButton color="primary" className="player-skip-btn" onClick={() => playSibling(-1)} aria-label="上一首">
-                        <MusicIcon name="prev" size={26}/>
-                    </IconButton>
-                    <Button
-                        variant="contained"
-                        className="player-play-btn"
-                        onClick={togglePlayPause}
-                        disabled={isPreparing}
-                        aria-label={isPlaying ? '暂停' : '播放'}
-                    >
-                        {isPreparing
-                            ? <CircularProgress size={24} color="inherit" aria-hidden="true"/>
-                            : <MusicIcon name={isPlaying ? 'pause' : 'play'} size={30}/>}
-                    </Button>
-                    <IconButton color="primary" className="player-skip-btn" onClick={() => playSibling(1)} aria-label="下一首">
-                        <MusicIcon name="next" size={26}/>
-                    </IconButton>
-                    <IconButton
-                        color="primary"
-                        className={`player-mode-btn ${state.repeatMode !== 'off' ? 'is-active' : ''}`}
-                        onClick={cycleRepeatMode}
-                        aria-label={`循环模式：${repeatLabel(state.repeatMode)}`}
-                        title={`循环模式：${repeatLabel(state.repeatMode)}`}
-                    >
-                        <MusicIcon name="repeat" size={20}/>
-                        {state.repeatMode === 'one' ? <span className="repeat-badge">1</span> : null}
-                    </IconButton>
-                </div>
+                    <div className="now-playing-progress">
+                        <Slider
+                            className="jt-player-range"
+                            min={0}
+                            max={sliderMax}
+                            step={100}
+                            value={Math.min(sliderMax, Math.max(0, isPreparing ? 0 : shownPosition))}
+                            onChange={(event, value) => onSeekInput(Number(value))}
+                            onChangeCommitted={commitSeek}
+                            disabled={!durationMs || isPreparing}
+                            aria-label="播放进度"
+                        />
+                        <div className="now-playing-times">
+                            <span>{formatPlayTime(isPreparing ? 0 : shownPosition)}</span>
+                            <span>{formatPlayTime(durationMs)}</span>
+                        </div>
+                    </div>
 
-                <div className={`now-playing-actions ${state.exclusiveSupported ? 'has-output' : ''}`.trim()}>
-                    <Button className="player-tool-btn" onClick={openQueue}>
-                        <span className="player-tool-inner">
-                            <MusicIcon name="queue" size={16}/>
-                            <span>播放队列</span>
-                        </span>
-                    </Button>
-                    <Button
-                        className={`player-tool-btn ${state.playbackSpeed !== 1 ? 'is-active' : ''}`}
-                        onClick={() => setShowSpeed(true)}
-                    >
-                        <span className="player-tool-inner">
-                            <MusicIcon name="speed" size={16}/>
-                            <span>倍速 {formatSpeedLabel(state.playbackSpeed)}x</span>
-                        </span>
-                    </Button>
-                    <Button
-                        className={`player-tool-btn ${state.sleepTimerRemainingMs != null || state.sleepTimerAfterCurrent ? 'is-active' : ''}`}
-                        onClick={() => setShowSleep(true)}
-                    >
-                        <span className="player-tool-inner">
-                            <MusicIcon name="timer" size={16}/>
-                            <span>{sleepLabel}</span>
-                        </span>
-                    </Button>
-                    <Button
-                        className={`player-tool-btn ${fx.enabled ? 'is-active' : ''}`}
-                        onClick={() => {
-                            setFxError('');
-                            setShowFx(true);
-                        }}
-                    >
-                        <span className="player-tool-inner">
-                            <MusicIcon name="fx" size={16}/>
-                            <span>音效</span>
-                        </span>
-                    </Button>
-                    {state.exclusiveSupported ? (
-                        <Button
-                            className={`player-tool-btn ${state.exclusiveMode ? 'is-active' : ''}`}
-                            onClick={() => setShowOutput(true)}
+                    <div className="now-playing-controls">
+                        <IconButton
+                            className={`player-mode-btn ${state.shuffleEnabled ? 'is-active' : ''}`}
+                            onClick={toggleShuffle}
+                            aria-label={state.shuffleEnabled ? '随机播放已开启' : '随机播放已关闭'}
+                            aria-pressed={state.shuffleEnabled}
+                            title={state.shuffleEnabled ? '随机播放已开启' : '随机播放'}
                         >
+                            <MusicIcon name="shuffle" size={21}/>
+                        </IconButton>
+                        <IconButton className="player-skip-btn" onClick={() => playSibling(-1)} aria-label="上一首" title="上一首">
+                            <MusicIcon name="prev" size={28}/>
+                        </IconButton>
+                        <Button
+                            variant="contained"
+                            className="player-play-btn"
+                            onClick={togglePlayPause}
+                            disabled={isPreparing}
+                            aria-label={isPlaying ? '暂停' : '播放'}
+                            title={isPlaying ? '暂停' : '播放'}
+                        >
+                            {isPreparing
+                                ? <CircularProgress size={26} color="inherit" aria-hidden="true"/>
+                                : <MusicIcon name={isPlaying ? 'pause' : 'play'} size={32}/>}
+                        </Button>
+                        <IconButton className="player-skip-btn" onClick={() => playSibling(1)} aria-label="下一首" title="下一首">
+                            <MusicIcon name="next" size={28}/>
+                        </IconButton>
+                        <IconButton
+                            className={`player-mode-btn ${state.repeatMode !== 'off' ? 'is-active' : ''}`}
+                            onClick={cycleRepeatMode}
+                            aria-label={`循环模式：${repeatLabel(state.repeatMode)}`}
+                            title={`循环模式：${repeatLabel(state.repeatMode)}`}
+                        >
+                            <MusicIcon name="repeat" size={21}/>
+                            {state.repeatMode === 'one' ? <span className="repeat-badge">1</span> : null}
+                        </IconButton>
+                    </div>
+
+                    <div className={`now-playing-actions ${state.exclusiveSupported ? 'has-output' : ''}`.trim()}>
+                        <Button className="player-tool-btn" onClick={openQueue} title="播放队列">
                             <span className="player-tool-inner">
-                                <MusicIcon name="output" size={16}/>
-                                <span>{state.exclusiveMode ? '独占输出' : '共享输出'}</span>
+                                <MusicIcon name="queue" size={17}/>
+                                <span>播放队列</span>
                             </span>
                         </Button>
-                    ) : null}
+                        <Button
+                            className={`player-tool-btn ${viewMode === 'lyrics' ? 'is-active' : ''}`}
+                            onClick={toggleViewMode}
+                            title={viewMode === 'lyrics' ? '切换到封面' : '切换到歌词'}
+                        >
+                            <span className="player-tool-inner">
+                                <MusicIcon name={viewMode === 'lyrics' ? 'album' : 'lyrics'} size={17}/>
+                                <span>{viewMode === 'lyrics' ? '封面' : '歌词'}</span>
+                            </span>
+                        </Button>
+                        <Button
+                            className={`player-tool-btn ${state.playbackSpeed !== 1 ? 'is-active' : ''}`}
+                            onClick={() => setShowSpeed(true)}
+                            title="播放速度"
+                        >
+                            <span className="player-tool-inner">
+                                <MusicIcon name="speed" size={17}/>
+                                <span>倍速 {formatSpeedLabel(state.playbackSpeed)}x</span>
+                            </span>
+                        </Button>
+                        <Button
+                            className={`player-tool-btn ${state.sleepTimerRemainingMs != null || state.sleepTimerAfterCurrent ? 'is-active' : ''}`}
+                            onClick={() => setShowSleep(true)}
+                            title="睡眠定时"
+                        >
+                            <span className="player-tool-inner">
+                                <MusicIcon name="timer" size={17}/>
+                                <span>{sleepLabel}</span>
+                            </span>
+                        </Button>
+                        <Button
+                            className={`player-tool-btn ${fx.enabled ? 'is-active' : ''}`}
+                            onClick={() => {
+                                setFxError('');
+                                setShowFx(true);
+                            }}
+                            title="均衡器与音效"
+                        >
+                            <span className="player-tool-inner">
+                                <MusicIcon name="fx" size={17}/>
+                                <span>音效</span>
+                            </span>
+                        </Button>
+                        {state.exclusiveSupported ? (
+                            <Button
+                                className={`player-tool-btn ${state.exclusiveMode ? 'is-active' : ''}`}
+                                onClick={() => setShowOutput(true)}
+                                title="音频输出"
+                            >
+                                <span className="player-tool-inner">
+                                    <MusicIcon name="output" size={17}/>
+                                    <span>{state.exclusiveMode ? '独占输出' : '共享输出'}</span>
+                                </span>
+                            </Button>
+                        ) : null}
+                    </div>
                 </div>
             </div>
 
@@ -769,13 +860,6 @@ export default function NowPlayingPlayer({onClose}) {
 }
 
 const PLAYBACK_SPEED_OPTIONS = [0.75, 1.0, 1.25, 1.5, 2.0];
-const QUALITY_COLORS = {
-    hires: 'info',
-    lossless: 'primary',
-    high: 'secondary',
-    standard: 'default',
-    low: 'error',
-};
 
 function SheetDialog({open, onClose, title, closeLabel, className = '', maxHeight = '82vh', children}) {
     return (
