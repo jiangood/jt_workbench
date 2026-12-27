@@ -449,6 +449,8 @@ async function loadBookCover(book, token) {
     try {
         const bytes = await api.bookGetCover(book.id, book.version);
         if (token !== sessionToken) return;
+        const size = Number(bytes?.byteLength ?? bytes?.length ?? 0);
+        if (!size) return;
         const blob = new Blob([bytes], {type: 'image/jpeg'});
         const nextUrl = URL.createObjectURL(blob);
         if (token !== sessionToken) {

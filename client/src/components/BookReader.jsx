@@ -654,6 +654,7 @@ function ReaderTopBar({
     onAutoScrollChange,
     theme,
     speechAvailable = false,
+    speechActive = false,
     speechStatus = 'idle',
     onSpeechToggle,
 }) {
@@ -683,7 +684,7 @@ function ReaderTopBar({
                 <div className="reader-title">{book.title}</div>
                 {chapterTitle ? <div className="reader-subtitle">{chapterTitle}</div> : null}
             </div>
-            {speechAvailable ? (
+            {speechAvailable && !speechActive ? (
                 <IconButton
                     className="reader-icon-btn"
                     onClick={onSpeechToggle}
@@ -787,6 +788,8 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     const speechForBook = speech.book?.id === book.id;
     const speechStatus = speechForBook && speech.status !== 'idle' ? speech.status : 'idle';
     const speechVisible = !!speech.book && (speech.status !== 'idle' || speech.starting);
+    // 听书条已提供暂停/继续按钮时，隐藏顶栏重复的听书入口
+    const speechActiveHere = speechForBook && (speechStatus !== 'idle' || speech.starting);
 
     const viewerRef = useRef(null);
     const renditionRef = useRef(null);
@@ -1361,6 +1364,7 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                 onAutoScrollChange={(autoScrollSpeed) => updatePrefs({...prefsRef.current, autoScrollSpeed})}
                 theme={theme}
                 speechAvailable={speechAvailable}
+                speechActive={speechActiveHere}
                 speechStatus={speechStatus}
                 onSpeechToggle={toggleSpeech}
             />
@@ -1634,6 +1638,8 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
     const speechForBook = speech.book?.id === book.id;
     const speechStatus = speechForBook && speech.status !== 'idle' ? speech.status : 'idle';
     const speechVisible = !!speech.book && (speech.status !== 'idle' || speech.starting);
+    // 听书条已提供暂停/继续按钮时，隐藏顶栏重复的听书入口
+    const speechActiveHere = speechForBook && (speechStatus !== 'idle' || speech.starting);
     const stageRef = useRef(null);
     const pagesRef = useRef(null);
     const slotsRef = useRef([]);
@@ -1987,7 +1993,7 @@ function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
                         {pageCount > 0 ? `PDF · 第 ${pageIndex + 1} / ${pageCount} 页 · ${percent}%` : 'PDF'}
                     </div>
                 </div>
-                {speechAvailable ? (
+                {speechAvailable && !speechActiveHere ? (
                     <IconButton
                         className="reader-icon-btn"
                         onClick={togglePdfSpeech}

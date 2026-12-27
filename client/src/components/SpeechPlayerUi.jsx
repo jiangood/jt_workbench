@@ -62,6 +62,7 @@ export function ReaderSpeechMiniBar({theme}) {
     if (!speech.book || (speech.status === 'idle' && !speech.starting)) return null;
     const paused = speech.status === 'paused';
     const busyText = paused || speech.starting ? '' : speechBusyLabel(speech.busy);
+    const toggling = speech.starting || (!paused && (speech.busy === 'loading' || speech.busy === 'buffering'));
     const timerText = Number(speech.sleepMinutes) > 0
         ? `定时 ${formatSleepRemaining(speech.sleepRemainingMs)}`
         : '';
@@ -103,7 +104,9 @@ export function ReaderSpeechMiniBar({theme}) {
                 aria-label={paused ? '继续听书' : '暂停听书'}
                 title={paused ? '继续听书' : '暂停听书'}
             >
-                {paused ? <PlayIcon size={20}/> : <PauseIcon/>}
+                {toggling
+                    ? <CircularProgress size={16} thickness={5} color="inherit" aria-hidden="true"/>
+                    : <>{paused ? <PlayIcon size={20}/> : <PauseIcon/>}</>}
             </IconButton>
             <IconButton
                 color="inherit"
@@ -130,7 +133,7 @@ export function GlobalSpeechMiniBar({className = '', hidden = false}) {
     const subtitle = speech.starting
         ? '正在准备听书…'
         : paused
-            ? `已暂停${timerText ? ` · 定时 ${timerText}` : ''}`
+            ? '已暂停'
             : (busyText || speech.chapterTitle || '正在朗读…');
     const progress = speech.chapterCount > 0 && speech.chapterIndex >= 0
         ? Math.min(100, Math.max(0, ((speech.chapterIndex + 1) / speech.chapterCount) * 100))

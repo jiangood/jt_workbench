@@ -157,8 +157,8 @@
     .music-search { display: block; }
     .music-mini-dock { display: block; }
     .jt-shell.has-mini .page-pad { padding-top: 68px; }
-    .jt-shell.has-both-mini .page-pad { padding-top: 104px; }
-    .jt-shell.has-both-mini .speech-mini-dock { top: 58px; }
+    .jt-shell.has-both-mini .page-pad { padding-top: 134px; }
+    .jt-shell.has-both-mini .speech-mini-dock { top: 70px; }
 }
 @media (max-width: 899px) {
     .music-mini-header { display: block; }

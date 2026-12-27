@@ -330,7 +330,7 @@ a { color: var(--accent); }
 /* 桌面端迷你播放条固定于顶部右侧，为笔记页（非 .page-pad 骨架）预留空间 */
 @media (min-width: 900px) {
     .jt-shell.has-mini .notes-layout { padding-top: 68px; }
-    .jt-shell.has-both-mini .notes-layout { padding-top: 104px; }
+    .jt-shell.has-both-mini .notes-layout { padding-top: 134px; }
 }
 @media (prefers-reduced-motion: reduce) {
     .progress-fill, .music-mini-progress > div { transition: none; }
