@@ -36,10 +36,11 @@
 .zsxq-rich-text { white-space: pre-wrap; word-break: break-word; }
 .zsxq-rich-text a { color: var(--accent); text-decoration: none; }
 .zsxq-card-images { display: flex; gap: 6px; margin-top: 8px; overflow: hidden; }
-.zsxq-card-image { width: 84px; height: 84px; flex-shrink: 0; object-fit: cover; border-radius: 8px; border: 1px solid var(--border); }
+.zsxq-card-image { width: 84px; height: 84px; flex-shrink: 0; object-fit: contain; background: var(--panel-soft); border-radius: 8px; border: 1px solid var(--border); }
 .zsxq-image-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 6px; margin-top: 8px; }
 .zsxq-image-grid.is-small { grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); }
-.zsxq-grid-image { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 8px; border: 1px solid var(--border); cursor: zoom-in; }
+.zsxq-grid-image { width: 100%; aspect-ratio: 1; object-fit: contain; background: var(--panel-soft); border-radius: 8px; border: 1px solid var(--border); cursor: zoom-in; }
+.zsxq-article-content img, .zsxq-article-content .zsxq-article-image { display: block; max-width: 100%; height: auto; margin: 8px auto; border-radius: 8px; }
 .zsxq-post-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; font-size: 12px; color: var(--muted); }
 .zsxq-post-group { max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .zsxq-qa { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
@@ -91,8 +92,8 @@
 .zsxq-article-nav { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 8px; margin-top: 12px; }
 .zsxq-article-nav > span { text-align: center; }
 .zsxq-article-nav .zsxq-article-next { justify-self: end; }
-.zsxq-image-preview { display: flex; justify-content: center; }
-.zsxq-image-preview img { max-width: 100%; max-height: 70vh; border-radius: 10px; object-fit: contain; }
+.zsxq-image-preview { display: flex; justify-content: center; align-items: center; min-height: 120px; }
+.zsxq-image-preview img { max-width: 100%; max-height: 70vh; width: auto; height: auto; border-radius: 10px; object-fit: contain; }
 .zsxq-menu-header.MuiListSubheader-root {
     position: static;
     padding: 8px 16px 4px;
