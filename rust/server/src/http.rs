@@ -1,5 +1,5 @@
 use crate::baidu::{token_status, BaiduRemote};
-use crate::config::{constant_time_eq, effective_password, shanghai_now, Settings};
+use crate::config::{constant_time_eq, current_password, shanghai_now, Settings};
 use crate::reminder::reminder_status;
 use axum::extract::State;
 use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, WWW_AUTHENTICATE};
@@ -48,15 +48,15 @@ async fn health(State(state): State<AppState>) -> Response {
     json_response(StatusCode::OK, health_value(&state))
 }
 
-fn auth_ok(headers: &HeaderMap, data_dir: &PathBuf) -> Result<(), Response> {
-    let expected = match effective_password(data_dir) {
-        Ok(value) => value,
-        Err(err) => {
-            return Err(json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({"error": format!("读取服务端访问密码失败：{err}")}),
-            ));
-        }
+fn auth_ok(headers: &HeaderMap) -> Result<(), Response> {
+    let Some(expected) = current_password() else {
+        return Err(json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({
+                "error": "未设置服务端访问密码，请在容器环境变量 pwd 中配置",
+                "code": "password_not_configured",
+            }),
+        ));
     };
     let supplied = headers
         .get(AUTHORIZATION)
@@ -83,7 +83,7 @@ fn auth_ok(headers: &HeaderMap, data_dir: &PathBuf) -> Result<(), Response> {
 }
 
 async fn get_baidu_config(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if let Err(resp) = auth_ok(&headers, &state.data_dir) {
+    if let Err(resp) = auth_ok(&headers) {
         return resp;
     }
     let settings = match Settings::load(Some(&state.data_dir)) {
@@ -108,7 +108,7 @@ async fn get_baidu_config(State(state): State<AppState>, headers: HeaderMap) -> 
 }
 
 async fn get_status(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if let Err(resp) = auth_ok(&headers, &state.data_dir) {
+    if let Err(resp) = auth_ok(&headers) {
         return resp;
     }
     let settings = match Settings::load(Some(&state.data_dir)) {

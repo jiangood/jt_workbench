@@ -12,6 +12,8 @@ services:
     environment:
       TZ: Asia/Shanghai
       SYS_DATA_DIR: /data
+      # 配置中心接口访问密码（环境变量名固定为小写 pwd；可在 deploy/.env 或宿主环境设置 pwd=...）
+      pwd: ${pwd:-}
       # 百度网盘配置（优先环境变量，其次 /data/worker-config.json）
       SYS_FILE_BAIDU_APP_KEY: ${SYS_FILE_BAIDU_APP_KEY:-}
       SYS_FILE_BAIDU_SECRET_KEY: ${SYS_FILE_BAIDU_SECRET_KEY:-}

@@ -43,7 +43,6 @@ cargo test --workspace --locked
 # 本地运行（数据目录默认 /data 或 SYS_DATA_DIR）
 SYS_DATA_DIR=./data cargo run -p jt-server -- status
 SYS_DATA_DIR=./data cargo run -p jt-server -- auth          # 百度设备码授权
-SYS_DATA_DIR=./data cargo run -p jt-server -- password      # 查看/生成服务端访问密码
 SYS_DATA_DIR=./data cargo run -p jt-server -- run           # 常驻：提醒任务 + 配置中心 HTTP(8080)
 SYS_DATA_DIR=./data cargo run -p jt-server -- run-once reminderScan
 ```
@@ -57,7 +56,7 @@ SYS_DATA_DIR=./data cargo run -p jt-server -- run-once reminderScan
 | 共享 crate | `jt-baidu` 被客户端 `src-tauri` 复用（认证/令牌刷新/设备码/错误分类/stat/read 等）；`jt-reminder` 承载提醒解析、重复规则、农历匹配与邮件 HTML |
 
 - 知识星球同步/回填已从服务端移除，全部由客户端手动触发并共享百度网盘 `.db/知识星球/` 与 `知识星球图片/` 数据。
-- 配置优先环境变量，其次 `/data/worker-config.json`；百度令牌 `/data/baidu-token.json`；服务端访问密码自动生成于 `/data/server-auth.json`（也可用 `jt-server password set` 或环境变量 `JT_SERVER_PASSWORD`）。
+- 配置优先环境变量，其次 `/data/worker-config.json`；百度令牌 `/data/baidu-token.json`；配置中心访问密码只读取容器环境变量 **`pwd`**（小写，未设置时 `/api/v1/*` 返回 503），客户端只需填写同一密码。
 - 升级自旧 Python worker 时直接复用 `/data` 下的 `worker-config.json`、`baidu-token.json`、`reminder-state.json`，无需迁移；旧 `/data/open-admin.db` 保留不动；详见 `deploy/README.md`。
 - 调试观测（旧 `/debug`、`/logs` 公开接口已移除）：使用 `docker logs` 与 `jt-server status` / `run-once` / `send-test-mail`。
 

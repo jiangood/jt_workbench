@@ -9,7 +9,6 @@ pub const DEFAULT_APP_NAME: &str = "个人工作台";
 pub const REMINDERS_SIDECAR: &str = ".db/提醒/reminders.json";
 pub const PREVIOUS_REMINDERS_SIDECAR: &str = "工作台数据/提醒/reminders.json";
 pub const LEGACY_REMINDERS_SIDECAR: &str = "提醒/.jt/reminders.json";
-pub const AUTH_FILE_NAME: &str = "server-auth.json";
 
 pub fn shanghai_now() -> chrono::DateTime<FixedOffset> {
     let offset = FixedOffset::east_opt(8 * 3600).expect("valid timezone offset");
@@ -271,50 +270,9 @@ fn apply_env(config: &mut Map<String, Value>) {
     }
 }
 
-pub fn generate_password() -> String {
-    let mut bytes = [0u8; 24];
-    getrandom::getrandom(&mut bytes).expect("generate random password");
-    hex::encode(bytes)
-}
-
-pub fn read_stored_password(data_dir: &Path) -> Option<String> {
-    let path = data_dir.join(AUTH_FILE_NAME);
-    let value = read_json_file(&path)?;
-    value
-        .get("password")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-}
-
-pub fn effective_password(data_dir: &Path) -> Result<String, String> {
-    if let Some(value) = env_non_empty(&["JT_SERVER_PASSWORD"]) {
-        return Ok(value);
-    }
-    if let Some(value) = read_stored_password(data_dir) {
-        return Ok(value);
-    }
-    let password = generate_password();
-    let now = shanghai_now().timestamp();
-    let value = serde_json::json!({
-        "password": password,
-        "updatedAt": now,
-    });
-    write_json_private(&data_dir.join(AUTH_FILE_NAME), &value)?;
-    Ok(password)
-}
-
-pub fn set_stored_password(data_dir: &Path, password: &str) -> Result<(), String> {
-    let password = password.trim();
-    if password.is_empty() {
-        return Err("密码不能为空".into());
-    }
-    let value = serde_json::json!({
-        "password": password,
-        "updatedAt": shanghai_now().timestamp(),
-    });
-    write_json_private(&data_dir.join(AUTH_FILE_NAME), &value)
+/// 访问密码只来自容器环境变量 `pwd`（小写，避免与系统自带的 `PWD` 冲突）。
+pub fn current_password() -> Option<String> {
+    env_non_empty(&["pwd"])
 }
 
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -328,7 +286,6 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-/// 独立于进程内存，每次按当前文件/环境变量读取，便于 docker exec 修改后立即生效。
 pub fn default_data_dir() -> PathBuf {
     env_non_empty(&["SYS_DATA_DIR", "WORKER_DATA_DIR"])
         .map(PathBuf::from)
@@ -344,27 +301,6 @@ mod tests {
         assert!(constant_time_eq(b"secret", b"secret"));
         assert!(!constant_time_eq(b"secret", b"secreT"));
         assert!(!constant_time_eq(b"secret", b"sec"));
-    }
-
-    #[test]
-    fn stored_password_roundtrip_and_permissions() {
-        let dir = std::env::temp_dir().join(format!("jt-server-auth-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        assert!(read_stored_password(&dir).is_none());
-        set_stored_password(&dir, "simple-pass").unwrap();
-        assert_eq!(read_stored_password(&dir).as_deref(), Some("simple-pass"));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(dir.join(AUTH_FILE_NAME))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777;
-            assert_eq!(mode, 0o600);
-        }
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

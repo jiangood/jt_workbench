@@ -6,7 +6,7 @@
 
 - 容器运行 `jt-server run`（Rust 单进程）：提醒邮件定时扫描（每 10 分钟，Asia/Shanghai）+ 服务端配置中心 HTTP API。
 - 监听容器 `8080`（compose 映射 `8906:8080`，线上由 Caddy 反代 `https://jt.soulsoup.cn`）；无业务数据 API、不代理网盘文件；客户端业务数据仍直连百度网盘。
-- 数据卷 `./data:/data` 保存配置/百度令牌、提醒发送状态、服务端访问密码；用户数据（笔记/星球/提醒/鱼池等）在百度网盘。
+- 数据卷 `./data:/data` 保存配置/百度令牌、提醒发送状态；用户数据（笔记/星球/提醒/鱼池等）在百度网盘。
 - 保持单副本运行，避免定时任务重复执行。
 - Watchtower 监控 `:latest` 自动重建容器；发布后查看 `docker logs workbench` 确认启动与任务日志。
 
@@ -19,13 +19,9 @@
 | `GET /api/v1/status` | Bearer 访问密码 | 配置/百度授权/提醒任务状态 |
 
 - 旧 Python worker 的公开 `/debug`、`/logs`、`POST /debug/run` 调试接口已移除（不再暴露运行状态与日志）。
-- **访问密码**：首次启动自动生成到 `/data/server-auth.json`（0600）；客户端设置里只需填写该密码（服务端地址默认 `https://jt.soulsoup.cn`）。查看/修改：
-  ```bash
-  docker exec workbench jt-server password            # 查看当前密码
-  docker exec workbench jt-server password set <密码> # 设置简单密码
-  docker exec workbench jt-server password reset      # 重置为随机密码
-  ```
-  可选环境变量 `JT_SERVER_PASSWORD` 优先于文件（修改后重启/重建容器生效）。
+- **访问密码（只支持环境变量）**：固定读取容器环境变量 **`pwd`**（小写，避免与系统自带的 `PWD` 冲突）。`docker-compose.yml` 已预留 `pwd: ${pwd:-}`，在 `deploy/.env` 中写 `pwd=你的密码`，或在 compose 的 `environment` 里直接设置 `pwd: "你的密码"` 后重建容器即可。
+  - 未设置 `pwd` 时，`/api/v1/*` 接口返回 503（配置中心保持锁定），`/health` 等探活仍可用。
+  - 客户端设置里只需填写同一个密码（服务端地址默认 `https://jt.soulsoup.cn`），不再需要账号或额外 token。
 
 ## 从 Python worker 升级
 
@@ -33,7 +29,7 @@
 
 - Rust 服务直接复用现有 `/data/worker-config.json`、`/data/baidu-token.json`、`/data/reminder-state.json`，文件格式保持兼容；不要求重跑迁移。
 - `/data/open-admin.db` 保持只读不动，不再执行旧库迁移（此前 Python worker 已完成配置/令牌/星球数据迁移）。
-- 首次启动会生成 `/data/server-auth.json`，之后在客户端「设置 → 百度网盘 → 配置来源」填写访问密码即可从配置中心同步应用配置。
+- 在 `deploy/.env` 或 compose 中设置环境变量 `pwd` 后重建/更新容器；客户端「设置 → 百度网盘 → 配置来源」填写该密码即可从配置中心同步应用配置。
 - 操作命令由 `jt-worker` 改为 `jt-server`：
   ```bash
   docker exec workbench jt-server status
@@ -81,4 +77,4 @@ docker compose pull && docker compose up -d
 
 ## 回滚
 
-升级前建议保留旧镜像标签（例如 `docker tag $(docker inspect --format '{{.Image}}' workbench) jt-workbench:rollback`）。Rust 服务读写 `worker-config.json`、`baidu-token.json`、`reminder-state.json` 时保持旧 Python worker 的字段格式，回滚旧镜像后仍可继续使用；`server-auth.json` 为新增文件，旧 worker 会忽略。旧 `open-admin.db` 不删除。
+升级前建议保留旧镜像标签（例如 `docker tag $(docker inspect --format '{{.Image}}' workbench) jt-workbench:rollback`）。Rust 服务读写 `worker-config.json`、`baidu-token.json`、`reminder-state.json` 时保持旧 Python worker 的字段格式，回滚旧镜像后仍可继续使用。旧 `open-admin.db` 不删除。

@@ -5,10 +5,7 @@ mod mail;
 mod reminder;
 
 use crate::baidu::{build_http_client, BaiduRemote};
-use crate::config::{
-    default_data_dir, effective_password, generate_password, read_stored_password,
-    set_stored_password, shanghai_now, Settings,
-};
+use crate::config::{current_password, default_data_dir, shanghai_now, Settings};
 use chrono::Timelike;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -82,7 +79,6 @@ async fn run() -> i32 {
                 1
             }
         },
-        "password" => cmd_password(&base, &rest),
         "config" => cmd_config(&base, &rest),
         "migrate" => {
             println!(
@@ -120,9 +116,8 @@ fn cmd_status(base: &PathBuf) -> Result<(), String> {
         "baidu": crate::baidu::token_status(&settings),
         "reminder": crate::reminder::reminder_status(&settings),
         "auth": {
-            "passwordConfigured": read_stored_password(base).is_some()
-                || std::env::var("JT_SERVER_PASSWORD").map(|v| !v.trim().is_empty()).unwrap_or(false),
-            "passwordFromEnv": std::env::var("JT_SERVER_PASSWORD").map(|v| !v.trim().is_empty()).unwrap_or(false),
+            "passwordConfigured": current_password().is_some(),
+            "env": "pwd",
         },
     });
     println!(
@@ -152,67 +147,6 @@ async fn cmd_run_once(base: &PathBuf, job: Option<&str>) -> Result<(), (i32, Str
 async fn cmd_send_test_mail(base: &PathBuf) -> Result<(), String> {
     let settings = Settings::load(Some(base))?;
     reminder::send_test_mail(&settings).await
-}
-
-fn cmd_password(base: &PathBuf, rest: &[String]) -> i32 {
-    let action = rest.first().map(String::as_str).unwrap_or("show");
-    match action {
-        "show" => match effective_password(base) {
-            Ok(password) => {
-                println!("{password}");
-                0
-            }
-            Err(err) => {
-                eprintln!("{err}");
-                1
-            }
-        },
-        "reset" => {
-            let password = generate_password();
-            match set_stored_password(base, &password) {
-                Ok(()) => {
-                    println!("{password}");
-                    if std::env::var("JT_SERVER_PASSWORD")
-                        .map(|v| !v.trim().is_empty())
-                        .unwrap_or(false)
-                    {
-                        eprintln!("注意：环境变量 JT_SERVER_PASSWORD 当前优先生效，重启后仍会使用环境变量中的密码。");
-                    }
-                    0
-                }
-                Err(err) => {
-                    eprintln!("{err}");
-                    1
-                }
-            }
-        }
-        "set" => {
-            let Some(password) = rest.get(1) else {
-                eprintln!("用法：jt-server password set <密码>");
-                return 2;
-            };
-            match set_stored_password(base, password) {
-                Ok(()) => {
-                    println!("服务端访问密码已更新");
-                    if std::env::var("JT_SERVER_PASSWORD")
-                        .map(|v| !v.trim().is_empty())
-                        .unwrap_or(false)
-                    {
-                        eprintln!("注意：环境变量 JT_SERVER_PASSWORD 当前优先生效。");
-                    }
-                    0
-                }
-                Err(err) => {
-                    eprintln!("{err}");
-                    1
-                }
-            }
-        }
-        other => {
-            eprintln!("未知 password 子命令：{other}");
-            2
-        }
-    }
 }
 
 fn cmd_config(base: &PathBuf, rest: &[String]) -> i32 {
@@ -316,13 +250,8 @@ fn cmd_config(base: &PathBuf, rest: &[String]) -> i32 {
 
 async fn run_server(data_dir: PathBuf) -> Result<(), String> {
     let _settings = Settings::load(Some(&data_dir))?;
-    let had_password = read_stored_password(&data_dir).is_some()
-        || std::env::var("JT_SERVER_PASSWORD")
-            .map(|v| !v.trim().is_empty())
-            .unwrap_or(false);
-    let _password = effective_password(&data_dir)?;
-    if !had_password {
-        log_info!("已生成服务端访问密码，请执行 docker exec workbench jt-server password 查看");
+    if current_password().is_none() {
+        log_warn!("未设置环境变量 pwd，服务端配置中心接口将保持锁定（/api/v1/* 返回 503）");
     }
     let client = build_http_client();
     let baidu = Arc::new(BaiduRemote::new(data_dir.clone(), client.clone()));
