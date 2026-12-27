@@ -1,80 +1,14 @@
 export function emptyIndex() {
-    return {v: 1, updatedAt: null, tags: [], notes: {}};
-}
-
-function legacyFolderPath(folders, folderId) {
-    const map = new Map();
-    for (const folder of folders) {
-        if (folder?.id) map.set(folder.id, folder);
-    }
-    const parts = [];
-    const seen = new Set();
-    let current = folderId;
-    while (current && map.has(current) && !seen.has(current)) {
-        seen.add(current);
-        const folder = map.get(current);
-        parts.unshift(String(folder.name ?? '').trim() || '未命名标签');
-        current = folder.parentId;
-    }
-    return parts.join('/');
-}
-
-function rawTagIds(note) {
-    if (Array.isArray(note.tags)) {
-        return note.tags
-            .map((item) => (typeof item === 'string' ? item : item?.id))
-            .filter(Boolean);
-    }
-    if (note.folderId) return [note.folderId];
-    return [];
+    return {v: 1, updatedAt: null, folders: [], notes: {}};
 }
 
 export function normalizeIndex(value) {
     const data = value && typeof value === 'object' ? value : {};
-    const hasTagsField = Array.isArray(data.tags);
-    const rawTags = hasTagsField
-        ? data.tags
-        : (Array.isArray(data.folders) ? data.folders : []);
-    const legacy = !hasTagsField;
-    const tags = [];
-    const idAlias = new Map();
-    const idByName = new Map();
-    for (const raw of rawTags) {
-        if (!raw || !raw.id) continue;
-        const rawId = String(raw.id);
-        const name = legacy
-            ? (legacyFolderPath(rawTags, raw.id) || String(raw.name ?? '').trim() || '未命名标签')
-            : (String(raw.name ?? '').trim() || '未命名标签');
-        const key = name.toLowerCase();
-        if (idByName.has(key)) {
-            idAlias.set(rawId, idByName.get(key));
-            continue;
-        }
-        const tag = {id: rawId, name};
-        tags.push(tag);
-        idByName.set(key, tag.id);
-        idAlias.set(rawId, rawId);
-    }
-    const tagIds = new Set(tags.map((tag) => tag.id));
-
-    const notes = {};
-    const rawNotes = data.notes && typeof data.notes === 'object' ? data.notes : {};
-    for (const [noteKey, note] of Object.entries(rawNotes)) {
-        if (!note || typeof note !== 'object') continue;
-        const {folderId, ...rest} = note;
-        const noteTags = [];
-        for (const id of rawTagIds(note)) {
-            const mapped = idAlias.get(String(id)) || String(id);
-            if (tagIds.has(mapped) && !noteTags.includes(mapped)) noteTags.push(mapped);
-        }
-        notes[noteKey] = {...rest, tags: noteTags};
-    }
-
     return {
         v: 1,
         updatedAt: data.updatedAt ?? null,
-        tags,
-        notes,
+        folders: Array.isArray(data.folders) ? data.folders.filter(Boolean) : [],
+        notes: data.notes && typeof data.notes === 'object' ? {...data.notes} : {},
     };
 }
 
@@ -148,29 +82,94 @@ export function safeSegment(value, fallback) {
     return Array.from(cleaned).slice(0, 80).join('') || fallback;
 }
 
-export function tagMap(tags) {
+export function folderMap(folders) {
     const map = new Map();
-    for (const tag of tags || []) {
-        if (tag?.id) map.set(tag.id, tag);
+    for (const folder of folders || []) {
+        if (folder?.id) map.set(folder.id, folder);
     }
     return map;
 }
 
-export function tagNamesOf(tags, tagIds) {
-    const map = tagMap(tags);
-    return (tagIds || [])
-        .map((id) => map.get(id)?.name || '')
-        .filter(Boolean);
+export function folderPathOf(folders, folderId) {
+    const map = folderMap(folders);
+    const parts = [];
+    const seen = new Set();
+    let current = folderId;
+    while (current && map.has(current) && !seen.has(current)) {
+        seen.add(current);
+        const folder = map.get(current);
+        parts.unshift(safeSegment(folder.name || '未命名目录', '未命名目录'));
+        current = folder.parentId;
+    }
+    return parts.join('/');
 }
 
-export function tagNameError(tags, name, excludeId = null) {
+export function folderDescendantIds(folders, folderId) {
+    const list = (folders || []).filter((folder) => folder && folder.id);
+    const descendants = new Set();
+    if (!folderId) return descendants;
+    let changed = true;
+    while (changed) {
+        changed = false;
+        for (const folder of list) {
+            if (folder.id === folderId || descendants.has(folder.id)) continue;
+            if (folder.parentId === folderId || descendants.has(folder.parentId)) {
+                descendants.add(folder.id);
+                changed = true;
+            }
+        }
+    }
+    return descendants;
+}
+
+export function folderTree(folders) {
+    const list = (folders || []).filter((folder) => folder && folder.id);
+    const byParent = new Map();
+    for (const folder of list) {
+        const key = folder.parentId || '';
+        if (!byParent.has(key)) byParent.set(key, []);
+        byParent.get(key).push(folder);
+    }
+    const sortSiblings = (a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN');
+    for (const siblings of byParent.values()) siblings.sort(sortSiblings);
+    const out = [];
+    const seen = new Set();
+    const pathCache = new Map();
+    const resolvePath = (folder) => {
+        if (!pathCache.has(folder.id)) pathCache.set(folder.id, folderPathOf(list, folder.id));
+        return pathCache.get(folder.id);
+    };
+    const visit = (parentId, depth) => {
+        for (const folder of byParent.get(parentId) || []) {
+            if (seen.has(folder.id)) continue;
+            seen.add(folder.id);
+            out.push({folder, depth, path: resolvePath(folder)});
+            visit(folder.id, depth + 1);
+        }
+    };
+    visit('', 0);
+    for (const folder of list) {
+        if (seen.has(folder.id)) continue;
+        seen.add(folder.id);
+        out.push({folder, depth: 0, path: resolvePath(folder)});
+        visit(folder.id, 1);
+    }
+    return out;
+}
+
+export function folderNameError(folders, name, parentId, excludeId = null) {
     const trimmed = String(name ?? '').trim();
-    if (!trimmed) return '请输入标签名称';
-    const key = trimmed.toLowerCase();
-    for (const tag of tags || []) {
-        if (!tag || !tag.id || tag.id === excludeId) continue;
-        const other = String(tag.name || '').trim();
-        if (other && other.toLowerCase() === key) return `已存在标签「${other}」`;
+    if (!trimmed) return '请输入分组名称';
+    const parent = parentId || null;
+    const targetPath = safeSegment(trimmed, '未命名分组').toLowerCase();
+    for (const folder of folders || []) {
+        if (!folder || !folder.id || folder.id === excludeId) continue;
+        if ((folder.parentId || null) !== parent) continue;
+        const other = String(folder.name || '').trim();
+        if (!other) continue;
+        if (other === trimmed || safeSegment(other, '未命名分组').toLowerCase() === targetPath) {
+            return `同一级下已存在分组「${other}」`;
+        }
     }
     return '';
 }
