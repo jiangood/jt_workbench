@@ -16,6 +16,7 @@ import {
     moveBookProgress,
     normalizeProgressFile,
     progressFilesEqual,
+    removeBookProgress as removeProgressEntry,
 } from './books.js';
 
 let state = emptyProgressFile();
@@ -94,6 +95,9 @@ function applyOp(base, op) {
     if (op.type === 'move') {
         return moveBookProgress(base, op.oldKey, op.newKey, op.patch, op.bookId);
     }
+    if (op.type === 'remove') {
+        return removeProgressEntry(base, op.key);
+    }
     return base;
 }
 
@@ -138,6 +142,11 @@ function mutate(op, next) {
 export function updateBookProgress(key, patch) {
     if (!key || !patch || typeof patch !== 'object') return;
     mutate({type: 'update', key, patch}, mergeBookProgress(state, key, patch));
+}
+
+export function removeBookProgress(key) {
+    if (!key) return;
+    mutate({type: 'remove', key}, removeProgressEntry(state, key));
 }
 
 export function moveBookProgressKey(oldKey, newKey, patch = {}, bookId = null) {

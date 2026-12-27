@@ -163,6 +163,14 @@ export function mergeBookProgress(file, key, patch) {
     return next;
 }
 
+export function removeBookProgress(file, key) {
+    const next = normalizeProgressFile(file);
+    if (!key || !(key in next.items)) return next;
+    delete next.items[key];
+    next.updatedAt = Date.now();
+    return next;
+}
+
 export function moveBookProgress(file, oldKey, newKey, patch = {}, bookId = null) {
     const next = normalizeProgressFile(file);
     if (!oldKey || !newKey) return next;

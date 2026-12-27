@@ -1094,10 +1094,9 @@ pub fn book_save_cover(
     Ok(json!({"hasCover": true}))
 }
 
-#[tauri::command]
-pub fn book_remove_cache(app: AppHandle, id: String) -> Result<(), String> {
-    let id = safe_id(&id)?;
-    let dir = cache_dir(&app)?;
+fn remove_cache_files(app: &AppHandle, id: &str) -> Result<(), String> {
+    let id = safe_id(id)?;
+    let dir = cache_dir(app)?;
     for ext in ["epub", "pdf"] {
         let path = dir.join(format!("{id}.{ext}"));
         if path.is_file() {
@@ -1109,6 +1108,59 @@ pub fn book_remove_cache(app: AppHandle, id: String) -> Result<(), String> {
         fs::remove_file(&meta).map_err(|e| format!("删除书籍缓存信息失败：{e}"))?;
     }
     Ok(())
+}
+
+fn remove_local_cover_files(app: &AppHandle, id: &str) {
+    let Ok(covers) = covers_dir(app) else {
+        return;
+    };
+    for name in [format!("{id}.jpg"), format!("{id}.json")] {
+        let path = covers.join(name);
+        if path.is_file() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+#[tauri::command]
+pub fn book_remove_cache(app: AppHandle, id: String) -> Result<(), String> {
+    remove_cache_files(&app, &id)
+}
+
+#[tauri::command]
+pub async fn book_delete(
+    app: AppHandle,
+    path: String,
+    id: String,
+    version: String,
+) -> Result<Value, String> {
+    let rel = validate_book_path(&path)?.0;
+    let id = safe_id(&id)?;
+    let key = book_key_for_rel(&rel);
+    if book_id_for_key(&key) != id {
+        return Err("书籍 ID 不匹配".into());
+    }
+    let version = version.trim().to_string();
+    let mut rels = vec![rel];
+    if !version.is_empty() {
+        rels.push(cover_remote_rel(&id, &version));
+    }
+    if let Some(index) = remote_cover_index(&app).await {
+        for (cover_id, cover_version) in index {
+            if cover_id == id {
+                let cover_rel = cover_remote_rel(&cover_id, &cover_version);
+                if !rels.contains(&cover_rel) {
+                    rels.push(cover_rel);
+                }
+            }
+        }
+    }
+    baidu::baidu_delete(app.clone(), rels).await?;
+    if let Err(err) = remove_cache_files(&app, &id) {
+        eprintln!("删除书籍本地缓存失败（{id}）：{err}");
+    }
+    remove_local_cover_files(&app, &id);
+    Ok(json!({"deleted": true, "id": id}))
 }
 
 // Keep store import used for default app data helpers if expanded later.

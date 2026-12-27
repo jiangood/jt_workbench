@@ -39,6 +39,7 @@ import {
     getBookProgressFile,
     mergeRemoteBookProgress,
     moveBookProgressKey,
+    removeBookProgress,
     resetBookProgress,
     setBookProgressAuthorized,
     setBookProgressSyncError,
@@ -715,6 +716,37 @@ export default function BooksPage({status}) {
         });
     };
 
+    const deleteBook = (book) => {
+        setMenuBookId('');
+        const title = book.title || '未命名书籍';
+        setConfirm({
+            title: '删除书籍',
+            message: `确定删除《${title}》吗？将同时从百度网盘删除该文件，并清除本地缓存与阅读进度，删除后无法恢复。`,
+            confirmText: '删除',
+            danger: true,
+            action: async () => {
+                await api.bookDelete(book.path, book.id, book.version);
+                if (speech.book?.id === book.id) stopSpeech();
+                const key = coverKeyOf(book);
+                coverQueuedRef.current.delete(key);
+                coverQueueRef.current = coverQueueRef.current.filter(
+                    (task) => coverKeyOf(task.book) !== key && task.book?.id !== book.id,
+                );
+                invalidateCoverUrl(book);
+                removeBookProgress(book.r2Key);
+                setBooks((prev) => {
+                    const next = prev.filter((item) => item.id !== book.id);
+                    booksRef.current = next;
+                    api.cacheSet(BOOKS_LIST_CACHE, JSON.stringify(next)).catch(() => {});
+                    return next;
+                });
+                await flushBookProgress();
+                setConfirm(null);
+                setMessage(`已删除《${title}》`);
+            },
+        });
+    };
+
     const markBookStatus = (book, nextStatus) => {
         setMenuBookId('');
         const now = Date.now();
@@ -1137,6 +1169,12 @@ export default function BooksPage({status}) {
                                     handler: () => markBookStatus(menuBook, menuBook.status === 'read' ? 'unread' : 'read'),
                                 });
                             }
+                            items.push({
+                                key: 'delete',
+                                text: '删除书籍',
+                                danger: true,
+                                handler: () => deleteBook(menuBook),
+                            });
                             items.push({key: 'cancel', text: '取消'});
                             return items.map((item) => (
                                 <MenuItem

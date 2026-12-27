@@ -48,6 +48,7 @@ export const api = {
     bookCacheFile: (id, path, version, format) =>
         invoke('book_cache_file', {id, path, version, format}),
     bookRemoveCache: (id) => invoke('book_remove_cache', {id}),
+    bookDelete: (path, id, version) => invoke('book_delete', {path, id, version}),
     bookSetFinished: (path, finished) => invoke('book_set_finished', {path, finished}),
     taskManagerList: () => invoke('task_manager_list'),
     taskManagerCreate: (input) => invoke('task_manager_create', {input}),
