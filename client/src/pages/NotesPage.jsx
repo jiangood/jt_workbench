@@ -1,4 +1,5 @@
 import React, {useEffect, useMemo, useState} from 'react';
+import Autocomplete from '@mui/material/Autocomplete';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Checkbox from '@mui/material/Checkbox';
@@ -15,9 +16,8 @@ import Menu from '@mui/material/Menu';
 import MenuItem from '@mui/material/MenuItem';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
-import AddIcon from '@mui/icons-material/Add';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
-import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
+import LocalOfferOutlinedIcon from '@mui/icons-material/LocalOfferOutlined';
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
 import RefreshIcon from '@mui/icons-material/Refresh';
@@ -28,9 +28,6 @@ import {CLOUD_PATHS, LEGACY_CLOUD_PATHS, readCloudText} from '../cloudData.js';
 import {
     buildPlainNoteFile,
     emptyIndex,
-    folderDescendantIds,
-    folderNameError,
-    folderPathOf,
     formatTime,
     newId,
     normalizeIndex,
@@ -38,17 +35,18 @@ import {
     nowLocalIso,
     parseNoteFile,
     safeSegment,
+    tagMap,
+    tagNameError,
 } from '../notes.js';
-import {ConfirmModal, PasswordModal, PromptModal} from '../components/Modal.jsx';
-import {BackSelectField} from '../components/BackSelect.jsx';
+import {ConfirmModal, PasswordModal} from '../components/Modal.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
-import NotesFoldersPage from './NotesFoldersPage.jsx';
+import NotesTagsPage from './NotesTagsPage.jsx';
 
 const VIEW_ALL = 'all';
 const VIEW_STARRED = '__starred__';
 const VIEW_TRASH = '__trash__';
 
-function isCustomFolder(view) {
+function isTagView(view) {
     return view !== VIEW_ALL && view !== VIEW_STARRED && view !== VIEW_TRASH;
 }
 
@@ -57,7 +55,7 @@ function makeDraft(note, content, opts = {}) {
         id: note?.id || null,
         title: note?.title || '',
         content: content ?? '',
-        folderId: note?.folderId || null,
+        tags: Array.isArray(note?.tags) ? [...note.tags] : [],
         encrypted: !!note?.encrypted,
         encryptedData: note?.encryptedData || null,
         innerPassword: opts.innerPassword || '',
@@ -69,6 +67,45 @@ function makeDraft(note, content, opts = {}) {
         updateTime: note?.updateTime || null,
         dirty: false,
     };
+}
+
+function notesTagsFor(note) {
+    return Array.isArray(note?.tags) ? note.tags : [];
+}
+
+function TagsPicker({options, value, onChange, disabled}) {
+    const [open, setOpen] = useState(false);
+    useAndroidBack(() => {
+        setOpen(false);
+        return true;
+    }, {enabled: open, priority: 150});
+    return (
+        <Autocomplete
+            multiple
+            size="small"
+            className="notes-tags-input"
+            options={options}
+            value={options.filter((tag) => value.includes(tag.id))}
+            getOptionLabel={(tag) => tag.name || '未命名标签'}
+            isOptionEqualToValue={(option, selected) => option.id === selected.id}
+            open={open}
+            onOpen={() => setOpen(true)}
+            onClose={() => setOpen(false)}
+            onChange={(_, selected) => onChange(selected.map((tag) => tag.id))}
+            disabled={disabled}
+            noOptionsText="暂无标签"
+            renderInput={(params) => (
+                <TextField
+                    {...params}
+                    variant="outlined"
+                    placeholder={value.length ? '' : '选择标签'}
+                    slotProps={{
+                        htmlInput: {...params.inputProps, 'aria-label': '标签'},
+                    }}
+                />
+            )}
+        />
+    );
 }
 
 async function decryptInner(encryptedData, password) {
@@ -95,21 +132,13 @@ export default function NotesPage({status}) {
     const [draft, setDraft] = useState(null);
     const [saving, setSaving] = useState(false);
     const [unlock, setUnlock] = useState(null);
-    const [prompt, setPrompt] = useState(null);
     const [confirm, setConfirm] = useState(null);
-    const [folderMenu, setFolderMenu] = useState(null);
     const [noteMenu, setNoteMenu] = useState(null);
-    const [folderMenuAnchor, setFolderMenuAnchor] = useState(null);
     const [noteMenuAnchor, setNoteMenuAnchor] = useState(null);
     const [alert, setAlert] = useState(null);
-    const [folderManagerOpen, setFolderManagerOpen] = useState(false);
+    const [tagManagerOpen, setTagManagerOpen] = useState(false);
 
     const flash = (text) => setMessage(text);
-
-    const closeFolderMenu = () => {
-        setFolderMenu(null);
-        setFolderMenuAnchor(null);
-    };
 
     const closeNoteMenu = () => {
         setNoteMenu(null);
@@ -132,12 +161,8 @@ export default function NotesPage({status}) {
     };
 
     useAndroidBack(() => {
-        if (folderManagerOpen) {
-            setFolderManagerOpen(false);
-            return true;
-        }
-        if (folderMenu) {
-            closeFolderMenu();
+        if (tagManagerOpen) {
+            setTagManagerOpen(false);
             return true;
         }
         if (noteMenu) {
@@ -153,7 +178,7 @@ export default function NotesPage({status}) {
             return true;
         }
         return false;
-    }, {enabled: folderManagerOpen || !!folderMenu || !!noteMenu || !!draft || view !== VIEW_ALL});
+    }, {enabled: tagManagerOpen || !!noteMenu || !!draft || view !== VIEW_ALL});
 
     useEffect(() => {
         if (!message) return undefined;
@@ -343,7 +368,7 @@ export default function NotesPage({status}) {
     };
 
     const createNote = () => {
-        const folderId = isCustomFolder(view) ? view : null;
+        const tags = isTagView(view) ? [view] : [];
         if (view === VIEW_TRASH) setView(VIEW_ALL);
         setUnlock(null);
         setError('');
@@ -351,7 +376,7 @@ export default function NotesPage({status}) {
             id: null,
             title: '',
             content: '',
-            folderId,
+            tags,
             encrypted: false,
             encryptedData: null,
             innerPassword: '',
@@ -392,18 +417,21 @@ export default function NotesPage({status}) {
             const existing = currentIndex.notes[id] || null;
             const now = nowLocalIso();
             const title = draft.title.trim() || '无标题笔记';
-            const folderId = draft.folderId || null;
-            const folderPath = folderId ? folderPathOf(currentIndex.folders, folderId) : '';
+            const tagIds = (Array.isArray(draft.tags) ? draft.tags : [])
+                .filter((tagId, i, list) => currentIndex.tags.some((tag) => tag.id === tagId) && list.indexOf(tagId) === i);
             const fileName = `${safeSegment(title, '无标题')}-${id.slice(0, 8)}.md`;
-            const relPath = folderPath ? `笔记/${folderPath}/${fileName}` : `笔记/${fileName}`;
+            const oldRel = existing?.file ? noteFilePath(existing.file) : '';
+            const dir = oldRel.includes('/') ? oldRel.slice(0, oldRel.lastIndexOf('/') + 1) : '笔记/';
+            const relPath = `${dir}${fileName}`;
             const fileKey = `baidu:${relPath}`;
 
             let meta = {...(existing || {})};
+            delete meta.folderId;
             meta = {
                 ...meta,
                 id,
                 title,
-                folderId,
+                tags: tagIds,
                 readState: meta.readState ?? 0,
                 category: meta.category ?? null,
                 sourceType: meta.sourceType ?? null,
@@ -435,7 +463,6 @@ export default function NotesPage({status}) {
             }
 
             await api.writeText(relPath, fileText);
-            const oldRel = existing?.file ? noteFilePath(existing.file) : '';
             if (oldRel && oldRel !== relPath) {
                 try {
                     await api.remove([oldRel]);
@@ -552,112 +579,51 @@ export default function NotesPage({status}) {
         }
     };
 
-    const mutateFolders = async (mutator) => {
+    const mutateTags = async (mutator) => {
         const currentIndex = normalizeIndex(JSON.parse(JSON.stringify(index)));
         await mutator(currentIndex);
         return saveIndex(currentIndex);
     };
 
-    const createFolderRecord = async (name, parentId = null) => {
+    const createTagRecord = async (name) => {
         const trimmed = String(name ?? '').trim();
-        const parent = parentId || null;
-        await mutateFolders((currentIndex) => {
-            if (parent && !currentIndex.folders.some((folder) => folder.id === parent)) {
-                throw new Error('上级分组不存在');
-            }
-            const conflict = folderNameError(currentIndex.folders, trimmed, parent);
+        await mutateTags((currentIndex) => {
+            const conflict = tagNameError(currentIndex.tags, trimmed);
             if (conflict) throw new Error(conflict);
-            const seq = currentIndex.folders.filter((folder) => (folder.parentId || null) === parent).length;
-            currentIndex.folders.push({id: newId(), name: trimmed, parentId: parent, seq});
+            currentIndex.tags.push({id: newId(), name: trimmed});
         });
         return trimmed;
     };
 
-    const renameFolderRecord = async (folderId, name) => {
+    const renameTagRecord = async (tagId, name) => {
         const trimmed = String(name ?? '').trim();
-        await mutateFolders((currentIndex) => {
-            const folder = currentIndex.folders.find((item) => item.id === folderId);
-            if (!folder) throw new Error('分组不存在');
-            const conflict = folderNameError(currentIndex.folders, trimmed, folder.parentId || null, folderId);
+        await mutateTags((currentIndex) => {
+            const tag = currentIndex.tags.find((item) => item.id === tagId);
+            if (!tag) throw new Error('标签不存在');
+            const conflict = tagNameError(currentIndex.tags, trimmed, tagId);
             if (conflict) throw new Error(conflict);
-            folder.name = trimmed;
+            tag.name = trimmed;
         });
         return trimmed;
     };
 
-    const moveFolderRecord = async (folderId, parentId = null) => {
-        const targetParent = parentId || null;
-        await mutateFolders((currentIndex) => {
-            const folder = currentIndex.folders.find((item) => item.id === folderId);
-            if (!folder) throw new Error('分组不存在');
-            if (targetParent) {
-                if (targetParent === folderId) throw new Error('不能将分组移动到自身');
-                if (!currentIndex.folders.some((item) => item.id === targetParent)) {
-                    throw new Error('目标分组不存在');
-                }
-                if (folderDescendantIds(currentIndex.folders, folderId).has(targetParent)) {
-                    throw new Error('不能将分组移动到自己的子分组中');
-                }
-            }
-            if ((folder.parentId || null) === targetParent) return;
-            const conflict = folderNameError(
-                currentIndex.folders,
-                folder.name || '未命名分组',
-                targetParent,
-                folderId,
-            );
-            if (conflict) throw new Error(conflict);
-            folder.parentId = targetParent;
-        });
-    };
-
-    const removeFolderRecord = async (folderId) => {
-        let removed = null;
-        await mutateFolders((currentIndex) => {
-            removed = currentIndex.folders.find((folder) => folder.id === folderId) || null;
-            if (!removed) throw new Error('分组不存在');
-            currentIndex.folders = currentIndex.folders.filter((folder) => folder.id !== folderId);
-            const parentId = removed.parentId || null;
-            for (const folder of currentIndex.folders) {
-                if ((folder.parentId || null) === folderId) folder.parentId = parentId;
-            }
+    const removeTagRecord = async (tagId) => {
+        await mutateTags((currentIndex) => {
+            const exists = currentIndex.tags.some((tag) => tag.id === tagId);
+            if (!exists) throw new Error('标签不存在');
+            currentIndex.tags = currentIndex.tags.filter((tag) => tag.id !== tagId);
             for (const meta of Object.values(currentIndex.notes)) {
-                if (meta && meta.folderId === folderId) meta.folderId = null;
+                if (meta && Array.isArray(meta.tags)) {
+                    meta.tags = meta.tags.filter((id) => id !== tagId);
+                }
             }
         });
-        if (view === folderId) setView(VIEW_ALL);
-        if (draft?.folderId === folderId) {
-            setDraft((prev) => (prev ? {...prev, folderId: null, dirty: prev.dirty} : prev));
-        }
-    };
-
-    const createFolder = () => {
-        setPrompt({
-            title: '新建目录',
-            label: '目录名称',
-            initialValue: '',
-            confirmText: '创建',
-            action: async (name) => {
-                const savedName = await createFolderRecord(name, null);
-                setPrompt(null);
-                flash(`已创建目录「${savedName}」`);
-            },
-        });
-    };
-
-    const deleteFolder = (folder) => {
-        const childCount = (index.folders || []).filter((item) => item?.parentId === folder.id).length;
-        const childHint = childCount > 0 ? `；其下 ${childCount} 个子分组会提升到上一级` : '';
-        setConfirm({
-            title: '删除目录',
-            message: `确定删除目录「${folder.name}」？目录内笔记不会被删除，会变为未分类${childHint}。`,
-            confirmText: '删除目录',
-            action: async () => {
-                await removeFolderRecord(folder.id);
-                setConfirm(null);
-                flash('目录已删除');
-            },
-        });
+        if (view === tagId) setView(VIEW_ALL);
+        setDraft((prev) => (
+            prev && Array.isArray(prev.tags) && prev.tags.includes(tagId)
+                ? {...prev, tags: prev.tags.filter((id) => id !== tagId)}
+                : prev
+        ));
     };
 
     const notes = useMemo(() => {
@@ -667,7 +633,7 @@ export default function NotesPage({status}) {
                 if (view === VIEW_TRASH) return !!note.deletedAt;
                 if (note.deletedAt) return false;
                 if (view === VIEW_STARRED) return !!note.starred;
-                if (isCustomFolder(view)) return note.folderId === view;
+                if (isTagView(view)) return notesTagsFor(note).includes(view);
                 return true;
             })
             .filter((note) => {
@@ -680,14 +646,18 @@ export default function NotesPage({status}) {
         return list;
     }, [index, view, keyword, draft?.id, draft?.content]);
 
-    const folders = useMemo(() => {
-        const list = [...(index.folders || [])].filter((f) => f && f.id);
-        list.sort((a, b) => folderPathOf(index.folders, a.id).localeCompare(folderPathOf(index.folders, b.id)));
+    const tags = useMemo(() => {
+        const list = [...(index.tags || [])].filter((tag) => tag && tag.id);
+        list.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN'));
         return list;
-    }, [index.folders]);
+    }, [index.tags]);
 
-    const countForFolder = (folderId) =>
-        Object.values(index.notes || {}).filter((note) => note && !note.deletedAt && note.folderId === folderId).length;
+    const tagById = useMemo(() => tagMap(tags), [tags]);
+
+    const countForTag = (tagId) =>
+        Object.values(index.notes || {}).filter((note) => (
+            note && !note.deletedAt && notesTagsFor(note).includes(tagId)
+        )).length;
     const activeCount = Object.values(index.notes || {}).filter((note) => note && !note.deletedAt).length;
     const starredCount = Object.values(index.notes || {}).filter((note) => note && !note.deletedAt && note.starred).length;
     const trashCount = Object.values(index.notes || {}).filter((note) => note && note.deletedAt).length;
@@ -705,15 +675,14 @@ export default function NotesPage({status}) {
 
     const readOnly = !!draft?.deletedAt;
 
-    if (folderManagerOpen) {
+    if (tagManagerOpen) {
         return (
-            <NotesFoldersPage
+            <NotesTagsPage
                 index={index}
-                onBack={() => setFolderManagerOpen(false)}
-                onCreate={createFolderRecord}
-                onRename={renameFolderRecord}
-                onMove={moveFolderRecord}
-                onDelete={removeFolderRecord}
+                onBack={() => setTagManagerOpen(false)}
+                onCreate={createTagRecord}
+                onRename={renameTagRecord}
+                onDelete={removeTagRecord}
             />
         );
     }
@@ -760,54 +729,28 @@ export default function NotesPage({status}) {
                 </Button>
 
                 <div className="side-title row">
-                    <span>目录</span>
-                    <IconButton
-                        size="small"
-                        className="jt-icon-btn side-add-btn"
-                        onClick={createFolder}
-                        title="新建目录"
-                        aria-label="新建目录"
-                    >
-                        <AddIcon/>
-                    </IconButton>
+                    <span>标签</span>
                 </div>
                 <div className="folder-list">
-                    {folders.length === 0 ? (
-                        <div className="side-empty">暂无目录</div>
-                    ) : folders.map((folder) => {
-                        const path = folderPathOf(index.folders, folder.id);
+                    {tags.length === 0 ? (
+                        <div className="side-empty">暂无标签</div>
+                    ) : tags.map((tag) => {
+                        const name = tag.name || '未命名标签';
                         return (
                             <div
-                                key={folder.id}
-                                className={`side-item folder ${view === folder.id ? 'active' : ''}`}
+                                key={tag.id}
+                                className={`side-item folder ${view === tag.id ? 'active' : ''}`}
                             >
                                 <button
                                     type="button"
                                     className="folder-select"
-                                    aria-current={view === folder.id ? 'true' : undefined}
-                                    onClick={() => setView(folder.id)}
+                                    aria-current={view === tag.id ? 'true' : undefined}
+                                    onClick={() => setView(tag.id)}
                                 >
-                                    <span className="folder-name" title={path}>{path}</span>
+                                    <span className="folder-name" title={name}>{name}</span>
                                 </button>
                                 <span className="side-actions">
-                                    <span className="count">{countForFolder(folder.id)}</span>
-                                    <IconButton
-                                        size="small"
-                                        className="jt-more-btn"
-                                        title="目录操作"
-                                        aria-label={`目录「${path}」的更多操作`}
-                                        onClick={(e) => {
-                                            e.stopPropagation();
-                                            if (folderMenu?.folder?.id === folder.id) {
-                                                closeFolderMenu();
-                                            } else {
-                                                setFolderMenu({folder});
-                                                setFolderMenuAnchor(e.currentTarget);
-                                            }
-                                        }}
-                                    >
-                                        <MoreHorizIcon fontSize="small"/>
-                                    </IconButton>
+                                    <span className="count">{countForTag(tag.id)}</span>
                                 </span>
                             </div>
                         );
@@ -817,13 +760,13 @@ export default function NotesPage({status}) {
                     variant="text"
                     color="inherit"
                     className="side-item side-manage-btn"
-                    onClick={() => setFolderManagerOpen(true)}
-                    title="统一管理分组"
-                    aria-label="管理分组"
+                    onClick={() => setTagManagerOpen(true)}
+                    title="统一管理标签"
+                    aria-label="管理标签"
                 >
                     <span className="side-item-inner side-manage-inner">
-                        <FolderOutlinedIcon fontSize="small" aria-hidden="true"/>
-                        <span>管理分组</span>
+                        <LocalOfferOutlinedIcon fontSize="small" aria-hidden="true"/>
+                        <span>管理标签</span>
                     </span>
                 </Button>
             </aside>
@@ -894,7 +837,12 @@ export default function NotesPage({status}) {
                                         </span>
                                         <span className="note-item-meta">
                                             <span>{formatTime(note.updateTime)}</span>
-                                            {note.folderId ? <span>{folderPathOf(index.folders, note.folderId)}</span> : null}
+                                            {notesTagsFor(note).map((tagId) => {
+                                                const name = tagById.get(tagId)?.name;
+                                                return name ? (
+                                                    <span key={tagId} className="note-tag">#{name}</span>
+                                                ) : null;
+                                            })}
                                         </span>
                                     </span>
                                 )}
@@ -991,23 +939,15 @@ export default function NotesPage({status}) {
                         />
 
                         <div className="editor-meta">
-                            <label className="inline-label">
-                                <span>目录</span>
-                                <BackSelectField
-                                    className="jt-select notes-folder-select"
-                                    value={draft.folderId || ''}
-                                    onChange={(event) => patchDraft({folderId: event.target.value || null})}
+                            <div className="inline-label notes-tags-label">
+                                <span>标签</span>
+                                <TagsPicker
+                                    options={tags}
+                                    value={draft.tags || []}
+                                    onChange={(nextTags) => patchDraft({tags: nextTags})}
                                     disabled={readOnly}
-                                    slotProps={{select: {displayEmpty: true, inputProps: {'aria-label': '目录'}}}}
-                                >
-                                    <MenuItem value="">未分类</MenuItem>
-                                    {folders.map((folder) => (
-                                        <MenuItem key={folder.id} value={folder.id}>
-                                            {folderPathOf(index.folders, folder.id)}
-                                        </MenuItem>
-                                    ))}
-                                </BackSelectField>
-                            </label>
+                                />
+                            </div>
                             <FormControlLabel
                                 className="jt-checkbox"
                                 control={(
@@ -1065,37 +1005,6 @@ export default function NotesPage({status}) {
                     </>
                 )}
             </main>
-
-            <Menu
-                open={!!folderMenu}
-                anchorEl={folderMenuAnchor}
-                onClose={closeFolderMenu}
-                anchorOrigin={{vertical: 'bottom', horizontal: 'right'}}
-                transformOrigin={{vertical: 'top', horizontal: 'right'}}
-            >
-                {folderMenu ? (
-                    <>
-                        <Box sx={{px: 2, py: 1, maxWidth: 240}}>
-                            <Typography variant="subtitle2" noWrap>目录操作</Typography>
-                            <Typography variant="caption" color="text.secondary" noWrap>
-                                {folderMenu.folder ? folderPathOf(index.folders, folderMenu.folder.id) : ''}
-                            </Typography>
-                        </Box>
-                        <Divider/>
-                        <MenuItem
-                            sx={{color: 'error.main'}}
-                            onClick={() => {
-                                const folder = folderMenu?.folder;
-                                closeFolderMenu();
-                                if (folder) deleteFolder(folder);
-                            }}
-                        >
-                            删除目录
-                        </MenuItem>
-                        <MenuItem onClick={closeFolderMenu}>取消</MenuItem>
-                    </>
-                ) : null}
-            </Menu>
 
             <Menu
                 open={!!noteMenu}
@@ -1165,15 +1074,6 @@ export default function NotesPage({status}) {
                 message={unlock?.note?.title ? `笔记「${unlock.note.title || '无标题笔记'}」已加密，请输入密码。` : '请输入密码'}
                 onCancel={() => setUnlock(null)}
                 onConfirm={submitUnlock}
-            />
-            <PromptModal
-                open={!!prompt}
-                title={prompt?.title}
-                label={prompt?.label}
-                initialValue={prompt?.initialValue}
-                confirmText={prompt?.confirmText}
-                onCancel={() => setPrompt(null)}
-                onConfirm={prompt?.action}
             />
             <ConfirmModal
                 open={!!confirm}
