@@ -346,6 +346,8 @@ export function normalizePlayerPrefs(value) {
         repeatMode,
         shuffle: !!data.shuffle,
         playbackSpeed,
+        exclusiveMode: data.exclusiveMode === true,
+        replayGain: data.replayGain === 'album' ? 'album' : (data.replayGain === 'track' ? 'track' : 'off'),
     };
 }
 

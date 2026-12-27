@@ -1,0 +1,11 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "bundle": {
+    "resources": [
+      "libmpv-2.dll",
+      "licenses/mpv-LICENSE.LGPL.txt",
+      "licenses/mpv-Copyright.txt",
+      "licenses/ffmpeg-LICENSE.LGPL.txt"
+    ]
+  }
+}

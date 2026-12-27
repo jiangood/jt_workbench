@@ -23,6 +23,8 @@ import {
     playTrack,
     seekTo,
     setSleepTimer,
+    setExclusiveMode,
+    setReplayGainMode,
     stopAfterCurrentTrack,
     togglePlayPause,
     toggleShuffle,
@@ -55,6 +57,7 @@ export default function NowPlayingPlayer({onClose}) {
     const [showSpeed, setShowSpeed] = React.useState(false);
     const [showSleep, setShowSleep] = React.useState(false);
     const [showFx, setShowFx] = React.useState(false);
+    const [showOutput, setShowOutput] = React.useState(false);
     const [fxError, setFxError] = React.useState('');
     const fx = useAudioFx();
     const [seekValue, setSeekValue] = React.useState(null);
@@ -100,11 +103,16 @@ export default function NowPlayingPlayer({onClose}) {
                 setShowFx(false);
                 return;
             }
+            if (showOutput) {
+                event.preventDefault();
+                setShowOutput(false);
+                return;
+            }
             onClose?.();
         };
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [showQueue, showSpeed, showSleep, showFx, onClose]);
+    }, [showQueue, showSpeed, showSleep, showFx, showOutput, onClose]);
 
     React.useEffect(() => {
         if (!track) onClose();
@@ -115,6 +123,7 @@ export default function NowPlayingPlayer({onClose}) {
         setShowSpeed(false);
         setShowSleep(false);
         setShowFx(false);
+        setShowOutput(false);
         setFxError('');
         seekRef.current = null;
         setSeekValue(null);
@@ -153,6 +162,10 @@ export default function NowPlayingPlayer({onClose}) {
         }
         if (showFx) {
             setShowFx(false);
+            return true;
+        }
+        if (showOutput) {
+            setShowOutput(false);
             return true;
         }
         onClose();
@@ -344,7 +357,7 @@ export default function NowPlayingPlayer({onClose}) {
                     </IconButton>
                 </div>
 
-                <div className="now-playing-actions">
+                <div className={`now-playing-actions ${state.exclusiveSupported ? 'has-output' : ''}`.trim()}>
                     <Button className="player-tool-btn" onClick={openQueue}>
                         <span className="player-tool-inner">
                             <MusicIcon name="queue" size={16}/>
@@ -381,6 +394,17 @@ export default function NowPlayingPlayer({onClose}) {
                             <span>音效</span>
                         </span>
                     </Button>
+                    {state.exclusiveSupported ? (
+                        <Button
+                            className={`player-tool-btn ${state.exclusiveMode ? 'is-active' : ''}`}
+                            onClick={() => setShowOutput(true)}
+                        >
+                            <span className="player-tool-inner">
+                                <MusicIcon name="output" size={16}/>
+                                <span>{state.exclusiveMode ? '独占输出' : '共享输出'}</span>
+                            </span>
+                        </Button>
+                    ) : null}
                 </div>
             </div>
 
@@ -520,7 +544,10 @@ export default function NowPlayingPlayer({onClose}) {
             >
                 <div className="music-fx-panel">
                     <div className="jt-sheet-hint muted small">关闭时完全直通，不经过任何音频处理</div>
-                    {audioFxGraphFailed() || fxError ? (
+                    {state.exclusiveMode ? (
+                        <div className="banner warn">独占模式已旁路全部音效与 DSP，切换为共享模式后生效</div>
+                    ) : null}
+                    {(state.audioBackend !== 'libmpv' && audioFxGraphFailed()) || fxError ? (
                         <div className="banner warn">当前环境不支持网页音频音效，已保持直通播放</div>
                     ) : null}
                     <List className="music-fx-switch-list" disablePadding>
@@ -540,6 +567,23 @@ export default function NowPlayingPlayer({onClose}) {
                             )}
                         >
                             <ListItemText primary="启用音效" />
+                        </ListItem>
+                        <ListItem
+                            className="music-fx-switch-row"
+                            secondaryAction={(
+                                <Switch
+                                    edge="end"
+                                    checked={state.replayGain !== 'off'}
+                                    onChange={() => setReplayGainMode(state.replayGain === 'off' ? 'track' : 'off')}
+                                    disabled={!state.audioBackend || state.audioBackend !== 'libmpv'}
+                                    slotProps={{input: {'aria-label': 'ReplayGain 响度归一化'}}}
+                                />
+                            )}
+                        >
+                            <ListItemText
+                                primary="ReplayGain 响度归一化"
+                                secondary="按曲目标签自动调整播放响度"
+                            />
                         </ListItem>
                     </List>
                     <div className="music-fx-presets" role="group" aria-label="音效预设">
@@ -592,6 +636,46 @@ export default function NowPlayingPlayer({onClose}) {
                         重置为原声
                     </Button>
                 </div>
+            </SheetDialog>
+
+            <SheetDialog
+                open={showOutput}
+                onClose={() => setShowOutput(false)}
+                title="音频输出"
+                closeLabel="关闭音频输出设置"
+                maxHeight="60vh"
+            >
+                <div className="jt-sheet-hint muted small">
+                    桌面端使用 libmpv + WASAPI 输出；独占模式绕过系统混音器与全部 DSP 音效，仅建议外接 DAC/声卡时开启，蓝牙/内置扬声器请保持共享模式。
+                </div>
+                <List className="music-sheet-list" disablePadding>
+                    <ListItemButton
+                        className="music-sheet-row"
+                        onClick={() => {
+                            setExclusiveMode(false);
+                            setShowOutput(false);
+                        }}
+                    >
+                        <ListItemText
+                            primary="共享模式（默认）"
+                            secondary="经过系统混音器，音效与响度处理生效"
+                        />
+                        {!state.exclusiveMode ? <CheckIcon color="primary" fontSize="small" aria-label="当前选择"/> : null}
+                    </ListItemButton>
+                    <ListItemButton
+                        className="music-sheet-row"
+                        onClick={() => {
+                            setExclusiveMode(true);
+                            setShowOutput(false);
+                        }}
+                    >
+                        <ListItemText
+                            primary="WASAPI 独占模式"
+                            secondary="绕过系统混音器与全部音效/DSP，仅建议外接 DAC/声卡"
+                        />
+                        {state.exclusiveMode ? <CheckIcon color="primary" fontSize="small" aria-label="当前选择"/> : null}
+                    </ListItemButton>
+                </List>
             </SheetDialog>
         </div>
     );

@@ -14,8 +14,10 @@ import {
 import {
     attachAudioFx,
     configureAudioFx,
+    getAudioFxState,
     loadAudioFx,
     resumeAudioFx,
+    subscribeAudioFx,
 } from './audioFx.js';
 import {registerMusicStopper, stopSpeechForMusic} from './playbackBus.js';
 
@@ -38,6 +40,10 @@ const initialState = {
     sleepTimerRemainingMs: null,
     sleepTimerAfterCurrent: false,
     cacheInfo: {},
+    audioBackend: 'html',
+    exclusiveSupported: false,
+    exclusiveMode: false,
+    replayGain: 'off',
 };
 
 let state = initialState;
@@ -103,6 +109,18 @@ let sleepDeadline = null;
 let sleepInterval = null;
 const autoPending = new Map();
 
+// libmpv 统一音频引擎状态（Windows / Android）
+let mpvDetectPromise = null;
+let mpvStatus = null;
+let mpvAvailable = false;
+let mpvPolling = false;
+let mpvEndedHandled = false;
+let mpvQueuedNext = null;
+let mpvNextApplied = undefined;
+let mpvLoopApplied = undefined;
+let mpvPlaybackStarted = false;
+let mpvFxSubscribed = false;
+
 function buildProtocolUrl(filename) {
     try {
         const internals = window.__TAURI_INTERNALS__;
@@ -134,6 +152,10 @@ export {clearNotice};
 function ensureTicker() {
     if (tickHandle || typeof window === 'undefined') return;
     tickHandle = window.setInterval(() => {
+        if (mpvAvailable) {
+            void pollMpvState();
+            return;
+        }
         if (!audio || !state.currentTrack) return;
         const pos = Math.max(0, Math.round((audio.currentTime || 0) * 1000));
         const dur = Number.isFinite(audio.duration) && audio.duration > 0
@@ -161,9 +183,13 @@ function ensurePrefs() {
         if (!dirtyPrefKeys.has('repeatMode')) patch.repeatMode = prefs.repeatMode;
         if (!dirtyPrefKeys.has('shuffle')) patch.shuffleEnabled = prefs.shuffle;
         if (!dirtyPrefKeys.has('playbackSpeed')) patch.playbackSpeed = prefs.playbackSpeed;
+        if (!dirtyPrefKeys.has('exclusiveMode')) patch.exclusiveMode = prefs.exclusiveMode;
+        if (!dirtyPrefKeys.has('replayGain')) patch.replayGain = prefs.replayGain;
         if (!Object.keys(patch).length) return;
         setState(patch);
         if ('playbackSpeed' in patch) applySpeed();
+        if ('exclusiveMode' in patch) applyOutputSettings();
+        if ('replayGain' in patch && mpvAvailable) applyReplayGainSettings();
     }).catch(() => {});
 }
 
@@ -173,6 +199,8 @@ function persistPrefs(changedKey = '') {
         repeatMode: state.repeatMode,
         shuffle: state.shuffleEnabled,
         playbackSpeed: state.playbackSpeed,
+        exclusiveMode: state.exclusiveMode,
+        replayGain: state.replayGain,
     };
     api.cacheSet(MUSIC_PREFS_CACHE, JSON.stringify(prefs)).catch(() => {});
 }
@@ -268,6 +296,7 @@ export function initMusicPlayer() {
     setupProgressListener();
     setupAutoCacheListener();
     setupServiceControlListener();
+    void detectAudioEngine();
 }
 
 function setupAutoCacheListener() {
@@ -305,6 +334,10 @@ function closeStreamSession() {
 }
 
 function applySpeed() {
+    if (mpvAvailable) {
+        api.audioEngineSetSpeed(state.playbackSpeed).catch(() => {});
+        return;
+    }
     if (!audio) return;
     try {
         audio.defaultPlaybackRate = state.playbackSpeed;
@@ -362,6 +395,72 @@ function updateCacheInfo(id, info) {
     if (info.duration != null) clean.duration = info.duration;
     if (info.hasTags != null) clean.hasTags = !!info.hasTags;
     setState({cacheInfo: {...state.cacheInfo, [id]: clean}});
+    if (mpvAvailable && state.currentTrack) queueMpvNext(state.currentTrack, state.queue);
+}
+
+function detectAudioEngine() {
+    if (mpvDetectPromise) return mpvDetectPromise;
+    mpvDetectPromise = api.audioEngineStatus()
+        .then((status) => {
+            mpvStatus = status || null;
+            mpvAvailable = !!(status?.available && status?.backend === 'libmpv');
+            const exclusiveSupported = !!status?.exclusiveSupported && mpvAvailable;
+            setState({
+                audioBackend: mpvAvailable ? 'libmpv' : 'html',
+                exclusiveSupported,
+            });
+            if (mpvAvailable) {
+                applyOutputSettings();
+                applyReplayGainSettings();
+                api.audioEngineSetSpeed(state.playbackSpeed).catch(() => {});
+                api.audioEngineSetFx(getAudioFxState()).catch(() => {});
+                if (!mpvFxSubscribed) {
+                    mpvFxSubscribed = true;
+                    subscribeAudioFx((fx) => {
+                        if (mpvAvailable) api.audioEngineSetFx(fx).catch(() => {});
+                    });
+                }
+            }
+            return mpvAvailable;
+        })
+        .catch(() => {
+            mpvAvailable = false;
+            return false;
+        });
+    return mpvDetectPromise;
+}
+
+function applyOutputSettings() {
+    if (!mpvAvailable) return;
+    const exclusive = !!state.exclusiveMode && !!state.exclusiveSupported;
+    api.audioEngineSetOutput(exclusive).catch(() => {});
+}
+
+function applyReplayGainSettings() {
+    if (!mpvAvailable) return;
+    api.audioEngineSetReplayGain(state.replayGain).catch(() => {});
+}
+
+export function setExclusiveMode(enabled) {
+    const value = !!enabled && !!state.exclusiveSupported;
+    setState({exclusiveMode: value});
+    persistPrefs('exclusiveMode');
+    applyOutputSettings();
+}
+
+export function setReplayGainMode(mode) {
+    const value = mode === 'album' ? 'album' : (mode === 'track' ? 'track' : 'off');
+    setState({replayGain: value});
+    persistPrefs('replayGain');
+    applyReplayGainSettings();
+}
+
+function pathMatchesFilename(path, filename) {
+    const normalizedPath = String(path || '').replace(/\\/g, '/');
+    const normalizedName = String(filename || '').trim();
+    if (!normalizedPath || !normalizedName) return false;
+    return normalizedPath === normalizedName
+        || normalizedPath.endsWith(`/${normalizedName}`);
 }
 
 function playbackErrorReason(track) {
@@ -536,6 +635,124 @@ function syncShuffleOrder(tracks, currentId) {
     }
 }
 
+function nextTrackForGapless(current, tracks) {
+    if (!current || !tracks?.length || state.repeatMode === 'one') return null;
+    if (state.shuffleEnabled) {
+        syncShuffleOrder(tracks, current.id);
+        const ids = shuffleOrder;
+        const index = ids.indexOf(current.id);
+        if (index < 0 || index + 1 >= ids.length) return null;
+        return tracks.find((track) => track.id === ids[index + 1]) || null;
+    }
+    const index = tracks.findIndex((track) => track.id === current.id);
+    if (index < 0) return null;
+    if (index + 1 < tracks.length) return tracks[index + 1] || null;
+    if (state.repeatMode === 'all' && tracks.length > 1) return tracks[0] || null;
+    return null;
+}
+
+function queueMpvNext(current, tracks = state.queue) {
+    if (!mpvAvailable || !current) return;
+    const loopFile = state.repeatMode === 'one';
+    if (loopFile !== mpvLoopApplied) {
+        mpvLoopApplied = loopFile;
+        api.audioEngineSetLoop(loopFile).catch(() => {});
+    }
+    let nextInfo = null;
+    if (state.repeatMode !== 'one') {
+        const next = nextTrackForGapless(current, tracks);
+        if (next) {
+            const info = trackCacheInfo(next, state.cacheInfo);
+            if (Number(info.cachedSize || 0) > 0) {
+                const format = info.cachedFormat || next.format || extensionOf(next.filename) || 'mp3';
+                const filename = info.cachedFilename || `${next.id}.${format}`;
+                nextInfo = {id: next.id, filename, track: next};
+            }
+        }
+    }
+    const key = nextInfo ? `${nextInfo.id}|${nextInfo.filename}` : '';
+    if (key === mpvNextApplied) {
+        mpvQueuedNext = nextInfo;
+        return;
+    }
+    mpvNextApplied = key;
+    mpvQueuedNext = nextInfo;
+    if (nextInfo) {
+        api.audioEngineSetNext(nextInfo.id, nextInfo.filename).catch(() => {});
+    } else {
+        api.audioEngineSetNext(null, null).catch(() => {});
+    }
+}
+
+function adoptMpvNext(track) {
+    if (!track?.id) return;
+    const seq = ++playSeq;
+    mpvEndedHandled = false;
+    mpvQueuedNext = null;
+    mpvNextApplied = undefined;
+    mpvLoopApplied = undefined;
+    mpvPlaybackStarted = true;
+    setState({
+        currentTrack: track,
+        isPlaying: true,
+        isBuffering: false,
+        isPreparing: false,
+        isStreaming: false,
+        downloadProgress: null,
+        positionMs: 0,
+        durationMs: Math.max(0, Math.round(Number(track.duration || 0) * 1000)),
+        lyricLines: [],
+        playerError: null,
+        notice: null,
+    });
+    syncMediaSession();
+    void loadLyrics(track, seq);
+    enqueueAutoCache(state.queue, track.id, {skipCurrentIfCached: true});
+    queueMpvNext(track, state.queue);
+    syncSystemPlayback(true);
+}
+
+async function pollMpvState() {
+    if (!mpvAvailable || mpvPolling || !state.currentTrack) return;
+    mpvPolling = true;
+    const seq = playSeq;
+    try {
+        const st = await api.audioEngineState();
+        if (!st || seq !== playSeq || !mpvAvailable || !state.currentTrack) return;
+        if (mpvQueuedNext && pathMatchesFilename(st.path, mpvQueuedNext.filename)) {
+            const queued = mpvQueuedNext;
+            if (queued.id !== state.currentTrack.id) {
+                adoptMpvNext(queued.track);
+                return;
+            }
+        }
+        const pos = Math.max(0, Math.round(Number(st.positionMs) || 0));
+        const dur = Math.max(0, Math.round(Number(st.durationMs) || 0));
+        const patch = {};
+        if (Math.abs(pos - state.positionMs) > 40) patch.positionMs = pos;
+        if (dur > 0 && Math.abs(dur - state.durationMs) > 50) patch.durationMs = dur;
+        const buffering = !!st.buffering || !!st.seeking;
+        if (buffering !== state.isBuffering) patch.isBuffering = buffering;
+        const hasMedia = !!st.path && !st.idle;
+        if (hasMedia) mpvPlaybackStarted = true;
+        if (!state.isPreparing && hasMedia) {
+            const playing = !st.paused && !st.eof;
+            if (playing !== state.isPlaying) patch.isPlaying = playing;
+        }
+        if (Object.keys(patch).length) setState(patch);
+        const ended = st.eof || (!hasMedia && mpvPlaybackStarted);
+        if (ended && !mpvEndedHandled && !state.isPreparing) {
+            mpvEndedHandled = true;
+            mpvPlaybackStarted = false;
+            handleEnded();
+        }
+    } catch {
+        /* 忽略瞬时状态读取失败 */
+    } finally {
+        mpvPolling = false;
+    }
+}
+
 function navigate(direction, auto = false) {
     const tracks = state.queue || [];
     const current = state.currentTrack;
@@ -626,6 +843,10 @@ function handleEnded() {
         return;
     }
     if (state.repeatMode === 'one') {
+        if (mpvAvailable) {
+            void startTrack(state.currentTrack, {tracks: state.queue, restartShuffle: false});
+            return;
+        }
         if (audio) {
             try {
                 audio.currentTime = 0;
@@ -708,7 +929,46 @@ async function loadBlobFallback(track, filename, seq) {
     }
 }
 
+async function playMpvSource(track, info, seq) {
+    if (!mpvAvailable || seq !== playSeq || state.currentTrack?.id !== track.id) return;
+    const format = info?.cachedFormat || track.format || extensionOf(track.filename) || 'mp3';
+    const filename = info?.cachedFilename || `${track.id}.${format}`;
+    mpvEndedHandled = false;
+    mpvQueuedNext = null;
+    mpvNextApplied = undefined;
+    mpvPlaybackStarted = false;
+    setState({isPreparing: true, isBuffering: true, playerError: null, notice: null});
+    try {
+        await api.audioEnginePlayCached({
+            id: track.id,
+            filename,
+            speed: state.playbackSpeed,
+            volume: 100,
+        });
+        if (seq !== playSeq || state.currentTrack?.id !== track.id) return;
+        setState({
+            isPreparing: false,
+            isBuffering: false,
+            isPlaying: true,
+            isStreaming: false,
+        });
+        queueMpvNext(track, state.queue);
+    } catch (err) {
+        if (seq !== playSeq) return;
+        setState({
+            isPreparing: false,
+            isBuffering: false,
+            isPlaying: false,
+            playerError: `播放失败：${errorText(err)}`,
+        });
+    }
+}
+
 function playAudioSource(track, info, seq) {
+    if (mpvAvailable) {
+        void playMpvSource(track, info, seq);
+        return;
+    }
     const player = ensureAudio();
     const format = info?.cachedFormat || track.format || extensionOf(track.filename) || 'mp3';
     const filename = info?.cachedFilename || `${track.id}.${format}`;
@@ -915,6 +1175,8 @@ async function startTrack(track, {tracks: nextTracks, restartShuffle = false} = 
     stopSpeechForMusic();
     initMusicPlayer();
     const seq = ++playSeq;
+    await detectAudioEngine();
+    if (seq !== playSeq) return;
     const queue = Array.isArray(nextTracks) ? nextTracks : state.queue;
     if (Array.isArray(nextTracks)) {
         setState({queue: nextTracks});
@@ -926,6 +1188,15 @@ async function startTrack(track, {tracks: nextTracks, restartShuffle = false} = 
     revokeBlobUrl();
     closeStreamSession();
     activeSourceKind = null;
+    if (mpvAvailable) {
+        mpvEndedHandled = false;
+        mpvQueuedNext = null;
+        mpvNextApplied = undefined;
+        mpvLoopApplied = undefined;
+        mpvPlaybackStarted = false;
+        await api.audioEngineStop().catch(() => {});
+        if (seq !== playSeq) return;
+    }
     if (audio) {
         try {
             audio.pause();
@@ -955,6 +1226,10 @@ async function startTrack(track, {tracks: nextTracks, restartShuffle = false} = 
         enqueueAutoCache(queue, track.id, {skipCurrentIfCached: true});
         return;
     }
+    if (mpvAvailable) {
+        await startDownloadAndPlay(track, seq);
+        return;
+    }
     await startStreamAndPlay(track, seq, queue);
 }
 
@@ -975,6 +1250,32 @@ export function playShuffled(tracks) {
 
 export function togglePlayPause() {
     if (!state.currentTrack || state.isPreparing) return;
+    if (mpvAvailable) {
+        clearNotice();
+        const track = state.currentTrack;
+        if (state.isPlaying) {
+            api.audioEnginePause().catch((err) => {
+                setState({notice: `暂停失败：${errorText(err)}`});
+            });
+            setState({isPlaying: false});
+            return;
+        }
+        if (mpvEndedHandled) {
+            void startTrack(track, {tracks: state.queue, restartShuffle: false});
+            return;
+        }
+        const info = trackCacheInfo(track, state.cacheInfo);
+        if (Number(info.cachedSize || 0) <= 0) {
+            void startTrack(track, {tracks: state.queue, restartShuffle: false});
+            return;
+        }
+        stopSpeechForMusic();
+        api.audioEngineResume().catch((err) => {
+            setState({isPlaying: false, notice: `播放失败：${errorText(err)}`});
+        });
+        setState({isPlaying: true});
+        return;
+    }
     ensureAudio();
     if (!audio) return;
     clearNotice();
@@ -1023,6 +1324,16 @@ export function playSibling(offset) {
 
 export function seekTo(ms) {
     const value = Math.max(0, Number(ms) || 0);
+    if (mpvAvailable) {
+        if (!state.currentTrack) return;
+        const upper = state.durationMs > 0 ? state.durationMs : value;
+        const target = Math.min(value, Math.max(0, upper));
+        api.audioEngineSeek(target).catch(() => {});
+        if (mpvEndedHandled) mpvEndedHandled = false;
+        setState({positionMs: target});
+        syncSystemPlayback(true);
+        return;
+    }
     if (!audio || !state.currentTrack || !audio.src) {
         pendingSeekMs = value;
         setState({positionMs: value});
@@ -1051,6 +1362,7 @@ export function toggleShuffle() {
         shuffleOrder = [];
     }
     persistPrefs('shuffle');
+    if (mpvAvailable && state.currentTrack) queueMpvNext(state.currentTrack, state.queue);
 }
 
 export function cycleRepeatMode() {
@@ -1059,6 +1371,7 @@ export function cycleRepeatMode() {
     const repeatMode = order[(index + 1) % order.length];
     setState({repeatMode});
     persistPrefs('repeatMode');
+    if (mpvAvailable && state.currentTrack) queueMpvNext(state.currentTrack, state.queue);
 }
 
 export function updatePlaybackSpeed(speed) {
@@ -1087,7 +1400,9 @@ export function setSleepTimer(minutes) {
         const left = sleepDeadline - Date.now();
         if (left <= 0) {
             clearSleepTimerInternal();
-            if (audio) {
+            if (mpvAvailable) {
+                api.audioEnginePause().catch(() => {});
+            } else if (audio) {
                 try {
                     audio.pause();
                 } catch {
@@ -1124,6 +1439,14 @@ function stopInternal(clearQueue) {
     closeStreamSession();
     activeSourceKind = null;
     activeFilename = null;
+    if (mpvAvailable) {
+        mpvEndedHandled = false;
+        mpvQueuedNext = null;
+        mpvNextApplied = undefined;
+        mpvLoopApplied = undefined;
+        mpvPlaybackStarted = false;
+        api.audioEngineStop().catch(() => {});
+    }
     if (audio) {
         try {
             audio.pause();
@@ -1169,6 +1492,7 @@ registerMusicStopper(() => stopAndClear());
 
 export function releaseMusicPlayer() {
     stopInternal(true);
+    if (mpvAvailable) api.audioEngineShutdown().catch(() => {});
 }
 
 export function clearAutoCacheQueue() {

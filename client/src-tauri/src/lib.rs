@@ -17,6 +17,7 @@ mod tts_kokoro;
 mod update;
 mod update_service;
 mod zsxq;
+mod audio_engine;
 
 use serde_json::json;
 
@@ -178,6 +179,21 @@ pub fn run() {
             music::music_stream_close,
             music::music_get_lrc,
             music::music_cached_bytes,
+            audio_engine::audio_engine_status,
+            audio_engine::audio_engine_play_cached,
+            audio_engine::audio_engine_set_next,
+            audio_engine::audio_engine_set_loop,
+            audio_engine::audio_engine_pause,
+            audio_engine::audio_engine_resume,
+            audio_engine::audio_engine_stop,
+            audio_engine::audio_engine_seek,
+            audio_engine::audio_engine_set_speed,
+            audio_engine::audio_engine_set_volume,
+            audio_engine::audio_engine_set_output,
+            audio_engine::audio_engine_set_fx,
+            audio_engine::audio_engine_set_replaygain,
+            audio_engine::audio_engine_state,
+            audio_engine::audio_engine_shutdown,
             music::music_auto_lyrics,
             music::music_auto_metadata,
             task_service::background_task_start,

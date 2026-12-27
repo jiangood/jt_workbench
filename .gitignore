@@ -16,6 +16,9 @@ client/artifacts/
 client/src-tauri/gen/android/local.properties
 client/src-tauri/gen/android/keystore.properties
 client/src-tauri/gen/android/app/src/main/jniLibs/
+client/src-tauri/libmpv-2.dll
+mpv-dev.7z
+mpv-dev/
 client/.moss-model-cache/
 client/.vits-model-cache/
 client/.vits-model-int8-cache/

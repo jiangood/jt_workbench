@@ -1968,6 +1968,40 @@ async fn music_get_lrc_inner(
     }
 }
 
+/// 解析本机已缓存的音乐音频文件路径，供 libmpv 统一音频引擎直接播放。
+pub(crate) fn resolve_cached_audio_path(
+    app: &AppHandle,
+    id: &str,
+    filename: Option<&str>,
+) -> Result<PathBuf, String> {
+    let id = safe_id(id)?;
+    let dir = cache_dir(app)?;
+    let path = if let Some(name) = filename.filter(|s| !s.trim().is_empty()) {
+        let name = name.trim();
+        if name.len() > 160
+            || !name.starts_with(&format!("{id}."))
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        {
+            return Err("缓存文件名无效".into());
+        }
+        if !is_audio_ext(&extension_of(name)) {
+            return Err("缓存文件不是音频".into());
+        }
+        dir.join(name)
+    } else {
+        find_audio_cache(&dir, &id)
+            .map(|(path, _, _)| path)
+            .ok_or_else(|| "本地音乐缓存不存在".to_string())?
+    };
+    let meta = fs::metadata(&path).map_err(|_| "本地音乐缓存不存在".to_string())?;
+    if !meta.is_file() || meta.len() == 0 {
+        return Err("本地音乐缓存不存在".into());
+    }
+    Ok(path)
+}
+
 #[tauri::command]
 pub fn music_cached_bytes(
     app: AppHandle,

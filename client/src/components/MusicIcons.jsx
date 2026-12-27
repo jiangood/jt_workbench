@@ -3,6 +3,7 @@ import ChevronDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import CloudDownloadIcon from '@mui/icons-material/CloudDownloadOutlined';
 import CloseIcon from '@mui/icons-material/Close';
 import FolderOpenIcon from '@mui/icons-material/FolderOpen';
+import HeadphonesIcon from '@mui/icons-material/HeadphonesOutlined';
 import MusicNoteIcon from '@mui/icons-material/MusicNote';
 import PauseIcon from '@mui/icons-material/Pause';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
@@ -28,6 +29,7 @@ const ICONS = {
     folder: FolderOpenIcon,
     online: CloudDownloadIcon,
     fx: TuneIcon,
+    output: HeadphonesIcon,
     play: PlayArrowIcon,
     pause: PauseIcon,
     prev: SkipPreviousIcon,

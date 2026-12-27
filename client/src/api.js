@@ -80,6 +80,22 @@ export const api = {
         invoke('music_cached_bytes', {id, filename}),
     musicServiceSync: (payload) => invoke('music_service_sync', payload),
     musicServiceStop: () => invoke('music_service_stop'),
+    audioEngineStatus: () => invoke('audio_engine_status'),
+    audioEnginePlayCached: (payload) => invoke('audio_engine_play_cached', payload),
+    audioEngineSetNext: (id, filename) =>
+        invoke('audio_engine_set_next', {id: id || null, filename: filename || null}),
+    audioEngineSetLoop: (loopFile) => invoke('audio_engine_set_loop', {loopFile}),
+    audioEnginePause: () => invoke('audio_engine_pause'),
+    audioEngineResume: () => invoke('audio_engine_resume'),
+    audioEngineStop: () => invoke('audio_engine_stop'),
+    audioEngineSeek: (positionMs) => invoke('audio_engine_seek', {positionMs}),
+    audioEngineSetSpeed: (speed) => invoke('audio_engine_set_speed', {speed}),
+    audioEngineSetVolume: (volume) => invoke('audio_engine_set_volume', {volume}),
+    audioEngineSetOutput: (exclusive) => invoke('audio_engine_set_output', {exclusive}),
+    audioEngineSetFx: (fx) => invoke('audio_engine_set_fx', {fx}),
+    audioEngineSetReplayGain: (mode) => invoke('audio_engine_set_replaygain', {mode}),
+    audioEngineState: () => invoke('audio_engine_state'),
+    audioEngineShutdown: () => invoke('audio_engine_shutdown'),
     ttsStart: (chunks, title, volume, bookTitle = '', sid = 0) =>
         invoke('tts_start', {chunks, title, volume, bookTitle, sid: Number(sid)}),
     ttsAppend: (chunks, title, bookTitle = '') =>
