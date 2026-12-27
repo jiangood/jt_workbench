@@ -1,446 +1,70 @@
-import React, {useCallback, useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import Button from '@mui/material/Button';
+import CircularProgress from '@mui/material/CircularProgress';
+import Drawer from '@mui/material/Drawer';
 import IconButton from '@mui/material/IconButton';
 import List from '@mui/material/List';
 import ListItemButton from '@mui/material/ListItemButton';
 import ListItemText from '@mui/material/ListItemText';
-import ListSubheader from '@mui/material/ListSubheader';
-import Menu from '@mui/material/Menu';
-import MenuItem from '@mui/material/MenuItem';
 import Slider from '@mui/material/Slider';
+import Tooltip from '@mui/material/Tooltip';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
+import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
+import ChevronRightIcon from '@mui/icons-material/ChevronRight';
+import FormatSizeIcon from '@mui/icons-material/FormatSize';
 import MenuIcon from '@mui/icons-material/Menu';
-import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
-import ePub from 'epubjs';
+import PlayArrowIcon from '@mui/icons-material/PlayArrow';
+import PauseIconMUI from '@mui/icons-material/Pause';
+import TuneOutlinedIcon from '@mui/icons-material/TuneOutlined';
 import * as pdfjsLib from 'pdfjs-dist';
 import PdfWorker from '../pdfWorker.js?worker';
 import {pdfPageTextFromItems} from '../pdfText.js';
 import {api, errorText} from '../api.js';
-import {Modal, PromptModal} from './Modal.jsx';
+import {PromptModal} from './Modal.jsx';
 import {ReaderSpeechMiniBar} from './SpeechPlayerUi.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
 import {domRangeForTextOffsets, speechChunksForDom, speechSupported, splitSpeechTextDetailed} from '../speech.js';
-import {
-    startBookSpeech,
-    stopSpeech,
-    toggleSpeechPlayback,
-    useSpeechPlayer,
-} from '../speechPlayer.js';
+import {startBookSpeech, stopSpeech, toggleSpeechPlayback, useSpeechPlayer} from '../speechPlayer.js';
 import {
     DEFAULT_READER_PREFS,
     READER_FONT_FAMILIES,
     READER_LINE_HEIGHTS,
     READER_MARGINS,
     READER_PREFS_CACHE,
-    createReaderCss,
     marginOf,
     normalizeReaderPrefs,
     themeByKey,
 } from '../books.js';
+
+// Readest-like kernel for EPUB: foliate-js (MIT, same engine lineage as Readest).
+import { makeBook } from '../vendor/foliate-js/view.js';
+
+pdfjsLib.GlobalWorkerOptions.workerPort = new PdfWorker();
+
 function clamp(n, min, max) {
     return Math.max(min, Math.min(max, n));
 }
-
-function shouldIgnoreReaderNav(event) {
-    if (event.ctrlKey || event.metaKey || event.altKey) return true;
-    const target = event.target;
-    if (!target || typeof target.closest !== 'function') return false;
-    if (target.isContentEditable) return true;
-    return !!target.closest('input, textarea, select, button, a, [contenteditable]');
-}
-
-function pdfStageWidthFor(width) {
-    const available = Math.max(240, Number(width) || 800);
-    const desktop = typeof window !== 'undefined' && (window.innerWidth || 0) > 760;
-    const gutter = desktop ? 48 : 16;
-    const maxWidth = desktop ? 960 : 1200;
-    return Math.max(240, Math.min(maxWidth, available - gutter));
-}
-
-function readerPortalTarget() {
-    return document.getElementById('jt-reader-root') || document.body;
-}
-
-function normalizeHref(href) {
-    return String(href || '').split('#')[0].split('?')[0].replace(/^\.\//, '');
-}
-
-function flattenToc(items, depth = 0, out = []) {
-    for (const item of items || []) {
-        const label = String(item?.label || '').replace(/\s+/g, ' ').trim();
-        const href = String(item?.href || '').trim();
-        if (label && href) out.push({label, href, depth});
-        if (Array.isArray(item?.subitems) && item.subitems.length) {
-            flattenToc(item.subitems, Math.min(4, depth + 1), out);
-        }
-    }
-    return out;
-}
-
-function applyContentsStyle(contents, prefs) {
-    try {
-        const doc = contents?.document;
-        if (!doc) return;
-        const ensure = () => {
-            if (!doc.head) return;
-            let style = doc.getElementById('jt-reader-style');
-            if (!style) {
-                style = doc.createElement('style');
-                style.id = 'jt-reader-style';
-                doc.head.appendChild(style);
-            }
-            style.textContent = createReaderCss(prefs);
-        };
-        if (doc.head) ensure();
-        else doc.addEventListener('DOMContentLoaded', ensure, {once: true});
-    } catch {
-        /* 个别书籍内容页结构异常时不影响阅读 */
-    }
-}
-
-const IMG_LIMIT_FALLBACK = 600;
-
-/**
- * 图片（含整页封面）的高度上限必须按外层阅读区高度算成像素。
- * 连续滚动模式下 iframe 高度跟随内容增长，在 iframe 内写 100vh 会自反馈，
- * 最终把整页封面压成很细的一条甚至看不见。
- */
-function imageLimitPx(rendition) {
-    const stage = rendition?.manager?.container;
-    const height = Number(stage?.clientHeight || stage?.getBoundingClientRect?.().height);
-    if (!Number.isFinite(height) || height <= 0) return IMG_LIMIT_FALLBACK;
-    return Math.max(160, Math.round(height * 0.95) - 8);
-}
-
-function applyImageLimit(doc, rendition) {
-    const limit = `${imageLimitPx(rendition)}px`;
-    try {
-        const root = doc?.documentElement;
-        if (!root || root.style.getPropertyValue('--rd-img-max') === limit) return;
-        root.style.setProperty('--rd-img-max', limit);
-    } catch {
-        /* iframe 尚未就绪：下次渲染再设置 */
-    }
-}
-
-/** 整页封面常带 preserveAspectRatio="none"，收窄后会被拉扁，改为等比缩放 */
-function keepCoverAspect(doc) {
-    try {
-        const body = doc?.body;
-        const svg = body?.querySelector('svg');
-        if (!svg?.getAttribute('viewBox')) return;
-        if (String(body.textContent || '').trim()) return;
-        if (doc.querySelectorAll('img, svg, table, p, h1, h2, h3').length !== 1) return;
-        if (String(svg.getAttribute('preserveAspectRatio') || '').trim().toLowerCase() !== 'none') return;
-        svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
-    } catch {
-        /* 结构异常：保持原书样式 */
-    }
-}
-
-function tidyArchivePath(path) {
-    const out = [];
-    for (const part of String(path || '').split('/')) {
-        if (!part || part === '.') continue;
-        if (part === '..') out.pop();
-        else out.push(part);
-    }
-    return out.join('/');
-}
-
-/** 相对路径 / 大小写 / URL 编码与 manifest 不一致时，按 zip 条目逐个尝试解析图片 */
-async function resolveEpubImage(ebook, raw, chapterHref) {
-    const archive = ebook?.archive;
-    if (!archive) return null;
-    const href = String(chapterHref || '');
-    const chapterDir = href.includes('/') ? href.slice(0, href.lastIndexOf('/') + 1) : '';
-    const bare = String(raw || '').split(/[?#]/)[0];
-    if (!bare) return null;
-    const variants = new Set([tidyArchivePath(chapterDir + bare), tidyArchivePath(bare)]);
-    try {
-        variants.add(tidyArchivePath(chapterDir + decodeURIComponent(bare)));
-    } catch {
-        /* 非法百分号编码：按原样尝试 */
-    }
-    const wanted = new Set();
-    for (const rel of variants) {
-        if (!rel) continue;
-        const abs = ebook.resolve(rel, false);
-        if (!abs) continue;
-        wanted.add(String(abs).replace(/^\/+/, '').toLowerCase());
-        try {
-            const url = await archive.createUrl(abs);
-            if (typeof url === 'string' && url) return url;
-        } catch {
-            /* 不在 zip 中：尝试下一个候选路径 */
-        }
-    }
-    // 旧书常见 Windows 大小写不一致（如 COVER.JPG vs cover.jpg），按 zip 条目忽略大小写再找一次
-    const zipFiles = archive.zip?.files;
-    if (zipFiles && wanted.size) {
-        for (const name of Object.keys(zipFiles)) {
-            if (!wanted.has(String(name).replace(/^\/+/, '').toLowerCase())) continue;
-            try {
-                const url = await archive.createUrl(`/${name}`);
-                if (typeof url === 'string' && url) return url;
-            } catch {
-                /* 试下一个同名条目 */
-            }
-        }
-    }
-    return null;
-}
-
-function fixContentImages(ebook, contents, rendition, isCancelled) {
-    const doc = contents?.document;
-    if (!doc) return;
-    applyImageLimit(doc, rendition);
-    keepCoverAspect(doc);
-    if (!ebook?.archive) return;
-    const chapterHref = ebook.spine?.get(contents.sectionIndex)?.href || '';
-    const expandContents = () => {
-        if (isCancelled()) return;
-        try {
-            const views = rendition?.manager?.views?.all?.() || [];
-            const view = views.find((item) => item?.contents === contents)
-                || views.find((item) => Number(item?.section?.index) === Number(contents.sectionIndex));
-            if (view?.expand) view.expand();
-        } catch {
-            /* 视图已销毁：忽略 */
-        }
-    };
-    for (const el of Array.from(doc.querySelectorAll('img, image'))) {
-        const isSvgImage = el.tagName.toLowerCase() === 'image';
-        const raw = String(
-            (isSvgImage ? el.getAttribute('xlink:href') : el.getAttribute('src'))
-            || el.getAttribute('href')
-            || '',
-        ).trim();
-        if (!raw || /^(?:blob:|data:|https?:|javascript:)/i.test(raw)) continue;
-        resolveEpubImage(ebook, raw, chapterHref).then((url) => {
-            if (isCancelled()) return;
-            if (!url) {
-                el.setAttribute('data-rd-img', 'missing');
-                return;
-            }
-            try {
-                el.addEventListener('load', expandContents, {once: true});
-            } catch {
-                /* 个别环境不支持 load 监听 */
-            }
-            if (isSvgImage) {
-                el.setAttribute('href', url);
-                try {
-                    el.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', url);
-                } catch {
-                    el.setAttribute('xlink:href', url);
-                }
-            } else {
-                el.setAttribute('src', url);
-            }
-            el.setAttribute('data-rd-img', 'ok');
-            requestAnimationFrame(expandContents);
-        }).catch(() => {
-            if (!isCancelled()) el.setAttribute('data-rd-img', 'missing');
-        });
-    }
-}
-
-function refreshRenderedImageLimits(rendition, isCancelled) {
-    if (isCancelled()) return;
-    try {
-        const contents = rendition?.getContents ? rendition.getContents() : [];
-        for (const item of contents) {
-            applyImageLimit(item?.document, rendition);
-            keepCoverAspect(item?.document);
-        }
-    } catch {
-        /* 视图还没渲染好 */
-    }
-}
-
 function safeProgress(n) {
     const value = Number(n);
     if (!Number.isFinite(value)) return 0;
     return clamp(Math.round(value), 0, 100);
 }
-
-function progressForLocation(rendition, ebook, location, fallback = 0) {
-    const start = location?.start;
-    if (!start) return safeProgress(fallback);
-    if (location?.atEnd) return 100;
-    // 优先使用 epubjs locations 的百分比：与进度滑块跳转、回退定位保持同一套口径，
-    // 且按全书内容长度计算，不会因章节长短不同而跳动。
-    const locationPercentage = Number(start.percentage);
-    if (Number.isFinite(locationPercentage) && locationPercentage >= 0) {
-        return safeProgress(locationPercentage * 100);
+function readerPortalTarget() {
+    return document.getElementById('jt-reader-root') || document.body;
+}
+function normalizeHref(href) {
+    return String(href || '').split('#')[0].split('?')[0].replace(/^\.\//, '');
+}
+function flattenToc(items, depth = 0, out = []) {
+    for (const item of items || []) {
+        const label = String(item?.label || '').replace(/\s+/g, ' ').trim();
+        const href = String(item?.href || '').trim();
+        if (label && href) out.push({label, href, depth});
+        if (Array.isArray(item?.subitems) && item.subitems.length) flattenToc(item.subitems, Math.min(4, depth + 1), out);
     }
-    const total = Number(ebook?.spine?.length) || 0;
-    if (total <= 0) return safeProgress(fallback);
-    const spineIndex = clamp(Number.isFinite(Number(start.index)) ? Number(start.index) : 0, 0, total - 1);
-    const container = rendition?.manager?.container;
-    let fraction = 0;
-    if (container) {
-        const views = rendition.manager?.views?.all?.() || [];
-        const view = views.find((item) => Number(item?.section?.index) === spineIndex);
-        if (view?.element) {
-            const viewTop = view.element.offsetTop;
-            const viewHeight = view.element.offsetHeight;
-            const viewport = container.clientHeight || 1;
-            const scrollable = Math.max(1, viewHeight - viewport);
-            fraction = viewHeight <= viewport + 4
-                ? 0
-                : clamp((container.scrollTop - viewTop) / scrollable, 0, 1);
-        } else {
-            const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
-            // 短章节一屏即可完整显示时，当前位置仍是章节开头，不能当作已读完整个章节。
-            fraction = maxScroll <= 4 ? 0 : clamp(container.scrollTop / maxScroll, 0, 1);
-        }
-    }
-    return safeProgress(((spineIndex + fraction) / total) * 100);
+    return out;
 }
-
-const epubSpeechChunkCache = new WeakMap();
-
-function epubDocumentBody(doc) {
-    return doc?.getElementsByTagName?.('body')?.[0] || doc?.body || doc?.documentElement || doc;
-}
-
-function epubSpeechChunks(doc, title) {
-    const root = epubDocumentBody(doc);
-    if (!root) return [];
-    const cached = epubSpeechChunkCache.get(root);
-    if (cached && cached.title === (title || '')) return cached.chunks;
-    const chunks = speechChunksForDom(root, title || '');
-    epubSpeechChunkCache.set(root, {title: title || '', chunks});
-    return chunks;
-}
-
-function findEpubSpeechView(rendition, index) {
-    const views = rendition?.manager?.views?.all?.() || [];
-    return views.find((view) => {
-        const viewIndex = Number(view?.section?.index ?? view?.index);
-        return Number.isFinite(viewIndex) && viewIndex === index;
-    }) || null;
-}
-
-function applyEpubSpeechHighlight(range, view) {
-    const doc = range.startContainer?.ownerDocument || range.commonAncestorContainer?.ownerDocument;
-    const win = doc?.defaultView;
-    const HighlightCtor = win?.Highlight || globalThis.Highlight;
-    if (win?.CSS?.highlights && typeof HighlightCtor === 'function') {
-        try {
-            const highlight = new HighlightCtor();
-            highlight.add(range);
-            win.CSS.highlights.set('jt-speech', highlight);
-            return () => {
-                try {
-                    if (win.CSS.highlights.get?.('jt-speech') === highlight) {
-                        win.CSS.highlights.delete('jt-speech');
-                    }
-                } catch {
-                    /* 文档已销毁 */
-                }
-            };
-        } catch {
-            /* 不支持时走 DOM 覆盖层回退 */
-        }
-    }
-    const host = view?.element;
-    if (!host) return null;
-    try {
-        const wrapper = document.createElement('div');
-        wrapper.className = 'epub-speech-highlights';
-        wrapper.setAttribute('aria-hidden', 'true');
-        const iframeRect = win?.frameElement?.getBoundingClientRect?.();
-        const hostRect = host.getBoundingClientRect();
-        const offsetLeft = (iframeRect?.left || 0) - hostRect.left;
-        const offsetTop = (iframeRect?.top || 0) - hostRect.top;
-        for (const rect of Array.from(range.getClientRects())) {
-            if (!rect.width || !rect.height) continue;
-            const item = document.createElement('div');
-            item.className = 'epub-speech-highlight';
-            item.style.left = `${offsetLeft + rect.left}px`;
-            item.style.top = `${offsetTop + rect.top}px`;
-            item.style.width = `${rect.width}px`;
-            item.style.height = `${rect.height}px`;
-            wrapper.appendChild(item);
-        }
-        if (!wrapper.firstChild) return null;
-        host.appendChild(wrapper);
-        return () => {
-            try { wrapper.remove(); } catch { /* ignore */ }
-        };
-    } catch {
-        return null;
-    }
-}
-
-function scrollEpubRangeIntoView(rendition, viewer, contents, range, viewElement) {
-    const container = rendition?.manager?.container || viewer;
-    if (!container) return;
-    const containerRect = container.getBoundingClientRect();
-    const viewHeight = container.clientHeight || window.innerHeight || 1;
-    let top = 0;
-    let bottom = 0;
-    if (range) {
-        const rect = range.getBoundingClientRect();
-        if (!rect || (!rect.width && !rect.height)) return;
-        const frame = contents?.document?.defaultView?.frameElement;
-        const frameRect = frame?.getBoundingClientRect?.();
-        const frameTop = frameRect ? frameRect.top - containerRect.top : 0;
-        top = container.scrollTop + frameTop + rect.top;
-        bottom = top + rect.height;
-    } else if (viewElement) {
-        const rect = viewElement.getBoundingClientRect();
-        top = container.scrollTop + (rect.top - containerRect.top);
-        bottom = top + Math.min(32, rect.height || 32);
-    } else {
-        return;
-    }
-    const comfortTop = container.scrollTop + viewHeight * 0.2;
-    const comfortBottom = container.scrollTop + viewHeight * 0.78;
-    if (top >= comfortTop && bottom <= comfortBottom) return;
-    const desired = Math.max(0, top - viewHeight * 0.32);
-    const behavior = Math.abs(desired - container.scrollTop) > viewHeight * 2 ? 'auto' : 'smooth';
-    try {
-        container.scrollTo({top: desired, behavior});
-    } catch {
-        container.scrollTop = desired;
-    }
-}
-
-const LOCATIONS_CHARS = 1200;
-
-function locationsCacheKey(book) {
-    return `book_locations_${book.id}_${book.version}`;
-}
-
-/** 后台生成全书定位点：逐章解析但不再像 epubjs 那样每章强制等待 100ms */
-async function generateLocations(ebook, isCancelled) {
-    const locations = ebook.locations;
-    const items = [];
-    const sections = ebook.spine?.spineItems || [];
-    for (const section of sections) {
-        if (isCancelled()) return null;
-        if (!section?.linear) continue;
-        try {
-            const xml = await ebook.load(section.url);
-            if (isCancelled()) return null;
-            const parsed = locations.parse(xml.documentElement, section.cfiBase, LOCATIONS_CHARS);
-            if (parsed?.length) items.push(...parsed);
-        } catch {
-            /* 单章解析失败时跳过，不影响其余章节定位 */
-        }
-        // 让出主线程，避免大书定位时界面卡顿
-        await new Promise((resolve) => window.setTimeout(resolve, 0));
-    }
-    if (isCancelled() || !items.length) return null;
-    locations.load(items);
-    return items;
-}
-
 function themeStyle(theme) {
     return {
         '--reader-bg': theme.bg,
@@ -449,16 +73,22 @@ function themeStyle(theme) {
         '--reader-border': theme.border,
         '--reader-panel': theme.panel,
         '--reader-accent': theme.accent || '#1f6f54',
-        '--reader-accent-soft': theme.accentSoft || 'rgba(31, 111, 84, 0.12)',
-        '--reader-highlight-blend': theme.highlightBlend || 'multiply',
+        '--reader-accent-soft': theme.accentSoft || 'rgba(31, 111, 84, 0.16)',
     };
+}
+function pdfStageWidthFor(width) {
+    const available = Math.max(240, Number(width) || 800);
+    const desktop = typeof window !== 'undefined' && (window.innerWidth || 0) > 760;
+    const gutter = desktop ? 48 : 16;
+    const maxWidth = desktop ? 980 : 1200;
+    return Math.max(240, Math.min(maxWidth, available - gutter));
 }
 
 function ReaderLoading({text}) {
     return (
         <div className="reader-state">
-            <span className="spinner"/>
-            <span>{text}</span>
+            <CircularProgress size={28} thickness={4} />
+            <span>{text || '加载中...'}</span>
         </div>
     );
 }
@@ -476,1860 +106,657 @@ function ReaderError({error, onRetry, onClose}) {
     );
 }
 
-function SoundIcon() {
+function AppearancePanel({prefs, onChange, onClose}) {
+    const set = (patch) => onChange({...prefs, ...patch});
     return (
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
-             strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M4 9v6h4l5 4V5L8 9H4z"/>
-            <path d="M16.5 8.5a5 5 0 0 1 0 7"/>
-            <path d="M19 6a8.5 8.5 0 0 1 0 12"/>
-        </svg>
-    );
-}
-
-function PauseIcon() {
-    return (
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true">
-            <rect x="7" y="5" width="3.5" height="14" rx="1"/>
-            <rect x="13.5" y="5" width="3.5" height="14" rx="1"/>
-        </svg>
-    );
-}
-
-function ReaderSettingsModal({
-    open,
-    prefs,
-    onChange,
-    onClose,
-}) {
-    const theme = themeByKey(prefs.theme);
-    return (
-        <Modal
-            open={open}
-            title="阅读设置"
-            width={560}
-            onClose={onClose}
-            footer={(
-                <>
-                    <Button color="inherit" onClick={() => onChange(DEFAULT_READER_PREFS)}>恢复默认</Button>
-                    <Button variant="contained" onClick={onClose}>完成</Button>
-                </>
-            )}
-        >
-            <div className="reader-settings" style={themeStyle(theme)}>
-                <div className="reader-setting-row">
-                    <span className="reader-setting-label">字号</span>
-                    <div className="reader-setting-controls">
-                        <Button
-                            variant="outlined"
-                            size="small"
-                            className="reader-pill-btn"
-                            disabled={prefs.fontSize <= 14}
-                            onClick={() => onChange({...prefs, fontSize: clamp(prefs.fontSize - 1, 14, 30)})}
-                        >
-                            A-
-                        </Button>
-                        <span className="reader-setting-value">{prefs.fontSize}</span>
-                        <Button
-                            variant="outlined"
-                            size="small"
-                            className="reader-pill-btn"
-                            disabled={prefs.fontSize >= 30}
-                            onClick={() => onChange({...prefs, fontSize: clamp(prefs.fontSize + 1, 14, 30)})}
-                        >
-                            A+
-                        </Button>
-                    </div>
-                </div>
-                <ReaderChoiceRow
-                    label="字体"
-                    options={READER_FONT_FAMILIES.map((item) => ({value: item.key, label: item.label}))}
-                    value={prefs.family}
-                    onChange={(family) => onChange({...prefs, family})}
-                />
-                <ReaderChoiceRow
-                    label="行距"
-                    options={READER_LINE_HEIGHTS.map((item) => ({value: item.value, label: item.label}))}
-                    value={prefs.lineHeight}
-                    onChange={(lineHeight) => onChange({...prefs, lineHeight})}
-                />
-                <ReaderChoiceRow
-                    label="边距"
-                    options={READER_MARGINS.map((item) => ({value: item.key, label: item.label}))}
-                    value={prefs.margin}
-                    onChange={(margin) => onChange({...prefs, margin})}
-                />
-                <p className="field-hint reader-settings-tip">
-                    提示：轻点正文中央显示 / 隐藏工具栏；隐藏后轻点左右两侧可前后翻页。
-                    电脑端支持 ← / →、PageUp / PageDown、空格翻页，↑ / ↓ 小幅滚动，Esc 关闭弹层。
-                </p>
+        <div className="reader-appearance">
+            <div className="reader-appearance-header">
+                <div className="reader-appearance-title">外观</div>
+                <Button size="small" color="inherit" onClick={onClose}>完成</Button>
             </div>
-        </Modal>
-    );
-}
 
-function ReaderChoiceRow({label, options, value, onChange, className = ''}) {
-    return (
-        <div className={`reader-setting-row${className ? ` ${className}` : ''}`}>
-            <span className="reader-setting-label">{label}</span>
-            <div className="reader-choice-list">
-                {options.map((item) => (
-                    <Button
-                        key={String(item.value)}
-                        variant={value === item.value ? 'contained' : 'outlined'}
+            <div className="reader-setting-group">
+                <div className="reader-setting-label">字号 <span className="reader-setting-value">{prefs.fontSize}px</span></div>
+                <div className="reader-font-size-row">
+                    <IconButton size="small" onClick={() => set({fontSize: clamp((prefs.fontSize || 21) - 1, 14, 32)})} aria-label="减小字号">
+                        <span style={{fontSize: 14, fontWeight: 700}}>A-</span>
+                    </IconButton>
+                    <Slider
                         size="small"
-                        className={`reader-choice ${value === item.value ? 'active' : ''}`}
-                        onClick={() => onChange(item.value)}
-                    >
-                        {item.label}
-                    </Button>
-                ))}
-            </div>
-        </div>
-    );
-}
-
-function ReaderTocDrawer({open, book, toc, activeHref, progress, onSelect, onClose}) {
-    const normalizedActive = normalizeHref(activeHref);
-    const activeRef = useRef(null);
-    useEffect(() => {
-        if (!open) return;
-        const el = activeRef.current;
-        if (!el) return;
-        try {
-            el.scrollIntoView({block: 'center', inline: 'nearest'});
-        } catch {
-            /* 旧环境不支持选项对象时忽略 */
-        }
-    }, [open, normalizedActive]);
-    if (!open) return null;
-    return (
-        <div className="reader-drawer-mask" onMouseDown={(e) => {
-            if (e.target === e.currentTarget) onClose();
-        }}>
-            <aside className="reader-drawer">
-                <div className="reader-drawer-head">
-                    <div className="reader-drawer-title">{book.title}</div>
-                    <div className="reader-drawer-sub">目录 · 共 {toc.length} 项 · 已读 {progress}%</div>
+                        min={14}
+                        max={32}
+                        step={1}
+                        value={prefs.fontSize || 21}
+                        onChange={(_, v) => set({fontSize: v})}
+                        aria-label="字号"
+                    />
+                    <IconButton size="small" onClick={() => set({fontSize: clamp((prefs.fontSize || 21) + 1, 14, 32)})} aria-label="增大字号">
+                        <span style={{fontSize: 18, fontWeight: 700}}>A+</span>
+                    </IconButton>
                 </div>
-                <div className="reader-drawer-list">
-                    {toc.length === 0 ? (
-                        <div className="reader-drawer-empty">暂无目录</div>
-                    ) : (
-                        <List disablePadding dense>
-                            {toc.map((item, index) => {
-                                const active = normalizedActive && normalizeHref(item.href) === normalizedActive;
-                                return (
-                                    <ListItemButton
-                                        key={`${item.href}-${index}`}
-                                        ref={active ? activeRef : undefined}
-                                        selected={!!active}
-                                        className={`reader-toc-item ${active ? 'active' : ''}`}
-                                        style={{paddingLeft: 16 + Math.min(4, item.depth) * 14}}
-                                        onClick={() => onSelect(item)}
-                                    >
-                                        <ListItemText primary={item.label}/>
-                                    </ListItemButton>
-                                );
-                            })}
-                        </List>
-                    )}
-                </div>
-            </aside>
-        </div>
-    );
-}
-
-function ReaderTopBar({
-    book,
-    chapterTitle,
-    controlsVisible,
-    menuOpen,
-    onToggleMenu,
-    onCloseMenu,
-    onBack,
-    onOpenToc,
-    onOpenSettings,
-    theme,
-    speechAvailable = false,
-    speechActive = false,
-    speechStatus = 'idle',
-    onSpeechToggle,
-}) {
-    const [menuAnchorEl, setMenuAnchorEl] = useState(null);
-    const speechLabel = speechStatus === 'speaking' ? '暂停听书'
-        : speechStatus === 'paused' ? '继续听书' : '听书';
-    const closeMenu = () => {
-        setMenuAnchorEl(null);
-        onCloseMenu?.();
-    };
-    const runMenuAction = (action) => {
-        setMenuAnchorEl(null);
-        onCloseMenu?.();
-        action?.();
-    };
-    return (
-        <div className={`reader-top ${controlsVisible ? '' : 'is-hidden'}`} style={themeStyle(theme)}>
-            <IconButton
-                className="reader-icon-btn"
-                onClick={onBack}
-                aria-label="返回书架"
-                title="返回书架"
-            >
-                <ArrowBackIcon fontSize="small"/>
-            </IconButton>
-            <div className="reader-title-wrap">
-                <div className="reader-title">{book.title}</div>
-                {chapterTitle ? <div className="reader-subtitle">{chapterTitle}</div> : null}
             </div>
-            {speechAvailable && !speechActive ? (
-                <IconButton
-                    className="reader-icon-btn"
-                    onClick={onSpeechToggle}
-                    aria-label={speechLabel}
-                    title={speechLabel}
-                >
-                    {speechStatus === 'speaking' ? <PauseIcon/> : <SoundIcon/>}
-                </IconButton>
-            ) : null}
-            <IconButton
-                className="reader-icon-btn"
-                onClick={onOpenToc}
-                aria-label="目录"
-                title="目录"
-            >
-                <MenuIcon fontSize="small"/>
-            </IconButton>
-            <IconButton
-                className="reader-icon-btn"
-                onClick={(event) => {
-                    if (menuOpen) setMenuAnchorEl(null);
-                    else setMenuAnchorEl(event.currentTarget);
-                    onToggleMenu();
-                }}
-                aria-label="更多"
-                title="更多"
-            >
-                <MoreHorizIcon fontSize="small"/>
-            </IconButton>
-            <Menu
-                open={menuOpen && !!menuAnchorEl}
-                anchorEl={menuAnchorEl}
-                onClose={closeMenu}
-                anchorOrigin={{vertical: 'bottom', horizontal: 'right'}}
-                transformOrigin={{vertical: 'top', horizontal: 'right'}}
-                slotProps={{paper: {sx: {minWidth: 180, borderRadius: '12px'}}}}
-            >
-                <ListSubheader sx={{lineHeight: '30px', fontSize: 12, fontWeight: 600, color: 'text.secondary'}}>
-                    阅读菜单
-                </ListSubheader>
-                <MenuItem onClick={() => runMenuAction(onOpenSettings)}>阅读设置</MenuItem>
-                <MenuItem onClick={closeMenu}>取消</MenuItem>
-            </Menu>
-        </div>
-    );
-}
 
-function useReaderPrefs() {
-    const [prefs, setPrefs] = useState(normalizeReaderPrefs(DEFAULT_READER_PREFS));
-    const prefsRef = useRef(prefs);
-    useEffect(() => {
-        prefsRef.current = prefs;
-    }, [prefs]);
-    useEffect(() => {
-        let disposed = false;
-        (async () => {
-            try {
-                const raw = await api.cacheGet(READER_PREFS_CACHE);
-                if (!disposed && raw) setPrefs(normalizeReaderPrefs(JSON.parse(raw)));
-            } catch {
-                /* 读不到设置时使用默认值 */
-            }
-        })();
-        return () => { disposed = true; };
-    }, []);
-    const updatePrefs = useCallback((value) => {
-        const next = normalizeReaderPrefs(value);
-        prefsRef.current = next;
-        setPrefs(next);
-        api.cacheSet(READER_PREFS_CACHE, JSON.stringify(next)).catch(() => {});
-    }, []);
-    return [prefs, prefsRef, updatePrefs];
-}
-
-function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
-    const [prefs, prefsRef, updatePrefs] = useReaderPrefs();
-    const theme = themeByKey(prefs.theme);
-    const [loading, setLoading] = useState(true);
-    const [loadingText, setLoadingText] = useState('正在打开书籍…');
-    const [error, setError] = useState('');
-    const [reloadKey, setReloadKey] = useState(0);
-    const [toc, setToc] = useState([]);
-    const [chapterTitle, setChapterTitle] = useState('');
-    const [progress, setProgress] = useState(safeProgress(book.progress));
-    const [activeHref, setActiveHref] = useState('');
-    const [controlsVisible, setControlsVisible] = useState(true);
-    const [tocOpen, setTocOpen] = useState(false);
-    const [settingsOpen, setSettingsOpen] = useState(false);
-    const [menuOpen, setMenuOpen] = useState(false);
-    const [notice, setNotice] = useState('');
-    const [speechAvailable] = useState(() => speechSupported());
-    const speech = useSpeechPlayer();
-    const speechForBook = speech.book?.id === book.id;
-    const speechStatus = speechForBook && speech.status !== 'idle' ? speech.status : 'idle';
-    const speechVisible = !!speech.book && (speech.status !== 'idle' || speech.starting);
-    // 听书条已提供暂停/继续按钮时，隐藏顶栏重复的听书入口
-    const speechActiveHere = speechForBook && (speechStatus !== 'idle' || speech.starting);
-
-    const viewerRef = useRef(null);
-    const renditionRef = useRef(null);
-    const ebookRef = useRef(null);
-    const locationsRef = useRef(null);
-    const tocRef = useRef([]);
-    const onProgressRef = useRef(onProgress);
-    const onCacheUpdatedRef = useRef(onCacheUpdated);
-    const lastReportRef = useRef({cfi: '', progress: -1, ts: 0});
-    const hasRelocatedRef = useRef(false);
-    const initialRef = useRef({
-        progress: safeProgress(book.progress),
-        readCfi: book.readCfi || '',
-        readCfiVersion: book.readCfiVersion || '',
-        status: book.status || 'unread',
-    });
-    const zoneHandlerRef = useRef(null);
-    const keyHandlerRef = useRef(null);
-    const chapterIndexRef = useRef(0);
-    const speechHighlightRef = useRef(null);
-
-    const clearSpeechHighlight = useCallback(() => {
-        const current = speechHighlightRef.current;
-        speechHighlightRef.current = null;
-        if (!current) return;
-        try {
-            current.cleanup?.();
-        } catch {
-            /* 文档/视图已销毁时忽略 */
-        }
-    }, []);
-
-    useEffect(() => { onProgressRef.current = onProgress; }, [onProgress]);
-    useEffect(() => { onCacheUpdatedRef.current = onCacheUpdated; }, [onCacheUpdated]);
-    useEffect(() => {
-        if (!notice) return undefined;
-        const timer = window.setTimeout(() => setNotice(''), 2800);
-        return () => window.clearTimeout(timer);
-    }, [notice]);
-
-    const pushProgress = useCallback(({cfi, href, title, pct, force = false, allowFinish = true}) => {
-        const now = Date.now();
-        const cleanPct = safeProgress(pct);
-        const last = lastReportRef.current;
-        if (!force && last.cfi === (cfi || '') && last.progress === cleanPct && now - last.ts < 900) return;
-        lastReportRef.current = {cfi: cfi || '', progress: cleanPct, ts: now};
-        const patch = {
-            progress: cleanPct,
-            readCfi: cfi || null,
-            readCfiVersion: cfi ? book.version : null,
-            readChapter: title || null,
-            lastReadAt: now,
-        };
-        if (allowFinish && cleanPct >= 100) {
-            patch.status = 'read';
-            patch.finishedAt = now;
-        }
-        onProgressRef.current?.(book.r2Key, patch);
-    }, [book.r2Key, book.version]);
-
-    const currentTocTitle = useCallback((href, spineIndex) => {
-        const normalized = normalizeHref(href);
-        const items = tocRef.current || [];
-        const match = items.find((item) => normalizeHref(item.href) === normalized);
-        if (match) return match.label;
-        return spineIndex >= 0 ? `第 ${spineIndex + 1} 章` : book.title;
-    }, [book.title]);
-
-    /** 阅读器内听书入口：同一本书暂停/继续，否则从当前章节开始听 */
-    const toggleSpeech = useCallback(() => {
-        if (speechForBook && speech.status !== 'idle') {
-            toggleSpeechPlayback();
-            return;
-        }
-        const last = lastReportRef.current;
-        const cfi = last.cfi || book.readCfi || '';
-        const pct = last.progress >= 0 ? last.progress : progress;
-        void startBookSpeech(
-            {
-                ...book,
-                progress: pct,
-                readCfi: cfi || null,
-                readCfiVersion: cfi ? book.version : null,
-            },
-            {startIndex: chapterIndexRef.current, readCfi: cfi || null},
-        );
-    }, [book, progress, speech.status, speechForBook]);
-
-    // 听书跟随：定位到当前朗读句并高亮，随句子/章节切换自动滚动
-    useEffect(() => {
-        const rendition = renditionRef.current;
-        const ebook = ebookRef.current;
-        const viewer = viewerRef.current;
-        if (loading || error || !rendition || !ebook || !viewer) return undefined;
-        if (!speechForBook || speechStatus === 'idle') {
-            clearSpeechHighlight();
-            return undefined;
-        }
-        const chapterIndex = Number(speech.chapterIndex);
-        const chunkIndex = Number(speech.chunkIndex);
-        if (!Number.isFinite(chapterIndex) || chapterIndex < 0
-            || !Number.isFinite(chunkIndex) || chunkIndex < 0) {
-            return undefined;
-        }
-        let cancelled = false;
-        const waitFrame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
-        const run = async () => {
-            clearSpeechHighlight();
-            let view = findEpubSpeechView(rendition, chapterIndex);
-            if (!view || !view.displayed || !view.contents?.document) {
-                const href = String(ebook.spine?.get?.(chapterIndex)?.href || chapterIndex);
-                try {
-                    await rendition.display(href || chapterIndex);
-                } catch {
-                    return;
-                }
-                if (cancelled) return;
-                for (let attempt = 0; attempt < 12; attempt += 1) {
-                    await waitFrame();
-                    if (cancelled) return;
-                    view = findEpubSpeechView(rendition, chapterIndex);
-                    if (view?.displayed && view.contents?.document) break;
-                }
-            }
-            if (cancelled) return;
-            const contents = view?.contents;
-            const doc = contents?.document;
-            if (!doc) return;
-            const title = speech.chapterTitle || currentTocTitle('', chapterIndex);
-            const chunks = epubSpeechChunks(doc, title);
-            const chunk = chunks[chunkIndex];
-            let range = null;
-            if (chunk && chunk.start != null && chunk.end != null) {
-                range = domRangeForTextOffsets(epubDocumentBody(doc), chunk.start, chunk.end);
-            }
-            if (range) {
-                const cleanup = applyEpubSpeechHighlight(range, view);
-                if (cleanup) speechHighlightRef.current = {cleanup};
-            }
-            scrollEpubRangeIntoView(rendition, viewer, contents, range, view?.element);
-        };
-        void run();
-        return () => {
-            cancelled = true;
-        };
-    }, [
-        speechForBook,
-        speechStatus,
-        speech.chapterIndex,
-        speech.chunkIndex,
-        speech.chapterTitle,
-        speech.reveal?.token,
-        loading,
-        error,
-        clearSpeechHighlight,
-        currentTocTitle,
-    ]);
-
-    const updateContentsStyles = useCallback(() => {
-        const rendition = renditionRef.current;
-        if (!rendition) return;
-        try {
-            const contents = rendition.getContents ? rendition.getContents() : [];
-            for (const item of contents) applyContentsStyle(item, prefsRef.current);
-        } catch {
-            /* 忽略样式刷新的瞬时错误 */
-        }
-    }, [prefsRef]);
-
-    useEffect(() => {
-        updateContentsStyles();
-    }, [prefs, updateContentsStyles]);
-
-    const scrollPage = useCallback((direction) => {
-        const rendition = renditionRef.current;
-        if (!rendition) return;
-        const manager = rendition.manager;
-        const container = manager?.container || viewerRef.current;
-        if (!container) return;
-        const page = Math.max(160, (container.clientHeight || window.innerHeight) * 0.82);
-        const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
-        if (direction > 0) {
-            if (container.scrollTop < maxScroll - 8) {
-                container.scrollBy({top: page, behavior: 'smooth'});
-            } else {
-                rendition.next();
-            }
-        } else if (container.scrollTop > 8) {
-            container.scrollBy({top: -page, behavior: 'smooth'});
-        } else {
-            rendition.prev();
-        }
-    }, []);
-
-    keyHandlerRef.current = (event) => {
-        if (!event || event.defaultPrevented) return;
-        if (event.key === 'Escape') {
-            if (menuOpen) {
-                event.preventDefault();
-                setMenuOpen(false);
-            } else if (tocOpen) {
-                event.preventDefault();
-                setTocOpen(false);
-            }
-            return;
-        }
-        if (loading || error || settingsOpen || tocOpen || menuOpen) return;
-        if (shouldIgnoreReaderNav(event)) return;
-        const container = renditionRef.current?.manager?.container || viewerRef.current;
-        if (!container) return;
-        const key = event.key;
-        const scrollSmall = (delta) => {
-            container.scrollBy({top: delta, behavior: 'smooth'});
-        };
-        if (key === 'ArrowLeft' || key === 'PageUp') {
-            event.preventDefault();
-            scrollPage(-1);
-        } else if (key === 'ArrowRight' || key === 'PageDown') {
-            event.preventDefault();
-            scrollPage(1);
-        } else if (key === ' ' || key === 'Spacebar') {
-            event.preventDefault();
-            scrollPage(event.shiftKey ? -1 : 1);
-        } else if (key === 'ArrowUp') {
-            event.preventDefault();
-            scrollSmall(-120);
-        } else if (key === 'ArrowDown') {
-            event.preventDefault();
-            scrollSmall(120);
-        }
-    };
-
-    useEffect(() => {
-        const onKey = (event) => keyHandlerRef.current?.(event);
-        window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
-    }, []);
-
-    const exitingRef = useRef(false);
-    const closeReader = useCallback(() => {
-        if (exitingRef.current) return;
-        exitingRef.current = true;
-        const last = lastReportRef.current;
-        onProgressRef.current?.(book.r2Key, {
-            progress: safeProgress(last.progress >= 0 ? last.progress : progress),
-            readCfi: last.cfi || book.readCfi || null,
-            readCfiVersion: book.version,
-            readChapter: chapterTitle || null,
-            lastReadAt: Date.now(),
-        });
-        onClose?.();
-    }, [book.r2Key, book.version, book.readCfi, chapterTitle, progress, onClose]);
-
-    useAndroidBack(() => {
-        if (settingsOpen) {
-            setSettingsOpen(false);
-            return true;
-        }
-        if (tocOpen) {
-            setTocOpen(false);
-            return true;
-        }
-        if (menuOpen) {
-            setMenuOpen(false);
-            return true;
-        }
-        closeReader();
-        return true;
-    }, {priority: 50});
-
-    // EPUB 加载、渲染、进度恢复与清理
-    useEffect(() => {
-        let cancelled = false;
-        let rendition = null;
-        let ebook = null;
-        exitingRef.current = false;
-        chapterIndexRef.current = 0;
-        clearSpeechHighlight();
-        setLoading(true);
-        setLoadingText('正在加载书籍…');
-        setError('');
-        setToc([]);
-        tocRef.current = [];
-        setChapterTitle('');
-        setActiveHref('');
-        lastReportRef.current = {cfi: '', progress: -1, ts: 0};
-        hasRelocatedRef.current = false;
-
-        (async () => {
-            try {
-                const bytes = await api.bookGetFile(book.id, book.path, book.version, book.format);
-                if (cancelled) return;
-                if (!bytes) throw new Error('读取书籍文件失败');
-                const buffer = bytes instanceof ArrayBuffer
-                    ? bytes
-                    : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-                setLoadingText('正在解析 EPUB…');
-                ebook = ePub(buffer, {openAs: 'binary'});
-                await ebook.ready;
-                if (cancelled) return;
-                const navigation = await ebook.loaded.navigation.catch(() => null);
-                if (cancelled) return;
-                const tocItems = flattenToc(navigation?.toc || []);
-                tocRef.current = tocItems;
-                setToc(tocItems);
-                const viewer = viewerRef.current;
-                if (!viewer) throw new Error('阅读区域尚未就绪');
-                viewer.innerHTML = '';
-                rendition = ebook.renderTo(viewer, {
-                    width: '100%',
-                    height: '100%',
-                    manager: 'continuous',
-                    flow: 'scrolled',
-                    spread: 'none',
-                    allowScriptedContent: false,
-                });
-                renditionRef.current = rendition;
-                ebookRef.current = ebook;
-
-                rendition.hooks.content.register((contents) => {
-                    if (cancelled) return;
-                    applyContentsStyle(contents, prefsRef.current);
-                    fixContentImages(ebook, contents, rendition, () => cancelled);
-                    try {
-                        const doc = contents.document;
-                        doc.addEventListener('click', (event) => {
-                            if (cancelled) return;
-                            const selection = doc.defaultView?.getSelection?.()?.toString?.();
-                            if (selection && selection.trim()) return;
-                            if (event.target?.closest?.('a')) return;
-                            const width = doc.documentElement?.clientWidth || contents.window?.innerWidth || window.innerWidth;
-                            const x = event.clientX;
-                            if (x < width * 0.28) zoneHandlerRef.current?.('left');
-                            else if (x > width * 0.72) zoneHandlerRef.current?.('right');
-                            else zoneHandlerRef.current?.('center');
-                        });
-                        doc.addEventListener('keydown', (event) => keyHandlerRef.current?.(event));
-                    } catch {
-                        /* 忽略点击区域绑定失败 */
-                    }
-                });
-
-                setLoadingText('正在恢复阅读位置…');
-                const cacheKey = locationsCacheKey(book);
-                let locationsReady = false;
-                try {
-                    const raw = await api.cacheGet(cacheKey);
-                    if (raw) {
-                        const cached = JSON.parse(raw);
-                        if (Array.isArray(cached) && cached.length > 0) {
-                            ebook.locations.load(cached);
-                            locationsRef.current = ebook.locations;
-                            locationsReady = true;
-                        }
-                    }
-                } catch {
-                    /* 定位缓存不可用时忽略，之后在后台重新生成 */
-                }
-                if (cancelled) return;
-
-                rendition.on('resized', () => {
-                    refreshRenderedImageLimits(rendition, () => cancelled);
-                });
-
-                rendition.on('relocated', (location) => {
-                    if (cancelled || !location?.start) return;
-                    const start = location.start;
-                    const cfi = start.cfi || '';
-                    const href = start.href || '';
-                    const spineIndex = Number.isFinite(Number(start.index)) ? Number(start.index) : 0;
-                    const isInitialRelocation = !hasRelocatedRef.current;
-                    hasRelocatedRef.current = true;
-                    const pct = progressForLocation(rendition, ebook, location, initialRef.current.progress);
-                    const title = currentTocTitle(href, spineIndex);
-                    setProgress(pct);
-                    chapterIndexRef.current = spineIndex;
-                    setChapterTitle(title);
-                    setActiveHref(href);
-                    // 首次定位（打开书籍时自动恢复位置）不直接把书标记为已读。
-                    pushProgress({cfi, href, title, pct, allowFinish: !isInitialRelocation});
-                });
-
-                const initial = initialRef.current;
-                let target = null;
-                if (initial.readCfi && (!initial.readCfiVersion || initial.readCfiVersion === book.version)) {
-                    target = initial.readCfi;
-                } else if (initial.progress > 0 && locationsRef.current) {
-                    try {
-                        target = locationsRef.current.cfiFromPercentage(clamp(initial.progress / 100, 0, 1));
-                    } catch {
-                        target = null;
-                    }
-                }
-                let displayed = false;
-                let displayedCfi = '';
-                if (target) {
-                    try {
-                        await rendition.display(target);
-                        displayed = true;
-                        displayedCfi = target;
-                    } catch {
-                        displayed = false;
-                    }
-                }
-                if (!displayed && initial.progress > 0 && locationsRef.current) {
-                    try {
-                        const fallbackCfi = locationsRef.current.cfiFromPercentage(clamp(initial.progress / 100, 0, 1));
-                        if (fallbackCfi && fallbackCfi !== target) {
-                            await rendition.display(fallbackCfi);
-                            displayed = true;
-                            displayedCfi = fallbackCfi;
-                        }
-                    } catch {
-                        displayed = false;
-                    }
-                }
-                if (!displayed && initial.progress > 0 && !locationsRef.current) {
-                    // 定位点尚未就绪（首次打开且缓存缺失）时按章节比例先恢复大致位置，不阻塞阅读
-                    const total = ebook.spine?.length || 0;
-                    if (total > 0) {
-                        const index = clamp(Math.floor((initial.progress / 100) * total), 0, total - 1);
-                        try {
-                            await rendition.display(index);
-                            displayed = true;
-                        } catch {
-                            displayed = false;
-                        }
-                    }
-                }
-                if (!displayed) await rendition.display();
-                if (cancelled) return;
-                setLoading(false);
-                const firstLocation = rendition.location;
-                const firstPct = firstLocation?.start
-                    ? progressForLocation(rendition, ebook, firstLocation, initial.progress)
-                    : initial.progress;
-                setProgress(firstPct);
-                // 首次打开时确保状态从 unread 变为 reading 并保存最近阅读时间。
-                pushProgress({
-                    cfi: firstLocation?.start?.cfi || displayedCfi || '',
-                    href: firstLocation?.start?.href || '',
-                    title: currentTocTitle(firstLocation?.start?.href || '', Number(firstLocation?.start?.index) || 0),
-                    pct: firstPct,
-                    force: true,
-                    allowFinish: false,
-                });
-                if (!locationsReady) {
-                    // 后台生成并缓存定位点，生成完成后刷新百分比，避免阻塞打开速度
-                    void (async () => {
-                        try {
-                            const generated = await generateLocations(ebook, () => cancelled);
-                            if (cancelled || !generated) return;
-                            locationsRef.current = ebook.locations;
-                            api.cacheSet(cacheKey, JSON.stringify(generated)).catch(() => {});
-                            const current = rendition.location;
-                            if (!current?.start) return;
-                            const pct = progressForLocation(rendition, ebook, current, initial.progress);
-                            setProgress(pct);
-                            const href = current.start.href || '';
-                            const spineIndex = Number.isFinite(Number(current.start.index)) ? Number(current.start.index) : 0;
-                            pushProgress({
-                                cfi: current.start.cfi || '',
-                                href,
-                                title: currentTocTitle(href, spineIndex),
-                                pct,
-                            });
-                        } catch {
-                            /* 后台定位失败不影响正常阅读 */
-                        }
-                    })();
-                }
-                onCacheUpdatedRef.current?.(book.id);
-            } catch (err) {
-                if (!cancelled) {
-                    setLoading(false);
-                    setError(errorText(err));
-                }
-            }
-        })();
-
-        return () => {
-            cancelled = true;
-            try { rendition?.destroy(); } catch { /* ignore */ }
-            try { ebook?.destroy(); } catch { /* ignore */ }
-            renditionRef.current = null;
-            ebookRef.current = null;
-            locationsRef.current = null;
-            clearSpeechHighlight();
-            if (viewerRef.current) viewerRef.current.innerHTML = '';
-        };
-    }, [book.id, book.path, book.version, book.format, reloadKey, currentTocTitle, pushProgress, clearSpeechHighlight]);
-
-    zoneHandlerRef.current = (zone) => {
-        if (zone === 'center') {
-            setControlsVisible((visible) => !visible);
-            return;
-        }
-        if (zone === 'left') scrollPage(-1);
-        else if (zone === 'right') scrollPage(1);
-    };
-
-    const handleTocSelect = async (item) => {
-        setTocOpen(false);
-        if (speechForBook) stopSpeech();
-        const rendition = renditionRef.current;
-        if (!rendition) return;
-        try {
-            await rendition.display(item.href);
-        } catch (err) {
-            setNotice(`打开章节失败：${errorText(err)}`);
-        }
-    };
-
-    const retry = () => {
-        if (error && /EPUB|解析/.test(error)) {
-            api.bookRemoveCache(book.id).catch(() => {});
-        }
-        setReloadKey((key) => key + 1);
-    };
-
-    return createPortal(
-        <div className="reader-overlay" style={themeStyle(theme)}>
-            <ReaderTopBar
-                book={book}
-                chapterTitle={chapterTitle}
-                controlsVisible={controlsVisible}
-                menuOpen={menuOpen}
-                onToggleMenu={() => { setMenuOpen((v) => !v); }}
-                onCloseMenu={() => setMenuOpen(false)}
-                onBack={closeReader}
-                onOpenToc={() => setTocOpen(true)}
-                onOpenSettings={() => setSettingsOpen(true)}
-                theme={theme}
-                speechAvailable={speechAvailable}
-                speechActive={speechActiveHere}
-                speechStatus={speechStatus}
-                onSpeechToggle={toggleSpeech}
-            />
-            {speechVisible ? <ReaderSpeechMiniBar theme={theme}/> : null}
-            <div className="reader-stage" style={{background: theme.bg}}>
-                <div
-                    ref={viewerRef}
-                    className="reader-viewport"
-                    style={{paddingLeft: marginOf(prefs.margin), paddingRight: marginOf(prefs.margin)}}
-                />
-                {loading ? <ReaderLoading text={loadingText}/> : null}
-                {!loading && error ? <ReaderError error={error} onRetry={retry} onClose={closeReader}/> : null}
-                {notice ? <div className="reader-toast">{notice}</div> : null}
-            </div>
-            <ReaderTocDrawer
-                open={tocOpen}
-                book={book}
-                toc={toc}
-                activeHref={activeHref}
-                progress={safeProgress(progress)}
-                onSelect={handleTocSelect}
-                onClose={() => setTocOpen(false)}
-            />
-            <ReaderSettingsModal
-                open={settingsOpen}
-                prefs={prefs}
-                onChange={updatePrefs}
-                onClose={() => setSettingsOpen(false)}
-            />
-        </div>,
-        readerPortalTarget(),
-    );
-}
-
-function segmentTextPoint(segments, offset, isEnd) {
-    if (!segments.length) return null;
-    if (!isEnd) {
-        for (const seg of segments) {
-            if (offset >= seg.start && offset < seg.end) {
-                return {node: seg.node, offset: offset - seg.start};
-            }
-        }
-        const next = segments.find((seg) => seg.start >= offset);
-        if (next) return {node: next.node, offset: 0};
-        return null;
-    }
-    for (const seg of segments) {
-        if (offset > seg.start && offset <= seg.end) {
-            return {node: seg.node, offset: offset - seg.start};
-        }
-    }
-    let prev = null;
-    for (const seg of segments) {
-        if (seg.end <= offset) prev = seg;
-        else break;
-    }
-    if (prev) return {node: prev.node, offset: String(prev.node.nodeValue || '').length};
-    const next = segments.find((seg) => seg.start >= offset);
-    if (next) return {node: next.node, offset: 0};
-    return null;
-}
-
-function PdfPage({
-    pdf,
-    pageIndex,
-    width,
-    height,
-    pixelRatio,
-    onError,
-    speechActive = false,
-    speechChunkIndex = -1,
-}) {
-    const canvasRef = useRef(null);
-    const textLayerRef = useRef(null);
-    const textItemsRef = useRef([]);
-    const textSpansRef = useRef([]);
-    const [layerVersion, setLayerVersion] = useState(0);
-    const [highlightRects, setHighlightRects] = useState([]);
-
-    useEffect(() => {
-        let cancelled = false;
-        let task = null;
-        const canvas = canvasRef.current;
-        if (!pdf || !canvas) return undefined;
-
-        (async () => {
-            try {
-                const page = await pdf.getPage(pageIndex + 1);
-                if (cancelled) return;
-                const baseViewport = page.getViewport({scale: 1});
-                const scale = (width / baseViewport.width) * pixelRatio;
-                const viewport = page.getViewport({scale});
-                canvas.width = Math.max(1, Math.floor(viewport.width));
-                canvas.height = Math.max(1, Math.floor(viewport.height));
-                const context = canvas.getContext('2d', {alpha: false});
-                task = page.render({canvasContext: context, viewport});
-                await task.promise;
-            } catch (err) {
-                if (cancelled || err?.name === 'RenderingCancelledException') return;
-                onError?.(err);
-            }
-        })();
-
-        return () => {
-            cancelled = true;
-            try { task?.cancel(); } catch { /* ignore */ }
-        };
-    }, [pdf, pageIndex, width, height, pixelRatio, onError]);
-
-    // 透明文本层用于取得逐字坐标，以高亮当前朗读句
-    useEffect(() => {
-        let cancelled = false;
-        let layer = null;
-        const container = textLayerRef.current;
-        if (!pdf || !container) return undefined;
-        container.innerHTML = '';
-        container.style.removeProperty('--scale-factor');
-        textItemsRef.current = [];
-        textSpansRef.current = [];
-        setHighlightRects([]);
-        setLayerVersion((value) => value + 1);
-
-        (async () => {
-            try {
-                const page = await pdf.getPage(pageIndex + 1);
-                if (cancelled) return;
-                const baseViewport = page.getViewport({scale: 1});
-                const cssScale = width / (baseViewport.width || 1);
-                const viewport = page.getViewport({scale: cssScale});
-                const textContent = await page.getTextContent();
-                if (cancelled) return;
-                const TextLayer = pdfjsLib.TextLayer;
-                if (!TextLayer) return;
-                container.style.setProperty('--scale-factor', String(cssScale));
-                layer = new TextLayer({textContentSource: textContent, container, viewport});
-                await layer.render();
-                if (cancelled) {
-                    try { layer.cancel?.(); } catch { /* ignore */ }
-                    return;
-                }
-                textItemsRef.current = textContent.items || [];
-                textSpansRef.current = layer.textDivs || [];
-                setLayerVersion((value) => value + 1);
-            } catch {
-                /* 文本层失败时保持纯图片渲染 */
-            }
-        })();
-
-        return () => {
-            cancelled = true;
-            try { layer?.cancel?.(); } catch { /* ignore */ }
-            container.innerHTML = '';
-        };
-    }, [pdf, pageIndex, width, height]);
-
-    useEffect(() => {
-        const container = textLayerRef.current;
-        if (!container) return;
-        if (!speechActive || speechChunkIndex < 0 || !layerVersion) {
-            setHighlightRects((prev) => (prev.length ? [] : prev));
-            return;
-        }
-        const items = textItemsRef.current;
-        const spans = textSpansRef.current;
-        if (!items.length || !spans.length) return;
-        const pageText = pdfPageTextFromItems(items);
-        const segments = [];
-        for (const part of pageText.segments) {
-            const span = spans[part.ordinal];
-            if (span?.firstChild) {
-                segments.push({start: part.start, end: part.end, node: span.firstChild});
-            }
-        }
-        const chunks = splitSpeechTextDetailed(pageText.text);
-        const chunk = chunks[speechChunkIndex];
-        if (!chunk) {
-            setHighlightRects((prev) => (prev.length ? [] : prev));
-            return;
-        }
-        const from = segmentTextPoint(segments, chunk.start, false);
-        const to = segmentTextPoint(segments, chunk.end, true);
-        if (!from || !to) {
-            setHighlightRects((prev) => (prev.length ? [] : prev));
-            return;
-        }
-        const slot = container.closest('.pdf-page-slot');
-        let rects = [];
-        let slotRect = null;
-        try {
-            const doc = container.ownerDocument;
-            const range = doc.createRange();
-            range.setStart(from.node, from.offset);
-            range.setEnd(to.node, to.offset);
-            const rawRects = Array.from(range.getClientRects())
-                .filter((rect) => rect.width > 0 && rect.height > 0);
-            slotRect = slot?.getBoundingClientRect?.() || container.getBoundingClientRect();
-            rects = rawRects.map((rect) => ({
-                left: rect.left - slotRect.left,
-                top: rect.top - slotRect.top,
-                width: rect.width,
-                height: rect.height,
-            }));
-        } catch {
-            rects = [];
-        }
-        setHighlightRects(rects);
-        if (!rects.length) return;
-        const stage = slot?.closest?.('.pdf-stage');
-        if (!stage || !slotRect) return;
-        const stageRect = stage.getBoundingClientRect();
-        const minTop = Math.min(...rects.map((rect) => rect.top));
-        const maxBottom = Math.max(...rects.map((rect) => rect.top + rect.height));
-        const top = stage.scrollTop + (slotRect.top - stageRect.top) + minTop;
-        const bottom = stage.scrollTop + (slotRect.top - stageRect.top) + maxBottom;
-        const viewHeight = stage.clientHeight || window.innerHeight || 1;
-        const comfortTop = stage.scrollTop + viewHeight * 0.2;
-        const comfortBottom = stage.scrollTop + viewHeight * 0.78;
-        const desiredTop = Math.max(0, top - viewHeight * 0.32);
-        let desiredLeft = stage.scrollLeft;
-        if (stage.scrollWidth > stage.clientWidth + 2) {
-            const minLeft = Math.min(...rects.map((rect) => rect.left));
-            const maxRight = Math.max(...rects.map((rect) => rect.left + rect.width));
-            const left = stage.scrollLeft + (slotRect.left - stageRect.left) + minLeft;
-            const right = stage.scrollLeft + (slotRect.left - stageRect.left) + maxRight;
-            const viewWidth = stage.clientWidth || window.innerWidth || 1;
-            if (left < stage.scrollLeft + 12 || right > stage.scrollLeft + viewWidth - 12) {
-                desiredLeft = Math.max(0, left - viewWidth * 0.12);
-            }
-        }
-        const verticalOk = top >= comfortTop && bottom <= comfortBottom;
-        const horizontalOk = Math.abs(desiredLeft - stage.scrollLeft) < 1;
-        if (verticalOk && horizontalOk) return;
-        const behavior = Math.abs(desiredTop - stage.scrollTop) > viewHeight * 2 ? 'auto' : 'smooth';
-        try {
-            stage.scrollTo({top: verticalOk ? stage.scrollTop : desiredTop, left: desiredLeft, behavior});
-        } catch {
-            if (!verticalOk) stage.scrollTop = desiredTop;
-            stage.scrollLeft = desiredLeft;
-        }
-    }, [speechActive, speechChunkIndex, layerVersion]);
-
-    return (
-        <>
-            <canvas ref={canvasRef} className="pdf-canvas" style={{width: `${width}px`, height: `${height}px`}}/>
-            <div ref={textLayerRef} className="pdf-text-layer" aria-hidden="true"/>
-            {highlightRects.length ? (
-                <div className="pdf-speech-highlights" aria-hidden="true">
-                    {highlightRects.map((rect, index) => (
-                        <div
-                            key={index}
-                            className="pdf-speech-highlight"
-                            style={{
-                                left: `${rect.left}px`,
-                                top: `${rect.top}px`,
-                                width: `${rect.width}px`,
-                                height: `${rect.height}px`,
-                            }}
-                        />
+            <div className="reader-setting-group">
+                <div className="reader-setting-label">字体</div>
+                <div className="reader-choice-row">
+                    {READER_FONT_FAMILIES.map((f) => (
+                        <button key={f.key} type="button"
+                            className={`reader-choice ${prefs.family === f.key ? 'active' : ''}`}
+                            onClick={() => set({family: f.key})}>{f.label}</button>
                     ))}
                 </div>
-            ) : null}
-        </>
+            </div>
+
+            <div className="reader-setting-group">
+                <div className="reader-setting-label">行距</div>
+                <div className="reader-choice-row">
+                    {READER_LINE_HEIGHTS.map((l) => (
+                        <button key={l.value} type="button"
+                            className={`reader-choice ${Math.abs((prefs.lineHeight || 1.75) - l.value) < 0.01 ? 'active' : ''}`}
+                            onClick={() => set({lineHeight: l.value})}>{l.label}</button>
+                    ))}
+                </div>
+            </div>
+
+            <div className="reader-setting-group">
+                <div className="reader-setting-label">页边距</div>
+                <div className="reader-choice-row">
+                    {READER_MARGINS.map((m) => (
+                        <button key={m.key} type="button"
+                            className={`reader-choice ${prefs.margin === m.key ? 'active' : ''}`}
+                            onClick={() => set({margin: m.key})}>{m.label}</button>
+                    ))}
+                </div>
+            </div>
+
+            <div className="reader-setting-group">
+                <div className="reader-setting-label">版式</div>
+                <div className="reader-choice-row">
+                    <button type="button" className={`reader-choice ${prefs.flow !== 'scrolled' ? 'active' : ''}`}
+                        onClick={() => set({flow: 'paginated'})}>分页</button>
+                    <button type="button" className={`reader-choice ${prefs.flow === 'scrolled' ? 'active' : ''}`}
+                        onClick={() => set({flow: 'scrolled'})}>滚动</button>
+                </div>
+            </div>
+
+            <div className="reader-setting-actions">
+                <Button size="small" color="inherit" onClick={() => onChange({...DEFAULT_READER_PREFS, flow: prefs.flow || 'paginated'})}>恢复默认</Button>
+            </div>
+        </div>
     );
 }
 
-function PdfReader({book, onProgress, onClose, onCacheUpdated}) {
+export default function BookReader({book, onProgress, onClose, onCacheUpdated}) {
+    const theme = themeByKey();
+    const portalTarget = useMemo(() => readerPortalTarget(), []);
+
+    const [prefs, setPrefs] = useState(() => {
+        try {
+            const raw = localStorage.getItem(READER_PREFS_CACHE);
+            const base = raw ? normalizeReaderPrefs(JSON.parse(raw)) : DEFAULT_READER_PREFS;
+            // flow is a local UI pref (not in normalizeReaderPrefs legacy); default paginated like Readest
+            const flow = raw ? (JSON.parse(raw)?.flow === 'scrolled' ? 'scrolled' : 'paginated') : 'paginated';
+            return {...base, flow};
+        } catch {
+            return {...DEFAULT_READER_PREFS, flow: 'paginated'};
+        }
+    });
+    const prefsRef = useRef(prefs);
+    useEffect(() => { prefsRef.current = prefs; }, [prefs]);
+    const persistPrefs = useCallback((next) => {
+        const normalized = {...normalizeReaderPrefs(next), flow: next?.flow === 'scrolled' ? 'scrolled' : 'paginated'};
+        setPrefs(normalized);
+        try { localStorage.setItem(READER_PREFS_CACHE, JSON.stringify(normalized)); } catch { /* ignore */ }
+    }, []);
+
     const [loading, setLoading] = useState(true);
-    const [loadingText, setLoadingText] = useState('正在打开 PDF…');
     const [error, setError] = useState('');
     const [reloadKey, setReloadKey] = useState(0);
-    const [pageIndex, setPageIndex] = useState(0);
-    const [pageCount, setPageCount] = useState(0);
-    const [pageSizes, setPageSizes] = useState(null);
-    const [stageWidth, setStageWidth] = useState(() => pdfStageWidthFor(window.innerWidth || 800));
-    const [zoom, setZoom] = useState(1);
-    const [compact, setCompact] = useState(() => (
-        typeof window !== 'undefined'
-        && !!window.matchMedia?.('(max-width: 760px), (pointer: coarse)').matches
-    ));
-    const [chromeHidden, setChromeHidden] = useState(false);
-    const [jumpOpen, setJumpOpen] = useState(false);
-    const [pinchPreview, setPinchPreview] = useState(0);
-    const [renderRange, setRenderRange] = useState({start: 0, end: 0});
-    const [speechAvailable] = useState(() => speechSupported());
+    const [title, setTitle] = useState(book?.title || '阅读');
+    const [toc, setToc] = useState([]);
+    const [tocOpen, setTocOpen] = useState(false);
+    const [settingsOpen, setSettingsOpen] = useState(false);
+    const [progress, setProgress] = useState(safeProgress(book?.progress));
+    const [locationLabel, setLocationLabel] = useState('');
+    const [busySpeech, setBusySpeech] = useState(false);
+
+    const viewRef = useRef(null); // foliate-view element
+    const epubBookRef = useRef(null);
+    const pdfDocRef = useRef(null);
+    const pdfScrollRef = useRef(null);
+    const pdfCanvasHostRef = useRef(null);
+    const lastLocationRef = useRef(null);
+    const progressRef = useRef(safeProgress(book?.progress));
+    const mountedRef = useRef(true);
     const speech = useSpeechPlayer();
-    const speechForBook = speech.book?.id === book.id;
-    const speechStatus = speechForBook && speech.status !== 'idle' ? speech.status : 'idle';
-    const speechVisible = !!speech.book && (speech.status !== 'idle' || speech.starting);
-    // 听书条已提供暂停/继续按钮时，隐藏顶栏重复的听书入口
-    const speechActiveHere = speechForBook && (speechStatus !== 'idle' || speech.starting);
-    const stageRef = useRef(null);
-    const pagesRef = useRef(null);
-    const slotsRef = useRef([]);
-    const pdfRef = useRef(null);
-    const frameRef = useRef(0);
-    const currentPageRef = useRef(0);
-    const pendingScrollRef = useRef(null);
-    const keyHandlerRef = useRef(null);
-    const onProgressRef = useRef(onProgress);
-    const onCacheUpdatedRef = useRef(onCacheUpdated);
-    const lastReportRef = useRef({progress: -1, ts: 0});
-    const initialRef = useRef({progress: safeProgress(book.progress)});
-    const zoomRef = useRef(1);
-    const applyZoomRef = useRef(null);
-    const compactRef = useRef(compact);
-    const zoomAnchorRef = useRef(null);
+    const speechSupportedFlag = useMemo(() => speechSupported(), []);
 
-    useEffect(() => { onProgressRef.current = onProgress; }, [onProgress]);
-    useEffect(() => { onCacheUpdatedRef.current = onCacheUpdated; }, [onCacheUpdated]);
-    useEffect(() => { zoomRef.current = zoom; }, [zoom]);
-    useEffect(() => { compactRef.current = compact; }, [compact]);
-    useEffect(() => {
-        if (typeof window === 'undefined' || !window.matchMedia) return undefined;
-        const query = window.matchMedia('(max-width: 760px), (pointer: coarse)');
-        const update = () => setCompact(!!query.matches);
-        update();
-        query.addEventListener?.('change', update);
-        return () => query.removeEventListener?.('change', update);
-    }, []);
+    useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+    useEffect(() => { progressRef.current = progress; }, [progress]);
 
-    const applyZoom = useCallback((nextZoom, anchorStageX, anchorStageY) => {
-        const value = clamp(Math.round(Number(nextZoom) * 100) / 100, 1, 3);
-        const current = zoomRef.current;
-        if (!Number.isFinite(value) || Math.abs(value - current) < 0.01) return;
-        const stage = stageRef.current;
-        if (!stage) return;
-        const active = clamp(currentPageRef.current, 0, Math.max(0, pageCount - 1));
-        const slot = slotsRef.current[active];
-        const stageRect = stage.getBoundingClientRect();
-        const sx = anchorStageX ?? stage.clientWidth / 2;
-        const sy = anchorStageY ?? stage.clientHeight / 2;
-        if (slot) {
-            const slotRect = slot.getBoundingClientRect();
-            const slotLeft = slotRect.left - stageRect.left + stage.scrollLeft;
-            const slotTop = slotRect.top - stageRect.top + stage.scrollTop;
-            zoomAnchorRef.current = {
-                index: active,
-                relX: (stage.scrollLeft + sx - slotLeft) / current,
-                relY: (stage.scrollTop + sy - slotTop) / current,
-                viewportX: sx,
-                viewportY: sy,
-            };
-        } else {
-            zoomAnchorRef.current = null;
-        }
-        zoomRef.current = value;
-        setZoom(value);
-    }, [pageCount]);
-    applyZoomRef.current = applyZoom;
+    const isEpub = String(book?.format || '').toLowerCase() === 'epub';
+    const isPdf = String(book?.format || '').toLowerCase() === 'pdf';
 
-    useEffect(() => {
-        const anchor = zoomAnchorRef.current;
-        if (!anchor || !pageSizes) return undefined;
-        zoomAnchorRef.current = null;
-        const raf = requestAnimationFrame(() => {
-            const stage = stageRef.current;
-            const slot = slotsRef.current[anchor.index];
-            if (!stage || !slot) return;
-            const stageRect = stage.getBoundingClientRect();
-            const slotRect = slot.getBoundingClientRect();
-            const slotLeft = slotRect.left - stageRect.left + stage.scrollLeft;
-            const slotTop = slotRect.top - stageRect.top + stage.scrollTop;
-            const targetLeft = slotLeft + anchor.relX * zoom;
-            const targetTop = slotTop + anchor.relY * zoom;
-            stage.scrollLeft = Math.max(0, targetLeft - anchor.viewportX);
-            stage.scrollTop = Math.max(0, targetTop - anchor.viewportY);
-        });
-        return () => cancelAnimationFrame(raf);
-    }, [zoom, pageSizes]);
+    // Report progress to parent (debounced by caller/store)
+    const reportProgress = useCallback((patch) => {
+        if (!onProgress) return;
+        onProgress({bookId: book?.id, r2Key: book?.r2Key, ...patch});
+    }, [onProgress, book?.id, book?.r2Key]);
 
-    const pushProgress = useCallback((pct, force = false) => {
-        const clean = safeProgress(pct);
-        const now = Date.now();
-        const last = lastReportRef.current;
-        if (!force && last.progress === clean && now - last.ts < 900) return;
-        lastReportRef.current = {progress: clean, ts: now};
-        const patch = {
-            progress: clean,
-            readCfi: null,
-            readCfiVersion: null,
-            readChapter: null,
-            lastReadAt: now,
-        };
-        const total = pdfRef.current?.numPages || 0;
-        if (clean >= 100 && total > 1) {
-            patch.status = 'read';
-            patch.finishedAt = now;
-        }
-        onProgressRef.current?.(book.r2Key, patch);
-    }, [book.r2Key]);
-
-    const handlePageError = useCallback((err) => {
-        setError(errorText(err));
+    // --- EPUB (foliate-js kernel) ---
+    const applyEpubStyles = useCallback(() => {
+        const view = viewRef.current;
+        const p = prefsRef.current;
+        const t = themeByKey();
+        if (!view?.renderer) return;
+        const margin = marginOf(p.margin);
+        const family = p.family === 'serif'
+            ? '"Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", Georgia, serif'
+            : '"Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", system-ui, -apple-system, sans-serif';
+        // Readest-like layout attributes
+        view.renderer.setAttribute('flow', p.flow === 'scrolled' ? 'scrolled' : 'paginated');
+        view.renderer.setAttribute('gap', `${Math.max(3, Math.round(margin * 0.8))}%`);
+        view.renderer.setAttribute('margin', `${margin}px`);
+        view.renderer.setAttribute('max-inline-size', '720px');
+        view.renderer.setAttribute('max-block-size', '100%');
+        view.renderer.setStyles?.(`
+            @namespace epub "http://www.idpf.org/2007/ops";
+            html { color-scheme: ${t.key === 'night' ? 'dark' : 'light'}; }
+            body, html {
+                background: ${t.bg} !important;
+                color: ${t.fg} !important;
+            }
+            body {
+                font-family: ${family} !important;
+                font-size: ${Number(p.fontSize) || 21}px !important;
+                line-height: ${Number(p.lineHeight) || 1.75} !important;
+            }
+            p { margin: 0 0 0.85em !important; }
+            a, a * { color: ${t.link || '#1f6f54'} !important; }
+            img, svg, image, video { max-width: 100% !important; height: auto !important; }
+            blockquote { border-left: 3px solid ${t.sub} !important; color: ${t.sub} !important; padding-left: .9em; }
+            pre, code { background: ${t.panel} !important; border-radius: 6px; }
+            ::selection { background: ${t.accentSoft || 'rgba(31,111,84,.2)'}; }
+        `);
     }, []);
 
     useEffect(() => {
-        const stage = stageRef.current;
-        if (!stage) return undefined;
-        const updateWidth = () => {
-            const width = stage.clientWidth || window.innerWidth || 800;
-            setStageWidth(pdfStageWidthFor(width));
-        };
-        updateWidth();
-        const observer = new ResizeObserver(updateWidth);
-        observer.observe(stage);
-        return () => observer.disconnect();
-    }, []);
+        if (!isEpub) return;
+        applyEpubStyles();
+    }, [isEpub, prefs, applyEpubStyles]);
 
     useEffect(() => {
+        if (!isEpub) return;
         let cancelled = false;
-        let pdf = null;
-        let loadingTask = null;
-        let worker = null;
-        setLoading(true);
-        setLoadingText('正在加载 PDF…');
-        setError('');
-        setPageCount(0);
-        setPageIndex(0);
-        setPageSizes(null);
-        setZoom(1);
-        zoomRef.current = 1;
-        setChromeHidden(false);
-        setJumpOpen(false);
-        setPinchPreview(0);
-        zoomAnchorRef.current = null;
-        setRenderRange({start: 0, end: 0});
-        currentPageRef.current = 0;
-        pendingScrollRef.current = null;
-        lastReportRef.current = {progress: -1, ts: 0};
-
-        (async () => {
+        let view = null;
+        async function openEpub() {
+            setLoading(true);
+            setError('');
             try {
-                const bytes = await api.bookGetFile(book.id, book.path, book.version, book.format);
+                const bytes = await api.bookGetCached(book.id, book.version);
                 if (cancelled) return;
-                if (!bytes) throw new Error('读取 PDF 文件失败');
-                const buffer = bytes instanceof ArrayBuffer
-                    ? new Uint8Array(bytes)
-                    : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-                setLoadingText('正在解析 PDF…');
-                worker = new PdfWorker();
-                pdfjsLib.GlobalWorkerOptions.workerPort = worker;
-                loadingTask = pdfjsLib.getDocument({data: buffer});
-                pdf = await loadingTask.promise;
-                if (cancelled) {
-                    pdf.destroy().catch(() => {});
-                    return;
-                }
-                pdfRef.current = pdf;
-                const total = pdf.numPages || 0;
-                if (total <= 0) throw new Error('PDF 没有可显示的页面');
+                const name = book.name || `${book.title || 'book'}.epub`;
+                const file = new File([bytes], name, {type: 'application/epub+zip'});
+                const bookObj = await makeBook(file);
+                if (cancelled) return;
+                epubBookRef.current = bookObj;
 
-                // 先取全部页面尺寸，连续滚动时占位高度稳定，不会因懒加载跳动
-                const sizes = new Array(total);
-                const chunkSize = 12;
-                for (let start = 0; start < total; start += chunkSize) {
+                const metaTitle = bookObj?.metadata?.title;
+                if (metaTitle && mountedRef.current) setTitle(String(metaTitle));
+                const tocItems = flattenToc(bookObj?.toc || []);
+                if (mountedRef.current) setToc(tocItems);
+
+                view = viewRef.current;
+                if (!view) throw new Error('阅读器初始化失败');
+                // Clean previous listeners by replacing handlers via on* props pattern is not available;
+                // use addEventListener with abort
+                view._jtAbort?.abort?.();
+                const ac = new AbortController();
+                view._jtAbort = ac;
+
+                view.addEventListener('relocate', (e) => {
                     if (cancelled) return;
-                    const end = Math.min(total, start + chunkSize);
-                    await Promise.all(Array.from({length: end - start}, (_, offset) => {
-                        const index = start + offset;
-                        return pdf.getPage(index + 1).then((page) => {
-                            const viewport = page.getViewport({scale: 1});
-                            sizes[index] = {width: viewport.width, height: viewport.height};
+                    const d = e.detail || {};
+                    lastLocationRef.current = d;
+                    const frac = typeof d.fraction === 'number' ? d.fraction : null;
+                    const pct = frac != null ? safeProgress(frac * 100) : null;
+                    if (pct != null) {
+                        setProgress(pct);
+                        const chapter = d.tocItem?.label ? String(d.tocItem.label).trim() : '';
+                        setLocationLabel(chapter);
+                        reportProgress({
+                            progress: pct,
+                            cfi: d.cfi || null,
+                            readChapter: chapter || null,
+                            location: d.cfi || null,
                         });
-                    }));
-                    setLoadingText(`正在准备页面 ${end} / ${total}…`);
-                }
-                if (cancelled) return;
+                    } else {
+                        const chapter = d.tocItem?.label ? String(d.tocItem.label).trim() : '';
+                        if (chapter) setLocationLabel(chapter);
+                    }
+                }, {signal: ac.signal});
 
-                const startPage = initialRef.current.progress > 0
-                    ? clamp(Math.round((initialRef.current.progress / 100) * (total - 1)), 0, total - 1)
-                    : 0;
-                currentPageRef.current = startPage;
-                pendingScrollRef.current = startPage;
-                setPageSizes(sizes);
-                setPageCount(total);
-                setPageIndex(startPage);
-                setRenderRange({
-                    start: Math.max(0, startPage - 1),
-                    end: Math.min(total - 1, startPage + 1),
-                });
-                setLoading(false);
-                pushProgress(total <= 1 ? 100 : (startPage / (total - 1)) * 100, true);
-                onCacheUpdatedRef.current?.(book.id);
+                view.addEventListener('load', () => {
+                    if (cancelled) return;
+                    applyEpubStyles();
+                }, {signal: ac.signal});
+
+                await view.open(bookObj);
+                if (cancelled) return;
+                applyEpubStyles();
+
+                const last = book?.cfi || book?.location || null;
+                if (last) {
+                    try { await view.init({lastLocation: last}); }
+                    catch { await view.init({showTextStart: true}); }
+                } else if (typeof book?.progress === 'number' && book.progress > 0 && book.progress < 100) {
+                    try { await view.goToFraction(book.progress / 100); }
+                    catch { await view.init({showTextStart: true}); }
+                } else {
+                    await view.init({showTextStart: true});
+                }
+                if (!cancelled) setLoading(false);
             } catch (err) {
                 if (!cancelled) {
-                    setLoading(false);
                     setError(errorText(err));
+                    setLoading(false);
                 }
             }
-        })();
-
+        }
+        openEpub();
         return () => {
             cancelled = true;
-            try { pdf?.destroy(); } catch { /* ignore */ }
-            try { loadingTask?.destroy(); } catch { /* ignore */ }
-            try { worker?.terminate(); } catch { /* ignore */ }
-            pdfRef.current = null;
+            try { viewRef.current?._jtAbort?.abort?.(); } catch {}
         };
-    }, [book.id, book.path, book.version, book.format, reloadKey, pushProgress]);
+    }, [isEpub, book?.id, book?.version, reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-    // 移动端手势：双指缩放、双击切换缩放、单击显隐工具栏
-    useEffect(() => {
-        const stage = stageRef.current;
-        if (!stage) return undefined;
-        let pinching = false;
-        let pinchStartDistance = 1;
-        let pinchStartZoom = 1;
-        let pinchZoom = 1;
-        let lastCx = 0;
-        let lastCy = 0;
-        let singleStart = null;
-        let lastTap = null;
-        let tapTimer = 0;
-        let previewRaf = 0;
-        let previewValue = 0;
-        const distance = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
-        const publishPreview = (value) => {
-            previewValue = value;
-            if (previewRaf) return;
-            previewRaf = requestAnimationFrame(() => {
-                previewRaf = 0;
-                setPinchPreview(previewValue);
-            });
-        };
-        const onTouchStart = (event) => {
-            if (event.touches.length === 2) {
-                if (tapTimer) {
-                    window.clearTimeout(tapTimer);
-                    tapTimer = 0;
-                }
-                singleStart = null;
-                lastTap = null;
-                pinching = true;
-                pinchStartDistance = Math.max(1, distance(event.touches[0], event.touches[1]));
-                pinchStartZoom = zoomRef.current;
-                pinchZoom = pinchStartZoom;
-                lastCx = (event.touches[0].clientX + event.touches[1].clientX) / 2;
-                lastCy = (event.touches[0].clientY + event.touches[1].clientY) / 2;
-                publishPreview(pinchZoom);
-                if (event.cancelable) event.preventDefault();
-                return;
-            }
-            if (event.touches.length === 1 && !pinching) {
-                const touch = event.touches[0];
-                singleStart = {x: touch.clientX, y: touch.clientY, time: Date.now()};
-            }
-        };
-        const onTouchMove = (event) => {
-            if (pinching && event.touches.length >= 2) {
-                if (event.cancelable) event.preventDefault();
-                const ratio = distance(event.touches[0], event.touches[1]) / pinchStartDistance;
-                pinchZoom = clamp(pinchStartZoom * ratio, 1, 3);
-                lastCx = (event.touches[0].clientX + event.touches[1].clientX) / 2;
-                lastCy = (event.touches[0].clientY + event.touches[1].clientY) / 2;
-                publishPreview(pinchZoom);
-                return;
-            }
-            if (singleStart && event.touches.length === 1) {
-                const touch = event.touches[0];
-                if (Math.hypot(touch.clientX - singleStart.x, touch.clientY - singleStart.y) > 10) {
-                    singleStart = null;
-                    if (tapTimer) {
-                        window.clearTimeout(tapTimer);
-                        tapTimer = 0;
-                        lastTap = null;
-                    }
-                }
-            }
-        };
-        const finishPinch = () => {
-            pinching = false;
-            publishPreview(0);
-            if (Math.abs(pinchZoom - zoomRef.current) > 0.02) {
-                const rect = stage.getBoundingClientRect();
-                applyZoomRef.current?.(pinchZoom, lastCx - rect.left, lastCy - rect.top);
-            }
-        };
-        const onTouchEnd = (event) => {
-            if (pinching) {
-                if (event.touches.length < 2) finishPinch();
-                return;
-            }
-            if (event.touches.length > 0 || !singleStart || !event.changedTouches?.[0]) return;
-            const touch = event.changedTouches[0];
-            const moved = Math.hypot(touch.clientX - singleStart.x, touch.clientY - singleStart.y);
-            const elapsed = Date.now() - singleStart.time;
-            singleStart = null;
-            if (moved > 12 || elapsed > 500) return;
-            if (!compactRef.current) return;
-            const now = Date.now();
-            if (lastTap && now - lastTap.time < 320
-                && Math.hypot(touch.clientX - lastTap.x, touch.clientY - lastTap.y) < 44) {
-                if (tapTimer) {
-                    window.clearTimeout(tapTimer);
-                    tapTimer = 0;
-                }
-                lastTap = null;
-                const rect = stage.getBoundingClientRect();
-                const nextZoom = zoomRef.current > 1.05 ? 1 : 2;
-                applyZoomRef.current?.(nextZoom, touch.clientX - rect.left, touch.clientY - rect.top);
-                return;
-            }
-            lastTap = {x: touch.clientX, y: touch.clientY, time: now};
-            tapTimer = window.setTimeout(() => {
-                tapTimer = 0;
-                lastTap = null;
-                if (compactRef.current) setChromeHidden((value) => !value);
-            }, 300);
-        };
-        const onTouchCancel = () => {
-            singleStart = null;
-            if (pinching) finishPinch();
-        };
-        stage.addEventListener('touchstart', onTouchStart, {passive: false});
-        stage.addEventListener('touchmove', onTouchMove, {passive: false});
-        stage.addEventListener('touchend', onTouchEnd, {passive: false});
-        stage.addEventListener('touchcancel', onTouchCancel, {passive: false});
-        return () => {
-            if (tapTimer) window.clearTimeout(tapTimer);
-            if (previewRaf) cancelAnimationFrame(previewRaf);
-            stage.removeEventListener('touchstart', onTouchStart);
-            stage.removeEventListener('touchmove', onTouchMove);
-            stage.removeEventListener('touchend', onTouchEnd);
-            stage.removeEventListener('touchcancel', onTouchCancel);
-        };
+    // EPUB navigation
+    const epubPrev = useCallback(() => { try { viewRef.current?.prev?.(); } catch {} }, []);
+    const epubNext = useCallback(() => { try { viewRef.current?.next?.(); } catch {} }, []);
+    const epubGoTo = useCallback(async (href) => {
+        if (!href) return;
+        try { await viewRef.current?.goTo?.(href); setTocOpen(false); } catch {}
+    }, []);
+    const epubGoToFraction = useCallback((frac) => {
+        try { viewRef.current?.goToFraction?.(clamp(frac, 0, 1)); } catch {}
     }, []);
 
+    // --- PDF (pdf.js kernel, same as Readest uses) ---
+    const [pdfNumPages, setPdfNumPages] = useState(0);
+    const [pdfPage, setPdfPage] = useState(1);
+    const pdfPagesRef = useRef([]); // {page, canvas}
+
     useEffect(() => {
-        if (loading || error || !pageSizes || pageCount <= 0) return undefined;
-        const stage = stageRef.current;
-        const pagesEl = pagesRef.current;
-        if (!stage || !pagesEl) return undefined;
+        if (!isPdf) return;
+        let cancelled = false;
+        let loadingTask = null;
+        async function openPdf() {
+            setLoading(true);
+            setError('');
+            setPdfNumPages(0);
+            setPdfPage(1);
+            try {
+                const bytes = await api.bookGetCached(book.id, book.version);
+                if (cancelled) return;
+                loadingTask = pdfjsLib.getDocument({data: bytes.slice ? bytes.slice(0) : bytes});
+                const doc = await loadingTask.promise;
+                if (cancelled) { try { doc.destroy(); } catch {} return; }
+                pdfDocRef.current = doc;
+                setPdfNumPages(doc.numPages);
+                if (book?.title) setTitle(book.title);
+                // build toc from outline
+                try {
+                    const outline = await doc.getOutline();
+                    const items = [];
+                    const walk = async (nodes, depth = 0) => {
+                        for (const n of (nodes || [])) {
+                            let href = '';
+                            try {
+                                const dest = typeof n.dest === 'string' ? await doc.getDestination(n.dest) : n.dest;
+                                if (Array.isArray(dest) && dest[0]) {
+                                    const idx = await doc.getPageIndex(dest[0]);
+                                    href = `#page=${idx + 1}`;
+                                }
+                            } catch {}
+                            if (n.title) items.push({label: String(n.title).trim(), href, depth});
+                            if (n.items?.length) await walk(n.items, Math.min(4, depth + 1));
+                        }
+                    };
+                    await walk(outline || [], 0);
+                    if (!cancelled) setToc(items);
+                } catch { /* no outline */ }
 
-        const measure = () => {
-            frameRef.current = 0;
-            const slots = slotsRef.current;
-            if (!slots.length) return;
-            const stageRect = stage.getBoundingClientRect();
-            const viewTop = stage.scrollTop;
-            const viewHeight = stage.clientHeight || 1;
-            const viewBottom = viewTop + viewHeight;
-            const slotsTop = slots.map((el) => (
-                el ? el.getBoundingClientRect().top - stageRect.top + viewTop : 0
-            ));
-            let first = -1;
-            let last = -1;
-            for (let i = 0; i < slots.length; i++) {
-                const el = slots[i];
-                if (!el) continue;
-                const top = slotsTop[i];
-                const bottom = top + el.offsetHeight;
-                if (bottom > viewTop && top < viewBottom) {
-                    if (first === -1) first = i;
-                    last = i;
-                }
+                // initial page
+                const initial = Math.max(1, Math.min(doc.numPages, Math.round(((Number(book?.progress) || 0) / 100) * doc.numPages) || 1));
+                setPdfPage(initial);
+                if (!cancelled) setLoading(false);
+                // render after state settles
+                requestAnimationFrame(() => { if (!cancelled) renderPdfPages(doc, initial); });
+            } catch (err) {
+                if (!cancelled) { setError(errorText(err)); setLoading(false); }
             }
-            if (first === -1) first = last = clamp(currentPageRef.current, 0, slots.length - 1);
-
-            let active = first;
-            if (viewBottom >= stage.scrollHeight - 2) {
-                active = slots.length - 1;
-            } else if (viewTop <= 2) {
-                active = 0;
-            } else {
-                const line = viewTop + viewHeight * 0.35;
-                active = last;
-                for (let i = first; i <= last; i++) {
-                    const el = slots[i];
-                    if (!el) continue;
-                    if (line < slotsTop[i] + el.offsetHeight) {
-                        active = i;
-                        break;
-                    }
-                }
-            }
-
-            const nextStart = Math.max(0, first - 1);
-            const nextEnd = Math.min(slots.length - 1, last + 1);
-            setRenderRange((prev) => (
-                prev.start === nextStart && prev.end === nextEnd ? prev : {start: nextStart, end: nextEnd}
-            ));
-            if (currentPageRef.current !== active) {
-                currentPageRef.current = active;
-                setPageIndex(active);
-                const total = slots.length;
-                pushProgress(total <= 1 ? 100 : (active / (total - 1)) * 100, true);
-            }
-        };
-
-        const schedule = () => {
-            if (frameRef.current) return;
-            frameRef.current = requestAnimationFrame(measure);
-        };
-
-        stage.addEventListener('scroll', schedule, {passive: true});
-        const raf = requestAnimationFrame(() => {
-            const pending = pendingScrollRef.current;
-            if (pending != null) {
-                pendingScrollRef.current = null;
-                const slot = slotsRef.current[clamp(pending, 0, pageCount - 1)];
-                if (slot) {
-                    const top = slot.getBoundingClientRect().top - stage.getBoundingClientRect().top + stage.scrollTop - 10;
-                    stage.scrollTop = Math.max(0, top);
-                }
-            }
-            measure();
-        });
-
+        }
+        openPdf();
         return () => {
-            stage.removeEventListener('scroll', schedule);
-            cancelAnimationFrame(raf);
-            if (frameRef.current) cancelAnimationFrame(frameRef.current);
-            frameRef.current = 0;
+            cancelled = true;
+            try { loadingTask?.destroy?.(); } catch {}
+            try { pdfDocRef.current?.destroy?.(); } catch {}
+            pdfDocRef.current = null;
         };
-    }, [loading, error, pageSizes, pageCount, stageWidth, zoom, chromeHidden, pushProgress]);
+    }, [isPdf, book?.id, book?.version, reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-    const goPage = (nextIndex, options = {}) => {
-        if (loading || error || pageCount <= 0) return;
-        const index = clamp(nextIndex, 0, pageCount - 1);
-        const instant = !!options.instant;
-        currentPageRef.current = index;
-        setPageIndex(index);
-        const pct = pageCount <= 1 ? 100 : (index / (pageCount - 1)) * 100;
-        pushProgress(pct, true);
-        if (instant) {
-            setRenderRange({
-                start: Math.max(0, index - 1),
-                end: Math.min(pageCount - 1, index + 1),
+    const renderPdfPages = useCallback(async (doc, aroundPage) => {
+        const host = pdfCanvasHostRef.current;
+        if (!host || !doc) return;
+        host.innerHTML = '';
+        pdfPagesRef.current = [];
+        const width = pdfStageWidthFor(host.clientWidth || 800);
+        // Render pages in a window for performance (around current page) but also allow scroll
+        const total = doc.numPages;
+        const start = Math.max(1, (aroundPage || 1) - 2);
+        const end = Math.min(total, (aroundPage || 1) + 8);
+        for (let i = start; i <= end; i++) {
+            if (!mountedRef.current || pdfDocRef.current !== doc) return;
+            try {
+                const page = await doc.getPage(i);
+                const base = page.getViewport({scale: 1});
+                const scale = width / base.width;
+                const viewport = page.getViewport({scale});
+                const wrap = document.createElement('div');
+                wrap.className = 'pdf-page-wrap';
+                wrap.dataset.page = String(i);
+                wrap.style.width = `${viewport.width}px`;
+                wrap.style.height = `${viewport.height}px`;
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.floor(viewport.width * (window.devicePixelRatio || 1));
+                canvas.height = Math.floor(viewport.height * (window.devicePixelRatio || 1));
+                canvas.style.width = `${viewport.width}px`;
+                canvas.style.height = `${viewport.height}px`;
+                const ctx = canvas.getContext('2d');
+                ctx.scale(window.devicePixelRatio || 1, window.devicePixelRatio || 1);
+                wrap.appendChild(canvas);
+                host.appendChild(wrap);
+                pdfPagesRef.current.push({page: i, el: wrap});
+                await page.render({canvasContext: ctx, viewport}).promise;
+            } catch {
+                /* skip broken page */
+            }
+        }
+        // scroll to target page
+        const target = host.querySelector(`[data-page="${aroundPage}"]`);
+        if (target) target.scrollIntoView({block: 'start'});
+    }, []);
+
+    const pdfGoToPage = useCallback((pageNum) => {
+        const doc = pdfDocRef.current;
+        if (!doc) return;
+        const p = clamp(Math.round(pageNum), 1, doc.numPages || 1);
+        setPdfPage(p);
+        const host = pdfCanvasHostRef.current;
+        const existing = host?.querySelector(`[data-page="${p}"]`);
+        if (existing) { existing.scrollIntoView({behavior: 'smooth', block: 'start'}); return; }
+        renderPdfPages(doc, p);
+    }, [renderPdfPages]);
+
+    // Update PDF progress on scroll
+    useEffect(() => {
+        if (!isPdf) return;
+        const host = pdfCanvasHostRef.current;
+        if (!host) return;
+        let raf = 0;
+        const onScroll = () => {
+            if (raf) return;
+            raf = requestAnimationFrame(() => {
+                raf = 0;
+                const wraps = Array.from(host.querySelectorAll('[data-page]'));
+                if (!wraps.length) return;
+                const hostRect = host.getBoundingClientRect();
+                const mid = hostRect.top + hostRect.height * 0.3;
+                let current = Number(wraps[0].dataset.page) || 1;
+                for (const w of wraps) {
+                    const r = w.getBoundingClientRect();
+                    if (r.top <= mid && r.bottom >= mid) { current = Number(w.dataset.page) || current; break; }
+                    if (r.top < mid) current = Number(w.dataset.page) || current;
+                }
+                const total = pdfDocRef.current?.numPages || pdfNumPages || 1;
+                setPdfPage(current);
+                const pct = safeProgress((current / Math.max(1, total)) * 100);
+                setProgress(pct);
+                reportProgress({progress: pct, cfi: `#page=${current}`, readChapter: `第 ${current} 页`, location: `#page=${current}`});
             });
-        }
-        const stage = stageRef.current;
-        const slot = slotsRef.current[index];
-        if (stage && slot) {
-            const top = slot.getBoundingClientRect().top - stage.getBoundingClientRect().top + stage.scrollTop - 10;
-            stage.scrollLeft = 0;
-            stage.scrollTo({top: Math.max(0, top), behavior: instant ? 'auto' : 'smooth'});
-        }
-    };
+        };
+        host.addEventListener('scroll', onScroll, {passive: true});
+        return () => { host.removeEventListener('scroll', onScroll); if (raf) cancelAnimationFrame(raf); };
+    }, [isPdf, pdfNumPages, loading, reportProgress]);
 
-    const togglePdfSpeech = () => {
-        if (speechForBook && speech.status !== 'idle') {
+    // When settings open on PDF, re-render to apply width? width is responsive; no-op.
+    useEffect(() => {
+        if (!isPdf || !pdfDocRef.current || loading) return;
+        // rerender on resize
+        const host = pdfCanvasHostRef.current;
+        if (!host) return;
+        let t = 0;
+        const ro = new ResizeObserver(() => {
+            clearTimeout(t);
+            t = setTimeout(() => { if (pdfDocRef.current) renderPdfPages(pdfDocRef.current, pdfPage); }, 250);
+        });
+        ro.observe(host);
+        return () => { clearTimeout(t); ro.disconnect(); };
+    }, [isPdf, loading, pdfPage, renderPdfPages]);
+
+    // --- TTS (system TTS per project rule) ---
+    const ttsActive = !!speech.book && speech.status !== 'idle';
+    const ttsForThisBook = ttsActive && speech.book?.id === book?.id;
+
+    const handleToggleSpeech = useCallback(async () => {
+        if (ttsForThisBook) {
             toggleSpeechPlayback();
             return;
         }
-        const total = pageCount || 1;
-        const pct = total <= 1 ? 100 : safeProgress((currentPageRef.current / (total - 1)) * 100);
-        void startBookSpeech(
-            {...book, progress: pct},
-            {startIndex: currentPageRef.current},
-        );
-    };
-
-    useEffect(() => {
-        const reveal = speech.reveal;
-        if (!reveal || reveal.bookId !== book.id || loading) return;
-        if (reveal.chapterIndex >= 0) goPage(reveal.chapterIndex);
-        // reveal.token 变化即触发一次页面跳转
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [speech.reveal?.token, book.id, loading]);
-
-    // 听书跟随：朗读页切换时自动翻到对应页面并高亮句子
-    useEffect(() => {
-        if (loading || error || pageCount <= 0) return;
-        if (!speechForBook || speechStatus === 'idle') return;
-        const chapterIndex = Number(speech.chapterIndex);
-        if (!Number.isFinite(chapterIndex) || chapterIndex < 0) return;
-        const target = clamp(chapterIndex, 0, pageCount - 1);
-        if (currentPageRef.current === target) return;
-        goPage(target, {instant: Math.abs(currentPageRef.current - target) > 2});
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [speechForBook, speechStatus, speech.chapterIndex, speech.chunkIndex, loading, error, pageCount]);
-
-    const retry = () => {
-        if (error && /PDF/.test(error)) api.bookRemoveCache(book.id).catch(() => {});
-        setReloadKey((key) => key + 1);
-    };
-
-    keyHandlerRef.current = (event) => {
-        if (!event || event.defaultPrevented || event.key === 'Escape') return;
-        if (loading || error || pageCount <= 0) return;
-        if (shouldIgnoreReaderNav(event)) return;
-        const stage = stageRef.current;
-        const key = event.key;
-        if (key === 'ArrowLeft' || key === 'PageUp') {
-            event.preventDefault();
-            goPage(pageIndex - 1);
-        } else if (key === 'ArrowRight' || key === 'PageDown') {
-            event.preventDefault();
-            goPage(pageIndex + 1);
-        } else if (key === ' ' || key === 'Spacebar') {
-            event.preventDefault();
-            goPage(event.shiftKey ? pageIndex - 1 : pageIndex + 1);
-        } else if (key === 'ArrowUp' && stage) {
-            event.preventDefault();
-            stage.scrollBy({top: -120, behavior: 'smooth'});
-        } else if (key === 'ArrowDown' && stage) {
-            event.preventDefault();
-            stage.scrollBy({top: 120, behavior: 'smooth'});
-        } else if (key === 'Home') {
-            event.preventDefault();
-            goPage(0);
-        } else if (key === 'End') {
-            event.preventDefault();
-            goPage(pageCount - 1);
+        if (busySpeech) return;
+        setBusySpeech(true);
+        try {
+            // startBookSpeech loads/parses the book itself (epub/pdf) and uses system TTS.
+            const opts = {};
+            if (isEpub && lastLocationRef.current?.cfi) opts.startCfi = lastLocationRef.current.cfi;
+            if (isPdf && pdfPage > 0) opts.startPage = pdfPage;
+            await startBookSpeech({...book, title: title || book?.title || '书籍'}, opts);
+        } catch (e) {
+            console.warn('TTS start failed', e);
+        } finally {
+            setBusySpeech(false);
         }
-    };
+    }, [ttsForThisBook, busySpeech, isEpub, isPdf, book, title, pdfPage]);
 
-    useEffect(() => {
-        const onKey = (event) => keyHandlerRef.current?.(event);
-        window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
-    }, []);
+    // --- UI handlers ---
+    const onCloseReader = useCallback(() => {
+        // persist final progress
+        const p = progressRef.current;
+        reportProgress({progress: p, status: p >= 100 ? 'read' : (p > 0 ? 'reading' : 'unread')});
+        onClose?.();
+    }, [onClose, reportProgress]);
 
     useAndroidBack(() => {
-        onClose();
+        if (settingsOpen) { setSettingsOpen(false); return true; }
+        if (tocOpen) { setTocOpen(false); return true; }
+        onCloseReader();
         return true;
-    }, {priority: 50});
+    }, true);
 
-    const percent = pageCount <= 1 ? (pageCount === 1 ? 100 : 0) : safeProgress((pageIndex / (pageCount - 1)) * 100);
-    const pixelRatio = typeof window !== 'undefined' ? Math.min(3, window.devicePixelRatio || 1) : 1;
-    const pageWidth = Math.max(1, Math.round(stageWidth * zoom));
-    // 放大时限制画布分辨率，避免手机上同时渲染多页高分辨率画布占用过多内存
-    const renderPixelRatio = Math.max(0.5, Math.min(pixelRatio, 1600 / pageWidth));
-    const pageHeights = pageSizes
-        ? pageSizes.map((size) => Math.max(1, Math.round(pageWidth * (size.height / size.width))))
-        : [];
+    const goPrev = useCallback(() => {
+        if (isEpub) return epubPrev();
+        if (isPdf) return pdfGoToPage((pdfPage || 1) - 1);
+    }, [isEpub, isPdf, epubPrev, pdfGoToPage, pdfPage]);
 
-    return createPortal(
-        <div className={`reader-overlay pdf-reader${compact ? ' is-compact' : ''}${chromeHidden ? ' chrome-hidden' : ''}`}>
-            {compact && chromeHidden && pageCount > 0 ? (
-                <div className="pdf-immersive-badge" aria-hidden="true">
-                    {pageIndex + 1} / {pageCount}
+    const goNext = useCallback(() => {
+        if (isEpub) return epubNext();
+        if (isPdf) return pdfGoToPage((pdfPage || 1) + 1);
+    }, [isEpub, isPdf, epubNext, pdfGoToPage, pdfPage]);
+
+    const onProgressSlider = useCallback((_, value) => {
+        const pct = clamp(Number(value) || 0, 0, 100);
+        setProgress(pct);
+        if (isEpub) epubGoToFraction(pct / 100);
+        else if (isPdf && pdfDocRef.current) {
+            const page = Math.max(1, Math.round((pct / 100) * pdfDocRef.current.numPages));
+            pdfGoToPage(page);
+        }
+    }, [isEpub, isPdf, epubGoToFraction, pdfGoToPage]);
+
+    const progressLabel = isPdf && pdfNumPages
+        ? `${pdfPage} / ${pdfNumPages}`
+        : `${progress}%`;
+
+    const flow = prefs.flow || 'paginated';
+
+    const content = (
+        <div className="reader-shell reader-shell-readest" style={themeStyle(theme)} data-flow={isEpub ? flow : 'scrolled'}>
+            {/* Top bar - Readest-like */}
+            <header className="reader-topbar rd-topbar">
+                <div className="rd-topbar-left">
+                    <Tooltip title="返回">
+                        <IconButton size="small" onClick={onCloseReader} aria-label="返回书架" className="rd-icon-btn">
+                            <ArrowBackIcon fontSize="small" />
+                        </IconButton>
+                    </Tooltip>
+                    <div className="rd-book-title" title={title}>{title}</div>
                 </div>
-            ) : null}
-            {pinchPreview > 0 ? (
-                <div className="pdf-pinch-hint" aria-hidden="true">{Math.round(pinchPreview * 100)}%</div>
-            ) : null}
-            <div className="pdf-topbar">
-                <IconButton
-                    className="reader-icon-btn"
-                    onClick={onClose}
-                    aria-label="返回书架"
-                    title="返回书架"
+                <div className="rd-topbar-right">
+                    {speechSupportedFlag ? (
+                        <Tooltip title={ttsForThisBook ? (speech.status === 'paused' ? '继续朗读' : '暂停朗读') : '听书'}>
+                            <IconButton size="small" onClick={handleToggleSpeech} aria-label="听书" className={`rd-icon-btn ${ttsForThisBook ? 'active' : ''}`} disabled={busySpeech}>
+                                {ttsForThisBook && speech.status !== 'paused' ? <PauseIconMUI fontSize="small" /> : <PlayArrowIcon fontSize="small" />}
+                            </IconButton>
+                        </Tooltip>
+                    ) : null}
+                    <Tooltip title="目录">
+                        <IconButton size="small" onClick={() => setTocOpen(v => !v)} aria-label="目录" className={`rd-icon-btn ${tocOpen ? 'active' : ''}`}>
+                            <MenuIcon fontSize="small" />
+                        </IconButton>
+                    </Tooltip>
+                    <Tooltip title="外观">
+                        <IconButton size="small" onClick={() => setSettingsOpen(v => !v)} aria-label="外观" className={`rd-icon-btn ${settingsOpen ? 'active' : ''}`}>
+                            <FormatSizeIcon fontSize="small" />
+                        </IconButton>
+                    </Tooltip>
+                </div>
+            </header>
+
+            {/* TTS mini bar */}
+            <ReaderSpeechMiniBar theme={theme} />
+
+            {/* Main reading area */}
+            <div className="rd-main">
+                {/* TOC drawer (left) */}
+                <Drawer
+                    open={tocOpen}
+                    onClose={() => setTocOpen(false)}
+                    anchor="left"
+                    PaperProps={{className: 'rd-drawer-paper', style: themeStyle(theme)}}
+                    ModalProps={{keepMounted: true}}
                 >
-                    <ArrowBackIcon fontSize="small"/>
-                </IconButton>
-                <div className="reader-title-wrap">
-                    <div className="reader-title">{book.title}</div>
-                    <div className="reader-subtitle">
-                        {pageCount > 0 ? `PDF · 第 ${pageIndex + 1} / ${pageCount} 页 · ${percent}%` : 'PDF'}
+                    <div className="rd-drawer-header">
+                        <div className="rd-drawer-title">目录</div>
+                        <div className="rd-drawer-sub">{book?.title || ''}</div>
                     </div>
-                </div>
-                {speechAvailable && !speechActiveHere ? (
-                    <IconButton
-                        className="reader-icon-btn"
-                        onClick={togglePdfSpeech}
-                        aria-label={speechStatus === 'speaking' ? '暂停听书' : (speechStatus === 'paused' ? '继续听书' : '听书')}
-                        title={speechStatus === 'speaking' ? '暂停听书' : (speechStatus === 'paused' ? '继续听书' : '听书')}
-                    >
-                        {speechStatus === 'speaking' ? <PauseIcon/> : <SoundIcon/>}
-                    </IconButton>
-                ) : null}
-                <span className="pdf-top-spacer"/>
-            </div>
-            {speechVisible ? <ReaderSpeechMiniBar/> : null}
-            <div className="pdf-stage" ref={stageRef}>
-                {loading ? <ReaderLoading text={loadingText}/> : null}
-                {!loading && error ? <ReaderError error={error} onRetry={retry} onClose={onClose}/> : null}
-                {!loading && !error && pageSizes ? (
-                    <div className="pdf-pages" ref={pagesRef} style={{width: `${pageWidth}px`}}>
-                        {pageSizes.map((size, index) => {
-                            const height = pageHeights[index];
-                            const shouldRender = index >= renderRange.start && index <= renderRange.end;
-                            return (
-                                <div
-                                    key={index}
-                                    className="pdf-page-slot"
-                                    style={{width: `${pageWidth}px`, height: `${height}px`}}
-                                    ref={(el) => { slotsRef.current[index] = el; }}
-                                >
-                                    {shouldRender ? (
-                                        <PdfPage
-                                            pdf={pdfRef.current}
-                                            pageIndex={index}
-                                            width={pageWidth}
-                                            height={height}
-                                            pixelRatio={renderPixelRatio}
-                                            onError={handlePageError}
-                                            speechActive={
-                                                speechForBook
-                                                && speechStatus !== 'idle'
-                                                && Number(speech.chapterIndex) === index
-                                                && Number(speech.chunkIndex) >= 0
+                    <div className="rd-toc-list">
+                        {toc.length === 0 ? (
+                            <div className="rd-empty">暂无目录</div>
+                        ) : (
+                            <List dense disablePadding>
+                                {toc.map((item, idx) => (
+                                    <ListItemButton
+                                        key={`${item.href}-${idx}`}
+                                        onClick={() => {
+                                            if (isEpub) epubGoTo(item.href);
+                                            else if (isPdf) {
+                                                const m = item.href?.match(/#page=(\d+)/);
+                                                if (m) { pdfGoToPage(Number(m[1])); setTocOpen(false); }
                                             }
-                                            speechChunkIndex={Number(speech.chunkIndex)}
+                                        }}
+                                        sx={{pl: 2 + (item.depth || 0) * 2}}
+                                        className="rd-toc-item"
+                                    >
+                                        <ListItemText
+                                            primary={item.label}
+                                            primaryTypographyProps={{fontSize: 14, lineHeight: 1.5, noWrap: false}}
                                         />
-                                    ) : (
-                                        <div className="pdf-page-placeholder">第 {index + 1} 页</div>
-                                    )}
-                                </div>
-                            );
-                        })}
+                                    </ListItemButton>
+                                ))}
+                            </List>
+                        )}
                     </div>
-                ) : null}
-            </div>
-            {compact && !chromeHidden ? (
-                <div className="pdf-zoom-bar" role="group" aria-label="页面缩放">
-                    <button
-                        type="button"
-                        className="pdf-zoom-btn"
-                        onClick={() => applyZoom(zoom - 0.25)}
-                        disabled={loading || !!error || zoom <= 1.001}
-                        aria-label="缩小"
-                        title="缩小"
-                    >
-                        −
-                    </button>
-                    <button
-                        type="button"
-                        className="pdf-zoom-btn pdf-zoom-value"
-                        onClick={() => applyZoom(1)}
-                        disabled={loading || !!error}
-                        aria-label="恢复适合宽度"
-                        title="恢复适合宽度"
-                    >
-                        {Math.round(zoom * 100)}%
-                    </button>
-                    <button
-                        type="button"
-                        className="pdf-zoom-btn"
-                        onClick={() => applyZoom(zoom + 0.25)}
-                        disabled={loading || !!error || zoom >= 2.999}
-                        aria-label="放大"
-                        title="放大"
-                    >
-                        +
-                    </button>
-                </div>
-            ) : null}
-            <div className="reader-bottom pdf-bottom">
-                <div className="reader-bottom-head">
-                    <span className="reader-bottom-title">
-                        {pageCount > 0 ? `第 ${pageIndex + 1} / ${pageCount} 页` : '—'}
-                    </span>
-                    <span className="reader-bottom-percent">{percent}%</span>
-                </div>
-                <Slider
-                    className="reader-slider jt-player-range"
-                    min={0}
-                    max={100}
-                    step={1}
-                    value={percent}
-                    disabled={loading || !!error || pageCount <= 1}
-                    onChange={(event, value) => {
-                        const next = Number(Array.isArray(value) ? value[0] : value);
-                        const total = pageCount;
-                        if (total <= 0) return;
-                        goPage(Math.round((next / 100) * (total - 1)));
-                    }}
-                    aria-label="PDF 翻页进度"
-                />
-                <div className="reader-bottom-row">
-                    <Button
-                        variant="outlined"
-                        size="small"
-                        className="reader-pill-btn"
-                        disabled={pageIndex <= 0 || loading}
-                        onClick={() => goPage(pageIndex - 1)}
-                    >
-                        上一页
-                    </Button>
-                    <Button
-                        className="reader-page-jump"
-                        color="inherit"
-                        size="small"
-                        disabled={pageCount <= 0 || loading || !!error}
-                        onClick={() => setJumpOpen(true)}
-                        aria-label="跳转页码"
-                        title="跳转页码"
-                    >
-                        {pageCount > 0 ? `第 ${pageIndex + 1} / ${pageCount} 页` : '—'}
-                    </Button>
-                    <Button
-                        variant="outlined"
-                        size="small"
-                        className="reader-pill-btn"
-                        disabled={pageIndex >= pageCount - 1 || loading}
-                        onClick={() => goPage(pageIndex + 1)}
-                    >
-                        下一页
-                    </Button>
-                </div>
-            </div>
-            <PromptModal
-                open={jumpOpen}
-                title="跳转到页码"
-                label={pageCount > 0 ? `请输入 1 - ${pageCount} 之间的页码` : '请输入页码'}
-                initialValue={pageCount > 0 ? String(pageIndex + 1) : ''}
-                confirmText="跳转"
-                onCancel={() => setJumpOpen(false)}
-                onConfirm={(value) => {
-                    const page = Number(String(value).trim());
-                    if (!Number.isInteger(page) || page < 1 || page > pageCount) {
-                        throw new Error(`请输入 1 - ${pageCount} 之间的页码`);
-                    }
-                    setJumpOpen(false);
-                    goPage(page - 1, {instant: true});
-                }}
-            />
-        </div>,
-        readerPortalTarget(),
-    );
-}
+                </Drawer>
 
-export default function BookReader(props) {
-    const format = String(props.book?.format || 'epub').toLowerCase();
-    return format === 'pdf' ? <PdfReader {...props}/> : <EpubReader {...props}/>;
+                {/* Reader content */}
+                <div className="rd-content">
+                    {loading ? <ReaderLoading text="正在打开书籍…" /> : null}
+                    {!loading && error ? <ReaderError error={error} onRetry={() => setReloadKey(k => k + 1)} onClose={onCloseReader} /> : null}
+
+                    {!error ? (
+                        <div className={`rd-view-wrap ${loading ? 'is-loading' : ''}`}>
+                            {isEpub ? (
+                                <foliate-view
+                                    ref={viewRef}
+                                    className="rd-foliate-view"
+                                    style={{width: '100%', height: '100%', display: loading ? 'none' : 'block'}}
+                                />
+                            ) : null}
+                            {isPdf ? (
+                                <div className="rd-pdf-scroll" ref={pdfCanvasHostRef} style={{display: loading ? 'none' : 'block'}} />
+                            ) : null}
+                            {!isEpub && !isPdf && !loading ? (
+                                <div className="reader-state reader-error"><div>不支持的格式：{String(book?.format || '')}</div></div>
+                            ) : null}
+                        </div>
+                    ) : null}
+                </div>
+
+                {/* Settings drawer (right) */}
+                <Drawer
+                    open={settingsOpen}
+                    onClose={() => setSettingsOpen(false)}
+                    anchor="right"
+                    PaperProps={{className: 'rd-drawer-paper rd-settings-paper', style: themeStyle(theme)}}
+                    ModalProps={{keepMounted: true}}
+                >
+                    <AppearancePanel prefs={prefs} onChange={persistPrefs} onClose={() => setSettingsOpen(false)} />
+                </Drawer>
+            </div>
+
+            {/* Bottom bar - Readest-like */}
+            <footer className="rd-bottombar">
+                <div className="rd-nav-btns">
+                    <Tooltip title="上一页">
+                        <span><IconButton size="small" onClick={goPrev} className="rd-icon-btn" aria-label="上一页" disabled={loading || !!error}>
+                            <ChevronLeftIcon />
+                        </IconButton></span>
+                    </Tooltip>
+                    <Tooltip title="下一页">
+                        <span><IconButton size="small" onClick={goNext} className="rd-icon-btn" aria-label="下一页" disabled={loading || !!error}>
+                            <ChevronRightIcon />
+                        </IconButton></span>
+                    </Tooltip>
+                </div>
+                <div className="rd-progress-wrap">
+                    <Slider
+                        size="small"
+                        min={0}
+                        max={100}
+                        value={clamp(progress, 0, 100)}
+                        onChange={onProgressSlider}
+                        aria-label="阅读进度"
+                        className="rd-progress-slider"
+                        disabled={loading || !!error}
+                    />
+                </div>
+                <div className="rd-progress-label">
+                    <span className="rd-progress-pct">{progress}%</span>
+                    <span className="rd-progress-loc">{isPdf ? progressLabel : (locationLabel || (isEpub ? '' : progressLabel))}</span>
+                </div>
+            </footer>
+        </div>
+    );
+
+    return createPortal(content, portalTarget);
 }
