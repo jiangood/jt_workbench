@@ -1,25 +1,28 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import Accordion from '@mui/material/Accordion';
-import AccordionDetails from '@mui/material/AccordionDetails';
-import AccordionSummary from '@mui/material/AccordionSummary';
-import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Chip from '@mui/material/Chip';
 import IconButton from '@mui/material/IconButton';
 import InputAdornment from '@mui/material/InputAdornment';
 import LinearProgress from '@mui/material/LinearProgress';
-import List from '@mui/material/List';
-import ListItem from '@mui/material/ListItem';
-import ListItemIcon from '@mui/material/ListItemIcon';
-import ListSubheader from '@mui/material/ListSubheader';
-import Paper from '@mui/material/Paper';
 import Switch from '@mui/material/Switch';
 import TextField from '@mui/material/TextField';
-import Typography from '@mui/material/Typography';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import CloudDoneOutlinedIcon from '@mui/icons-material/CloudDoneOutlined';
 import CloudOffOutlinedIcon from '@mui/icons-material/CloudOffOutlined';
-import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
+import DesktopWindowsOutlinedIcon from '@mui/icons-material/DesktopWindowsOutlined';
+import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
+import KeyOutlinedIcon from '@mui/icons-material/KeyOutlined';
+import LinkOutlinedIcon from '@mui/icons-material/LinkOutlined';
+import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
+import LogoutOutlinedIcon from '@mui/icons-material/LogoutOutlined';
+import MinimizeOutlinedIcon from '@mui/icons-material/MinimizeOutlined';
+import MusicNoteOutlinedIcon from '@mui/icons-material/MusicNoteOutlined';
+import PowerSettingsNewOutlinedIcon from '@mui/icons-material/PowerSettingsNewOutlined';
+import ScheduleOutlinedIcon from '@mui/icons-material/ScheduleOutlined';
+import StorageOutlinedIcon from '@mui/icons-material/StorageOutlined';
+import SubtitlesOutlinedIcon from '@mui/icons-material/SubtitlesOutlined';
+import SwapHorizOutlinedIcon from '@mui/icons-material/SwapHorizOutlined';
+import SystemUpdateAltOutlinedIcon from '@mui/icons-material/SystemUpdateAltOutlined';
 import VisibilityOffOutlinedIcon from '@mui/icons-material/VisibilityOffOutlined';
 import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
 import {check as checkDesktopUpdate} from '@tauri-apps/plugin-updater';
@@ -167,6 +170,23 @@ function PasswordField({label, value, onChange, placeholder, autoComplete, disab
     );
 }
 
+function SettingRow({icon: Icon, tone = 'accent', title, description, children, className = ''}) {
+    return (
+        <div className={`settings-row ${className}`.trim()}>
+            {Icon ? (
+                <span className={`settings-icon tone-${tone}`} aria-hidden="true">
+                    <Icon fontSize="small"/>
+                </span>
+            ) : null}
+            <div className="settings-row-main">
+                {title ? <div className="settings-row-title">{title}</div> : null}
+                {description ? <div className="settings-row-desc">{description}</div> : null}
+            </div>
+            {children ? <div className="settings-row-end">{children}</div> : null}
+        </div>
+    );
+}
+
 export default function SettingsPage({status, onStatus, onNavigate}) {
     const [form, setForm] = useState({
         appKey: '',
@@ -187,7 +207,6 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
     const [appNameConfirm, setAppNameConfirm] = useState(null);
     const [device, setDevice] = useState(null);
     const [qrFailed, setQrFailed] = useState(false);
-    const [baiduOpen, setBaiduOpen] = useState(() => !status?.authorized);
     const [logoutOpen, setLogoutOpen] = useState(false);
     const [cacheStats, setCacheStats] = useState({audioBytes: 0, audioCount: 0, lyricCount: 0});
     const [appCache, setAppCache] = useState({
@@ -823,249 +842,104 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
     const hasCache = cacheStats.audioCount > 0 || cacheStats.lyricCount > 0 || cacheStats.audioBytes > 0;
     const hasAllCache = appCache.totalBytes > 0;
 
+    const authButtonLabel = busy === 'oauth'
+        ? '获取设备码…'
+        : busy === 'waiting'
+            ? '等待授权…'
+            : '';
+    const heroDescription = isAuthorized
+        ? `已连接，数据保存在 /apps/${readonlyAppName}`
+        : isConfigured
+            ? '待完成设备码授权'
+            : '尚未配置应用密钥';
+    const updatePlatformDescription = appMeta.platform === 'android'
+        ? '应用内下载并安装 APK'
+        : '通过 GitHub Releases 检查并安装更新';
+
     return (
         <div className="page-pad settings-page">
             <div className="page-header settings-header">
                 <div>
                     <h2>设置</h2>
-                    <p className="muted">个人使用，无账号体系；数据以百度网盘为中心，可选用服务端配置中心。</p>
+                    <p className="muted">管理网盘授权、应用配置、缓存与版本更新。</p>
                 </div>
             </div>
 
             {error ? <div className="banner error" role="alert">{error}</div> : null}
             {message ? <div className="banner info" role="status">{message}</div> : null}
 
-            <Paper variant="outlined" className="settings-section">
-                <List disablePadding className="settings-list">
-                    <ListSubheader disableSticky className="settings-list-header">
-                        <span>版本更新</span>
-                        <Button variant="outlined" size="small" onClick={checkUpdate} disabled={!!updateBusy}>
-                            {updateBusy === 'checking' ? '检查中…' : '检查更新'}
-                        </Button>
-                    </ListSubheader>
-                    <ListItem className="settings-item" alignItems="flex-start">
-                        <Box className="settings-item-label">
-                            <Typography component="h3" variant="subtitle2">当前版本</Typography>
-                            <Typography component="p" variant="body2">v{currentVersion} · {platformLabel}</Typography>
-                        </Box>
-                    </ListItem>
-                    {updateError ? (
-                        <ListItem className="settings-item" alignItems="flex-start">
-                            <Typography component="p" variant="body2" color="error" className="settings-inline-message">
-                                {updateError}
-                            </Typography>
-                        </ListItem>
-                    ) : null}
-                    {updateMessage ? (
-                        <ListItem className="settings-item" alignItems="flex-start">
-                            <Typography component="p" variant="body2" color="primary" className="settings-inline-message">
-                                {updateMessage}
-                            </Typography>
-                        </ListItem>
-                    ) : null}
-                    {!updateInfo ? (
-                        <ListItem className="settings-item" alignItems="flex-start">
-                            <Typography component="p" variant="body2" color="text.secondary" className="settings-inline-message">
-                                {updateBusy === 'checking' ? '正在检查最新版本…' : '点击「检查更新」从 GitHub Releases 获取最新版本。'}
-                            </Typography>
-                        </ListItem>
-                    ) : updateInfo.hasUpdate ? (
-                        <>
-                            <ListItem className="settings-item" alignItems="flex-start">
-                                <Box className="settings-item-label">
-                                    <Typography component="h3" variant="subtitle2">
-                                        发现新版本 v{updateInfo.latestVersion}
-                                    </Typography>
-                                    {updateInfo.publishedAt ? (
-                                        <Typography component="p" variant="body2">
-                                            发布于 {String(updateInfo.publishedAt).slice(0, 10)}
-                                        </Typography>
-                                    ) : null}
-                                </Box>
-                            </ListItem>
-                            {updateInfo.notes ? (
-                                <ListItem className="settings-item" alignItems="flex-start">
-                                    <Box className="settings-item-label">
-                                        <div className="release-notes">{renderReleaseNotes(updateInfo.notes)}</div>
-                                    </Box>
-                                </ListItem>
-                            ) : null}
-                            {updateBusy === 'downloading' || updateBusy === 'installing' ? (
-                                <ListItem className="settings-item" alignItems="flex-start">
-                                    <div className="settings-progress">
-                                        <LinearProgress
-                                            variant="determinate"
-                                            value={Math.max(0, Math.min(100, Number(updateProgress?.percent || 0)))}
-                                        />
-                                        <div className="field-hint">
-                                            {updateBusy === 'installing'
-                                                ? '下载完成，正在启动安装程序…'
-                                                : updateProgress
-                                                    ? `正在下载 ${formatBytes(updateProgress.downloaded)} / ${formatBytes(updateProgress.total)}（${Number(updateProgress.percent || 0).toFixed(0)}%）${updateInfo.platform === 'android' ? '，可最小化或锁屏，下载将在后台继续' : '，自动选择最快镜像并分片并发下载'}`
-                                                    : '正在连接下载服务器…'}
-                                        </div>
-                                        {updateBusy === 'downloading' ? (
-                                            <div className="settings-actions">
-                                                <Button variant="text" color="error" size="small" onClick={cancelDownload}>
-                                                    取消下载
-                                                </Button>
-                                            </div>
-                                        ) : null}
-                                    </div>
-                                </ListItem>
-                            ) : null}
-                            {updateBusy !== 'downloading' && updateBusy !== 'installing' ? (
-                                <ListItem className="settings-item" alignItems="flex-start">
-                                    <div className="settings-actions settings-update-actions">
-                                        {updateInfo.asset ? (
-                                            <Button variant="contained" onClick={installUpdate} disabled={!!updateBusy}>
-                                                {updateBusy === 'clearing'
-                                                    ? '处理中…'
-                                                    : hasReadyApk
-                                                        ? '立即安装'
-                                                        : '下载并安装'}
-                                            </Button>
-                                        ) : (
-                                            <span className="field-hint">当前平台暂无自动安装包</span>
-                                        )}
-                                        {updateInfo.platform === 'android' && updateInfo.asset && hasReadyApk ? (
-                                            <Button
-                                                variant="outlined"
-                                                onClick={reDownloadAndroidUpdate}
-                                                disabled={!!updateBusy}
-                                            >
-                                                重新下载
-                                            </Button>
-                                        ) : null}
-                                        {updateInfo.platform === 'android' && updateInfo.asset ? (
-                                            <Button
-                                                variant="outlined"
-                                                onClick={clearAndroidUpdateCache}
-                                                disabled={!!updateBusy}
-                                            >
-                                                清除更新包
-                                            </Button>
-                                        ) : null}
-                                        {updateInfo.htmlUrl ? (
-                                            <Button
-                                                variant="text"
-                                                size="small"
-                                                className="link-btn update-release-link"
-                                                onClick={() => api.openExternal(updateInfo.htmlUrl)}
-                                            >
-                                                打开发布页
-                                            </Button>
-                                        ) : null}
-                                    </div>
-                                </ListItem>
-                            ) : null}
-                            {updateInfo.platform === 'android' ? (
-                                <ListItem className="settings-item" alignItems="flex-start">
-                                    <Typography component="p" variant="body2" color="text.secondary" className="settings-inline-message">
-                                        将在应用内下载 APK（自动选择最快镜像并分片并发下载），下载过程在后台运行（可最小化/锁屏），通知栏显示进度并支持取消；首次安装需允许「安装未知应用」，完成后可直接点击通知栏安装。
-                                    </Typography>
-                                </ListItem>
-                            ) : null}
-                        </>
-                    ) : (
-                        <ListItem className="settings-item" alignItems="center">
-                            <ListItemIcon className="settings-item-icon">
-                                <CheckCircleIcon color="success" fontSize="small" aria-hidden="true"/>
-                            </ListItemIcon>
-                            <Box className="settings-item-label">
-                                <Typography component="p" variant="body2">
-                                    当前已是最新版本（v{updateInfo.currentVersion}）
-                                </Typography>
-                            </Box>
-                        </ListItem>
-                    )}
-                </List>
-            </Paper>
-
-            <Accordion
-                expanded={baiduOpen}
-                onChange={(event, expanded) => setBaiduOpen(expanded)}
-                disableGutters
-                elevation={0}
-                className="settings-section settings-accordion"
-            >
-                <AccordionSummary
-                    expandIcon={<ExpandMoreIcon/>}
-                    aria-controls="settings-baidu-content"
-                    id="settings-baidu-header"
-                    className="settings-accordion-summary"
+            <div className="settings-hero">
+                <span
+                    className={`settings-hero-icon ${isAuthorized ? 'is-ok' : isConfigured ? 'is-warn' : ''}`.trim()}
+                    aria-hidden="true"
                 >
-                    <Box className="settings-accordion-summary-content">
+                    {isAuthorized ? <CloudDoneOutlinedIcon/> : <CloudOffOutlinedIcon/>}
+                </span>
+                <div className="settings-hero-main">
+                    <div className="settings-hero-title">百度网盘</div>
+                    <div className="settings-hero-desc">{heroDescription}</div>
+                </div>
+                <Chip
+                    label={statusText}
+                    color={isAuthorized ? 'success' : (isConfigured ? 'warning' : 'default')}
+                    size="small"
+                    className="settings-status-chip"
+                />
+            </div>
+
+            <section className="settings-group" aria-labelledby="settings-baidu-title">
+                <h3 className="settings-group-title" id="settings-baidu-title">网盘授权</h3>
+                <div className="settings-card">
+                    <SettingRow
+                        icon={isAuthorized ? CloudDoneOutlinedIcon : CloudOffOutlinedIcon}
+                        tone={isAuthorized ? 'accent' : isConfigured ? 'warn' : 'muted'}
+                        title="授权状态"
+                        description={isAuthorized
+                            ? '本机已完成授权，访问时自动刷新令牌。'
+                            : isConfigured
+                                ? '使用手机百度 App 或百度网盘扫码完成设备码授权。'
+                                : '请先填写开放平台 AppKey 与 SecretKey。'}
+                    >
                         {isAuthorized ? (
-                            <CloudDoneOutlinedIcon sx={{color: 'success.main'}} aria-hidden="true"/>
+                            <Button variant="outlined" size="small" onClick={startOAuth} disabled={!!busy}>
+                                {authButtonLabel || '重新授权'}
+                            </Button>
+                        ) : isConfigured ? (
+                            <Button variant="contained" size="small" onClick={startOAuth} disabled={!!busy}>
+                                {authButtonLabel || '开始授权'}
+                            </Button>
                         ) : (
-                            <CloudOffOutlinedIcon
-                                sx={{color: isConfigured ? 'warning.main' : 'text.disabled'}}
-                                aria-hidden="true"
-                            />
+                            <Button variant="contained" size="small" onClick={openConfigEditor} disabled={!!busy}>
+                                填写配置
+                            </Button>
                         )}
-                        <Box className="settings-accordion-summary-text">
-                            <Typography component="h2" variant="subtitle1" fontWeight={700}>百度网盘</Typography>
-                            <Typography component="p" variant="body2">
-                                {isAuthorized
-                                    ? '本机已完成授权，可直接读写百度网盘中的数据。'
-                                    : isConfigured
-                                        ? '应用配置已完成，使用手机百度 App 或百度网盘扫码完成设备码授权。'
-                                        : '请先填写百度网盘开放平台的 AppKey 与 SecretKey，再完成授权。'}
-                            </Typography>
-                        </Box>
-                        <Chip
-                            label={statusText}
-                            color={isAuthorized ? 'success' : (isConfigured ? 'warning' : 'default')}
-                            size="small"
-                            className="settings-status-chip"
-                        />
-                    </Box>
-                </AccordionSummary>
+                    </SettingRow>
 
-                <AccordionDetails id="settings-baidu-content" className="settings-accordion-content">
                     {isAuthorized ? (
-                        <List disablePadding className="settings-accordion-list">
-                            <ListItem className="settings-item" alignItems="flex-start">
-                                <Box className="settings-item-label">
-                                    <Typography component="h3" variant="subtitle2">应用目录</Typography>
-                                    <Typography component="p" variant="body2">
-                                        <code>{status.rootPath || `/apps/${readonlyAppName}`}</code>
-                                    </Typography>
-                                </Box>
-                            </ListItem>
-                            <ListItem className="settings-item" alignItems="flex-start">
-                                <Box className="settings-item-label">
-                                    <Typography component="h3" variant="subtitle2">令牌有效期至</Typography>
-                                    <Typography component="p" variant="body2">{expiresText() || '—'}</Typography>
-                                </Box>
-                            </ListItem>
-                        </List>
-                    ) : null}
-
-                    {!device && (isAuthorized || isConfigured) ? (
-                        <div className="settings-actions settings-accordion-actions">
-                            {isAuthorized ? (
-                                <>
-                                    <Button variant="outlined" size="small" onClick={startOAuth} disabled={!!busy}>
-                                        {busy === 'oauth' ? '获取设备码…' : busy === 'waiting' ? '等待授权…' : '重新授权'}
-                                    </Button>
-                                    <Button
-                                        variant="text"
-                                        color="error"
-                                        size="small"
-                                        onClick={() => setLogoutOpen(true)}
-                                        disabled={!!busy}
-                                    >
-                                        清除本机授权
-                                    </Button>
-                                </>
-                            ) : (
-                                <Button variant="contained" onClick={startOAuth} disabled={!!busy}>
-                                    {busy === 'oauth' ? '获取设备码…' : busy === 'waiting' ? '等待授权…' : '开始百度授权'}
+                        <>
+                            <SettingRow icon={FolderOutlinedIcon} title="应用目录">
+                                <code className="settings-value">{status.rootPath || `/apps/${readonlyAppName}`}</code>
+                            </SettingRow>
+                            <SettingRow icon={ScheduleOutlinedIcon} title="令牌有效期至">
+                                <span className="settings-value">{expiresText() || '—'}</span>
+                            </SettingRow>
+                            <SettingRow
+                                icon={LogoutOutlinedIcon}
+                                tone="danger"
+                                title="清除本机授权"
+                                description="仅移除本机保存的授权令牌，不会删除网盘数据。"
+                            >
+                                <Button
+                                    variant="text"
+                                    color="error"
+                                    size="small"
+                                    onClick={() => setLogoutOpen(true)}
+                                    disabled={!!busy}
+                                >
+                                    清除授权
                                 </Button>
-                            )}
-                        </div>
+                            </SettingRow>
+                        </>
                     ) : null}
 
                     {device ? (
@@ -1075,7 +949,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                                 使用手机百度 App 或百度网盘扫描二维码，或在浏览器页面输入下面的用户码。
                             </div>
                             <div className="device-code">{device.userCode}</div>
-                            <div className="actions">
+                            <div className="device-auth-actions">
                                 {device.authUrl ? (
                                     <Button variant="outlined" size="small" onClick={() => api.openExternal(device.authUrl)}>
                                         打开授权页
@@ -1096,44 +970,90 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                             </div>
                         </div>
                     ) : null}
+                </div>
+            </section>
 
-                    <List disablePadding className="settings-accordion-list">
-                        <ListItem className="settings-item" alignItems="flex-start">
-                            <Box className="settings-item-label">
-                                <Typography component="h3" variant="subtitle2">配置来源</Typography>
-                                <Typography component="p" variant="body2">
-                                    {configSource === 'server'
-                                        ? `服务端配置中心 ${status.serverUrl || DEFAULT_SERVER_URL}${status.serverSyncedAt ? `（同步于 ${new Date(status.serverSyncedAt).toLocaleString()}）` : ''}，已缓存到本机，离线时继续使用缓存配置。`
-                                        : '使用本机配置，不依赖服务端即可运行。'}
-                                </Typography>
-                            </Box>
-                            <Chip
-                                label={configSource === 'server' ? '服务端' : '本机'}
-                                color={configSource === 'server' ? 'info' : 'default'}
-                                size="small"
-                                className="settings-status-chip"
-                            />
-                        </ListItem>
-                        <ListItem className="settings-item" alignItems="flex-start">
-                            <div className="settings-actions settings-accordion-actions">
+            <section className="settings-group" aria-labelledby="settings-config-title">
+                <h3 className="settings-group-title" id="settings-config-title">应用配置</h3>
+                <div className="settings-card">
+                    <SettingRow
+                        icon={SwapHorizOutlinedIcon}
+                        tone={configSource === 'server' ? 'info' : 'accent'}
+                        title="配置来源"
+                        description={configSource === 'server'
+                            ? `服务端配置中心 ${status.serverUrl || DEFAULT_SERVER_URL}${status.serverSyncedAt ? ` · 同步于 ${new Date(status.serverSyncedAt).toLocaleString()}` : ''}，离线时使用本机缓存。`
+                            : '使用本机配置，不依赖服务端即可运行。'}
+                    >
+                        <Chip
+                            label={configSource === 'server' ? '服务端' : '本机'}
+                            color={configSource === 'server' ? 'info' : 'default'}
+                            size="small"
+                            className="settings-status-chip"
+                        />
+                    </SettingRow>
+
+                    {isConfigured ? (
+                        <>
+                            <SettingRow icon={KeyOutlinedIcon} title="AppKey">
+                                <code className="settings-value">{status.appKey || '—'}</code>
+                            </SettingRow>
+                            <SettingRow icon={LockOutlinedIcon} title="SecretKey">
+                                <span className="settings-value">
+                                    {status.hasSecretKey
+                                        ? (configSource === 'server' ? '已缓存（来自服务端）' : '已保存（仅本机）')
+                                        : '未保存'}
+                                </span>
+                            </SettingRow>
+                            <SettingRow icon={FolderOutlinedIcon} title="产品名称与目录">
+                                <span className="settings-value">
+                                    {readonlyAppName} · <code>/apps/{readonlyAppName}</code>
+                                </span>
+                            </SettingRow>
+                            <SettingRow icon={LinkOutlinedIcon} title="授权方式">
+                                <span className="settings-value">设备码（免回调）</span>
+                            </SettingRow>
+                        </>
+                    ) : null}
+
+                    <div className="settings-card-actions">
+                        {configSource === 'server' ? (
+                            <>
                                 <Button
                                     variant="outlined"
                                     size="small"
                                     onClick={openServerEditor}
                                     disabled={!!busy || serverBusy === 'sync'}
                                 >
-                                    {configSource === 'server' ? '同步/更新服务端配置' : '使用服务端配置'}
+                                    {serverBusy === 'sync' ? '同步中…' : '更新服务端配置'}
                                 </Button>
-                                {configSource === 'server' ? (
-                                    <Button
-                                        variant="text"
-                                        size="small"
-                                        onClick={() => switchConfigSource('local')}
-                                        disabled={!!busy || serverBusy === 'sync'}
-                                    >
-                                        切换到本机配置
-                                    </Button>
-                                ) : status?.serverCacheAvailable ? (
+                                <Button
+                                    variant="text"
+                                    size="small"
+                                    onClick={() => switchConfigSource('local')}
+                                    disabled={!!busy || serverBusy === 'sync'}
+                                >
+                                    切换到本机配置
+                                </Button>
+                            </>
+                        ) : (
+                            <>
+                                <Button
+                                    variant={isConfigured ? 'outlined' : 'contained'}
+                                    size="small"
+                                    onClick={openConfigEditor}
+                                    disabled={!!busy}
+                                >
+                                    {isConfigured ? '修改配置' : '填写应用配置'}
+                                </Button>
+                                <Button
+                                    variant="outlined"
+                                    size="small"
+                                    onClick={openServerEditor}
+                                    disabled={!!busy || serverBusy === 'sync'}
+                                >
+                                    使用服务端配置
+                                </Button>
+                                {status?.serverCacheAvailable ? (
                                     <Button
                                         variant="text"
                                         size="small"
@@ -1143,127 +1063,32 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                                         切回服务端缓存
                                     </Button>
                                 ) : null}
-                            </div>
-                        </ListItem>
-                    </List>
-
-                    <List disablePadding className="settings-accordion-list">
-                        <ListItem className="settings-item" alignItems="flex-start">
-                            <Box className="settings-item-label">
-                                <Typography component="h3" variant="subtitle2">应用配置</Typography>
-                                <Typography component="p" variant="body2">
-                                    {configSource === 'server'
-                                        ? '应用配置来自服务端配置中心并缓存到本机；授权令牌仍仅保存在本机应用数据目录。'
-                                        : '在百度网盘开放平台创建应用后填写；凭据与授权令牌仅保存在本机应用数据目录。'}
-                                </Typography>
-                            </Box>
-                            <Chip
-                                label={isConfigured ? '已配置' : '待配置'}
-                                color={isConfigured ? 'success' : 'default'}
-                                size="small"
-                                className="settings-status-chip"
-                            />
-                        </ListItem>
-                        {isConfigured ? (
-                            <>
-                                <ListItem className="settings-item" alignItems="flex-start">
-                                    <Box className="settings-item-label">
-                                        <Typography component="p" variant="body2">AppKey</Typography>
-                                        <Typography component="h3" variant="subtitle2">
-                                            <code>{status.appKey || '—'}</code>
-                                        </Typography>
-                                    </Box>
-                                </ListItem>
-                                <ListItem className="settings-item" alignItems="flex-start">
-                                    <Box className="settings-item-label">
-                                        <Typography component="p" variant="body2">SecretKey</Typography>
-                                        <Typography component="h3" variant="subtitle2">
-                                            {status.hasSecretKey ? (configSource === 'server' ? '已缓存（来自服务端）' : '已保存（仅本机）') : '未保存'}
-                                        </Typography>
-                                    </Box>
-                                </ListItem>
-                                <ListItem className="settings-item" alignItems="flex-start">
-                                    <Box className="settings-item-label">
-                                        <Typography component="p" variant="body2">产品名称与目录</Typography>
-                                        <Typography component="h3" variant="subtitle2">
-                                            {readonlyAppName} · <code>/apps/{readonlyAppName}</code>
-                                        </Typography>
-                                    </Box>
-                                </ListItem>
-                                <ListItem className="settings-item" alignItems="flex-start">
-                                    <Box className="settings-item-label">
-                                        <Typography component="p" variant="body2">授权方式</Typography>
-                                        <Typography component="h3" variant="subtitle2">设备码（免回调）</Typography>
-                                    </Box>
-                                </ListItem>
                             </>
-                        ) : null}
-                    </List>
-
-                    {configSource === 'server' ? (
-                        <div className="settings-actions settings-accordion-actions">
-                            <Button variant="outlined" size="small" onClick={openServerEditor} disabled={!!busy}>
-                                更新服务端配置
-                            </Button>
-                            {!status.hasSecretKey ? (
-                                <Typography component="span" variant="body2" className="small" sx={{color: 'warning.main'}}>
-                                    服务端配置缺少 SecretKey，请重新同步
-                                </Typography>
-                            ) : null}
-                        </div>
-                    ) : isConfigured ? (
-                        <div className="settings-actions settings-accordion-actions">
-                            <Button variant="outlined" size="small" onClick={openConfigEditor} disabled={!!busy}>
-                                修改配置
-                            </Button>
-                            {!status.hasSecretKey ? (
-                                <Typography component="span" variant="body2" className="small" sx={{color: 'warning.main'}}>
-                                    缺少 SecretKey，请补全后再授权
-                                </Typography>
-                            ) : null}
-                        </div>
-                    ) : (
-                        <div className="settings-actions settings-accordion-actions">
-                            <span className="field-hint">
-                                {status?.missing?.length
-                                    ? `还缺少：${(status.missing || []).join('、')}`
-                                    : '尚未填写 AppKey 与 SecretKey'}
-                            </span>
-                            <Button variant="contained" size="small" onClick={openConfigEditor} disabled={!!busy}>
-                                填写应用配置
-                            </Button>
-                        </div>
-                    )}
-                </AccordionDetails>
-            </Accordion>
+                        )}
+                    </div>
+                </div>
+                {!status?.hasSecretKey ? (
+                    <p className="settings-footnote is-warn">
+                        {configSource === 'server' ? '服务端配置缺少 SecretKey，请重新同步。' : '缺少 SecretKey，请补全后再授权。'}
+                    </p>
+                ) : (
+                    <p className="settings-footnote">
+                        {configSource === 'server'
+                            ? '应用配置来自服务端配置中心并缓存到本机；授权令牌仍仅保存在本机应用数据目录。'
+                            : '在百度网盘开放平台创建应用后填写；凭据与授权令牌仅保存在本机应用数据目录。'}
+                    </p>
+                )}
+            </section>
 
             {desktopPrefs?.supported ? (
-                <Paper variant="outlined" className="settings-section">
-                    <List disablePadding className="settings-list">
-                        <ListSubheader disableSticky className="settings-list-header">
-                            <span>Windows 桌面集成</span>
-                        </ListSubheader>
-                        <ListItem className="settings-item" alignItems="flex-start">
-                            <Box className="settings-item-label">
-                                <Typography component="p" variant="body2">
-                                    系统托盘与开机自启动仅保存在本机，不写入百度网盘；托盘右键菜单可显示主窗口或退出应用。
-                                </Typography>
-                            </Box>
-                        </ListItem>
-                        {desktopError ? (
-                            <ListItem className="settings-item" alignItems="flex-start">
-                                <Typography component="p" variant="body2" color="error" className="settings-inline-message">
-                                    {desktopError}
-                                </Typography>
-                            </ListItem>
-                        ) : null}
-                        <ListItem className="settings-item" alignItems="center">
-                            <Box className="settings-item-label">
-                                <Typography component="h3" variant="subtitle2">托盘模式</Typography>
-                                <Typography component="p" variant="body2">
-                                    显示系统托盘图标；关闭主窗口时最小化到托盘而不退出，点击托盘图标或右键「显示主窗口」可重新打开。
-                                </Typography>
-                            </Box>
+                <section className="settings-group" aria-labelledby="settings-desktop-title">
+                    <h3 className="settings-group-title" id="settings-desktop-title">桌面集成</h3>
+                    <div className="settings-card">
+                        <SettingRow
+                            icon={DesktopWindowsOutlinedIcon}
+                            title="托盘模式"
+                            description="显示系统托盘图标；关闭主窗口时最小化到托盘而不退出。"
+                        >
                             <Switch
                                 checked={!!desktopPrefs.trayEnabled}
                                 onChange={(event) => updateDesktopPrefs({trayEnabled: event.target.checked}, 'tray')}
@@ -1271,14 +1096,12 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                                 edge="end"
                                 slotProps={{input: {'aria-label': '托盘模式'}}}
                             />
-                        </ListItem>
-                        <ListItem className="settings-item" alignItems="center">
-                            <Box className="settings-item-label">
-                                <Typography component="h3" variant="subtitle2">开机自动启动</Typography>
-                                <Typography component="p" variant="body2">
-                                    登录 Windows 后自动启动个人工作台（写入系统启动项，普通权限下写入当前用户启动项，无需管理员权限）。
-                                </Typography>
-                            </Box>
+                        </SettingRow>
+                        <SettingRow
+                            icon={PowerSettingsNewOutlinedIcon}
+                            title="开机自动启动"
+                            description="登录 Windows 后自动启动个人工作台。"
+                        >
                             <Switch
                                 checked={!!desktopPrefs.autostartEnabled}
                                 onChange={(event) => updateDesktopPrefs({autostartEnabled: event.target.checked}, 'autostart')}
@@ -1286,109 +1109,206 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                                 edge="end"
                                 slotProps={{input: {'aria-label': '开机自动启动'}}}
                             />
-                        </ListItem>
-                        <ListItem className="settings-item" alignItems="center">
-                            <Box className="settings-item-label">
-                                <Typography component="h3" variant="subtitle2">开机自启动时最小化到托盘</Typography>
-                                <Typography component="p" variant="body2">
-                                    开机自动启动时不弹出主窗口，仅在系统托盘后台运行；手动启动仍会正常显示窗口。需同时开启「托盘模式」，否则仍会显示主窗口。
-                                </Typography>
-                            </Box>
+                        </SettingRow>
+                        <SettingRow
+                            icon={MinimizeOutlinedIcon}
+                            title="启动时最小化到托盘"
+                            description="开机自启动时不弹出主窗口，仅在托盘后台运行；需同时开启托盘模式。"
+                        >
                             <Switch
                                 checked={!!desktopPrefs.startMinimized}
                                 onChange={(event) => updateDesktopPrefs({startMinimized: event.target.checked}, 'minimized')}
                                 disabled={!!desktopBusy}
                                 edge="end"
-                                slotProps={{input: {'aria-label': '开机自启动时最小化到托盘'}}}
+                                slotProps={{input: {'aria-label': '启动时最小化到托盘'}}}
                             />
-                        </ListItem>
-                        <ListItem className="settings-item" alignItems="flex-start">
-                            <Typography component="p" variant="body2" color="text.secondary" className="settings-inline-message">
-                                修改后立即生效。重复启动客户端不会打开新窗口，而是唤回正在运行的主窗口；如需彻底退出，请使用托盘右键菜单中的「退出」。
-                            </Typography>
-                        </ListItem>
-                    </List>
-                </Paper>
+                        </SettingRow>
+                        {desktopError ? (
+                            <div className="settings-inline-note error" role="alert">{desktopError}</div>
+                        ) : null}
+                    </div>
+                    <p className="settings-footnote">
+                        设置仅保存在本机，修改后立即生效。重复启动客户端会唤回已运行的主窗口；彻底退出请使用托盘右键菜单。
+                    </p>
+                </section>
             ) : null}
 
-            <Paper variant="outlined" className="settings-section">
-                <List disablePadding className="settings-list">
-                    <ListSubheader disableSticky className="settings-list-header">
-                        <span>本机存储</span>
-                    </ListSubheader>
-                    <ListItem className="settings-item" alignItems="flex-start">
-                        <Box className="settings-item-label">
-                            <Typography component="p" variant="body2">
-                                百度网盘 <code>/apps/{readonlyAppName}/</code> 是数据真源；本机仅保存百度令牌、离线缓存和界面缓存。
-                            </Typography>
-                        </Box>
-                    </ListItem>
-                    <ListItem className="settings-item" alignItems="flex-start">
-                        <Box className="settings-item-label">
-                            <Typography component="h3" variant="subtitle2">音乐音频缓存</Typography>
-                            <Typography component="p" variant="body2">{cacheStats.audioCount} 首</Typography>
-                        </Box>
-                        <Typography component="span" variant="body2" color="text.secondary" className="settings-item-end">
-                            {formatBytes(cacheStats.audioBytes)}
-                        </Typography>
-                    </ListItem>
-                    <ListItem className="settings-item" alignItems="flex-start">
-                        <Box className="settings-item-label">
-                            <Typography component="h3" variant="subtitle2">歌词缓存</Typography>
-                            <Typography component="p" variant="body2">离线时可随缓存歌曲显示</Typography>
-                        </Box>
-                        <Typography component="span" variant="body2" color="text.secondary" className="settings-item-end">
-                            {cacheStats.lyricCount} 份
-                        </Typography>
-                    </ListItem>
-                    <ListItem className="settings-item" alignItems="flex-start">
-                        <Box className="settings-item-label">
-                            <Typography component="h3" variant="subtitle2">全部可清理缓存</Typography>
-                            <Typography component="p" variant="body2">
-                                音乐 {formatBytes(appCache.musicBytes)} · 书籍 {formatBytes(appCache.booksBytes)} · 界面/更新包 {formatBytes(appCache.cacheBytes + appCache.updateBytes)}
-                            </Typography>
-                        </Box>
-                        <Typography component="span" variant="body2" color="text.secondary" className="settings-item-end">
-                            {formatBytes(appCache.totalBytes)}
-                        </Typography>
-                    </ListItem>
-                    <ListItem className="settings-item" alignItems="flex-start">
-                        <div className="settings-actions settings-cache-actions">
-                            <Button
-                                variant="text"
-                                color="error"
-                                size="small"
-                                onClick={() => setAllCacheClearOpen(true)}
-                                disabled={allCacheClearing || cacheClearing || !hasAllCache}
-                            >
-                                {allCacheClearing ? '清理中…' : '清理全部缓存'}
+            <section className="settings-group" aria-labelledby="settings-storage-title">
+                <h3 className="settings-group-title" id="settings-storage-title">存储与缓存</h3>
+                <div className="settings-card">
+                    <SettingRow
+                        icon={MusicNoteOutlinedIcon}
+                        title="音乐缓存"
+                        description={`${cacheStats.audioCount} 首`}
+                    >
+                        <span className="settings-value">{formatBytes(cacheStats.audioBytes)}</span>
+                    </SettingRow>
+                    <SettingRow
+                        icon={SubtitlesOutlinedIcon}
+                        title="歌词缓存"
+                        description="离线时可随缓存歌曲显示"
+                    >
+                        <span className="settings-value">{cacheStats.lyricCount} 份</span>
+                    </SettingRow>
+                    <SettingRow
+                        icon={StorageOutlinedIcon}
+                        tone="info"
+                        title="全部可清理缓存"
+                        description={`音乐 ${formatBytes(appCache.musicBytes)} · 书籍 ${formatBytes(appCache.booksBytes)} · 界面/更新包 ${formatBytes(appCache.cacheBytes + appCache.updateBytes)}`}
+                    >
+                        <span className="settings-value">{formatBytes(appCache.totalBytes)}</span>
+                    </SettingRow>
+                    <div className="settings-card-actions">
+                        <Button
+                            variant="outlined"
+                            color="error"
+                            size="small"
+                            onClick={() => setAllCacheClearOpen(true)}
+                            disabled={allCacheClearing || cacheClearing || !hasAllCache}
+                        >
+                            {allCacheClearing ? '清理中…' : '清理全部缓存'}
+                        </Button>
+                        <Button
+                            variant="outlined"
+                            size="small"
+                            onClick={() => setCacheClearOpen(true)}
+                            disabled={cacheClearing || allCacheClearing || !hasCache}
+                        >
+                            {cacheClearing ? '清理中…' : '清理音乐缓存'}
+                        </Button>
+                        {onNavigate ? (
+                            <Button variant="text" size="small" onClick={() => onNavigate('books')}>
+                                管理书籍缓存
                             </Button>
-                            <Button
-                                variant="text"
-                                color="error"
-                                size="small"
-                                onClick={() => setCacheClearOpen(true)}
-                                disabled={cacheClearing || allCacheClearing || !hasCache}
+                        ) : null}
+                        {activeTrackId ? (
+                            <span className="field-hint">清理时会保留正在播放的曲目</span>
+                        ) : null}
+                    </div>
+                </div>
+                <p className="settings-footnote">
+                    百度网盘 <code>/apps/{readonlyAppName}/</code> 是数据真源，本机仅保存令牌、离线缓存与界面缓存。清理全部缓存不会影响授权、应用配置与播放/阅读偏好。
+                </p>
+            </section>
+
+            <section className="settings-group" aria-labelledby="settings-about-title">
+                <h3 className="settings-group-title" id="settings-about-title">关于与更新</h3>
+                <div className="settings-card">
+                    <SettingRow
+                        icon={SystemUpdateAltOutlinedIcon}
+                        title={`当前版本 v${currentVersion}`}
+                        description={!updateInfo
+                            ? (updateBusy === 'checking' ? '正在检查最新版本…' : `${platformLabel} · ${updatePlatformDescription}`)
+                            : `${platformLabel} · ${updatePlatformDescription}`}
+                    >
+                        <Button variant="outlined" size="small" onClick={checkUpdate} disabled={!!updateBusy}>
+                            {updateBusy === 'checking' ? '检查中…' : '检查更新'}
+                        </Button>
+                    </SettingRow>
+
+                    {updateError ? (
+                        <div className="settings-inline-note error" role="alert">{updateError}</div>
+                    ) : null}
+                    {updateMessage ? (
+                        <div className="settings-inline-note info" role="status">{updateMessage}</div>
+                    ) : null}
+
+                    {updateInfo && !updateInfo.hasUpdate ? (
+                        <SettingRow
+                            icon={CheckCircleIcon}
+                            title="当前已是最新版本"
+                            description={`v${updateInfo.currentVersion} · ${platformLabel}`}
+                        />
+                    ) : null}
+
+                    {updateInfo && updateInfo.hasUpdate ? (
+                        <>
+                            <SettingRow
+                                icon={SystemUpdateAltOutlinedIcon}
+                                title={`发现新版本 v${updateInfo.latestVersion}`}
+                                description={updateInfo.publishedAt
+                                    ? `发布于 ${String(updateInfo.publishedAt).slice(0, 10)}`
+                                    : '有新版本可用'}
                             >
-                                {cacheClearing ? '清理中…' : '清理音乐缓存'}
-                            </Button>
-                            {onNavigate ? (
-                                <Button variant="outlined" size="small" onClick={() => onNavigate('books')}>
-                                    管理书籍缓存
-                                </Button>
+                                {updateInfo.htmlUrl ? (
+                                    <Button
+                                        variant="text"
+                                        size="small"
+                                        className="link-btn release-link-btn"
+                                        onClick={() => api.openExternal(updateInfo.htmlUrl)}
+                                    >
+                                        发布页
+                                    </Button>
+                                ) : null}
+                            </SettingRow>
+                            {updateInfo.notes ? (
+                                <div className="settings-release">
+                                    <div className="release-notes">{renderReleaseNotes(updateInfo.notes)}</div>
+                                </div>
                             ) : null}
-                            {activeTrackId ? (
-                                <span className="field-hint">清理缓存时会保留正在播放的曲目</span>
+                            {updateBusy === 'downloading' || updateBusy === 'installing' ? (
+                                <div className="settings-progress">
+                                    <LinearProgress
+                                        variant="determinate"
+                                        value={Math.max(0, Math.min(100, Number(updateProgress?.percent || 0)))}
+                                    />
+                                    <div className="field-hint">
+                                        {updateBusy === 'installing'
+                                            ? '下载完成，正在启动安装程序…'
+                                            : updateProgress
+                                                ? `正在下载 ${formatBytes(updateProgress.downloaded)} / ${formatBytes(updateProgress.total)}（${Number(updateProgress.percent || 0).toFixed(0)}%）${updateInfo.platform === 'android' ? '，可最小化或锁屏，下载将在后台继续' : '，自动选择最快镜像并分片并发下载'}`
+                                                : '正在连接下载服务器…'}
+                                    </div>
+                                </div>
                             ) : null}
-                        </div>
-                    </ListItem>
-                    <ListItem className="settings-item" alignItems="flex-start">
-                        <Typography component="p" variant="body2" color="text.secondary" className="settings-inline-message">
-                            「清理全部缓存」会删除音乐、书籍离线缓存、界面/列表缓存与更新包，保留百度授权、应用配置及播放/阅读偏好；清除本机授权不会删除已下载的缓存。
-                        </Typography>
-                    </ListItem>
-                </List>
-            </Paper>
+                            {updateBusy !== 'downloading' && updateBusy !== 'installing' ? (
+                                <div className="settings-card-actions">
+                                    {updateInfo.asset ? (
+                                        <Button variant="contained" onClick={installUpdate} disabled={!!updateBusy}>
+                                            {updateBusy === 'clearing'
+                                                ? '处理中…'
+                                                : hasReadyApk
+                                                    ? '立即安装'
+                                                    : '下载并安装'}
+                                        </Button>
+                                    ) : (
+                                        <span className="field-hint">当前平台暂无自动安装包</span>
+                                    )}
+                                    {updateInfo.platform === 'android' && updateInfo.asset && hasReadyApk ? (
+                                        <Button
+                                            variant="outlined"
+                                            onClick={reDownloadAndroidUpdate}
+                                            disabled={!!updateBusy}
+                                        >
+                                            重新下载
+                                        </Button>
+                                    ) : null}
+                                    {updateInfo.platform === 'android' && updateInfo.asset ? (
+                                        <Button
+                                            variant="outlined"
+                                            onClick={clearAndroidUpdateCache}
+                                            disabled={!!updateBusy}
+                                        >
+                                            清除更新包
+                                        </Button>
+                                    ) : null}
+                                </div>
+                            ) : updateBusy === 'downloading' ? (
+                                <div className="settings-card-actions">
+                                    <Button variant="text" color="error" size="small" onClick={cancelDownload}>
+                                        取消下载
+                                    </Button>
+                                </div>
+                            ) : null}
+                        </>
+                    ) : null}
+                </div>
+                {updateInfo?.platform === 'android' && updateInfo?.hasUpdate ? (
+                    <p className="settings-footnote">
+                        将在应用内下载 APK（自动选择最快镜像并分片并发下载），下载在后台运行，通知栏显示进度并支持取消；首次安装需允许「安装未知应用」。
+                    </p>
+                ) : null}
+            </section>
 
             <div className="settings-footer">
                 个人工作台客户端 v{currentVersion} · {platformLabel} · 数据保存在百度网盘与本机应用数据目录
