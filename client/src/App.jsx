@@ -1,7 +1,5 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import AppBar from '@mui/material/AppBar';
-import BottomNavigation from '@mui/material/BottomNavigation';
-import BottomNavigationAction from '@mui/material/BottomNavigationAction';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import CircularProgress from '@mui/material/CircularProgress';
@@ -61,8 +59,6 @@ const PAGES = [
 
 const TASK_PAGE = {key: 'tasks', label: '任务', icon: FormatListBulletedOutlinedIcon};
 const REMINDER_PAGE = {key: 'reminders', label: '提醒', icon: NotificationsOutlinedIcon};
-// 手机端底部仅保留 4 个高频快捷入口，其余模块收进顶部抽屉
-const MOBILE_TABS = PAGES.slice(0, 4);
 
 function NavItemButton({item, active, onClick}) {
     const Icon = item.icon;
@@ -246,7 +242,6 @@ export default function App() {
     };
 
     const openSettings = () => navigate('settings');
-    const tabValue = MOBILE_TABS.some((item) => item.key === page) ? page : null;
 
     return (
         <Box className={`app-shell jt-shell ${hasMini ? 'has-mini' : ''} ${activeTrackId && speechActive ? 'has-both-mini' : ''}`.trim()}>
@@ -432,31 +427,6 @@ export default function App() {
                         <div className="jt-page-host">
                             {renderPage()}
                         </div>
-                    </Box>
-
-                    <Box component="footer" className="jt-mobile-footer">
-                        <BottomNavigation
-                            className="jt-tabbar"
-                            value={tabValue}
-                            onChange={(_event, next) => {
-                                if (next) navigate(next);
-                            }}
-                            showLabels
-                        >
-                            {MOBILE_TABS.map((item) => {
-                                const Icon = item.icon;
-                                return (
-                                    <BottomNavigationAction
-                                        key={item.key}
-                                        value={item.key}
-                                        icon={<Icon/>}
-                                        label={item.label}
-                                        aria-label={item.label}
-                                        aria-current={page === item.key ? 'page' : undefined}
-                                    />
-                                );
-                            })}
-                        </BottomNavigation>
                     </Box>
                 </Box>
             </Box>

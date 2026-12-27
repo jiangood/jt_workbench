@@ -377,16 +377,6 @@ export function createAppTheme(mode = 'light') {
                     },
                 },
             },
-            MuiBottomNavigationAction: {
-                styleOverrides: {
-                    root: {
-                        color: palette.text.secondary,
-                        '&.Mui-selected': {
-                            color: palette.primary.main,
-                        },
-                    },
-                },
-            },
             MuiLinearProgress: {
                 styleOverrides: {
                     root: {

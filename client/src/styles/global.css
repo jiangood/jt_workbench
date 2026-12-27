@@ -144,7 +144,6 @@ a { color: var(--accent); }
 .speech-model-voice:focus-visible,
 .speech-settings-choice:focus-visible,
 .side-item.folder:focus-visible,
-.jt-tabbar .MuiBottomNavigationAction-root:focus-visible,
 [role="button"]:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;

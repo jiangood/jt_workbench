@@ -2,7 +2,6 @@
 :root {
     --jt-sidebar-width: 236px;
     --jt-mobile-bar-height: 58px;
-    --jt-tabbar-height: 62px;
 }
 
 .jt-shell.app-shell {
@@ -119,11 +118,11 @@
 /* ---------- 主区域 ---------- */
 .jt-main { position: relative; flex: 1; min-width: 0; height: 100%; overflow: hidden; }
 .jt-page { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; background: var(--bg); }
-.jt-content { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; background: var(--bg); }
+.jt-content { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; background: var(--bg); padding-bottom: var(--jt-safe-bottom); }
 .jt-page-host { display: flex; flex-direction: column; height: 100%; min-height: 100%; }
 
 /* ---------- 移动端顶栏 ---------- */
-.jt-shell .jt-mobile-header, .jt-shell .jt-mobile-footer { display: none; }
+.jt-shell .jt-mobile-header { display: none; }
 .jt-main .jt-mobile-toolbar { width: 100%; max-width: 100%; min-height: auto; padding: var(--jt-safe-top) 0 0; }
 .jt-mobile-bar {
     display: flex;
@@ -216,33 +215,7 @@
 }
 .jt-drawer-panel .jt-brand-row .jt-header-btn:hover { background: var(--panel-hover); color: var(--text); }
 
-/* ---------- 移动端底部导航 ---------- */
-.jt-shell .jt-tabbar {
-    height: calc(var(--jt-tabbar-height) + var(--jt-safe-bottom));
-    padding-bottom: var(--jt-safe-bottom);
-    background: var(--panel);
-    border-top: 1px solid var(--border);
-    box-shadow: 0 -4px 16px rgba(12, 24, 18, 0.04);
-}
-.jt-shell .jt-tabbar .MuiBottomNavigationAction-root {
-    min-width: 0;
-    min-height: 48px;
-    padding: 6px 2px 4px;
-    color: var(--muted);
-    font-size: 11px;
-    gap: 2px;
-}
-.jt-shell .jt-tabbar .MuiBottomNavigationAction-root.Mui-selected { color: var(--accent); }
-.jt-shell .jt-tabbar .MuiBottomNavigationAction-root .MuiSvgIcon-root {
-    font-size: 22px;
-    padding: 4px 14px;
-    border-radius: 999px;
-    box-sizing: content-box;
-    transition: background-color 0.18s var(--ease), color 0.18s var(--ease);
-}
-.jt-shell .jt-tabbar .MuiBottomNavigationAction-root.Mui-selected .MuiSvgIcon-root { background: var(--accent-soft); }
-.jt-shell .jt-tabbar .MuiBottomNavigationAction-label { font-size: 11px; margin-top: 0; line-height: 1.2; }
-.jt-shell .jt-tabbar .MuiBottomNavigationAction-label.Mui-selected { font-size: 11px; font-weight: 600; }
+/* ---------- 移动端底部导航已移除 ---------- */
 
 @media (max-width: 899px) {
     .jt-chrome { display: none; }
@@ -256,7 +229,6 @@
         color: var(--text);
         border-bottom: 1px solid var(--border);
     }
-    .jt-shell .jt-mobile-footer { display: block; flex-shrink: 0; }
     .jt-mobile-header .jt-header-btn {
         width: 44px;
         height: 44px;
@@ -264,7 +236,6 @@
         min-height: 44px;
     }
     .jt-shell .jt-connection-btn { height: 40px; min-height: 40px; }
-    .jt-shell .jt-tabbar .MuiBottomNavigationAction-root { min-height: 52px; }
 }
 
 @media (pointer: coarse) {
@@ -294,6 +265,5 @@
 
 @media (prefers-reduced-motion: reduce) {
     .jt-shell .jt-nav-item,
-    .jt-shell .jt-status-item,
-    .jt-shell .jt-tabbar .MuiBottomNavigationAction-root .MuiSvgIcon-root { transition: none; }
+    .jt-shell .jt-status-item { transition: none; }
 }
