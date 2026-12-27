@@ -52,7 +52,7 @@ import {useAndroidBack} from '../useAndroidBack.js';
 export default function NowPlayingPlayer({onClose}) {
     const state = useMusicPlayer();
     const track = state.currentTrack;
-    const [showLyrics, setShowLyrics] = React.useState(false);
+    const [followLyrics, setFollowLyrics] = React.useState(true);
     const [showQueue, setShowQueue] = React.useState(false);
     const [showSpeed, setShowSpeed] = React.useState(false);
     const [showSleep, setShowSleep] = React.useState(false);
@@ -65,6 +65,8 @@ export default function NowPlayingPlayer({onClose}) {
     const lyricsRef = React.useRef(null);
     const activeLineRef = React.useRef(null);
     const overlayRef = React.useRef(null);
+    const programmaticScrollRef = React.useRef(0);
+    const lyricsScrollStateRef = React.useRef({trackId: null, index: null});
 
     React.useEffect(() => {
         const previous = document.activeElement;
@@ -161,7 +163,9 @@ export default function NowPlayingPlayer({onClose}) {
     }, [track, onClose]);
 
     React.useEffect(() => {
-        setShowLyrics(false);
+        setFollowLyrics(true);
+        programmaticScrollRef.current = 0;
+        lyricsScrollStateRef.current = {trackId: null, index: null};
         setShowSpeed(false);
         setShowSleep(false);
         setShowFx(false);
@@ -173,21 +177,50 @@ export default function NowPlayingPlayer({onClose}) {
 
     const lines = state.lyricLines || [];
     const lyricIndex = lines.length ? currentLyricIndex(lines, state.positionMs) : -1;
-    const currentLyric = lyricIndex >= 0 ? lines[lyricIndex]?.text : '';
 
     React.useEffect(() => {
-        if (!showLyrics || lyricIndex < 0) return;
+        if (!followLyrics || lyricIndex < 0) return;
         const container = lyricsRef.current;
         const active = activeLineRef.current;
-        if (container && active) {
-            const top = active.offsetTop - container.clientHeight / 2 + active.clientHeight / 2;
-            if (typeof container.scrollTo === 'function') {
-                container.scrollTo({top: Math.max(0, top), behavior: 'smooth'});
-            } else {
-                container.scrollTop = Math.max(0, top);
-            }
+        if (!container || !active) return;
+        const containerRect = container.getBoundingClientRect();
+        const activeRect = active.getBoundingClientRect();
+        const target = container.scrollTop
+            + (activeRect.top - containerRect.top)
+            + activeRect.height / 2
+            - container.clientHeight / 2;
+        const top = Math.max(0, target);
+        const scrollState = lyricsScrollStateRef.current;
+        const instant = scrollState.trackId !== (track?.id || null) || scrollState.index == null;
+        scrollState.trackId = track?.id || null;
+        scrollState.index = lyricIndex;
+        if (Math.abs(top - container.scrollTop) < 2) return;
+        programmaticScrollRef.current = Date.now();
+        const reduceMotion = typeof window !== 'undefined'
+            && typeof window.matchMedia === 'function'
+            && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (typeof container.scrollTo === 'function') {
+            container.scrollTo({top, behavior: instant || reduceMotion ? 'auto' : 'smooth'});
+        } else {
+            container.scrollTop = top;
         }
-    }, [lyricIndex, showLyrics, lines]);
+    }, [lyricIndex, followLyrics, lines, track?.id]);
+
+    const handleLyricsScroll = React.useCallback(() => {
+        if (Date.now() - programmaticScrollRef.current < 900) return;
+        const container = lyricsRef.current;
+        const active = activeLineRef.current;
+        if (!container || !active) return;
+        const containerRect = container.getBoundingClientRect();
+        const activeRect = active.getBoundingClientRect();
+        const distance = Math.abs(
+            (activeRect.top + activeRect.height / 2)
+            - (containerRect.top + containerRect.height / 2),
+        );
+        if (distance > Math.max(48, activeRect.height)) {
+            setFollowLyrics(false);
+        }
+    }, []);
 
     useAndroidBack(() => {
         if (showQueue) {
@@ -275,27 +308,62 @@ export default function NowPlayingPlayer({onClose}) {
                 ) : null}
 
                 <div className="now-playing-stage">
-                    {showLyrics && lines.length ? (
-                        <div className="music-lyrics" ref={lyricsRef}>
-                            {lines.map((line, index) => {
-                                const active = index === lyricIndex;
-                                const distance = Math.abs(index - lyricIndex);
-                                return (
-                                    <Button
-                                        key={`${line.timeMs}-${index}`}
-                                        ref={active ? activeLineRef : null}
-                                        color="inherit"
-                                        className={`music-lyric-line ${active ? 'is-active' : ''} ${distance <= 2 ? 'is-near' : ''}`}
-                                        onClick={() => seekTo(line.timeMs)}
-                                    >
-                                        {line.text}
-                                    </Button>
-                                );
-                            })}
-                        </div>
+                    {lines.length ? (
+                        <>
+                            <div
+                                className="music-lyrics"
+                                ref={lyricsRef}
+                                onScroll={handleLyricsScroll}
+                                role="group"
+                                tabIndex={0}
+                                aria-label="歌词"
+                            >
+                                {lines.map((line, index) => {
+                                    const active = index === lyricIndex;
+                                    const distance = Math.abs(index - lyricIndex);
+                                    return (
+                                        <Button
+                                            key={`${line.timeMs}-${index}`}
+                                            ref={active ? activeLineRef : null}
+                                            color="inherit"
+                                            className={`music-lyric-line ${active ? 'is-active' : ''} ${distance <= 2 ? 'is-near' : ''}`}
+                                            aria-current={active ? 'true' : undefined}
+                                            onClick={() => {
+                                                setFollowLyrics(true);
+                                                seekTo(line.timeMs);
+                                            }}
+                                        >
+                                            {line.text}
+                                        </Button>
+                                    );
+                                })}
+                            </div>
+                            {!followLyrics && lyricIndex >= 0 ? (
+                                <Button
+                                    size="small"
+                                    className="music-lyrics-resume"
+                                    onClick={() => setFollowLyrics(true)}
+                                >
+                                    回到当前歌词
+                                </Button>
+                            ) : null}
+                        </>
                     ) : (
-                        <div className="music-cover-stage">
-                            <MusicArtwork track={track} size="large" icon="♫"/>
+                        <div className="music-lyrics-empty" role="status">
+                            {state.lyricLoading ? (
+                                <>
+                                    <CircularProgress size={22} aria-hidden="true"/>
+                                    <span className="music-lyrics-empty-hint">正在加载歌词…</span>
+                                </>
+                            ) : (
+                                <>
+                                    <MusicIcon name="note" size={34} className="music-lyrics-empty-icon"/>
+                                    <span className="music-lyrics-empty-title">暂无歌词</span>
+                                    <span className="music-lyrics-empty-hint">
+                                        {track.hasLrc ? '歌词文件读取失败' : '该歌曲暂未附带歌词'}
+                                    </span>
+                                </>
+                            )}
                         </div>
                     )}
                 </div>
@@ -316,29 +384,6 @@ export default function NowPlayingPlayer({onClose}) {
                             <span className="muted small">{qualityText}</span>
                         </div>
                     ) : null}
-                    {lines.length ? (
-                        <div className="now-playing-lyric-row">
-                            <Button
-                                color="inherit"
-                                className="now-playing-current-lyric"
-                                onClick={() => setShowLyrics((value) => !value)}
-                                title="切换歌词"
-                            >
-                                {currentLyric || '歌词'}
-                            </Button>
-                            <Button
-                                color="inherit"
-                                size="small"
-                                className="lyric-toggle-btn"
-                                onClick={() => setShowLyrics((value) => !value)}
-                                aria-label={showLyrics ? '显示封面' : '显示歌词'}
-                            >
-                                {showLyrics ? '封面' : '歌词'}
-                            </Button>
-                        </div>
-                    ) : (
-                        <div className="now-playing-lyric-empty muted small">暂无歌词</div>
-                    )}
                 </div>
 
                 <div className="now-playing-progress">

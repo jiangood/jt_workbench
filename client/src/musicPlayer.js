@@ -32,6 +32,7 @@ const initialState = {
     positionMs: 0,
     durationMs: 0,
     lyricLines: [],
+    lyricLoading: false,
     playerError: null,
     notice: null,
     repeatMode: 'off',
@@ -702,6 +703,7 @@ function adoptMpvNext(track) {
         positionMs: 0,
         durationMs: Math.max(0, Math.round(Number(track.duration || 0) * 1000)),
         lyricLines: [],
+        lyricLoading: !!track.hasLrc,
         playerError: null,
         notice: null,
     });
@@ -1159,14 +1161,17 @@ async function startStreamAndPlay(track, seq, queue) {
 async function loadLyrics(track, seq) {
     if (!track?.hasLrc) return;
     const path = track.lrcPath || sidecarPath(track.filename, '.lrc');
-    if (!path) return;
+    if (!path) {
+        if (seq === playSeq) setState({lyricLines: [], lyricLoading: false});
+        return;
+    }
     try {
         const text = await api.musicGetLrc(track.id, path, track.lrcVersion || '');
         if (seq !== playSeq) return;
-        setState({lyricLines: parseLrc(text || '')});
+        setState({lyricLines: parseLrc(text || ''), lyricLoading: false});
     } catch {
         if (seq !== playSeq) return;
-        setState({lyricLines: []});
+        setState({lyricLines: [], lyricLoading: false});
     }
 }
 
@@ -1215,6 +1220,7 @@ async function startTrack(track, {tracks: nextTracks, restartShuffle = false} = 
         positionMs: 0,
         durationMs: initialDuration > 0 ? initialDuration : 0,
         lyricLines: [],
+        lyricLoading: !!track.hasLrc,
         playerError: null,
         notice: null,
     });
@@ -1475,6 +1481,7 @@ function stopInternal(clearQueue) {
         positionMs: 0,
         durationMs: 0,
         lyricLines: [],
+        lyricLoading: false,
         playerError: null,
         notice: null,
         sleepTimerRemainingMs: null,
