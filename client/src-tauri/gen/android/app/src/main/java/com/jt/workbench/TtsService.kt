@@ -56,6 +56,7 @@ class TtsService : Service() {
         private const val CHANNEL_ID = "jt_tts"
         private const val NOTIFICATION_ID = 4101
         private const val TAG = "JtTts"
+        private const val TTS_INIT_TIMEOUT_MS = 10_000L
     }
 
     interface Listener {
@@ -74,6 +75,9 @@ class TtsService : Service() {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var ttsInitPending = false
+    private var ttsInitSeq = 0
+    private var ttsInitTimeout: Runnable? = null
+    private var ttsInitRetryCount = 0
     private var appliedVoiceKey: String? = null
     private var languageSupported = true
 
@@ -236,15 +240,47 @@ class TtsService : Service() {
         if (ttsInitPending || ttsReady) return
         ttsInitPending = true
         appliedVoiceKey = null
+        val seq = ++ttsInitSeq
+        scheduleTtsInitTimeout(seq)
         try {
             tts = TextToSpeech(applicationContext) { status ->
-                main.post { onTtsInit(status) }
+                main.post { onTtsInit(seq, status) }
             }
         } catch (e: Exception) {
             Log.e(TAG, "创建系统语音引擎失败", e)
-            ttsInitPending = false
-            if (speaking) fail("tts-init-failed")
+            if (seq == ttsInitSeq) {
+                clearTtsInitTimeout()
+                ttsInitPending = false
+                if (speaking) fail("tts-init-failed")
+            }
         }
+    }
+
+    private fun scheduleTtsInitTimeout(seq: Int) {
+        clearTtsInitTimeout()
+        val runnable = Runnable {
+            ttsInitTimeout = null
+            if (seq != ttsInitSeq || !ttsInitPending) return@Runnable
+            Log.w(TAG, "系统语音引擎初始化超时")
+            releaseTts()
+            if (speaking) {
+                ttsInitRetryCount += 1
+                if (ttsInitRetryCount <= 1) {
+                    initTts()
+                    emit("loading")
+                } else {
+                    ttsInitRetryCount = 0
+                    fail("tts-init-failed")
+                }
+            }
+        }
+        ttsInitTimeout = runnable
+        main.postDelayed(runnable, TTS_INIT_TIMEOUT_MS)
+    }
+
+    private fun clearTtsInitTimeout() {
+        ttsInitTimeout?.let { main.removeCallbacks(it) }
+        ttsInitTimeout = null
     }
 
     private fun ensureTts() {
@@ -254,6 +290,8 @@ class TtsService : Service() {
     }
 
     private fun releaseTts() {
+        ttsInitSeq += 1
+        clearTtsInitTimeout()
         val engine = tts
         tts = null
         ttsReady = false
@@ -275,15 +313,19 @@ class TtsService : Service() {
         }
     }
 
-    private fun onTtsInit(status: Int) {
+    private fun onTtsInit(seq: Int, status: Int) {
+        if (seq != ttsInitSeq) return
+        clearTtsInitTimeout()
         ttsInitPending = false
         val engine = tts
         if (status != TextToSpeech.SUCCESS || engine == null) {
             Log.w(TAG, "系统语音引擎初始化失败 status=$status")
+            releaseTts()
             if (speaking) fail("tts-init-failed")
             return
         }
         ttsReady = true
+        ttsInitRetryCount = 0
         appliedVoiceKey = null
         try {
             engine.setAudioAttributes(audioAttributes)
@@ -364,6 +406,7 @@ class TtsService : Service() {
         if (list.isEmpty()) return
         voiceId = voice.trim()
         appliedVoiceKey = null
+        ttsInitRetryCount = 0
         pausedByFocus = false
         label = title
         this.bookTitle = bookTitle
@@ -405,6 +448,7 @@ class TtsService : Service() {
             pausedByFocus = false
             waiting = false
             speaking = true
+            ttsInitRetryCount = 0
             runId += 1
             acquireWakeLock()
             ensureForeground()
@@ -474,6 +518,7 @@ class TtsService : Service() {
     private fun resumeInternal() {
         if (!paused) return
         paused = false
+        ttsInitRetryCount = 0
         acquireWakeLock()
         emit("resumed")
         if (cursor < chunks.size) {
