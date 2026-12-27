@@ -4,9 +4,7 @@
 .books-toolbar-end { order: 3; display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .books-filter { order: 2; flex: 0 0 auto; width: auto; max-width: 100%; }
 .books-filter .MuiToggleButton-root { flex: 0 0 auto; min-width: 76px; min-height: 36px; padding: 6px 12px; font-size: 13px; }
-.books-sort { display: flex; align-items: center; gap: 6px; }
-.books-sort-dir, .netdisk-sort-dir { width: 36px; height: 36px; margin: 0; }
-.books-sort-dir.MuiButton-root { width: 36px; height: 36px; min-width: 36px; min-height: 36px; padding: 0; }
+.netdisk-sort-dir { width: 36px; height: 36px; margin: 0; }
 .book-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 18px 14px; align-items: start; }
 .book-card { position: relative; min-width: 0; cursor: pointer; outline: none; }
 .book-card:hover .book-cover { transform: translateY(-2px); box-shadow: var(--shadow-md); }
@@ -70,8 +68,6 @@
 }
 @media (pointer: coarse), (max-width: 760px) {
     .books-filter .MuiToggleButton-root { min-height: 44px; }
-    .books-sort-dir.MuiButton-root,
-    .books-sort-dir.MuiIconButton-root { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
 }
 @media (pointer: coarse) {
     .book-tool-btn { width: 44px; height: 44px; }

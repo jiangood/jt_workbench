@@ -10,8 +10,6 @@ import Skeleton from '@mui/material/Skeleton';
 import TextField from '@mui/material/TextField';
 import ToggleButton from '@mui/material/ToggleButton';
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
-import ArrowDownwardIcon from '@mui/icons-material/ArrowDownward';
-import ArrowUpwardIcon from '@mui/icons-material/ArrowUpward';
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import CheckIcon from '@mui/icons-material/Check';
 import CloudDownloadIcon from '@mui/icons-material/CloudDownload';
@@ -26,14 +24,12 @@ import {api, errorText} from '../api.js';
 import {readCloudText} from '../cloudData.js';
 import {formatBytes} from '../notes.js';
 import {
-    BOOK_SORTS,
     BOOKS_DIR,
     BOOKS_LIST_CACHE,
     BOOKS_SIDECAR,
     BOOKS_SIDECAR_LEGACY,
     bookWithProgress,
     formatRelativeTime,
-    normalizeBookSort,
     normalizeProgressFile,
     sortBooks,
 } from '../books.js';
@@ -51,21 +47,17 @@ import {
     useBookProgressSyncError,
 } from '../bookProgress.js';
 import {ConfirmModal} from '../components/Modal.jsx';
-import {BackSelectField} from '../components/BackSelect.jsx';
 import BookReader from '../components/BookReader.jsx';
 import {extractBookCover} from '../bookCovers.js';
 import {useAndroidBack} from '../useAndroidBack.js';
 import {speechSupported} from '../speech.js';
 import {startBookSpeech, stopSpeech, useSpeechPlayer} from '../speechPlayer.js';
 
-const BOOKS_SORT_KEY = 'jt.books.sort.v3';
 // 记录已处理的「查看原文」请求，避免页面重新挂载后重复打开阅读器
 let handledSpeechRevealToken = 0;
 
 const SHELF_ICONS = {
     search: SearchIcon,
-    arrowUp: ArrowUpwardIcon,
-    arrowDown: ArrowDownwardIcon,
     refresh: RefreshIcon,
     upload: CloudUploadIcon,
     download: CloudDownloadIcon,
@@ -115,15 +107,6 @@ const STATUS_FILTERS = [
     {key: 'read', label: '已读'},
 ];
 
-function readStoredBookSort() {
-    try {
-        const raw = window.localStorage.getItem(BOOKS_SORT_KEY);
-        return normalizeBookSort(raw ? JSON.parse(raw) : null);
-    } catch {
-        return normalizeBookSort(null);
-    }
-}
-
 function isSupportedBook(file) {
     const name = String(file?.name || '');
     if (!name || name.startsWith('.')) return false;
@@ -141,7 +124,6 @@ export default function BooksPage({status}) {
     const [message, setMessage] = useState('');
     const [keyword, setKeyword] = useState('');
     const [statusFilter, setStatusFilter] = useState('pending');
-    const [sort, setSort] = useState(readStoredBookSort);
     const [uploading, setUploading] = useState(false);
     const [uploadStatus, setUploadStatus] = useState(null);
     const [busyBookId, setBusyBookId] = useState('');
@@ -181,14 +163,6 @@ export default function BooksPage({status}) {
             coverKeyUrlsRef.current.clear();
         };
     }, []);
-
-    useEffect(() => {
-        try {
-            window.localStorage.setItem(BOOKS_SORT_KEY, JSON.stringify(sort));
-        } catch {
-            /* 本地存储不可用时仅保留当前会话排序 */
-        }
-    }, [sort]);
 
     useEffect(() => {
         if (!message) return undefined;
@@ -519,8 +493,8 @@ export default function BooksPage({status}) {
                 return haystack.includes(kw);
             });
         }
-        return sortBooks(list, sort);
-    }, [shelfBooks, keyword, statusFilter, sort]);
+        return sortBooks(list);
+    }, [shelfBooks, keyword, statusFilter]);
 
     const menuBook = useMemo(
         () => visibleBooks.find((book) => book.id === menuBookId) || null,
@@ -899,31 +873,6 @@ export default function BooksPage({status}) {
                     ))}
                 </ToggleButtonGroup>
                 <div className="books-toolbar-end">
-                    <div className="books-sort">
-                        <BackSelectField
-                            className="jt-select books-sort-select"
-                            value={sort.key}
-                            onChange={(event) => {
-                                const option = BOOK_SORTS.find((item) => item.key === event.target.value);
-                                if (option) setSort({key: option.key, dir: option.defaultDir});
-                            }}
-                            slotProps={{select: {inputProps: {'aria-label': '排序方式'}}}}
-                        >
-                            {BOOK_SORTS.map((option) => (
-                                <MenuItem key={option.key} value={option.key}>{option.label}</MenuItem>
-                            ))}
-                        </BackSelectField>
-                        <Button
-                            variant="outlined"
-                            size="small"
-                            className="books-sort-dir"
-                            onClick={() => setSort((prev) => ({...prev, dir: prev.dir === 'asc' ? 'desc' : 'asc'}))}
-                            title={sort.dir === 'asc' ? '当前升序，点击切换为降序' : '当前降序，点击切换为升序'}
-                            aria-label={sort.dir === 'asc' ? '升序，点击切换为降序' : '降序，点击切换为升序'}
-                        >
-                            <ShelfIcon name={sort.dir === 'asc' ? 'arrowUp' : 'arrowDown'} size={15}/>
-                        </Button>
-                    </div>
                     <div className="books-summary muted small">
                         共 {books.length} 本 · 已缓存 {cachedCount} 本
                     </div>

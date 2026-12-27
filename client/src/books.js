@@ -240,25 +240,6 @@ export function statusLabel(status) {
     return '未读';
 }
 
-export const BOOK_SORTS = [
-    {key: 'default', label: '默认排序', defaultDir: 'desc'},
-    {key: 'updated', label: '最近更新', defaultDir: 'desc'},
-    {key: 'lastRead', label: '最近阅读', defaultDir: 'desc'},
-    {key: 'title', label: '书名', defaultDir: 'asc'},
-    {key: 'size', label: '文件大小', defaultDir: 'desc'},
-    {key: 'progress', label: '阅读进度', defaultDir: 'desc'},
-    {key: 'status', label: '阅读状态', defaultDir: 'asc'},
-];
-
-export const DEFAULT_BOOK_SORT = {key: 'default', dir: 'desc'};
-
-export function normalizeBookSort(value) {
-    const data = value && typeof value === 'object' ? value : {};
-    const option = BOOK_SORTS.find((item) => item.key === data.key);
-    if (!option) return DEFAULT_BOOK_SORT;
-    return {key: option.key, dir: data.dir === 'asc' || data.dir === 'desc' ? data.dir : option.defaultDir};
-}
-
 function bookUpdatedAt(book) {
     const mtime = Number(book?.mtime || 0);
     if (mtime > 0) return mtime;
@@ -266,52 +247,15 @@ function bookUpdatedAt(book) {
     return Number.isFinite(parsed) ? parsed : 0;
 }
 
-function bookStatusRank(status) {
-    if (status === 'reading') return 0;
-    if (status === 'unread') return 1;
-    if (status === 'read') return 2;
-    return 3;
-}
-
-const BOOK_SORT_VALUES = {
-    updated: (book) => bookUpdatedAt(book),
-    lastRead: (book) => Number(book?.lastReadAt || 0),
-    title: (book) => String(book?.title || book?.filename || ''),
-    size: (book) => Number(book?.size || 0),
-    progress: (book) => Number(book?.progress || 0),
-    status: (book) => bookStatusRank(book?.status),
-};
-
-export function sortBooks(books, sort) {
-    const {key, dir} = normalizeBookSort(sort);
-    const factor = dir === 'asc' ? 1 : -1;
-    if (key === 'default') {
-        // 默认排序：最近阅读时间降序 → 阅读进度降序 → 上传时间正序（先上传的在前）。
-        return [...(books || [])].sort((a, b) => {
-            const readDiff = Number(a?.lastReadAt || 0) - Number(b?.lastReadAt || 0);
-            if (readDiff !== 0) return readDiff * factor;
-            const progressDiff = Number(a?.progress || 0) - Number(b?.progress || 0);
-            if (progressDiff !== 0) return progressDiff * factor;
-            const uploadDiff = bookUpdatedAt(a) - bookUpdatedAt(b);
-            if (uploadDiff !== 0) return uploadDiff;
-            return 0;
-        });
-    }
-    const valueOf = BOOK_SORT_VALUES[key];
+export function sortBooks(books) {
+    // 默认排序：最近阅读时间降序 → 阅读进度降序 → 上传时间正序（先上传的在前）。
     return [...(books || [])].sort((a, b) => {
-        const va = valueOf(a);
-        const vb = valueOf(b);
-        let diff;
-        if (typeof va === 'string' || typeof vb === 'string') {
-            diff = String(va).localeCompare(String(vb), 'zh-Hans-CN', {numeric: true, sensitivity: 'base'});
-        } else {
-            diff = Number(va) - Number(vb);
-        }
-        if (diff !== 0) return diff * factor;
-        // 主排序值相同时按上传（文件修改）时间正序，先上传的排在前面。
+        const readDiff = Number(a?.lastReadAt || 0) - Number(b?.lastReadAt || 0);
+        if (readDiff !== 0) return -readDiff;
+        const progressDiff = Number(a?.progress || 0) - Number(b?.progress || 0);
+        if (progressDiff !== 0) return -progressDiff;
         const uploadDiff = bookUpdatedAt(a) - bookUpdatedAt(b);
         if (uploadDiff !== 0) return uploadDiff;
-        // 仍相等时返回 0，借助稳定排序保留服务端原有顺序。
         return 0;
     });
 }
