@@ -21,11 +21,10 @@ import * as pdfjsLib from 'pdfjs-dist';
 import PdfWorker from '../pdfWorker.js?worker';
 import {pdfPageTextFromItems} from '../pdfText.js';
 import {api, errorText} from '../api.js';
-import {PromptModal} from './Modal.jsx';
 import {ReaderSpeechMiniBar} from './SpeechPlayerUi.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
-import {domRangeForTextOffsets, speechChunksForDom, speechSupported, splitSpeechTextDetailed} from '../speech.js';
-import {startBookSpeech, stopSpeech, toggleSpeechPlayback, useSpeechPlayer} from '../speechPlayer.js';
+import {speechSupported} from '../speech.js';
+import {startBookSpeech, toggleSpeechPlayback, useSpeechPlayer} from '../speechPlayer.js';
 import {
     DEFAULT_READER_PREFS,
     READER_FONT_FAMILIES,
@@ -367,6 +366,7 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
         return () => {
             cancelled = true;
             try { viewRef.current?._jtAbort?.abort?.(); } catch {}
+            try { viewRef.current?.close?.(); } catch {}
         };
     }, [isEpub, book?.id, book?.version, reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -431,7 +431,7 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
                 setPdfPage(initial);
                 if (!cancelled) setLoading(false);
                 // render after state settles
-                requestAnimationFrame(() => { if (!cancelled) renderPdfPages(doc, initial); });
+                requestAnimationFrame(() => { if (!cancelled) renderPdfPagesRef.current?.(doc, initial); });
             } catch (err) {
                 if (!cancelled) { setError(errorText(err)); setLoading(false); }
             }
@@ -445,6 +445,7 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
         };
     }, [isPdf, book?.id, book?.version, reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
+    const renderPdfPagesRef = useRef(null);
     const renderPdfPages = useCallback(async (doc, aroundPage) => {
         const host = pdfCanvasHostRef.current;
         if (!host || !doc) return;
@@ -486,6 +487,7 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
         const target = host.querySelector(`[data-page="${aroundPage}"]`);
         if (target) target.scrollIntoView({block: 'start'});
     }, []);
+    renderPdfPagesRef.current = renderPdfPages;
 
     const pdfGoToPage = useCallback((pageNum) => {
         const doc = pdfDocRef.current;
@@ -558,8 +560,8 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
         try {
             // startBookSpeech loads/parses the book itself (epub/pdf) and uses system TTS.
             const opts = {};
-            if (isEpub && lastLocationRef.current?.cfi) opts.startCfi = lastLocationRef.current.cfi;
-            if (isPdf && pdfPage > 0) opts.startPage = pdfPage;
+            if (isEpub && lastLocationRef.current?.cfi) opts.readCfi = lastLocationRef.current.cfi;
+            if (isPdf && pdfPage > 0) opts.startIndex = Math.max(0, pdfPage - 1);
             await startBookSpeech({...book, title: title || book?.title || '书籍'}, opts);
         } catch (e) {
             console.warn('TTS start failed', e);
