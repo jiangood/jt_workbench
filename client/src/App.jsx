@@ -58,6 +58,25 @@ const PAGES = [
 
 const TASK_PAGE = {key: 'tasks', label: '任务', icon: FormatListBulletedOutlinedIcon};
 const REMINDER_PAGE = {key: 'reminders', label: '提醒', icon: NotificationsOutlinedIcon};
+const LAST_PAGE_KEY = 'jt.last.page.v1';
+const VALID_PAGES = new Set([...PAGES.map((item) => item.key), TASK_PAGE.key, REMINDER_PAGE.key, 'settings']);
+
+function readLastPage() {
+    try {
+        const raw = String(window.localStorage.getItem(LAST_PAGE_KEY) || '').trim();
+        return VALID_PAGES.has(raw) ? raw : '';
+    } catch {
+        return '';
+    }
+}
+
+function saveLastPage(page) {
+    try {
+        window.localStorage.setItem(LAST_PAGE_KEY, page);
+    } catch {
+        /* ignore */
+    }
+}
 
 function NavItemButton({item, active, onClick}) {
     const Icon = item.icon;
@@ -117,6 +136,7 @@ export default function App() {
         setPageHistory(historyRef.current);
         pageRef.current = next;
         setPage(next);
+        saveLastPage(next);
     }, []);
 
     const goBack = useCallback(() => {
@@ -126,6 +146,7 @@ export default function App() {
         setPageHistory(historyRef.current);
         pageRef.current = previous;
         setPage(previous);
+        saveLastPage(previous);
         return true;
     }, []);
 
@@ -201,7 +222,11 @@ export default function App() {
                 const next = await api.status();
                 if (disposed) return;
                 setStatus(next);
-                const target = next?.authorized ? 'music' : 'settings';
+                let target = 'settings';
+                if (next?.authorized) {
+                    const saved = readLastPage();
+                    target = saved && !(isAndroidClient() && saved === TASK_PAGE.key) ? saved : 'music';
+                }
                 pageRef.current = target;
                 setPage(target);
             } catch (err) {
