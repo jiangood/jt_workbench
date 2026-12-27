@@ -25,6 +25,7 @@ import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import CollectionsOutlinedIcon from '@mui/icons-material/CollectionsOutlined';
 import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
+import QrCode2OutlinedIcon from '@mui/icons-material/QrCode2Outlined';
 import SearchIcon from '@mui/icons-material/Search';
 import {save} from '@tauri-apps/plugin-dialog';
 import {api, errorText} from '../api.js';
@@ -282,6 +283,7 @@ export default function ZsxqPage({onNavigate}) {
     const [cookieInput, setCookieInput] = useState('');
     const [configError, setConfigError] = useState('');
     const [configSaving, setConfigSaving] = useState(false);
+    const [qrLoginBusy, setQrLoginBusy] = useState(false);
     const [confirm, setConfirm] = useState(null);
     const [confirmBusy, setConfirmBusy] = useState(false);
 
@@ -505,8 +507,31 @@ export default function ZsxqPage({onNavigate}) {
         setConfigOpen(true);
     };
 
+    const startQrLogin = async () => {
+        if (qrLoginBusy || configSaving) return;
+        setQrLoginBusy(true);
+        setConfigError('');
+        try {
+            const data = await api.zsxqQrLogin();
+            setOverview({...DEFAULT_OVERVIEW, ...(data || {})});
+            setConfigOpen(false);
+            setCookieInput('');
+            const who = data?.loginUserName ? `（${data.loginUserName}）` : '';
+            if (data?.cloudError) {
+                showMessage(`知识星球扫码登录成功${who}；${data.cloudError}`, 'warn');
+            } else {
+                showMessage(`知识星球扫码登录成功${who}，Token 已保存并同步到百度网盘，点击「同步」开始拉取内容`);
+            }
+        } catch (err) {
+            const text = errorText(err);
+            if (!/取消|关闭/.test(text)) setConfigError(text);
+        } finally {
+            setQrLoginBusy(false);
+        }
+    };
+
     const saveConfig = async () => {
-        if (configSaving) return;
+        if (configSaving || qrLoginBusy) return;
         const token = cookieInput.trim();
         if (!token) {
             setConfigError('请粘贴知识星球 Token');
@@ -865,10 +890,23 @@ export default function ZsxqPage({onNavigate}) {
                 {message ? <div className={`banner ${messageKind}`} role={messageKind === 'error' ? 'alert' : 'status'}>{message}</div> : null}
                 <Card variant="outlined" className="zsxq-setup">
                     <h3>连接知识星球</h3>
+                    <div className="zsxq-qr-login">
+                        <Button
+                            variant="contained"
+                            startIcon={<QrCode2OutlinedIcon/>}
+                            onClick={startQrLogin}
+                            disabled={qrLoginBusy || configSaving}
+                        >
+                            {qrLoginBusy ? '等待扫码确认…' : '微信扫码登录'}
+                        </Button>
+                        <span className="field-hint">
+                            点击后弹出内嵌扫码窗口，用微信扫码并在手机上确认，会自动保存 Token 并同步到百度网盘。
+                        </span>
+                    </div>
+                    <div className="zsxq-login-divider">或手动粘贴 Token</div>
                     <ol className="zsxq-setup-steps">
-                        <li>获取知识星球访问 Token（例如授权得到的 access token）。</li>
-                        <li>粘贴到下方并保存；客户端会把它作为请求头 <code>authorization</code> 直连 <code>api.zsxq.com</code>（也兼容 <code>Bearer</code> 前缀或含 <code>zsxq_access_token</code> 的 Cookie 文本）。</li>
-                        <li>Token 会保存到百度网盘应用目录 <code>.db/知识星球/config.json</code>（本机保留一份缓存），供客户端同步使用。</li>
+                        <li>也可以粘贴知识星球 Token（兼容 <code>Bearer</code> 前缀或含 <code>zsxq_access_token</code> 的 Cookie 文本）。</li>
+                        <li>客户端以 Cookie + 网页端签名直连 <code>api.zsxq.com</code>；Token 会保存到百度网盘应用目录 <code>.db/知识星球/config.json</code>（本机保留一份缓存）。</li>
                     </ol>
                     <TextField
                         className="jt-input zsxq-cookie-input"
@@ -1515,19 +1553,39 @@ export default function ZsxqPage({onNavigate}) {
                 open={configOpen}
                 title="知识星球 Token"
                 width={640}
-                onClose={configSaving ? undefined : () => setConfigOpen(false)}
+                onClose={configSaving || qrLoginBusy ? undefined : () => setConfigOpen(false)}
                 footer={(
                     <>
-                        <Button color="inherit" onClick={() => setConfigOpen(false)} disabled={configSaving}>取消</Button>
-                        <Button variant="contained" onClick={saveConfig} disabled={configSaving}>
+                        <Button
+                            color="inherit"
+                            onClick={() => setConfigOpen(false)}
+                            disabled={configSaving || qrLoginBusy}
+                        >
+                            取消
+                        </Button>
+                        <Button variant="contained" onClick={saveConfig} disabled={configSaving || qrLoginBusy}>
                             {configSaving ? '保存中…' : '保存'}
                         </Button>
                     </>
                 )}
             >
+                <div className="zsxq-qr-login">
+                    <Button
+                        variant="contained"
+                        startIcon={<QrCode2OutlinedIcon/>}
+                        onClick={startQrLogin}
+                        disabled={qrLoginBusy || configSaving}
+                    >
+                        {qrLoginBusy ? '等待扫码确认…' : '微信扫码登录'}
+                    </Button>
+                    <span className="field-hint">
+                        弹出内嵌扫码窗口，用微信扫码并确认后自动更换 Token 并同步到百度网盘。
+                    </span>
+                </div>
+                <div className="zsxq-login-divider">或手动粘贴 Token</div>
                 <div className="field-hint zsxq-cookie-hint">
-                    粘贴知识星球 Token（会作为 <code>authorization</code> 请求头直连 <code>api.zsxq.com</code>，也兼容 <code>Bearer</code> 前缀或含 <code>zsxq_access_token</code> 的 Cookie 文本）。保存后会写入百度网盘 <code>.db/知识星球/config.json</code>，本机保留缓存副本。
-                    {overview?.configured ? ' 当前已配置 Token，粘贴新的 Token 以更换。' : ''}
+                    粘贴知识星球 Token（兼容 <code>Bearer</code> 前缀或含 <code>zsxq_access_token</code> 的 Cookie 文本）。客户端以 Cookie + 网页端签名直连 <code>api.zsxq.com</code>，保存后会写入百度网盘 <code>.db/知识星球/config.json</code>，本机保留缓存副本。
+                    {overview?.configured ? ' 当前已配置 Token，粘贴新的 Token 或扫码登录以更换。' : ''}
                 </div>
                 <TextField
                     className="jt-input"
@@ -1551,7 +1609,7 @@ export default function ZsxqPage({onNavigate}) {
                             color="error"
                             size="small"
                             onClick={askClearConfig}
-                            disabled={configSaving}
+                            disabled={configSaving || qrLoginBusy}
                         >
                             清除 Token
                         </Button>

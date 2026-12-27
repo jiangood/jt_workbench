@@ -15,6 +15,7 @@ mod tts_service;
 mod update;
 mod update_service;
 mod zsxq;
+mod zsxq_login;
 mod audio_engine;
 
 use serde_json::json;
@@ -79,7 +80,8 @@ pub fn run() {
         .plugin(music_service::init())
         .plugin(tts_service::init())
         .plugin(update_service::init())
-        .plugin(task_service::init());
+        .plugin(task_service::init())
+        .plugin(zsxq_login::init());
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     builder
@@ -233,6 +235,7 @@ pub fn run() {
             zsxq::zsxq_status,
             zsxq::zsxq_cloud_pull,
             zsxq::zsxq_save_config,
+            zsxq::zsxq_qr_login,
             zsxq::zsxq_clear_config,
             zsxq::zsxq_clear_data,
             zsxq::zsxq_feed,

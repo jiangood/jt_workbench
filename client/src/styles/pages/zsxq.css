@@ -111,6 +111,10 @@
 .zsxq-setup h3 { margin: 0 0 8px; font-size: 16px; }
 .zsxq-setup-steps { margin: 0 0 12px; padding-left: 18px; font-size: 13px; line-height: 1.8; }
 .zsxq-cookie-hint { margin-bottom: 8px; line-height: 1.6; }
+.zsxq-qr-login { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; margin: 4px 0 12px; }
+.zsxq-qr-login .field-hint { flex: 1 1 220px; margin: 0; }
+.zsxq-login-divider { display: flex; align-items: center; gap: 10px; margin: 14px 0 10px; font-size: 12px; color: var(--muted); }
+.zsxq-login-divider::before, .zsxq-login-divider::after { content: ""; flex: 1; height: 1px; background: var(--border); }
 .zsxq-config-danger { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
 @media (pointer: coarse), (max-width: 760px) {
     .zsxq-tabs .MuiToggleButton-root { min-height: 44px; }

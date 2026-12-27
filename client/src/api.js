@@ -154,6 +154,7 @@ export const api = {
     zsxqStatus: () => invoke('zsxq_status'),
     zsxqCloudPull: () => invoke('zsxq_cloud_pull'),
     zsxqSaveConfig: (token) => invoke('zsxq_save_config', {token}),
+    zsxqQrLogin: () => invoke('zsxq_qr_login'),
     zsxqClearConfig: () => invoke('zsxq_clear_config'),
     zsxqClearData: (groupId = null) => invoke('zsxq_clear_data', {groupId: groupId || null}),
     zsxqFeed: ({keyword = '', columnId = '', ownerOnly = false, sortAsc = false, page = 1, size = 20} = {}) =>

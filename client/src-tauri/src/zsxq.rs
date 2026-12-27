@@ -1,6 +1,8 @@
 use crate::task_service::{transfer_progress_text, BackgroundTask};
 use crate::{http, store};
-use md5::{Digest as Md5Digest, Md5};
+use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
+use aes::Aes128;
+use base64::Engine;
 use regex::Regex;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -18,14 +20,29 @@ use tauri::{AppHandle, Emitter};
 
 const BASE_URL: &str = "https://api.zsxq.com";
 const WEB_ORIGIN: &str = "https://wx.zsxq.com";
-/// 网页端当前前端版本（wx.zsxq.com 的 `td` 常量），普通接口的 x-version。
+/// 网页端当前前端版本（wx.zsxq.com 的 `td` 常量），/v2 普通接口的 x-version。
 const WEB_VERSION: &str = "2.102.0";
+/// 网页端 /v3 接口的 x-version（wx.zsxq.com 的 `nd` 常量）。
+const V3_X_VERSION: &str = "3.28.0";
 /// 附件下载地址接口走 App token，实测 2.83.0 可用，更高版本会命中 1059 风控。
 const APP_VERSION: &str = "2.83.0";
 const APP_UA: &str = "xiaomiquan/2.83.0 SDK/1.0.0";
-const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.7977.167 Safari/537.36";
-const SEC_CH_UA: &str = "\"Not?A_Brand\";v=\"24\", \"Chromium\";v=\"152\"";
+const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
+const SEC_CH_UA: &str = "\"Not.A/Brand\";v=\"24\", \"Chromium\";v=\"158\"";
+const ACCEPT_LANGUAGE: &str = "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7";
 const ABTEST_COOKIE: &str = "abtest_env=product";
+/// 网页端登录接口写入的 access token Cookie 名。
+const ACCESS_TOKEN_COOKIE: &str = "zsxq_access_token";
+/// 网页端登录接口使用的 RSA 公钥（PKCS#1 v1.5 加密临时 AES Key）。
+const LOGIN_PUBLIC_KEY: &str = "-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArbJvWdwi4w96rNjQQQTs
+qzMefjZVP5CrZ+5vNj/qG5zefzqZa9o87pAWzH3MG/HW+0k9DzHv33cxIk4yQcy6
+NJb/QuDCLYUoCjkoefa6rienCTruyYNFhFt/JCCTNd2UecS914cbr+5YKp81mPGj
+QuVBwu8akI7NVZLKe+vufhn0/sNeWzmn4v/kKWwsrWy1q+8LfKGidFiNMJtRDTHG
+kRDOKW8M8sIgNowp1ot/m00QB65j1B/rqAsTLod0bSe0W++v5SEkNh+XrEO9/d+c
+zsDOeUL+NqhO6+EPjwJVxHn0PnvgaNKQ51OpniNV9WLtEyjv/A674zot2zA9VEX/
+MwIDAQAB
+-----END PUBLIC KEY-----";
 /// 1059 原地重试成功后额外静默时长，避免紧接着的下一个请求再次命中。
 const RISK_RECOVERY_PAUSE_MS: u64 = 2000;
 const TOPICS_PER_PAGE: usize = 20;
@@ -55,6 +72,7 @@ const MAX_ARTICLE_IMAGES: usize = 120;
 
 static SYNC_RUNNING: AtomicBool = AtomicBool::new(false);
 static SYNC_CANCEL: AtomicBool = AtomicBool::new(false);
+static QR_LOGIN_RUNNING: AtomicBool = AtomicBool::new(false);
 static STORE_LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
 static IMAGE_CLIENT: OnceLock<Client> = OnceLock::new();
 static ACTIVE_TASK: OnceLock<Mutex<Option<Arc<BackgroundTask>>>> = OnceLock::new();
@@ -1364,12 +1382,6 @@ fn sha1_hex(input: &str) -> String {
     sha1_bytes(input.as_bytes())
 }
 
-fn md5_hex(input: &str) -> String {
-    let mut hasher = Md5::new();
-    Md5Digest::update(&mut hasher, input.as_bytes());
-    hex::encode(Md5Digest::finalize(hasher))
-}
-
 fn extract_access_token(cookie: &str) -> String {
     for part in cookie.split(';') {
         let item = part.trim();
@@ -1395,19 +1407,7 @@ fn normalize_token(raw: &str) -> String {
         .to_string()
 }
 
-fn device_id_for_token(token: &str) -> String {
-    let digest = md5_hex(&format!("jt-workbench-zsxq:{token}"));
-    format!(
-        "{}-{}-{}-{}-{}",
-        &digest[0..9],
-        &digest[9..13],
-        &digest[13..17],
-        &digest[17..21],
-        &digest[21..32]
-    )
-}
-
-fn zsxq_request_id() -> String {
+fn zsxq_uuid() -> String {
     let hex32: String = uuid::Uuid::new_v4().simple().to_string();
     format!(
         "{}-{}-{}-{}-{}",
@@ -1419,13 +1419,264 @@ fn zsxq_request_id() -> String {
     )
 }
 
+fn aduid_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(zsxq_dir(app)?.join("aduid"))
+}
+
+/// 与网页端 localStorage `XAduid` 一致：持久的随机设备标识，而不是由 Token 推导。
+fn load_or_create_aduid(app: &AppHandle) -> String {
+    if let Ok(path) = aduid_path(app) {
+        if let Ok(raw) = fs::read_to_string(&path) {
+            let value = raw.trim();
+            if !value.is_empty() {
+                return value.to_string();
+            }
+        }
+        let value = zsxq_uuid();
+        let _ = write_private(&path, value.as_bytes());
+        return value;
+    }
+    zsxq_uuid()
+}
+
+fn zsxq_request_id() -> String {
+    zsxq_uuid()
+}
+
 /// 与网页端一致：SHA1(完整 URL + " " + 秒级时间戳 + " " + x-request-id) 的小写十六进制。
 fn zsxq_signature(url: &str, timestamp: &str, request_id: &str) -> String {
     sha1_hex(&format!("{url} {timestamp} {request_id}"))
 }
 
 fn zsxq_cookie_header(token: &str) -> String {
-    format!("{ABTEST_COOKIE}; zsxq_access_token={token}")
+    format!("{ABTEST_COOKIE}; {ACCESS_TOKEN_COOKIE}={token}")
+}
+
+fn api_version_for_path(path: &str) -> &'static str {
+    if path.contains("/v3/") || path.starts_with("/v3/") {
+        V3_X_VERSION
+    } else {
+        WEB_VERSION
+    }
+}
+
+fn cookie_value_from_set_cookie(header: &str, name: &str) -> Option<String> {
+    let first = header.split(';').next()?.trim();
+    let (key, value) = first.split_once('=')?;
+    if key.trim() == name {
+        let cleaned = value.trim().trim_matches('"');
+        if !cleaned.is_empty() {
+            return Some(cleaned.to_string());
+        }
+    }
+    None
+}
+
+fn random_aes_secret() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    getrandom::getrandom(&mut bytes).map_err(|e| format!("生成随机密钥失败：{e}"))?;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(encoded[..16].to_string())
+}
+
+fn rsa_encrypt_login_key(secret: &str) -> Result<String, String> {
+    use rsa::pkcs8::DecodePublicKey;
+    use rsa::{Pkcs1v15Encrypt, RsaPublicKey};
+    let public_key = RsaPublicKey::from_public_key_pem(LOGIN_PUBLIC_KEY)
+        .map_err(|e| format!("加载知识星球登录公钥失败：{e}"))?;
+    let mut rng = rand_core::OsRng;
+    let encrypted = public_key
+        .encrypt(&mut rng, Pkcs1v15Encrypt, secret.as_bytes())
+        .map_err(|e| format!("加密登录密钥失败：{e}"))?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(encrypted))
+}
+
+fn aes_cbc_encrypt_base64(plain: &[u8], key: &[u8], iv: &[u8]) -> Result<String, String> {
+    if key.len() != 16 || iv.len() != 16 {
+        return Err("登录加密密钥长度错误".into());
+    }
+    let cipher = Aes128::new_from_slice(key).map_err(|_| "初始化登录加密器失败".to_string())?;
+    let pad_len = 16 - (plain.len() % 16);
+    let mut data = Vec::with_capacity(plain.len() + pad_len);
+    data.extend_from_slice(plain);
+    data.resize(plain.len() + pad_len, pad_len as u8);
+    let mut prev = [0u8; 16];
+    prev.copy_from_slice(iv);
+    let mut out = Vec::with_capacity(data.len());
+    for chunk in data.chunks_exact(16) {
+        let mut block = [0u8; 16];
+        for i in 0..16 {
+            block[i] = chunk[i] ^ prev[i];
+        }
+        let mut block_obj = aes::Block::clone_from_slice(&block);
+        cipher.encrypt_block(&mut block_obj);
+        out.extend_from_slice(&block_obj);
+        prev.copy_from_slice(&block_obj);
+    }
+    Ok(base64::engine::general_purpose::STANDARD.encode(out))
+}
+
+fn aes_cbc_decrypt_base64(text: &str, key: &[u8], iv: &[u8]) -> Result<Vec<u8>, String> {
+    if key.len() != 16 || iv.len() != 16 {
+        return Err("登录解密密钥长度错误".into());
+    }
+    let cipher = Aes128::new_from_slice(key).map_err(|_| "初始化登录解密器失败".to_string())?;
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(text.trim())
+        .map_err(|e| format!("解析登录响应失败：{e}"))?;
+    if data.is_empty() || data.len() % 16 != 0 {
+        return Err("登录响应密文长度错误".into());
+    }
+    let mut prev = [0u8; 16];
+    prev.copy_from_slice(iv);
+    let mut out = Vec::with_capacity(data.len());
+    for chunk in data.chunks_exact(16) {
+        let mut block_obj = aes::Block::clone_from_slice(chunk);
+        cipher.decrypt_block(&mut block_obj);
+        for i in 0..16 {
+            out.push(block_obj[i] ^ prev[i]);
+        }
+        prev.copy_from_slice(chunk);
+    }
+    let pad_len = *out.last().ok_or_else(|| "登录响应内容为空".to_string())? as usize;
+    if pad_len == 0 || pad_len > 16 || pad_len > out.len() {
+        return Err("登录响应填充校验失败".into());
+    }
+    let target = out.len() - pad_len;
+    if out[target..].iter().any(|value| *value as usize != pad_len) {
+        return Err("登录响应填充校验失败".into());
+    }
+    out.truncate(target);
+    Ok(out)
+}
+
+/// 与网页端 /load 页面一致：用微信授权 code 调用加密的 `POST /v3/access_tokens` 换取 access token。
+async fn exchange_wechat_login_code(
+    app: &AppHandle,
+    code: &str,
+) -> Result<(String, Option<String>), String> {
+    let url = format!("{BASE_URL}/v3/access_tokens");
+    let key = random_aes_secret()?;
+    let iv = random_aes_secret()?;
+    let x_key = rsa_encrypt_login_key(&key)?;
+    let x_iv = base64::engine::general_purpose::STANDARD.encode(iv.as_bytes());
+    let payload = json!({
+        "req_data": {
+            "client": "DWeb",
+            "wechat": {
+                "auth": {
+                    "appid": crate::zsxq_login::WECHAT_APPID,
+                    "code": code,
+                }
+            }
+        }
+    });
+    let plain = serde_json::to_vec(&payload)
+        .map_err(|e| format!("序列化知识星球登录参数失败：{e}"))?;
+    let body = aes_cbc_encrypt_base64(&plain, key.as_bytes(), iv.as_bytes())?;
+    let timestamp = (now_ms() / 1000).to_string();
+    let request_id = zsxq_request_id();
+    let signature = zsxq_signature(&url, &timestamp, &request_id);
+    let adduid = load_or_create_aduid(app);
+    let client = http::client_builder(BROWSER_UA)
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("创建知识星球登录客户端失败：{e}"))?;
+    let response = client
+        .post(&url)
+        .header("Accept", "application/json, text/plain, */*")
+        .header("Accept-Language", ACCEPT_LANGUAGE)
+        .header("Content-Type", "text/plain")
+        .header("User-Agent", BROWSER_UA)
+        .header("Origin", WEB_ORIGIN)
+        .header("Referer", format!("{WEB_ORIGIN}/"))
+        .header("sec-ch-ua", SEC_CH_UA)
+        .header("sec-ch-ua-mobile", "?0")
+        .header("sec-ch-ua-platform", "\"Windows\"")
+        .header("sec-fetch-dest", "empty")
+        .header("sec-fetch-mode", "cors")
+        .header("sec-fetch-site", "same-site")
+        .header("priority", "u=1, i")
+        .header("x-request-id", &request_id)
+        .header("x-version", V3_X_VERSION)
+        .header("x-aduid", &adduid)
+        .header("x-timestamp", &timestamp)
+        .header("x-signature", &signature)
+        .header("x-key", &x_key)
+        .header("x-iv", &x_iv)
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| format!("知识星球登录请求失败：{e}"))?;
+    let status = response.status();
+    let mut token = String::new();
+    for value in response.headers().get_all("set-cookie") {
+        if let Ok(raw) = value.to_str() {
+            if let Some(found) = cookie_value_from_set_cookie(raw, ACCESS_TOKEN_COOKIE) {
+                token = found;
+            }
+        }
+    }
+    let text = response
+        .text()
+        .await
+        .map_err(|e| format!("读取知识星球登录响应失败：{e}"))?;
+    let decoded = match aes_cbc_decrypt_base64(&text, key.as_bytes(), iv.as_bytes()) {
+        Ok(bytes) => String::from_utf8(bytes)
+            .map_err(|e| format!("知识星球登录响应编码错误：{e}"))?,
+        Err(decrypt_err) => {
+            if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                value.to_string()
+            } else {
+                return Err(format!(
+                    "知识星球登录响应解析失败（HTTP {}）：{decrypt_err}",
+                    status.as_u16()
+                ));
+            }
+        }
+    };
+    let data: Value = serde_json::from_str(&decoded)
+        .map_err(|e| format!("知识星球登录响应解析失败（HTTP {}）：{e}", status.as_u16()))?;
+    if data.get("succeeded").and_then(Value::as_bool) != Some(true) {
+        let code = data
+            .get("code")
+            .and_then(Value::as_i64)
+            .unwrap_or(status.as_u16() as i64);
+        let info = json_text(&data, "info");
+        let error = json_text(&data, "error");
+        let message = if !info.is_empty() {
+            info
+        } else if !error.is_empty() {
+            error
+        } else {
+            format!("知识星球登录失败（code={code}）")
+        };
+        return Err(message);
+    }
+    if token.is_empty() {
+        for pointer in [
+            "/resp_data/access_token",
+            "/resp_data/token",
+            "/access_token",
+            "/token",
+        ] {
+            if let Some(value) = data.pointer(pointer).and_then(Value::as_str) {
+                let cleaned = value.trim();
+                if !cleaned.is_empty() {
+                    token = cleaned.to_string();
+                    break;
+                }
+            }
+        }
+    }
+    if token.is_empty() {
+        return Err("知识星球登录成功，但响应中未返回 access_token".into());
+    }
+    let user_name = data
+        .pointer("/resp_data/user/name")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    Ok((token, user_name))
 }
 
 /// 把科学计数法字符串按十进制位精确展开为整数串，不经过 f64，避免超过 2^53 的 Long ID 丢精度。
@@ -2202,7 +2453,7 @@ struct ApiClient {
 }
 
 impl ApiClient {
-    fn new(token: &str) -> Result<Self, ZsxqApiError> {
+    fn new(token: &str, device_id: String) -> Result<Self, ZsxqApiError> {
         let token = normalize_token(token);
         if token.is_empty() {
             return Err(ZsxqApiError::new(401, "未配置知识星球 Token，无法鉴权知识星球请求"));
@@ -2213,7 +2464,7 @@ impl ApiClient {
             .build()
             .map_err(|e| ZsxqApiError::new(0, format!("创建请求客户端失败：{e}")))?;
         Ok(Self {
-            device_id: device_id_for_token(&token),
+            device_id,
             token,
             retry_count: 3,
             retry_pause_secs: 3,
@@ -2278,7 +2529,7 @@ impl ApiClient {
                 self.client
                     .get(url.clone())
                     .header("Accept", "application/json, text/plain, */*")
-                    .header("Accept-Language", "zh-CN")
+                    .header("Accept-Language", ACCEPT_LANGUAGE)
                     .header("User-Agent", BROWSER_UA)
                     .header("Origin", WEB_ORIGIN)
                     .header("Referer", format!("{WEB_ORIGIN}/"))
@@ -2290,7 +2541,7 @@ impl ApiClient {
                     .header("sec-fetch-site", "same-site")
                     .header("priority", "u=1, i")
                     .header("x-request-id", &request_id)
-                    .header("x-version", WEB_VERSION)
+                    .header("x-version", api_version_for_path(path))
                     .header("x-aduid", &self.device_id)
                     .header("x-timestamp", &timestamp)
                     .header("x-signature", &signature)
@@ -3487,20 +3738,19 @@ pub async fn zsxq_cloud_pull(app: AppHandle) -> Result<Value, String> {
     result
 }
 
-#[tauri::command]
-pub async fn zsxq_save_config(app: AppHandle, token: String) -> Result<Value, String> {
-    let raw = normalize_token(&token);
+async fn save_config_and_cloud(app: &AppHandle, token: &str) -> Result<Value, String> {
+    let raw = normalize_token(token);
     if raw.is_empty() {
         return Err("请输入知识星球 Token".into());
     }
     let saved_at = now_ms();
-    save_local_config(&app, &raw, saved_at)?;
+    save_local_config(app, &raw, saved_at)?;
     let mut cloud_error: Option<String> = None;
     let mut cloud_synced = false;
-    if baidu_authorized(&app) {
+    if baidu_authorized(app) {
         let payload = json!({"token": raw, "updatedAt": saved_at});
         match serde_json::to_vec(&payload) {
-            Ok(bytes) => match cloud_write(&app, CLOUD_CONFIG_PATH, &bytes).await {
+            Ok(bytes) => match cloud_write(app, CLOUD_CONFIG_PATH, &bytes).await {
                 Ok(()) => cloud_synced = true,
                 Err(err) => cloud_error = Some(format!("Token 已保存到本机，但同步到网盘失败：{err}")),
             },
@@ -3509,10 +3759,46 @@ pub async fn zsxq_save_config(app: AppHandle, token: String) -> Result<Value, St
     } else {
         cloud_error = Some("百度网盘未授权，Token 暂仅保存在本机".into());
     }
-    let mut status = zsxq_status(app)?;
+    let mut status = zsxq_status(app.clone())?;
     if let Some(obj) = status.as_object_mut() {
         obj.insert("cloudSynced".into(), json!(cloud_synced));
         obj.insert("cloudError".into(), json!(cloud_error));
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn zsxq_save_config(app: AppHandle, token: String) -> Result<Value, String> {
+    save_config_and_cloud(&app, &token).await
+}
+
+#[tauri::command]
+pub async fn zsxq_qr_login(app: AppHandle) -> Result<Value, String> {
+    struct QrLoginGuard;
+    impl Drop for QrLoginGuard {
+        fn drop(&mut self) {
+            QR_LOGIN_RUNNING.store(false, Ordering::SeqCst);
+        }
+    }
+    if QR_LOGIN_RUNNING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("已有扫码登录窗口正在等待确认".into());
+    }
+    let _guard = QrLoginGuard;
+    let mut state_bytes = [0u8; 16];
+    getrandom::getrandom(&mut state_bytes).map_err(|e| format!("生成登录状态失败：{e}"))?;
+    let state = hex::encode(state_bytes);
+    let qr_url = crate::zsxq_login::qrconnect_url(&state);
+    let code = crate::zsxq_login::open_qr_login(app.clone(), &qr_url, &state).await?;
+    let (token, user_name) = exchange_wechat_login_code(&app, &code).await?;
+    let mut status = save_config_and_cloud(&app, &token).await?;
+    if let Some(obj) = status.as_object_mut() {
+        obj.insert("loginMethod".into(), json!("qr"));
+        if let Some(name) = user_name {
+            obj.insert("loginUserName".into(), json!(name));
+        }
     }
     Ok(status)
 }
@@ -3855,7 +4141,8 @@ async fn sync_core(app: &AppHandle, backfill: bool) -> Result<Value, String> {
     if let Some(cooling) = cooldown_message(&meta) {
         return Ok(json!({"status": "COOLDOWN", "message": cooling}));
     }
-    let mut client = match ApiClient::new(&token) {
+    let device_id = load_or_create_aduid(app);
+    let mut client = match ApiClient::new(&token, device_id) {
         Ok(client) => client,
         Err(err) => {
             return Ok(json!({
@@ -4074,7 +4361,8 @@ pub async fn zsxq_sync_topic(app: AppHandle, topic_id: String) -> Result<Value, 
     if let Some(cooling) = cooldown_message(&meta) {
         return Ok(json!({"status": "COOLDOWN", "message": cooling}));
     }
-    let mut client = match ApiClient::new(&token) {
+    let device_id = load_or_create_aduid(&app);
+    let mut client = match ApiClient::new(&token, device_id) {
         Ok(client) => client,
         Err(err) => {
             return Ok(json!({
@@ -4311,7 +4599,8 @@ pub async fn zsxq_download_file(
             if token.is_empty() {
                 return Err("未配置知识星球 Token，无法下载附件".into());
             }
-            let mut client = ApiClient::new(&token).map_err(|e| e.message)?;
+            let device_id = load_or_create_aduid(&app);
+            let mut client = ApiClient::new(&token, device_id).map_err(|e| e.message)?;
             let url = client
                 .file_download_url(&file_id)
                 .await
@@ -4524,9 +4813,9 @@ mod tests {
         assert_eq!(normalize_token("Bearer token123"), "token123");
         assert_eq!(normalize_token(cookie), "token123");
         assert_eq!(zsxq_cookie_header("token123"), "abtest_env=product; zsxq_access_token=token123");
-        let device = device_id_for_token("token123");
+        let device = zsxq_uuid();
         assert_eq!(device.len(), 9 + 1 + 4 + 1 + 4 + 1 + 4 + 1 + 11);
-        assert_eq!(device, device_id_for_token("token123"));
+        assert_ne!(device, zsxq_uuid());
         let legacy = ZsxqConfig {
             token: String::new(),
             cookie: cookie.to_string(),
@@ -4543,6 +4832,43 @@ mod tests {
             "5f0a1b2c-3d4e-4f50-8a9b-0c1d2e3f4a5b",
         );
         assert_eq!(signature, "aaf00b3c83a2e096cada10165845f96ea967fece");
+    }
+
+    #[test]
+    fn api_versions_match_web_client() {
+        assert_eq!(api_version_for_path("/v2/groups"), "2.102.0");
+        assert_eq!(api_version_for_path("/v3/access_tokens"), "3.28.0");
+    }
+
+    #[test]
+    fn login_crypto_matches_web_protocol() {
+        let key = random_aes_secret().unwrap();
+        let iv = random_aes_secret().unwrap();
+        assert_eq!(key.len(), 16);
+        assert_eq!(iv.len(), 16);
+        let plain = br#"{"req_data":{"client":"DWeb","wechat":{"auth":{"appid":"wxa8d63c1238079ec4","code":"test"}}}}"#;
+        let encrypted = aes_cbc_encrypt_base64(plain, key.as_bytes(), iv.as_bytes()).unwrap();
+        let decrypted = aes_cbc_decrypt_base64(&encrypted, key.as_bytes(), iv.as_bytes()).unwrap();
+        assert_eq!(decrypted, plain);
+        let encrypted_key = rsa_encrypt_login_key(&key).unwrap();
+        let raw = base64::engine::general_purpose::STANDARD.decode(encrypted_key).unwrap();
+        assert_eq!(raw.len(), 256);
+    }
+
+    #[test]
+    fn set_cookie_token_parsing() {
+        assert_eq!(
+            cookie_value_from_set_cookie(
+                "zsxq_access_token=abc123; Path=/; HttpOnly; Domain=.zsxq.com",
+                ACCESS_TOKEN_COOKIE,
+            )
+            .as_deref(),
+            Some("abc123")
+        );
+        assert_eq!(
+            cookie_value_from_set_cookie("foo=bar; zsxq_access_token=abc", ACCESS_TOKEN_COOKIE),
+            None
+        );
     }
 
     #[test]
