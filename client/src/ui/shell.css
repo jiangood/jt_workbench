@@ -152,24 +152,6 @@
 .jt-mobile-header .jt-header-btn:hover { background: var(--panel-hover); color: var(--text); }
 .jt-sidebar .jt-header-btn.is-active,
 .jt-mobile-header .jt-header-btn.is-active { color: var(--accent); }
-.jt-shell .jt-connection-btn {
-    flex-shrink: 0;
-    min-height: 34px;
-    height: 34px;
-    margin: 0 0 0 4px;
-    padding: 0 10px;
-    gap: 7px;
-    border-radius: 999px;
-    background: transparent;
-    border: 1px solid var(--border);
-    color: var(--muted);
-    font-size: 12px;
-    font-weight: 500;
-    line-height: 1;
-    white-space: nowrap;
-}
-.jt-shell .jt-connection-btn:hover { background: var(--panel-hover); border-color: var(--border-strong); color: var(--text-soft); }
-
 /* ---------- 启动页 ---------- */
 .jt-splash { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; background: var(--bg); }
 .jt-splash-card {
@@ -234,7 +216,6 @@
         min-width: 40px;
         min-height: 40px;
     }
-    .jt-shell .jt-connection-btn { height: 38px; min-height: 38px; }
 }
 @media (max-width: 899px) and (prefers-color-scheme: dark) {
     .jt-shell .jt-mobile-header { background: rgba(23, 29, 26, 0.92); }
@@ -248,7 +229,6 @@
         min-width: 44px;
         min-height: 44px;
     }
-    .jt-shell .jt-connection-btn { height: 40px; min-height: 40px; }
 }
 
 @media (max-width: 600px) {

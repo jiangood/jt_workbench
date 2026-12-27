@@ -1,7 +1,6 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import AppBar from '@mui/material/AppBar';
 import Box from '@mui/material/Box';
-import Button from '@mui/material/Button';
 import CircularProgress from '@mui/material/CircularProgress';
 import Drawer from '@mui/material/Drawer';
 import IconButton from '@mui/material/IconButton';
@@ -408,16 +407,6 @@ export default function App() {
                                         hidden={playerOpen}
                                     />
                                     <BellButton active={page === 'reminders'} onClick={() => navigate('reminders')}/>
-                                    <Button
-                                        variant="text"
-                                        color="inherit"
-                                        className="jt-connection-btn"
-                                        onClick={openSettings}
-                                        aria-label={status.authorized ? '百度网盘已连接' : '尚未授权'}
-                                    >
-                                        <span className={`jt-status-dot ${status.authorized ? 'is-ok' : ''}`.trim()}/>
-                                        <span className="jt-connection-label">{status.authorized ? '已连接' : '未授权'}</span>
-                                    </Button>
                                 </div>
                             </div>
                         </Toolbar>
