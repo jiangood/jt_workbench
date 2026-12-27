@@ -30,7 +30,7 @@ npm run tauri build -- --debug --no-bundle        # 本地调试构建
 - 百度网盘配置、令牌保存在本机应用数据目录；设置页可选择「本机配置」（填写 AppKey / SecretKey）或「服务端配置」（填服务端地址与访问密码，从配置中心同步并缓存 AppKey / SecretKey / 产品名称；百度令牌仍在本机授权保存）；两种模式都可独立完成设备码授权，服务端不可用时客户端继续使用缓存配置运行。
 - 应用内更新下载统一走 Rust 侧加速：自动并发探测 GitHub 直连与镜像源（gh-proxy / ghfast / ghproxy.net / moeyy 等），按可用源分片并发下载（Android 6 连接、桌面 8 连接，失败自动切换源并续传）；下载后 Android 按 Release `.sha256` 校验，桌面端按 Tauri Updater 签名校验后再安装。
 - 用户数据位置：
-  - 统一 JSON 数据目录：`.db/`（`笔记/index.json`、`书籍/book-progress.json`、`提醒/reminders.json`、`鱼池/stocks.json`、`知识星球/config.json`、`知识星球/meta.json`、`知识星球/topics/<group>.json`）
+  - 统一 JSON 数据目录：`.db/`（`笔记/index.json`、`书籍/book-progress.json`、`提醒/reminders.json`、`鱼池/stocks.json`、`知识星球/config.json`、`知识星球/meta.json`、`知识星球/topics/<group>/<YYYY-MM>.json`）
   - 内容目录：笔记 `笔记/`、书籍 `书籍/` 与 `书籍/已读完/`、音乐 `音乐/`、知识星球图片 `知识星球图片/`
 - 鱼池行情由客户端 Rust 侧请求新浪/腾讯接口解析（避免 WebView CORS/Referer 限制），交易时段自动刷新；支持标签筛选、信号、编辑/停用/删除与 CSV 导出。
 

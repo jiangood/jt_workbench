@@ -19,11 +19,12 @@
 ## 网盘共享数据
 
 - `.db/知识星球/config.json`：共享的知识星球 Token（含 `token`、`updatedAt`；兼容旧 `cookie` 字段）。
-- `.db/知识星球/meta.json`：星球列表、专栏列表、话题数量、同步状态与风控状态（`riskUntil`、`riskStrikes`）。
-- `.db/知识星球/topics/<group>.json`：每个星球的话题/评论/附件元数据与图片文件名引用；合并导出时按 `updateTime` 保留较新内容。
+- `.db/知识星球/meta.json`：星球列表、专栏列表、话题数量、同步状态与风控状态（`riskUntil`、`riskStrikes`），以及按星球/月份的话题文件清单 `topicFiles`（`sha1`、`size`）与布局版本 `topicLayoutVersion`。
+- `.db/知识星球/topics/<group>/<YYYY-MM>.json`：每个星球按话题创建时间月份分桶保存的话题/评论/附件元数据与图片文件名引用；合并时按 `updateTime` 保留较新内容。客户端打开页面时只下载清单中变化的月份，同步时只上传有变化的月份。
+- 本机缓存：`zsxq/topics/<group>/<YYYY-MM>.json`、`zsxq/index/<group>/<YYYY-MM>.json`（轻量列表索引）、`zsxq/search/<group>/<YYYY-MM>.json`（搜索文本索引，按需加载）、`zsxq/topic-files.json`（本机月份文件校验清单）。旧版 `topics/<group>.json` 与 `index/<group>.json` 首次读取时自动拆分迁移为按月文件。
 - `知识星球图片/<sha1>.<ext>`：话题、回答、评论图片，按 URL 的 SHA-1 命名幂等存储。
 - `知识星球附件/<file_id>_<文件名>`：附件内容与元数据。
-- 兼容旧路径 `工作台数据/知识星球/`、`知识星球/.jt/` 作为读取来源，新写入统一落到 `.db/知识星球/`。
+- 兼容旧路径 `工作台数据/知识星球/`、`知识星球/.jt/` 及旧版单文件 `topics/<group>.json` 作为读取来源，新写入统一落到 `.db/知识星球/`；旧布局首次同步时会自动迁移为按月文件并写入 `topicLayoutVersion=2` 的网盘清单。
 
 ## 已知限制
 

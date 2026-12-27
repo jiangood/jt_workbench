@@ -34,7 +34,7 @@
 - 后台 worker 已恢复知识星球定时任务（`zsxqSync` 每 15 分钟增量并检测帖子删除状态、`zsxqCommentBackfill` 每 30 分钟评论回填、`zsxqBackfill` 每小时历史回填），并把结果合并导出到网盘 `.db/知识星球/meta.json`、`.db/知识星球/topics/<group>.json` 与 `知识星球图片/`；客户端需手动点击「同步」/「更多 → 历史回填」或「刷新」触发，不会自动同步；
 - 客户端「同步」拉取各星球最新话题与专栏列表/首屏（专栏默认 24 小时同步一次），「更多 → 历史回填」按游标向更早翻页补全历史话题与专栏，均支持「取消」；点击「刷新」会拉取网盘中的最新 Cookie 与数据并合并到本机缓存，打开页面不自动访问网盘；
 - 同步沿用服务端的风控策略：Token `authorization` + 固定设备号、请求间隔与随机抖动、1059/40001 原地退避重试、触发后风控冷却（240 分钟起逐次翻倍，最长 12 小时，更换 Token 自动清空冷却）；
-- 网盘数据：`.db/知识星球/config.json`（共享 Token，含 `token`、`updatedAt`，兼容旧 `cookie` 字段）、`.db/知识星球/meta.json`（星球/专栏/游标/风控状态）、`.db/知识星球/topics/<group>.json`（话题/评论/附件元数据）、`知识星球图片/<sha1>.<ext>`（图片）；本机缓存：`zsxq/meta.json`、`zsxq/topics/<group>.json`、`zsxq/index/<group>.json`（列表轻量索引）、`zsxq/media/images/`、`zsxq/media/files/`（附件按需下载缓存）、`music/index.json`（音乐曲库轻量索引与音频标签缓存）、`music/`（音乐音频与歌词缓存）；
+- 网盘数据：`.db/知识星球/config.json`（共享 Token，含 `token`、`updatedAt`，兼容旧 `cookie` 字段）、`.db/知识星球/meta.json`（星球/专栏/游标/风控状态/按月份文件清单 `topicFiles`）、`.db/知识星球/topics/<group>/<YYYY-MM>.json`（按创建月份分桶的话题/评论/附件元数据，版本 `topicLayoutVersion=2`）、`知识星球图片/<sha1>.<ext>`（图片）；本机缓存：`zsxq/meta.json`、`zsxq/topics/<group>/<YYYY-MM>.json`、`zsxq/index/<group>/<YYYY-MM>.json`（轻量列表索引）、`zsxq/search/<group>/<YYYY-MM>.json`（搜索索引）、`zsxq/topic-files.json`（本机月份文件清单）、`zsxq/media/images/`、`zsxq/media/files/`（附件按需下载缓存）、`music/index.json`（音乐曲库轻量索引与音频标签缓存）、`music/`（音乐音频与歌词缓存）；旧版单文件 `topics/<group>.json` 与 `index/<group>.json` 首次读取自动拆分迁移；
 - 支持在帖子详情中软删除（仅隐藏不再展示，正文评论保留在本机）与单帖重新同步。
 
 ## 百度授权配置

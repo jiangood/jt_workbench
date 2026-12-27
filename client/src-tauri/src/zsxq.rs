@@ -220,7 +220,7 @@ struct Column {
     last_sync_at: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct TopicFile {
     #[serde(default)]
@@ -235,7 +235,7 @@ struct TopicFile {
     source_create_time: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct Comment {
     #[serde(default)]
@@ -254,7 +254,7 @@ struct Comment {
     source_create_time: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct Topic {
     #[serde(default)]
@@ -362,12 +362,32 @@ struct ZsxqMeta {
     risk_until: i64,
     #[serde(default)]
     risk_strikes: i64,
+    #[serde(default)]
+    topic_files: BTreeMap<String, BTreeMap<String, TopicFileStamp>>,
+    #[serde(default)]
+    topic_layout_version: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TopicFileStamp {
+    #[serde(default)]
+    sha1: String,
+    #[serde(default)]
+    size: u64,
+}
+
+fn stamp_for_bytes(bytes: &[u8]) -> TopicFileStamp {
+    TopicFileStamp {
+        sha1: sha1_bytes(bytes),
+        size: bytes.len() as u64,
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct TopicsFile {
+struct LocalTopicFiles {
     #[serde(default)]
-    topics: BTreeMap<String, Topic>,
+    groups: BTreeMap<String, BTreeMap<String, TopicFileStamp>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -412,8 +432,6 @@ struct TopicIndexEntry {
     #[serde(default)]
     has_article_content: bool,
     #[serde(default)]
-    search_text: String,
-    #[serde(default)]
     source_create_time: String,
     #[serde(default)]
     likes_count: i64,
@@ -439,20 +457,24 @@ struct TopicIndexEntry {
     update_time: i64,
 }
 
+fn topic_search_text(topic: &Topic) -> String {
+    let article_text = topic
+        .article_content
+        .as_deref()
+        .map(strip_html)
+        .unwrap_or_default();
+    let text = format!(
+        "{}\n{}\n{}",
+        topic.digest,
+        topic.article_title.clone().unwrap_or_default(),
+        article_text
+    )
+    .to_lowercase();
+    truncate_chars(&text, 12000)
+}
+
 impl TopicIndexEntry {
     fn from_topic(topic: &Topic) -> Self {
-        let article_text = topic
-            .article_content
-            .as_deref()
-            .map(strip_html)
-            .unwrap_or_default();
-        let search_text = format!(
-            "{}\n{}\n{}",
-            topic.digest,
-            topic.article_title.clone().unwrap_or_default(),
-            article_text
-        )
-        .to_lowercase();
         Self {
             topic_id: topic.topic_id.clone(),
             group_id: topic.group_id.clone(),
@@ -477,7 +499,6 @@ impl TopicIndexEntry {
                 .as_deref()
                 .map(|s| !s.trim().is_empty())
                 .unwrap_or(false),
-            search_text: truncate_chars(&search_text, 12000),
             source_create_time: topic.source_create_time.clone(),
             likes_count: topic.likes_count,
             topic_type: topic.topic_type.clone(),
@@ -514,6 +535,12 @@ impl TopicIndexEntry {
 struct GroupIndexFile {
     #[serde(default)]
     topics: BTreeMap<String, TopicIndexEntry>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct SearchFile {
+    #[serde(default)]
+    texts: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -706,6 +733,33 @@ fn cloud_topic_path(group_id: &str) -> String {
     format!("{CLOUD_TOPICS_PREFIX}{}.json", group_key(group_id))
 }
 
+fn cloud_month_topic_path(group_id: &str, month: &str) -> String {
+    format!(
+        "{CLOUD_TOPICS_PREFIX}{}/{}.json",
+        group_key(group_id),
+        month_key_filter(month)
+    )
+}
+
+fn month_key_filter(month: &str) -> String {
+    let cleaned: String = month
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() || cleaned.len() > 32 {
+        "unknown".to_string()
+    } else {
+        cleaned
+    }
+}
+
 fn previous_cloud_topic_path(group_id: &str) -> String {
     format!("{PREVIOUS_CLOUD_TOPICS_PREFIX}{}.json", group_key(group_id))
 }
@@ -831,6 +885,33 @@ fn merge_topic(local: Topic, remote: Topic) -> Topic {
     merged
 }
 
+fn merge_topics_into(
+    local: &mut BTreeMap<String, Topic>,
+    remote: BTreeMap<String, Topic>,
+) -> usize {
+    let mut updated = 0usize;
+    for (tid, mut remote_topic) in remote {
+        if remote_topic.topic_id.is_empty() {
+            remote_topic.topic_id = tid.clone();
+        }
+        remote_topic.topic_id = tid.clone();
+        match local.get(&tid).cloned() {
+            Some(local_topic) => {
+                let merged = merge_topic(local_topic.clone(), remote_topic);
+                if merged != local_topic {
+                    local.insert(tid, merged);
+                    updated += 1;
+                }
+            }
+            None => {
+                local.insert(tid, remote_topic);
+                updated += 1;
+            }
+        }
+    }
+    updated
+}
+
 fn merge_meta(local: &mut ZsxqMeta, remote: ZsxqMeta) {
     for group in remote.groups {
         if group.id.trim().is_empty() {
@@ -874,6 +955,58 @@ fn merge_meta(local: &mut ZsxqMeta, remote: ZsxqMeta) {
     } else if remote.risk_until == local.risk_until {
         local.risk_strikes = local.risk_strikes.max(remote.risk_strikes);
     }
+}
+
+async fn cloud_read_legacy_topic_file(
+    app: &AppHandle,
+    group_id: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    for rel in [
+        cloud_topic_path(group_id),
+        previous_cloud_topic_path(group_id),
+        legacy_cloud_topic_path(group_id),
+    ] {
+        if let Some(bytes) = cloud_read(app, &rel).await? {
+            return Ok(Some(bytes));
+        }
+    }
+    Ok(None)
+}
+
+async fn cloud_upload_month(
+    app: &AppHandle,
+    group_id: &str,
+    month: &str,
+) -> Result<TopicFileStamp, String> {
+    let month = month_key_filter(month);
+    let path = month_topic_path(app, group_id, &month)?;
+    if !path.is_file() {
+        return Err(format!("本机缺少话题月份文件：{group_id}/{month}"));
+    }
+    let bytes = fs::read(&path).map_err(|e| format!("读取本机帖子数据失败：{e}"))?;
+    let stamp = stamp_for_bytes(&bytes);
+    cloud_write(app, &cloud_month_topic_path(group_id, &month), &bytes).await?;
+    set_local_stamp(app, group_id, &month, stamp.clone())?;
+    Ok(stamp)
+}
+
+fn set_manifest_stamp(meta: &mut ZsxqMeta, group_id: &str, month: &str, stamp: TopicFileStamp) {
+    meta.topic_files
+        .entry(group_id.to_string())
+        .or_default()
+        .insert(month_key_filter(month), stamp);
+}
+
+fn apply_downloaded_month(
+    app: &AppHandle,
+    group_id: &str,
+    month: &str,
+    bytes: &[u8],
+) -> Result<(TopicFileStamp, usize), String> {
+    let topics = parse_topics_bytes(bytes)?;
+    let count = topics.len();
+    let stamp = write_month_bundle_raw(app, group_id, month, bytes, &topics)?;
+    Ok((stamp, count))
 }
 
 async fn cloud_pull_inner(app: &AppHandle) -> Result<Value, String> {
@@ -940,8 +1073,10 @@ async fn cloud_pull_inner(app: &AppHandle) -> Result<Value, String> {
 
     let mut updated_topics = 0usize;
     let mut pulled_groups = 0usize;
+    let mut downloaded_months = 0usize;
     let mut meta = load_meta(app)?;
-    match cloud_read_migrated(
+    let meta_failed;
+    let remote_meta: Option<ZsxqMeta> = match cloud_read_migrated(
         app,
         CLOUD_META_PATH,
         &[PREVIOUS_CLOUD_META_PATH, LEGACY_CLOUD_META_PATH],
@@ -949,96 +1084,353 @@ async fn cloud_pull_inner(app: &AppHandle) -> Result<Value, String> {
     .await
     {
         Ok(Some(bytes)) => match serde_json::from_slice::<ZsxqMeta>(&bytes) {
-            Ok(remote_meta) => {
-                let mut group_ids: Vec<String> = Vec::new();
-                for group in &remote_meta.groups {
-                    if !group.id.trim().is_empty() && !group_ids.contains(&group.id) {
-                        group_ids.push(group.id.clone());
+            Ok(parsed) => {
+                meta_failed = false;
+                Some(parsed)
+            }
+            Err(err) => {
+                errors.push(format!("网盘元数据格式错误：{err}"));
+                meta_failed = true;
+                None
+            }
+        },
+        Ok(None) => {
+            meta_failed = false;
+            None
+        }
+        Err(err) => {
+            errors.push(format!("读取网盘元数据失败：{err}"));
+            meta_failed = true;
+            None
+        }
+    };
+
+    let mut group_ids = collect_group_ids(&meta);
+    if let Some(remote) = &remote_meta {
+        for gid in collect_group_ids(remote) {
+            if !group_ids.contains(&gid) {
+                group_ids.push(gid);
+            }
+        }
+    }
+    for gid in &group_ids {
+        if let Err(err) = ensure_group_ready(app, gid) {
+            errors.push(format!("迁移本机旧版话题数据失败：{err}"));
+        }
+    }
+    meta = load_meta(app)?;
+    let remote_topic_files = remote_meta
+        .as_ref()
+        .map(|value| value.topic_files.clone())
+        .unwrap_or_default();
+    let remote_layout_authoritative = remote_meta
+        .as_ref()
+        .map(|value| value.topic_layout_version >= 2)
+        .unwrap_or(false)
+        || !remote_topic_files.is_empty();
+    let previous_manifest = meta.topic_files.clone();
+    let mut pending_uploads: Vec<(String, String)> = Vec::new();
+
+    if !meta_failed {
+        for gid in &group_ids {
+            if gid.trim().is_empty() {
+                continue;
+            }
+            let local_months = list_topic_months(app, gid)?;
+            let remote_months = remote_topic_files.get(gid).cloned().unwrap_or_default();
+            let known_months = meta.topic_files.get(gid).cloned().unwrap_or_default();
+            let mut group_pulled = false;
+
+            if remote_months.is_empty() {
+                if remote_layout_authoritative {
+                    if !known_months.is_empty() {
+                        // 网盘已按新布局清空该星球数据，同步删除本机缓存，避免再次回传。
+                        if let Ok(dir) = group_topics_dir(app, gid) {
+                            let _ = fs::remove_dir_all(dir);
+                        }
+                        if let Ok(path) = legacy_topic_file_path(app, gid) {
+                            let _ = fs::remove_file(path);
+                        }
+                        if let Ok(dir) = group_index_dir(app, gid) {
+                            let _ = fs::remove_dir_all(dir);
+                        }
+                        if let Ok(path) = index_dir(app).map(|dir| dir.join(format!("{}.json", group_key(gid)))) {
+                            let _ = fs::remove_file(path);
+                        }
+                        if let Ok(dir) = group_search_dir(app, gid) {
+                            let _ = fs::remove_dir_all(dir);
+                        }
+                        let _ = remove_local_group_stamps(app, gid);
+                        meta.topic_counts.remove(gid);
+                        meta.topic_files.remove(gid);
+                        cache_clear();
                     }
-                }
-                for gid in remote_meta.topic_counts.keys().chain(remote_meta.cursors.keys()) {
-                    if !gid.trim().is_empty() && !group_ids.contains(gid) {
-                        group_ids.push(gid.clone());
-                    }
-                }
-                for column in &remote_meta.columns {
-                    if !column.group_id.trim().is_empty() && !group_ids.contains(&column.group_id) {
-                        group_ids.push(column.group_id.clone());
-                    }
-                }
-                for gid in &group_ids {
-                    let previous_topic = previous_cloud_topic_path(gid);
-                    let legacy_topic = legacy_cloud_topic_path(gid);
-                    match cloud_read_migrated(
-                        app,
-                        &cloud_topic_path(gid),
-                        &[&previous_topic, &legacy_topic],
-                    )
-                    .await
-                    {
-                        Ok(Some(topic_bytes)) => {
-                            match serde_json::from_slice::<TopicsFile>(&topic_bytes) {
-                                Ok(remote_file) => {
-                                    let mut local_topics = load_group_topics(app, gid)?;
-                                    let mut changed = false;
-                                    for (tid, remote_topic) in remote_file.topics {
-                                        let mut remote_topic = remote_topic;
-                                        if remote_topic.topic_id.is_empty() {
-                                            remote_topic.topic_id = tid.clone();
-                                        }
-                                        remote_topic.topic_id = tid.clone();
-                                        match local_topics.get(&tid).cloned() {
-                                            Some(local_topic) => {
-                                                let merged = merge_topic(local_topic.clone(), remote_topic);
-                                                let old_value = serde_json::to_value(&local_topic).ok();
-                                                let new_value = serde_json::to_value(&merged).ok();
-                                                if old_value != new_value {
-                                                    local_topics.insert(tid, merged);
-                                                    updated_topics += 1;
-                                                    changed = true;
-                                                }
-                                            }
-                                            None => {
-                                                local_topics.insert(tid, remote_topic);
-                                                updated_topics += 1;
-                                                changed = true;
-                                            }
-                                        }
+                } else {
+                    match cloud_read_legacy_topic_file(app, gid).await {
+                        Ok(Some(legacy_bytes)) => match parse_topics_bytes(&legacy_bytes) {
+                            Ok(remote_topics) => {
+                                let mut by_month: BTreeMap<String, BTreeMap<String, Topic>> =
+                                    BTreeMap::new();
+                                for (tid, topic) in remote_topics {
+                                    let month = topic_month_key(&topic);
+                                    by_month.entry(month).or_default().insert(tid, topic);
+                                }
+                                for (month, remote_map) in by_month {
+                                    let path = month_topic_path(app, gid, &month)?;
+                                    let existed = path.is_file();
+                                    let mut local_map = if existed {
+                                        load_month_topics_uncached(app, gid, &month)?
+                                    } else {
+                                        BTreeMap::new()
+                                    };
+                                    let changed = merge_topics_into(&mut local_map, remote_map);
+                                    if changed > 0 || !existed {
+                                        write_month_bundle(app, gid, &month, &local_map)?;
                                     }
-                                    meta.topic_counts.insert(gid.clone(), local_topics.len());
-                                    if changed {
-                                        save_group_topics(app, &mut meta, gid, &local_topics)?;
-                                        pulled_groups += 1;
+                                    if changed > 0 {
+                                        updated_topics += changed;
+                                        group_pulled = true;
                                     }
                                 }
-                                Err(err) => errors.push(format!("网盘话题文件格式错误：{err}")),
                             }
-                        }
+                            Err(err) => errors.push(format!("网盘话题文件格式错误：{err}")),
+                        },
                         Ok(None) => {}
                         Err(err) => errors.push(format!("读取网盘话题失败：{err}")),
                     }
+                    for month in list_topic_months(app, gid)? {
+                        pending_uploads.push((gid.clone(), month));
+                    }
                 }
-                merge_meta(&mut meta, remote_meta);
-                save_meta(app, &meta)?;
-                emit_progress(
-                    app,
-                    json!({
-                        "stage": "cloud",
-                        "message": format!("已从网盘同步：{} 条话题（{} 个星球）", updated_topics, pulled_groups),
-                    }),
-                );
+            } else {
+                let mut months: Vec<String> = remote_months.keys().cloned().collect();
+                for month in &local_months {
+                    if !months.contains(month) {
+                        months.push(month.clone());
+                    }
+                }
+                months.sort();
+                for month in months {
+                    let remote_stamp = remote_months.get(&month).cloned();
+                    let known_stamp = known_months.get(&month).cloned();
+                    let path = month_topic_path(app, gid, &month)?;
+                    let local_exists = path.is_file();
+                    let local_stamp = if local_exists {
+                        local_stamp_for_month(app, gid, &month)?
+                    } else {
+                        None
+                    };
+                    match (remote_stamp, local_stamp) {
+                        (Some(rs), Some(ls)) => {
+                            if rs == ls {
+                                set_manifest_stamp(&mut meta, gid, &month, rs);
+                            } else {
+                                let local_dirty = known_stamp.as_ref() != Some(&ls);
+                                let remote_changed = known_stamp.as_ref() != Some(&rs);
+                                if remote_changed && !local_dirty {
+                                    match cloud_read(app, &cloud_month_topic_path(gid, &month)).await {
+                                        Ok(Some(bytes)) => {
+                                            match apply_downloaded_month(app, gid, &month, &bytes) {
+                                                Ok((stamp, count)) => {
+                                                    updated_topics += count;
+                                                    downloaded_months += 1;
+                                                    group_pulled = true;
+                                                    set_manifest_stamp(&mut meta, gid, &month, stamp);
+                                                }
+                                                Err(err) => errors.push(format!(
+                                                    "网盘话题月份文件格式错误（{gid}/{month}）：{err}"
+                                                )),
+                                            }
+                                        }
+                                        Ok(None) => errors.push(format!(
+                                            "网盘缺少话题月份文件（{gid}/{month}）"
+                                        )),
+                                        Err(err) => errors.push(format!(
+                                            "读取网盘话题月份失败（{gid}/{month}）：{err}"
+                                        )),
+                                    }
+                                } else if remote_changed && local_dirty {
+                                    match cloud_read(app, &cloud_month_topic_path(gid, &month)).await {
+                                        Ok(Some(bytes)) => match parse_topics_bytes(&bytes) {
+                                            Ok(remote_topics) => {
+                                                let mut local_map =
+                                                    load_month_topics_uncached(app, gid, &month)?;
+                                                let changed = merge_topics_into(&mut local_map, remote_topics);
+                                                if changed > 0 {
+                                                    write_month_bundle(app, gid, &month, &local_map)?;
+                                                    updated_topics += changed;
+                                                    group_pulled = true;
+                                                }
+                                                set_manifest_stamp(&mut meta, gid, &month, rs);
+                                            }
+                                            Err(err) => errors.push(format!(
+                                                "网盘话题月份文件格式错误（{gid}/{month}）：{err}"
+                                            )),
+                                        },
+                                        Ok(None) => errors.push(format!(
+                                            "网盘缺少话题月份文件（{gid}/{month}）"
+                                        )),
+                                        Err(err) => errors.push(format!(
+                                            "读取网盘话题月份失败（{gid}/{month}）：{err}"
+                                        )),
+                                    }
+                                } else if local_dirty {
+                                    // 本机有未同步修改，保留本地文件，等待同步/推送时上传。
+                                }
+                            }
+                        }
+                        (Some(rs), None) => {
+                            match cloud_read(app, &cloud_month_topic_path(gid, &month)).await {
+                                Ok(Some(bytes)) => match apply_downloaded_month(app, gid, &month, &bytes) {
+                                    Ok((stamp, count)) => {
+                                        updated_topics += count;
+                                        downloaded_months += 1;
+                                        group_pulled = true;
+                                        set_manifest_stamp(&mut meta, gid, &month, stamp);
+                                        let _ = rs;
+                                    }
+                                    Err(err) => errors.push(format!(
+                                        "网盘话题月份文件格式错误（{gid}/{month}）：{err}"
+                                    )),
+                                },
+                                Ok(None) => errors.push(format!(
+                                    "网盘缺少话题月份文件（{gid}/{month}）"
+                                )),
+                                Err(err) => errors.push(format!(
+                                    "读取网盘话题月份失败（{gid}/{month}）：{err}"
+                                )),
+                            }
+                        }
+                        (None, Some(_)) => {
+                            if known_stamp.is_some() {
+                                // 网盘清单已移除该月份（例如另一设备清空数据），同步清理本机缓存。
+                                if let Ok(path) = month_topic_path(app, gid, &month) {
+                                    let _ = fs::remove_file(path);
+                                }
+                                if let Ok(path) = month_index_path(app, gid, &month) {
+                                    let _ = fs::remove_file(path);
+                                }
+                                if let Ok(path) = month_search_path(app, gid, &month) {
+                                    let _ = fs::remove_file(path);
+                                }
+                                let _ = remove_local_month_stamp(app, gid, &month);
+                                cache_clear();
+                            } else {
+                                // 本机新增月份尚未推送到网盘，等待同步时上传。
+                            }
+                        }
+                        (None, None) => {}
+                    }
+                }
             }
-            Err(err) => errors.push(format!("网盘元数据格式错误：{err}")),
-        },
-        Ok(None) => {}
-        Err(err) => errors.push(format!("读取网盘元数据失败：{err}")),
+            if group_pulled {
+                pulled_groups += 1;
+            }
+        }
     }
-    let message = if updated_topics > 0 || config_changed {
+
+    let mut uploaded_months = 0usize;
+    let mut rollback_stamps: Vec<(String, String, Option<TopicFileStamp>)> = Vec::new();
+    for (gid, month) in pending_uploads {
+        let old_stamp = previous_manifest
+            .get(&gid)
+            .and_then(|months| months.get(&month))
+            .cloned();
+        match cloud_upload_month(app, &gid, &month).await {
+            Ok(stamp) => {
+                set_manifest_stamp(&mut meta, &gid, &month, stamp);
+                rollback_stamps.push((gid, month, old_stamp));
+                uploaded_months += 1;
+            }
+            Err(err) => errors.push(format!("上传网盘话题月份失败（{gid}/{month}）：{err}")),
+        }
+    }
+
+    if let Some(remote) = remote_meta {
+        let remote_layout_version = remote.topic_layout_version;
+        merge_meta(&mut meta, remote);
+        if remote_layout_authoritative || uploaded_months > 0 {
+            meta.topic_layout_version = remote_layout_version.max(2);
+        }
+        for gid in &group_ids {
+            let local_months = list_topic_months(app, gid)?;
+            if local_months.is_empty() {
+                meta.topic_counts.remove(gid);
+                continue;
+            }
+            let mut total = 0usize;
+            for month in local_months {
+                let path = month_index_path(app, gid, &month)?;
+                if let Ok(raw) = fs::read(&path) {
+                    if let Ok(file) = serde_json::from_slice::<GroupIndexFile>(&raw) {
+                        total += file.topics.len();
+                        continue;
+                    }
+                }
+                total += load_month_topics_uncached(app, gid, &month)?.len();
+            }
+            meta.topic_counts.insert(gid.clone(), total);
+        }
+        save_meta(app, &meta)?;
+        if uploaded_months > 0 {
+            let meta_bytes = serde_json::to_vec(&meta).map_err(|e| format!("序列化元数据失败：{e}"))?;
+            if let Err(err) = cloud_write(app, CLOUD_META_PATH, &meta_bytes).await {
+                errors.push(format!("上传网盘元数据失败：{err}"));
+                for (gid, month, old_stamp) in rollback_stamps {
+                    match old_stamp {
+                        Some(stamp) => set_manifest_stamp(&mut meta, &gid, &month, stamp),
+                        None => {
+                            if let Some(months) = meta.topic_files.get_mut(&gid) {
+                                months.remove(&month);
+                            }
+                        }
+                    }
+                }
+                let _ = save_meta(app, &meta);
+            }
+        }
+        if updated_topics > 0 || uploaded_months > 0 {
+            emit_progress(
+                app,
+                json!({
+                    "stage": "cloud",
+                    "message": format!(
+                        "已从网盘同步：{} 条话题（{} 个星球，下载 {} 个月份，上传 {} 个月份）",
+                        updated_topics, pulled_groups, downloaded_months, uploaded_months
+                    ),
+                }),
+            );
+        }
+    } else if uploaded_months > 0 {
+        meta.topic_layout_version = 2;
+        let meta_bytes = serde_json::to_vec(&meta).map_err(|e| format!("序列化元数据失败：{e}"))?;
+        if let Err(err) = cloud_write(app, CLOUD_META_PATH, &meta_bytes).await {
+            errors.push(format!("上传网盘元数据失败：{err}"));
+            for (gid, month, old_stamp) in rollback_stamps {
+                match old_stamp {
+                    Some(stamp) => set_manifest_stamp(&mut meta, &gid, &month, stamp),
+                    None => {
+                        if let Some(months) = meta.topic_files.get_mut(&gid) {
+                            months.remove(&month);
+                        }
+                    }
+                }
+            }
+            let _ = save_meta(app, &meta);
+        } else {
+            save_meta(app, &meta)?;
+        }
+    } else {
+        save_meta(app, &meta)?;
+    }
+
+    let message = if updated_topics > 0 || uploaded_months > 0 || config_changed {
         format!(
-            "已从网盘同步{}：更新 {} 条话题{}",
+            "已从网盘同步{}：更新 {} 条话题{}{}",
             if config_changed { " Token 与数据" } else { "数据" },
             updated_topics,
-            if pulled_groups > 0 { format!("（{} 个星球）", pulled_groups) } else { String::new() }
+            if pulled_groups > 0 { format!("（{} 个星球）", pulled_groups) } else { String::new() },
+            if uploaded_months > 0 { format!("，上传 {} 个月份", uploaded_months) } else { String::new() }
         )
     } else if errors.is_empty() {
         "网盘数据已是最新".to_string()
@@ -1049,6 +1441,8 @@ async fn cloud_pull_inner(app: &AppHandle) -> Result<Value, String> {
         "available": true,
         "configChanged": config_changed,
         "updatedTopics": updated_topics,
+        "downloadedMonths": downloaded_months,
+        "uploadedMonths": uploaded_months,
         "groups": pulled_groups,
         "errors": errors,
         "message": message,
@@ -1060,12 +1454,29 @@ async fn cloud_push_group(app: &AppHandle, group_id: &str) -> Result<bool, Strin
     if gid.is_empty() {
         return Ok(false);
     }
-    let path = topic_file_path(app, gid)?;
-    if !path.is_file() {
+    ensure_group_ready(app, gid)?;
+    let local_months = list_topic_months(app, gid)?;
+    if local_months.is_empty() {
         return Ok(false);
     }
-    let bytes = fs::read(&path).map_err(|e| format!("读取本机帖子数据失败：{e}"))?;
-    cloud_write(app, &cloud_topic_path(gid), &bytes).await?;
+    let mut meta = load_meta(app)?;
+    let known_months = meta.topic_files.get(gid).cloned().unwrap_or_default();
+    let mut uploaded = 0usize;
+    for month in local_months {
+        let Some(stamp) = local_stamp_for_month(app, gid, &month)? else {
+            continue;
+        };
+        if known_months.get(&month) == Some(&stamp) {
+            continue;
+        }
+        let stamp = cloud_upload_month(app, gid, &month).await?;
+        set_manifest_stamp(&mut meta, gid, &month, stamp);
+        uploaded += 1;
+    }
+    if uploaded > 0 {
+        meta.topic_layout_version = 2;
+        save_meta(app, &meta)?;
+    }
     Ok(true)
 }
 
@@ -1073,21 +1484,45 @@ async fn cloud_push_inner(app: &AppHandle, include_images: bool) -> Result<Value
     if !baidu_authorized(app) {
         return Ok(json!({"available": false, "skipped": true}));
     }
-    let meta = load_meta(app)?;
+    let initial_meta = load_meta(app)?;
+    let group_ids = collect_group_ids(&initial_meta);
+    let mut migrated = false;
+    for gid in &group_ids {
+        if let Ok(Some(_)) = migrate_legacy_group_file(app, gid) {
+            migrated = true;
+        }
+        ensure_group_ready(app, gid)?;
+    }
+    let mut meta = if migrated {
+        load_meta(app)?
+    } else {
+        initial_meta
+    };
+    let mut groups_uploaded = 0usize;
+    let mut months_uploaded = 0usize;
+    for gid in group_ids {
+        let local_months = list_topic_months(app, &gid)?;
+        if local_months.is_empty() {
+            continue;
+        }
+        groups_uploaded += 1;
+        let known_months = meta.topic_files.get(&gid).cloned().unwrap_or_default();
+        for month in local_months {
+            let Some(stamp) = local_stamp_for_month(app, &gid, &month)? else {
+                continue;
+            };
+            if known_months.get(&month) == Some(&stamp) {
+                continue;
+            }
+            let stamp = cloud_upload_month(app, &gid, &month).await?;
+            set_manifest_stamp(&mut meta, &gid, &month, stamp);
+            months_uploaded += 1;
+        }
+    }
+    meta.topic_layout_version = 2;
     let meta_bytes = serde_json::to_vec(&meta).map_err(|e| format!("序列化元数据失败：{e}"))?;
     cloud_write(app, CLOUD_META_PATH, &meta_bytes).await?;
-    let mut group_ids: Vec<String> = meta.groups.iter().map(|g| g.id.clone()).collect();
-    for gid in meta.topic_counts.keys() {
-        if !group_ids.contains(gid) {
-            group_ids.push(gid.clone());
-        }
-    }
-    let mut groups_uploaded = 0usize;
-    for gid in group_ids {
-        if cloud_push_group(app, &gid).await? {
-            groups_uploaded += 1;
-        }
-    }
+    save_meta(app, &meta)?;
     let mut images_uploaded = 0usize;
     if include_images {
         let mut pushed = load_pushed_images(app);
@@ -1127,6 +1562,7 @@ async fn cloud_push_inner(app: &AppHandle, include_images: bool) -> Result<Value
     Ok(json!({
         "available": true,
         "groups": groups_uploaded,
+        "months": months_uploaded,
         "images": images_uploaded,
     }))
 }
@@ -1142,9 +1578,13 @@ async fn cloud_push_meta(app: &AppHandle) -> Value {
     if !baidu_authorized(app) {
         return json!({"available": false, "skipped": true});
     }
-    match load_meta(app)
-        .and_then(|meta| serde_json::to_vec(&meta).map_err(|e| e.to_string()))
-    {
+    let result = load_meta(app).and_then(|mut meta| {
+        meta.topic_layout_version = 2;
+        let bytes = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
+        save_meta(app, &meta)?;
+        Ok(bytes)
+    });
+    match result {
         Ok(bytes) => match cloud_write(app, CLOUD_META_PATH, &bytes).await {
             Ok(()) => json!({"available": true}),
             Err(err) => json!({"available": true, "error": err}),
@@ -1214,8 +1654,16 @@ fn group_key(group_id: &str) -> String {
     }
 }
 
-fn topic_file_path(app: &AppHandle, group_id: &str) -> Result<PathBuf, String> {
+fn legacy_topic_file_path(app: &AppHandle, group_id: &str) -> Result<PathBuf, String> {
     Ok(topics_dir(app)?.join(format!("{}.json", group_key(group_id))))
+}
+
+fn group_topics_dir(app: &AppHandle, group_id: &str) -> Result<PathBuf, String> {
+    Ok(topics_dir(app)?.join(group_key(group_id)))
+}
+
+fn month_topic_path(app: &AppHandle, group_id: &str, month: &str) -> Result<PathBuf, String> {
+    Ok(group_topics_dir(app, group_id)?.join(format!("{}.json", month_key_filter(month))))
 }
 
 fn index_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -1224,17 +1672,131 @@ fn index_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn group_index_path(app: &AppHandle, group_id: &str) -> Result<PathBuf, String> {
-    Ok(index_dir(app)?.join(format!("{}.json", group_key(group_id))))
+fn group_index_dir(app: &AppHandle, group_id: &str) -> Result<PathBuf, String> {
+    Ok(index_dir(app)?.join(group_key(group_id)))
 }
 
-fn load_group_topics(app: &AppHandle, group_id: &str) -> Result<BTreeMap<String, Topic>, String> {
-    let path = topic_file_path(app, group_id)?;
-    if !path.is_file() {
-        return Ok(BTreeMap::new());
+fn month_index_path(app: &AppHandle, group_id: &str, month: &str) -> Result<PathBuf, String> {
+    Ok(group_index_dir(app, group_id)?.join(format!("{}.json", month_key_filter(month))))
+}
+
+fn search_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = zsxq_dir(app)?.join("search");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建知识星球搜索目录失败：{e}"))?;
+    Ok(dir)
+}
+
+fn group_search_dir(app: &AppHandle, group_id: &str) -> Result<PathBuf, String> {
+    Ok(search_dir(app)?.join(group_key(group_id)))
+}
+
+fn month_search_path(app: &AppHandle, group_id: &str, month: &str) -> Result<PathBuf, String> {
+    Ok(group_search_dir(app, group_id)?.join(format!("{}.json", month_key_filter(month))))
+}
+
+fn local_topic_files_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(zsxq_dir(app)?.join("topic-files.json"))
+}
+
+fn is_month_key(raw: &str) -> bool {
+    if raw == "unknown" {
+        return true;
     }
-    let raw = fs::read_to_string(&path).map_err(|e| format!("读取知识星球帖子缓存失败：{e}"))?;
-    let value: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    let bytes = raw.as_bytes();
+    if bytes.len() != 7 || bytes[4] != b'-' {
+        return false;
+    }
+    if !bytes[0..4].iter().all(|b| b.is_ascii_digit())
+        || !bytes[5..7].iter().all(|b| b.is_ascii_digit())
+    {
+        return false;
+    }
+    let month: u32 = raw[5..7].parse().unwrap_or(0);
+    (1..=12).contains(&month)
+}
+
+fn normalize_month_key(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 7 {
+        return None;
+    }
+    let candidate = &trimmed[..7];
+    if is_month_key(candidate) && candidate != "unknown" {
+        Some(candidate.to_string())
+    } else {
+        None
+    }
+}
+
+fn topic_month_from_time(source_create_time: &str, update_time: i64) -> String {
+    if let Some(month) = normalize_month_key(source_create_time) {
+        return month;
+    }
+    if update_time > 0 {
+        if let Some(dt) = chrono::DateTime::from_timestamp_millis(update_time) {
+            if let Some(tz) = chrono::FixedOffset::east_opt(8 * 3600) {
+                return dt.with_timezone(&tz).format("%Y-%m").to_string();
+            }
+        }
+    }
+    "unknown".to_string()
+}
+
+fn topic_month_key(topic: &Topic) -> String {
+    topic_month_from_time(&topic.source_create_time, topic.update_time)
+}
+
+fn list_topic_months(app: &AppHandle, group_id: &str) -> Result<Vec<String>, String> {
+    let dir = group_topics_dir(app, group_id)?;
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut months: Vec<String> = Vec::new();
+    let entries = fs::read_dir(&dir).map_err(|e| format!("读取知识星球月份目录失败：{e}"))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        if path.extension().and_then(|v| v.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|v| v.to_str()) else {
+            continue;
+        };
+        if is_month_key(stem) {
+            months.push(stem.to_string());
+        }
+    }
+    months.sort();
+    months.dedup();
+    Ok(months)
+}
+
+#[derive(Default)]
+struct ZsxqCache {
+    group_indexes: HashMap<String, Arc<BTreeMap<String, TopicIndexEntry>>>,
+    group_search: HashMap<String, Arc<BTreeMap<String, String>>>,
+    months: HashMap<(String, String), Arc<BTreeMap<String, Topic>>>,
+    month_order: Vec<(String, String)>,
+}
+
+fn zsxq_cache() -> &'static Mutex<ZsxqCache> {
+    static CACHE: OnceLock<Mutex<ZsxqCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(ZsxqCache::default()))
+}
+
+fn cache_clear() {
+    if let Ok(mut cache) = zsxq_cache().lock() {
+        cache.group_indexes.clear();
+        cache.group_search.clear();
+        cache.months.clear();
+        cache.month_order.clear();
+    }
+}
+
+fn parse_topics_bytes(bytes: &[u8]) -> Result<BTreeMap<String, Topic>, String> {
+    let value: Value = serde_json::from_slice(bytes).map_err(|e| format!("解析帖子数据失败：{e}"))?;
     let list = value
         .get("topics")
         .and_then(|v| v.as_object())
@@ -1256,97 +1818,526 @@ fn load_group_topics(app: &AppHandle, group_id: &str) -> Result<BTreeMap<String,
     Ok(out)
 }
 
-fn save_group_index(
+fn load_month_topics_uncached(
     app: &AppHandle,
     group_id: &str,
+    month: &str,
+) -> Result<BTreeMap<String, Topic>, String> {
+    let path = month_topic_path(app, group_id, month)?;
+    if !path.is_file() {
+        return Ok(BTreeMap::new());
+    }
+    let bytes = fs::read(&path).map_err(|e| format!("读取知识星球帖子缓存失败：{e}"))?;
+    parse_topics_bytes(&bytes)
+}
+
+fn load_month_topics_cached(
+    app: &AppHandle,
+    group_id: &str,
+    month: &str,
+) -> Result<Arc<BTreeMap<String, Topic>>, String> {
+    let key = (group_id.to_string(), month_key_filter(month));
+    {
+        if let Ok(cache) = zsxq_cache().lock() {
+            if let Some(found) = cache.months.get(&key) {
+                return Ok(found.clone());
+            }
+        }
+    }
+    let loaded = Arc::new(load_month_topics_uncached(app, group_id, &key.1)?);
+    if let Ok(mut cache) = zsxq_cache().lock() {
+        cache.months.insert(key.clone(), loaded.clone());
+        cache.month_order.retain(|item| item != &key);
+        cache.month_order.push(key);
+        while cache.month_order.len() > 3 {
+            let old = cache.month_order.remove(0);
+            cache.months.remove(&old);
+        }
+    }
+    Ok(loaded)
+}
+
+fn load_local_topic_files(app: &AppHandle) -> Result<LocalTopicFiles, String> {
+    let path = local_topic_files_path(app)?;
+    if !path.is_file() {
+        return Ok(LocalTopicFiles::default());
+    }
+    let bytes = match fs::read(&path) {
+        Ok(value) => value,
+        Err(_) => return Ok(LocalTopicFiles::default()),
+    };
+    Ok(serde_json::from_slice::<LocalTopicFiles>(&bytes).unwrap_or_default())
+}
+
+fn save_local_topic_files(app: &AppHandle, state: &LocalTopicFiles) -> Result<(), String> {
+    let raw = serde_json::to_vec(state).map_err(|e| format!("序列化本地话题清单失败：{e}"))?;
+    write_private(&local_topic_files_path(app)?, &raw)
+}
+
+fn local_stamp_for_month(
+    app: &AppHandle,
+    group_id: &str,
+    month: &str,
+) -> Result<Option<TopicFileStamp>, String> {
+    let month = month_key_filter(month);
+    let mut state = load_local_topic_files(app)?;
+    if let Some(stamp) = state
+        .groups
+        .get(group_id)
+        .and_then(|months| months.get(&month))
+    {
+        return Ok(Some(stamp.clone()));
+    }
+    let path = month_topic_path(app, group_id, &month)?;
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let bytes = fs::read(&path).map_err(|e| format!("读取知识星球帖子缓存失败：{e}"))?;
+    let stamp = stamp_for_bytes(&bytes);
+    state
+        .groups
+        .entry(group_id.to_string())
+        .or_default()
+        .insert(month, stamp.clone());
+    save_local_topic_files(app, &state)?;
+    Ok(Some(stamp))
+}
+
+fn set_local_stamp(
+    app: &AppHandle,
+    group_id: &str,
+    month: &str,
+    stamp: TopicFileStamp,
+) -> Result<(), String> {
+    let month = month_key_filter(month);
+    let mut state = load_local_topic_files(app)?;
+    state
+        .groups
+        .entry(group_id.to_string())
+        .or_default()
+        .insert(month, stamp);
+    save_local_topic_files(app, &state)
+}
+
+fn remove_local_group_stamps(app: &AppHandle, group_id: &str) -> Result<(), String> {
+    let mut state = load_local_topic_files(app)?;
+    if state.groups.remove(group_id).is_some() {
+        save_local_topic_files(app, &state)?;
+    }
+    Ok(())
+}
+
+fn remove_local_month_stamp(
+    app: &AppHandle,
+    group_id: &str,
+    month: &str,
+) -> Result<(), String> {
+    let month = month_key_filter(month);
+    let mut state = load_local_topic_files(app)?;
+    let mut changed = false;
+    if let Some(months) = state.groups.get_mut(group_id) {
+        if months.remove(&month).is_some() {
+            changed = true;
+        }
+        if months.is_empty() {
+            state.groups.remove(group_id);
+        }
+    }
+    if changed {
+        save_local_topic_files(app, &state)?;
+    }
+    Ok(())
+}
+
+fn build_month_index_and_search(
+    topics: &BTreeMap<String, Topic>,
+) -> (GroupIndexFile, SearchFile) {
+    let mut index = BTreeMap::new();
+    let mut texts = BTreeMap::new();
+    for (id, topic) in topics {
+        let mut entry = TopicIndexEntry::from_topic(topic);
+        if entry.topic_id.is_empty() {
+            entry.topic_id = id.clone();
+        }
+        index.insert(id.clone(), entry);
+        texts.insert(id.clone(), topic_search_text(topic));
+    }
+    (
+        GroupIndexFile { topics: index },
+        SearchFile { texts },
+    )
+}
+
+fn write_month_index_files(
+    app: &AppHandle,
+    group_id: &str,
+    month: &str,
     topics: &BTreeMap<String, Topic>,
 ) -> Result<(), String> {
-    let index: BTreeMap<String, TopicIndexEntry> = topics
-        .iter()
-        .map(|(id, topic)| (id.clone(), TopicIndexEntry::from_topic(topic)))
-        .collect();
-    let path = group_index_path(app, group_id)?;
-    let payload = GroupIndexFile { topics: index };
-    let raw = serde_json::to_vec(&payload).map_err(|e| format!("序列化帖子索引失败：{e}"))?;
-    let _guard = store_lock().lock().map_err(|_| "知识星球存储锁异常".to_string())?;
-    write_private(&path, &raw)
+    let (index, search) = build_month_index_and_search(topics);
+    let index_raw =
+        serde_json::to_vec(&index).map_err(|e| format!("序列化帖子索引失败：{e}"))?;
+    write_private(&month_index_path(app, group_id, month)?, &index_raw)?;
+    let search_raw =
+        serde_json::to_vec(&search).map_err(|e| format!("序列化帖子搜索索引失败：{e}"))?;
+    write_private(&month_search_path(app, group_id, month)?, &search_raw)?;
+    Ok(())
+}
+
+fn write_month_bundle_raw(
+    app: &AppHandle,
+    group_id: &str,
+    month: &str,
+    raw: &[u8],
+    topics: &BTreeMap<String, Topic>,
+) -> Result<TopicFileStamp, String> {
+    let month = month_key_filter(month);
+    write_private(&month_topic_path(app, group_id, &month)?, raw)?;
+    write_month_index_files(app, group_id, &month, topics)?;
+    let stamp = stamp_for_bytes(raw);
+    set_local_stamp(app, group_id, &month, stamp.clone())?;
+    cache_clear();
+    Ok(stamp)
+}
+
+fn write_month_bundle(
+    app: &AppHandle,
+    group_id: &str,
+    month: &str,
+    topics: &BTreeMap<String, Topic>,
+) -> Result<TopicFileStamp, String> {
+    let payload = json!({"topics": topics});
+    let raw = serde_json::to_vec(&payload).map_err(|e| format!("序列化帖子失败：{e}"))?;
+    write_month_bundle_raw(app, group_id, month, &raw, topics)
+}
+
+fn count_group_topics_from_months(app: &AppHandle, group_id: &str) -> Result<usize, String> {
+    let mut total = 0usize;
+    for month in list_topic_months(app, group_id)? {
+        let path = month_index_path(app, group_id, &month)?;
+        if let Ok(raw) = fs::read(&path) {
+            if let Ok(file) = serde_json::from_slice::<GroupIndexFile>(&raw) {
+                total += file.topics.len();
+                continue;
+            }
+        }
+        total += load_month_topics_uncached(app, group_id, &month)?.len();
+    }
+    Ok(total)
+}
+
+fn migrate_legacy_group_file(app: &AppHandle, group_id: &str) -> Result<Option<usize>, String> {
+    let legacy = legacy_topic_file_path(app, group_id)?;
+    if !legacy.is_file() {
+        return Ok(None);
+    }
+    let bytes = fs::read(&legacy).map_err(|e| format!("读取旧版帖子缓存失败：{e}"))?;
+    let topics = parse_topics_bytes(&bytes)?;
+    if topics.is_empty() {
+        let _ = fs::remove_file(&legacy);
+        let _ = fs::remove_file(index_dir(app)?.join(format!("{}.json", group_key(group_id))));
+        return Ok(Some(0));
+    }
+    let mut by_month: BTreeMap<String, BTreeMap<String, Topic>> = BTreeMap::new();
+    for (tid, topic) in topics {
+        let month = topic_month_key(&topic);
+        by_month.entry(month).or_default().insert(tid, topic);
+    }
+    for (month, incoming) in by_month {
+        let mut existing = load_month_topics_uncached(app, group_id, &month)?;
+        let had_existing = !existing.is_empty();
+        let mut changed = false;
+        for (tid, mut topic) in incoming {
+            if topic.topic_id.is_empty() {
+                topic.topic_id = tid.clone();
+            }
+            if let Some(old) = existing.get(&tid).cloned() {
+                let merged = merge_topic(old.clone(), topic);
+                if merged != old {
+                    existing.insert(tid, merged);
+                    changed = true;
+                }
+            } else {
+                existing.insert(tid, topic);
+                changed = true;
+            }
+        }
+        if changed || !had_existing {
+            write_month_bundle(app, group_id, &month, &existing)?;
+        }
+    }
+    let total = count_group_topics_from_months(app, group_id)?;
+    let mut meta = load_meta(app)?;
+    meta.topic_counts.insert(group_id.to_string(), total);
+    save_meta(app, &meta)?;
+    let _ = fs::remove_file(&legacy);
+    let _ = fs::remove_file(index_dir(app)?.join(format!("{}.json", group_key(group_id))));
+    cache_clear();
+    Ok(Some(total))
+}
+
+fn ensure_group_ready(app: &AppHandle, group_id: &str) -> Result<(), String> {
+    let legacy = legacy_topic_file_path(app, group_id)?;
+    if legacy.is_file() {
+        migrate_legacy_group_file(app, group_id)?;
+    }
+    let months = list_topic_months(app, group_id)?;
+    if months.is_empty() {
+        return Ok(());
+    }
+    let mut state = load_local_topic_files(app)?;
+    let mut state_changed = false;
+    let mut wrote_index = false;
+    for month in &months {
+        let has_stamp = state
+            .groups
+            .get(group_id)
+            .map(|items| items.contains_key(month))
+            .unwrap_or(false);
+        if !has_stamp {
+            let path = month_topic_path(app, group_id, month)?;
+            let bytes = fs::read(&path).map_err(|e| format!("读取知识星球帖子缓存失败：{e}"))?;
+            state
+                .groups
+                .entry(group_id.to_string())
+                .or_default()
+                .insert(month.clone(), stamp_for_bytes(&bytes));
+            state_changed = true;
+        }
+        let index_path = month_index_path(app, group_id, month)?;
+        let search_path = month_search_path(app, group_id, month)?;
+        if !index_path.is_file() || !search_path.is_file() {
+            let topics = load_month_topics_uncached(app, group_id, month)?;
+            write_month_index_files(app, group_id, month, &topics)?;
+            wrote_index = true;
+        }
+    }
+    if state_changed {
+        save_local_topic_files(app, &state)?;
+    }
+    if wrote_index {
+        cache_clear();
+    }
+    Ok(())
+}
+
+fn load_group_topics(app: &AppHandle, group_id: &str) -> Result<BTreeMap<String, Topic>, String> {
+    ensure_group_ready(app, group_id)?;
+    let mut out = BTreeMap::new();
+    for month in list_topic_months(app, group_id)? {
+        let month_topics = load_month_topics_uncached(app, group_id, &month)?;
+        for (id, topic) in month_topics {
+            out.insert(id, topic);
+        }
+    }
+    Ok(out)
 }
 
 fn load_group_index(
     app: &AppHandle,
     group_id: &str,
-) -> Result<BTreeMap<String, TopicIndexEntry>, String> {
-    let path = group_index_path(app, group_id)?;
-    if path.is_file() {
-        if let Ok(raw) = fs::read_to_string(&path) {
-            if let Ok(mut file) = serde_json::from_str::<GroupIndexFile>(&raw) {
+) -> Result<Arc<BTreeMap<String, TopicIndexEntry>>, String> {
+    {
+        if let Ok(cache) = zsxq_cache().lock() {
+            if let Some(found) = cache.group_indexes.get(group_id) {
+                return Ok(found.clone());
+            }
+        }
+    }
+    ensure_group_ready(app, group_id)?;
+    let mut all: BTreeMap<String, TopicIndexEntry> = BTreeMap::new();
+    for month in list_topic_months(app, group_id)? {
+        let path = month_index_path(app, group_id, &month)?;
+        let mut loaded = false;
+        if let Ok(raw) = fs::read(&path) {
+            if let Ok(mut file) = serde_json::from_slice::<GroupIndexFile>(&raw) {
                 for (id, entry) in file.topics.iter_mut() {
                     if entry.topic_id.is_empty() {
                         entry.topic_id = id.clone();
                     }
                 }
-                return Ok(file.topics);
+                all.extend(file.topics);
+                loaded = true;
             }
         }
-    }
-    let topics = load_group_topics(app, group_id)?;
-    let index: BTreeMap<String, TopicIndexEntry> = topics
-        .iter()
-        .map(|(id, topic)| {
-            let mut entry = TopicIndexEntry::from_topic(topic);
-            if entry.topic_id.is_empty() {
-                entry.topic_id = id.clone();
+        if !loaded {
+            let topics = load_month_topics_uncached(app, group_id, &month)?;
+            let (file, _) = build_month_index_and_search(&topics);
+            for (id, entry) in file.topics.iter() {
+                all.insert(id.clone(), entry.clone());
             }
-            (id.clone(), entry)
-        })
-        .collect();
-    let payload = GroupIndexFile {
-        topics: index.clone(),
-    };
-    if let Ok(raw) = serde_json::to_vec(&payload) {
-        if let Ok(_guard) = store_lock().lock() {
-            let _ = write_private(&path, &raw);
+            let _ = write_month_index_files(app, group_id, &month, &topics);
         }
     }
-    Ok(index)
+    let out = Arc::new(all);
+    if let Ok(mut cache) = zsxq_cache().lock() {
+        cache.group_indexes.insert(group_id.to_string(), out.clone());
+    }
+    Ok(out)
 }
 
-fn save_group_topics(
+fn load_group_search(
+    app: &AppHandle,
+    group_id: &str,
+) -> Result<Arc<BTreeMap<String, String>>, String> {
+    {
+        if let Ok(cache) = zsxq_cache().lock() {
+            if let Some(found) = cache.group_search.get(group_id) {
+                return Ok(found.clone());
+            }
+        }
+    }
+    ensure_group_ready(app, group_id)?;
+    let mut all: BTreeMap<String, String> = BTreeMap::new();
+    for month in list_topic_months(app, group_id)? {
+        let path = month_search_path(app, group_id, &month)?;
+        let mut loaded = false;
+        if let Ok(raw) = fs::read(&path) {
+            if let Ok(file) = serde_json::from_slice::<SearchFile>(&raw) {
+                all.extend(file.texts);
+                loaded = true;
+            }
+        }
+        if !loaded {
+            let topics = load_month_topics_uncached(app, group_id, &month)?;
+            let (_, search) = build_month_index_and_search(&topics);
+            all.extend(search.texts);
+            let _ = write_month_index_files(app, group_id, &month, &topics);
+        }
+    }
+    let out = Arc::new(all);
+    if let Ok(mut cache) = zsxq_cache().lock() {
+        cache.group_search.insert(group_id.to_string(), out.clone());
+    }
+    Ok(out)
+}
+
+fn save_group_topics_changed(
     app: &AppHandle,
     meta: &mut ZsxqMeta,
     group_id: &str,
     topics: &BTreeMap<String, Topic>,
+    changed_ids: &HashSet<String>,
+    total_count: usize,
 ) -> Result<(), String> {
-    let path = topic_file_path(app, group_id)?;
-    let payload = json!({"topics": topics});
-    let raw = serde_json::to_vec(&payload).map_err(|e| format!("序列化帖子失败：{e}"))?;
-    {
-        let _guard = store_lock().lock().map_err(|_| "知识星球存储锁异常".to_string())?;
-        write_private(&path, &raw)?;
+    if !changed_ids.is_empty() {
+        let mut by_month: BTreeMap<String, BTreeMap<String, Topic>> = BTreeMap::new();
+        for tid in changed_ids {
+            let Some(topic) = topics.get(tid) else {
+                continue;
+            };
+            let month = topic_month_key(topic);
+            let mut topic = topic.clone();
+            if topic.topic_id.is_empty() {
+                topic.topic_id = tid.clone();
+            }
+            by_month
+                .entry(month)
+                .or_default()
+                .insert(tid.clone(), topic);
+        }
+        for (month, updates) in by_month {
+            let mut month_topics = load_month_topics_uncached(app, group_id, &month)?;
+            for (tid, topic) in updates {
+                month_topics.insert(tid, topic);
+            }
+            write_month_bundle(app, group_id, &month, &month_topics)?;
+        }
     }
-    let _ = save_group_index(app, group_id, topics);
-    meta.topic_counts.insert(group_id.to_string(), topics.len());
+    meta.topic_counts.insert(group_id.to_string(), total_count);
     Ok(())
 }
 
-fn find_topic(app: &AppHandle, meta: &ZsxqMeta, topic_id: &str) -> Result<Option<(String, Topic)>, String> {
-    let mut group_ids: Vec<String> = meta.groups.iter().map(|g| g.id.clone()).collect();
-    for gid in meta.topic_counts.keys() {
-        if !group_ids.contains(gid) {
-            group_ids.push(gid.clone());
+fn save_group_topics_batch(
+    app: &AppHandle,
+    meta: &mut ZsxqMeta,
+    group_id: &str,
+    updates: &[Topic],
+    total_count: usize,
+) -> Result<(), String> {
+    let mut by_month: BTreeMap<String, BTreeMap<String, Topic>> = BTreeMap::new();
+    for topic in updates {
+        let tid = if topic.topic_id.trim().is_empty() {
+            continue;
+        } else {
+            topic.topic_id.trim().to_string()
+        };
+        let month = topic_month_key(topic);
+        let mut topic = topic.clone();
+        topic.topic_id = tid.clone();
+        by_month.entry(month).or_default().insert(tid, topic);
+    }
+    for (month, month_updates) in by_month {
+        let mut month_topics = load_month_topics_uncached(app, group_id, &month)?;
+        for (tid, topic) in month_updates {
+            month_topics.insert(tid, topic);
+        }
+        write_month_bundle(app, group_id, &month, &month_topics)?;
+    }
+    meta.topic_counts.insert(group_id.to_string(), total_count);
+    Ok(())
+}
+
+fn save_single_topic(
+    app: &AppHandle,
+    meta: &mut ZsxqMeta,
+    group_id: &str,
+    topic: Topic,
+    is_new: bool,
+) -> Result<(), String> {
+    let current = meta.topic_counts.get(group_id).copied().unwrap_or(0);
+    let total = current.saturating_add(usize::from(is_new));
+    save_group_topics_batch(app, meta, group_id, &[topic], total)
+}
+
+fn collect_group_ids(meta: &ZsxqMeta) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for group in &meta.groups {
+        if !group.id.trim().is_empty() && seen.insert(group.id.trim().to_string()) {
+            out.push(group.id.trim().to_string());
         }
     }
-    for gid in group_ids {
+    for gid in meta
+        .topic_counts
+        .keys()
+        .chain(meta.cursors.keys())
+        .chain(meta.topic_files.keys())
+    {
+        if !gid.trim().is_empty() && seen.insert(gid.trim().to_string()) {
+            out.push(gid.trim().to_string());
+        }
+    }
+    for column in &meta.columns {
+        if !column.group_id.trim().is_empty() && seen.insert(column.group_id.trim().to_string()) {
+            out.push(column.group_id.trim().to_string());
+        }
+    }
+    out
+}
+
+fn find_topic(app: &AppHandle, meta: &ZsxqMeta, topic_id: &str) -> Result<Option<(String, Topic)>, String> {
+    for gid in collect_group_ids(meta) {
         if gid.trim().is_empty() {
             continue;
         }
         let index = load_group_index(app, &gid)?;
-        if !index.contains_key(topic_id) {
+        let Some(entry) = index.get(topic_id) else {
             continue;
-        }
-        let topics = load_group_topics(app, &gid)?;
+        };
+        let month = topic_month_from_time(&entry.source_create_time, entry.update_time);
+        let topics = load_month_topics_cached(app, &gid, &month)?;
         if let Some(topic) = topics.get(topic_id) {
             return Ok(Some((gid, topic.clone())));
+        }
+        for other in list_topic_months(app, &gid)? {
+            if other == month {
+                continue;
+            }
+            let topics = load_month_topics_cached(app, &gid, &other)?;
+            if let Some(topic) = topics.get(topic_id) {
+                return Ok(Some((gid, topic.clone())));
+            }
         }
     }
     Ok(None)
@@ -3255,6 +4246,7 @@ async fn sync_topics_incremental(
                         }
                         if changed {
                             topics.insert(tid.clone(), updated);
+                            inserted.insert(tid.clone());
                         }
                         break 'all_topics_existing_update;
                     }
@@ -3295,7 +4287,8 @@ async fn sync_topics_incremental(
                     }),
                 );
             }
-            save_group_topics(app, meta, &gid, &topics).map_err(|e| SyncError::new(-1, e))?;
+            save_group_topics_changed(app, meta, &gid, &topics, &inserted, topics.len())
+                .map_err(|e| SyncError::new(-1, e))?;
             save_meta(app, meta).map_err(|e| SyncError::new(-1, e))?;
             if existing_page > 0 || items.len() < TOPICS_PER_PAGE {
                 break;
@@ -3396,6 +4389,7 @@ async fn sync_columns(
                     break;
                 }
                 let before = end_time.clone();
+                let mut changed_ids: HashSet<String> = HashSet::new();
                 for remote_topic in &items {
                     check_cancelled()?;
                     let tid = normalize_id(&value_text(remote_topic.get("topic_id")));
@@ -3437,9 +4431,11 @@ async fn sync_columns(
                     if is_new {
                         stats.added_topics += 1;
                     }
+                    changed_ids.insert(tid.clone());
                     topics.insert(tid, topic);
                 }
-                save_group_topics(app, meta, &gid, &topics).map_err(|e| SyncError::new(-1, e))?;
+                save_group_topics_changed(app, meta, &gid, &topics, &changed_ids, topics.len())
+                    .map_err(|e| SyncError::new(-1, e))?;
                 save_meta(app, meta).map_err(|e| SyncError::new(-1, e))?;
                 if !backfill
                     || items.len() < TOPICS_PER_PAGE
@@ -3498,6 +4494,7 @@ async fn sync_topics_backfill(
                 break;
             }
             let before = end_time.clone();
+            let mut changed_ids: HashSet<String> = HashSet::new();
             for remote in &items {
                 check_cancelled()?;
                 let tid = normalize_id(&value_text(remote.get("topic_id")));
@@ -3538,7 +4535,8 @@ async fn sync_topics_backfill(
                         }
                     }
                     if changed {
-                        topics.insert(tid, updated);
+                        topics.insert(tid.clone(), updated);
+                        changed_ids.insert(tid.clone());
                     }
                     continue;
                 }
@@ -3562,6 +4560,7 @@ async fn sync_topics_backfill(
                         }
                     }
                 }
+                changed_ids.insert(tid.clone());
                 topics.insert(tid, topic);
                 stats.added_topics += 1;
                 emit_progress(
@@ -3575,7 +4574,8 @@ async fn sync_topics_backfill(
                 );
             }
             meta.cursors.insert(gid.clone(), end_time.clone());
-            save_group_topics(app, meta, &gid, &topics).map_err(|e| SyncError::new(-1, e))?;
+            save_group_topics_changed(app, meta, &gid, &topics, &changed_ids, topics.len())
+                .map_err(|e| SyncError::new(-1, e))?;
             save_meta(app, meta).map_err(|e| SyncError::new(-1, e))?;
             if items.len() < TOPICS_PER_PAGE || end_time.is_empty() || end_time == before {
                 break;
@@ -3769,23 +4769,78 @@ pub async fn zsxq_clear_config(app: AppHandle) -> Result<Value, String> {
 
 #[tauri::command]
 pub async fn zsxq_clear_data(app: AppHandle, group_id: Option<String>) -> Result<Value, String> {
+    fn clear_directory(dir: &Path) {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    let _ = fs::remove_dir_all(&path);
+                } else {
+                    let _ = fs::remove_file(&path);
+                }
+            }
+        }
+    }
+    fn group_remote_months(meta: &ZsxqMeta, group_id: &str, app: &AppHandle) -> Vec<String> {
+        let mut months: Vec<String> = meta
+            .topic_files
+            .get(group_id)
+            .map(|items| items.keys().cloned().collect())
+            .unwrap_or_default();
+        if let Ok(local) = list_topic_months(app, group_id) {
+            for month in local {
+                if !months.contains(&month) {
+                    months.push(month);
+                }
+            }
+        }
+        months.sort();
+        months
+    }
     let mut meta = load_meta(&app)?;
     if let Some(gid) = group_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-        let path = topic_file_path(&app, &gid)?;
-        if path.is_file() {
+        let manifest_months: Vec<String> = meta
+            .topic_files
+            .get(&gid)
+            .map(|items| items.keys().cloned().collect())
+            .unwrap_or_default();
+        let remote_months = group_remote_months(&meta, &gid, &app);
+        if let Ok(dir) = group_topics_dir(&app, &gid) {
+            let _ = fs::remove_dir_all(&dir);
+        }
+        if let Ok(path) = legacy_topic_file_path(&app, &gid) {
             let _ = fs::remove_file(path);
         }
-        let idx_path = group_index_path(&app, &gid)?;
-        if idx_path.is_file() {
-            let _ = fs::remove_file(idx_path);
+        if let Ok(dir) = group_index_dir(&app, &gid) {
+            let _ = fs::remove_dir_all(&dir);
         }
+        if let Ok(path) = index_dir(&app).map(|dir| dir.join(format!("{}.json", group_key(&gid)))) {
+            let _ = fs::remove_file(path);
+        }
+        if let Ok(dir) = group_search_dir(&app, &gid) {
+            let _ = fs::remove_dir_all(&dir);
+        }
+        let _ = remove_local_group_stamps(&app, &gid);
+        cache_clear();
         meta.topic_counts.remove(&gid);
         meta.cursors.remove(&gid);
+        meta.topic_files.remove(&gid);
         meta.columns.retain(|c| c.group_id != gid);
+        meta.topic_layout_version = 2;
         save_meta(&app, &meta)?;
         let mut value = json!({"groupId": gid});
         if baidu_authorized(&app) {
             let mut errors: Vec<String> = Vec::new();
+            for month in remote_months {
+                let rel = cloud_month_topic_path(&gid, &month);
+                if manifest_months.contains(&month) {
+                    if let Err(err) = cloud_delete(&app, &rel).await {
+                        errors.push(err);
+                    }
+                } else {
+                    cloud_delete_legacy(&app, &rel).await;
+                }
+            }
             if let Err(err) = cloud_delete(&app, &cloud_topic_path(&gid)).await {
                 errors.push(err);
             }
@@ -3801,35 +4856,44 @@ pub async fn zsxq_clear_data(app: AppHandle, group_id: Option<String>) -> Result
         }
         return Ok(value);
     }
-    fn clear_dir_files(dir: &Path) {
-        if let Ok(entries) = fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_file() {
-                    let _ = fs::remove_file(&path);
-                }
-            }
+    let group_ids = collect_group_ids(&meta);
+    let mut remote_month_paths: Vec<String> = Vec::new();
+    for gid in &group_ids {
+        for month in group_remote_months(&meta, gid, &app) {
+            remote_month_paths.push(cloud_month_topic_path(gid, &month));
         }
     }
-    let mut group_ids: Vec<String> = meta.groups.iter().map(|g| g.id.clone()).collect();
-    for gid in meta.topic_counts.keys() {
-        if !group_ids.contains(gid) {
-            group_ids.push(gid.clone());
+    if let Ok(dir) = topics_dir(&app) {
+        clear_directory(&dir);
+    }
+    if let Ok(dir) = index_dir(&app) {
+        clear_directory(&dir);
+    }
+    if let Ok(dir) = search_dir(&app) {
+        clear_directory(&dir);
+    }
+    if let Ok(dir) = images_dir(&app) {
+        clear_directory(&dir);
+    }
+    if let Ok(dir) = files_cache_dir(&app) {
+        clear_directory(&dir);
+    }
+    if let Ok(path) = local_topic_files_path(&app) {
+        if path.is_file() {
+            let _ = fs::remove_file(path);
         }
     }
-    let dir = topics_dir(&app)?;
-    clear_dir_files(&dir);
-    clear_dir_files(&index_dir(&app)?);
-    clear_dir_files(&images_dir(&app)?);
-    clear_dir_files(&files_cache_dir(&app)?);
     if let Ok(manifest) = image_manifest_path(&app) {
         if manifest.is_file() {
             let _ = fs::remove_file(manifest);
         }
     }
+    cache_clear();
     meta.topic_counts.clear();
     meta.cursors.clear();
     meta.columns.clear();
+    meta.topic_files.clear();
+    meta.topic_layout_version = 2;
     meta.columns_last_ok = 0;
     meta.last_sync_message = "已清空本机知识星球数据".into();
     save_meta(&app, &meta)?;
@@ -3842,6 +4906,9 @@ pub async fn zsxq_clear_data(app: AppHandle, group_id: Option<String>) -> Result
             }
             cloud_delete_legacy(&app, &previous_cloud_topic_path(&gid)).await;
             cloud_delete_legacy(&app, &legacy_cloud_topic_path(&gid)).await;
+        }
+        for rel in remote_month_paths {
+            cloud_delete_legacy(&app, &rel).await;
         }
         let meta_push = cloud_push_meta(&app).await;
         if let Some(err) = meta_push.get("error").and_then(|v| v.as_str()) {
@@ -3871,19 +4938,20 @@ pub fn zsxq_feed(
     let sort_asc = sort_asc.unwrap_or(false);
     let page = page.unwrap_or(1).max(1) as usize;
     let size = size.unwrap_or(20).clamp(1, 100) as usize;
-    let mut group_ids: Vec<String> = meta.groups.iter().map(|g| g.id.clone()).collect();
-    for gid in meta.topic_counts.keys() {
-        if !group_ids.contains(gid) {
-            group_ids.push(gid.clone());
-        }
-    }
+    let group_ids = collect_group_ids(&meta);
     let mut topics: Vec<TopicIndexEntry> = Vec::new();
     for gid in group_ids {
         if gid.trim().is_empty() {
             continue;
         }
         let group_index = load_group_index(&app, &gid)?;
-        for (id, mut entry) in group_index {
+        let search_map = if keyword.is_empty() {
+            None
+        } else {
+            Some(load_group_search(&app, &gid)?)
+        };
+        for (id, entry) in group_index.iter() {
+            let mut entry = entry.clone();
             if entry.topic_id.is_empty() {
                 entry.topic_id = id.clone();
             }
@@ -3899,7 +4967,12 @@ pub fn zsxq_feed(
                 continue;
             }
             if !keyword.is_empty() {
-                if !entry.search_text.contains(&keyword) {
+                let matched = search_map
+                    .as_ref()
+                    .and_then(|map| map.get(id))
+                    .map(|text| text.contains(&keyword))
+                    .unwrap_or(false);
+                if !matched {
                     continue;
                 }
             }
@@ -4037,15 +5110,16 @@ pub async fn zsxq_delete_topic(app: AppHandle, topic_id: String) -> Result<Value
     if topic_id.is_empty() {
         return Err("缺少话题 ID".into());
     }
+    if baidu_authorized(&app) {
+        let _ = cloud_pull_inner(&app).await;
+    }
     let mut meta = load_meta(&app)?;
     let Some((gid, mut topic)) = find_topic(&app, &meta, &topic_id)? else {
         return Err("帖子不存在".into());
     };
     topic.visible = false;
     topic.update_time = now_ms();
-    let mut topics = load_group_topics(&app, &gid)?;
-    topics.insert(topic_id.clone(), topic);
-    save_group_topics(&app, &mut meta, &gid, &topics)?;
+    save_single_topic(&app, &mut meta, &gid, topic, false)?;
     save_meta(&app, &meta)?;
     let mut value = json!({"topicId": topic_id, "visible": false});
     if baidu_authorized(&app) {
@@ -4341,9 +5415,7 @@ pub async fn zsxq_sync_topic(app: AppHandle, topic_id: String) -> Result<Value, 
         Ok(None) => {
             if let Some(mut topic) = local_topic {
                 mark_topic_deleted(&mut topic);
-                let mut topics = load_group_topics(&app, &gid)?;
-                topics.insert(tid.clone(), topic);
-                save_group_topics(&app, &mut meta, &gid, &topics)?;
+                save_single_topic(&app, &mut meta, &gid, topic, false)?;
                 save_meta(&app, &meta)?;
                 let mut value = json!({"status": "SUCCESS", "message": format!("话题已在星球侧删除，已标记为已删除 topicId={tid}")});
                 let push = cloud_push_all(&app, false).await;
@@ -4368,9 +5440,7 @@ pub async fn zsxq_sync_topic(app: AppHandle, topic_id: String) -> Result<Value, 
             {
                 if let Some(mut topic) = local_topic {
                     mark_topic_deleted(&mut topic);
-                    let mut topics = load_group_topics(&app, &gid)?;
-                    topics.insert(tid.clone(), topic);
-                    save_group_topics(&app, &mut meta, &gid, &topics)?;
+                    save_single_topic(&app, &mut meta, &gid, topic, false)?;
                     save_meta(&app, &meta)?;
                     let mut value = json!({"status": "SUCCESS", "message": format!("话题已在星球侧删除，已标记为已删除 topicId={tid}")});
                     let push = cloud_push_all(&app, false).await;
@@ -4389,8 +5459,8 @@ pub async fn zsxq_sync_topic(app: AppHandle, topic_id: String) -> Result<Value, 
     }
     let group_owner = find_group(&meta, &gid).map(|g| g.owner.clone());
     let column_id = local_topic.as_ref().and_then(|t| t.column_id.clone());
-    let mut topics = load_group_topics(&app, &gid)?;
-    let existing = topics.get(&tid).cloned();
+    let existing = local_topic.clone();
+    let is_new_topic = existing.is_none();
     let mut topic = apply_topic(
         &tid,
         &gid,
@@ -4426,8 +5496,7 @@ pub async fn zsxq_sync_topic(app: AppHandle, topic_id: String) -> Result<Value, 
         }
     };
     let image_count = topic.images.len();
-    topics.insert(tid.clone(), topic);
-    save_group_topics(&app, &mut meta, &gid, &topics)?;
+    save_single_topic(&app, &mut meta, &gid, topic, is_new_topic)?;
     meta.risk_strikes = 0;
     meta.risk_until = 0;
     save_meta(&app, &meta)?;
@@ -4728,6 +5797,7 @@ pub async fn handle_media_protocol(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone;
 
     #[test]
     fn rich_text_and_ids() {
@@ -4931,6 +6001,55 @@ mod tests {
         assert_eq!(meta.groups[0].name, "新名");
         assert_eq!(meta.last_sync_at, 200);
         assert_eq!(meta.last_sync_message, "服务端完成");
+    }
+
+    #[test]
+    fn month_bucketing_and_search_index() {
+        assert!(is_month_key("2026-12"));
+        assert!(is_month_key("unknown"));
+        assert!(!is_month_key("2026-13"));
+        assert!(!is_month_key("../etc"));
+        assert_eq!(
+            topic_month_from_time("2026-12-17T10:31:48.413+0800", 0),
+            "2026-12"
+        );
+        assert_eq!(month_key_filter("../2026-12"), "___2026-12");
+        let ts = chrono::FixedOffset::east_opt(8 * 3600)
+            .unwrap()
+            .with_ymd_and_hms(2025, 3, 10, 12, 0, 0)
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(topic_month_from_time("", ts), "2025-03");
+        assert_eq!(topic_month_from_time("", 0), "unknown");
+
+        let mut topic = Topic::new("t1", "g1");
+        topic.update_time = 10;
+        topic.source_create_time = "2026-12-01T10:00:00.000+0800".into();
+        topic.digest = "普通帖子".into();
+        topic.article_content = Some("<p>Article <b>Body</b></p>".into());
+        let mut topics = BTreeMap::new();
+        topics.insert("t1".to_string(), topic);
+        let (index, search) = build_month_index_and_search(&topics);
+        let index_json = serde_json::to_string(&index).unwrap();
+        assert!(!index_json.contains("searchText"));
+        assert!(search.texts.get("t1").unwrap().contains("普通帖子"));
+        assert!(search.texts.get("t1").unwrap().contains("article body"));
+
+        let mut remote = BTreeMap::new();
+        let mut newer = Topic::new("t1", "g1");
+        newer.update_time = 20;
+        newer.digest = "新内容".into();
+        newer.comments.push(Comment {
+            comment_id: "c2".into(),
+            text: "新评论".into(),
+            ..Default::default()
+        });
+        remote.insert("t1".to_string(), newer);
+        let before = topics.get("t1").unwrap().clone();
+        let mut local = topics.clone();
+        assert_eq!(merge_topics_into(&mut local, remote), 1);
+        assert_ne!(local.get("t1").unwrap(), &before);
+        assert_eq!(local.get("t1").unwrap().digest, "新内容");
     }
 
     #[test]
