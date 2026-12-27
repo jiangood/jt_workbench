@@ -62,20 +62,12 @@ export const READER_MARGINS = [
     {key: 'wide', label: '宽'},
 ];
 
-export const READER_AUTO_SCROLL_OPTIONS = [
-    {value: 0, label: '关闭'},
-    {value: 1, label: '慢'},
-    {value: 2, label: '标准'},
-    {value: 3, label: '快'},
-];
-
 export const DEFAULT_READER_PREFS = {
     theme: READER_THEME.key,
     fontSize: 21,
     family: 'default',
     lineHeight: 1.75,
     margin: 'standard',
-    autoScrollSpeed: 0,
 };
 
 export function themeByKey() {
@@ -95,12 +87,8 @@ export function normalizeReaderPrefs(value) {
         ? Number(data.lineHeight)
         : DEFAULT_READER_PREFS.lineHeight;
     const margin = READER_MARGINS.some((item) => item.key === data.margin) ? data.margin : DEFAULT_READER_PREFS.margin;
-    const autoRaw = Number(data.autoScrollSpeed);
-    const autoScrollSpeed = READER_AUTO_SCROLL_OPTIONS.some((item) => item.value === autoRaw)
-        ? autoRaw
-        : DEFAULT_READER_PREFS.autoScrollSpeed;
     const fontSize = Math.max(14, Math.min(30, Math.round(Number(data.fontSize) || DEFAULT_READER_PREFS.fontSize)));
-    return {theme: READER_THEME.key, fontSize, family, lineHeight, margin, autoScrollSpeed};
+    return {theme: READER_THEME.key, fontSize, family, lineHeight, margin};
 }
 
 export function emptyProgressFile() {

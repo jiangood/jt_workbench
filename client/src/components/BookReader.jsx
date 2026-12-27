@@ -28,7 +28,6 @@ import {
 } from '../speechPlayer.js';
 import {
     DEFAULT_READER_PREFS,
-    READER_AUTO_SCROLL_OPTIONS,
     READER_FONT_FAMILIES,
     READER_LINE_HEIGHTS,
     READER_MARGINS,
@@ -650,8 +649,6 @@ function ReaderTopBar({
     onBack,
     onOpenToc,
     onOpenSettings,
-    autoScrollSpeed,
-    onAutoScrollChange,
     theme,
     speechAvailable = false,
     speechActive = false,
@@ -726,14 +723,6 @@ function ReaderTopBar({
                     阅读菜单
                 </ListSubheader>
                 <MenuItem onClick={() => runMenuAction(onOpenSettings)}>阅读设置</MenuItem>
-                {READER_AUTO_SCROLL_OPTIONS.map((item) => (
-                    <MenuItem
-                        key={item.value}
-                        onClick={() => runMenuAction(() => onAutoScrollChange?.(item.value))}
-                    >
-                        {`${autoScrollSpeed === item.value ? '✓ ' : ''}自动滚动：${item.label}`}
-                    </MenuItem>
-                ))}
                 <MenuItem onClick={closeMenu}>取消</MenuItem>
             </Menu>
         </div>
@@ -808,7 +797,6 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
     });
     const zoneHandlerRef = useRef(null);
     const keyHandlerRef = useRef(null);
-    const autoScrollRef = useRef(0);
     const chapterIndexRef = useRef(0);
     const speechHighlightRef = useRef(null);
 
@@ -1273,7 +1261,6 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
 
         return () => {
             cancelled = true;
-            autoScrollRef.current = 0;
             try { rendition?.destroy(); } catch { /* ignore */ }
             try { ebook?.destroy(); } catch { /* ignore */ }
             renditionRef.current = null;
@@ -1283,42 +1270,6 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
             if (viewerRef.current) viewerRef.current.innerHTML = '';
         };
     }, [book.id, book.path, book.version, book.format, reloadKey, currentTocTitle, pushProgress, clearSpeechHighlight]);
-
-    // 自动滚动：隐藏工具栏后按设置速度滚动，连续滚动会在接近底部时自动追加下一章
-    useEffect(() => {
-        autoScrollRef.current = 0;
-        if (!prefs.autoScrollSpeed || loading || error) return undefined;
-        if (controlsVisible) return undefined;
-        const speed = prefs.autoScrollSpeed;
-        const pxPerSecond = speed === 1 ? 18 : speed === 2 ? 32 : 56;
-        let lastFillAt = 0;
-        const timer = window.setInterval(() => {
-            const rendition = renditionRef.current;
-            const ebook = ebookRef.current;
-            if (!rendition || !ebook) return;
-            const container = rendition.manager?.container || viewerRef.current;
-            if (!container) return;
-            const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
-            if (container.scrollTop >= maxScroll - 2) {
-                const spineIndex = Number(rendition.location?.start?.index);
-                const total = ebook.spine?.length || 0;
-                if (Number.isFinite(spineIndex) && spineIndex < total - 1) {
-                    const now = Date.now();
-                    if (now - lastFillAt > 800) {
-                        lastFillAt = now;
-                        rendition.manager?.fill?.();
-                    }
-                    return;
-                }
-                autoScrollRef.current = 0;
-                updatePrefs({...prefsRef.current, autoScrollSpeed: 0});
-                setNotice('已读到末尾，自动滚动已关闭');
-                return;
-            }
-            container.scrollTop += pxPerSecond / 30;
-        }, 33);
-        return () => window.clearInterval(timer);
-    }, [prefs.autoScrollSpeed, controlsVisible, loading, error, updatePrefs]);
 
     zoneHandlerRef.current = (zone) => {
         if (zone === 'center') {
@@ -1360,8 +1311,6 @@ function EpubReader({book, onProgress, onClose, onCacheUpdated}) {
                 onBack={closeReader}
                 onOpenToc={() => setTocOpen(true)}
                 onOpenSettings={() => setSettingsOpen(true)}
-                autoScrollSpeed={prefs.autoScrollSpeed}
-                onAutoScrollChange={(autoScrollSpeed) => updatePrefs({...prefsRef.current, autoScrollSpeed})}
                 theme={theme}
                 speechAvailable={speechAvailable}
                 speechActive={speechActiveHere}
