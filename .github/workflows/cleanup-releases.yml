@@ -47,8 +47,13 @@ jobs:
 
           git fetch --tags --force origin '+refs/tags/*:refs/tags/*'
 
-          # 按语义版本倒序（vX.Y.Z），保留最新 KEEP 个 v* tag
-          mapfile -t all_tags < <(git tag -l 'v*' --sort=-version:refname)
+          # 按语义版本倒序（vX.Y.Z），保留最新 KEEP 个客户端版本 tag；
+          # 仅匹配 v 后跟数字的 tag，避免 vits-model-* 等模型资产 tag 挤占保留名额
+          mapfile -t all_tags < <(git tag -l 'v[0-9]*' --sort=-version:refname)
+          if (( ${#all_tags[@]} == 0 )); then
+            echo "::error::No client version tags (v[0-9]*) found"
+            exit 1
+          fi
           kept_tags=("${all_tags[@]:0:$KEEP}")
 
           declare -A kept=()

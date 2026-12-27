@@ -403,7 +403,8 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
             updateCheckCache = result;
             setUpdateInfo(result);
         } catch (err) {
-            setUpdateError(`检查更新失败：${errorText(err)}`);
+            const text = errorText(err);
+            setUpdateError(text.startsWith('检查更新失败') ? text : `检查更新失败：${text}`);
         } finally {
             setUpdateBusy('');
         }
