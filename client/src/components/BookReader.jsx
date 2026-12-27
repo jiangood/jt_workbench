@@ -218,6 +218,7 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
     const [progress, setProgress] = useState(safeProgress(book?.progress));
     const [locationLabel, setLocationLabel] = useState('');
     const [busySpeech, setBusySpeech] = useState(false);
+    const [activeTocHref, setActiveTocHref] = useState('');
 
     const viewRef = useRef(null); // foliate-view element
     const epubBookRef = useRef(null);
@@ -319,9 +320,11 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
                     lastLocationRef.current = d;
                     const frac = typeof d.fraction === 'number' ? d.fraction : null;
                     const pct = frac != null ? safeProgress(frac * 100) : null;
+                    const chapter = d.tocItem?.label ? String(d.tocItem.label).trim() : '';
+                    const tocHref = d.tocItem?.href ? String(d.tocItem.href) : (d.section?.href ? String(d.section.href) : '');
+                    if (tocHref) setActiveTocHref(normalizeHref(tocHref));
                     if (pct != null) {
                         setProgress(pct);
-                        const chapter = d.tocItem?.label ? String(d.tocItem.label).trim() : '';
                         setLocationLabel(chapter);
                         reportProgress({
                             progress: pct,
@@ -329,9 +332,8 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
                             readChapter: chapter || null,
                             location: d.cfi || null,
                         });
-                    } else {
-                        const chapter = d.tocItem?.label ? String(d.tocItem.label).trim() : '';
-                        if (chapter) setLocationLabel(chapter);
+                    } else if (chapter) {
+                        setLocationLabel(chapter);
                     }
                 }, {signal: ac.signal});
 
@@ -570,6 +572,24 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
         }
     }, [ttsForThisBook, busySpeech, isEpub, isPdf, book, title, pdfPage]);
 
+    // Rough follow-along: when system TTS advances chapters, keep reader near current chapter/page.
+    useEffect(() => {
+        if (!ttsForThisBook) return;
+        if (speech.status !== 'speaking' && speech.status !== 'loading') return;
+        const idx = Number(speech.chapterIndex);
+        if (!Number.isFinite(idx) || idx < 0) return;
+        if (isEpub) {
+            const sec = epubBookRef.current?.sections?.[idx];
+            const href = sec?.href || sec?.id;
+            if (href) {
+                try { viewRef.current?.goTo?.(href); } catch { /* ignore */ }
+            }
+        } else if (isPdf) {
+            // speech chapterIndex is page index for PDF sessions
+            pdfGoToPage(idx + 1);
+        }
+    }, [ttsForThisBook, speech.status, speech.chapterIndex, isEpub, isPdf, pdfGoToPage]);
+
     // --- UI handlers ---
     const onCloseReader = useCallback(() => {
         // persist final progress
@@ -604,6 +624,19 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
             pdfGoToPage(page);
         }
     }, [isEpub, isPdf, epubGoToFraction, pdfGoToPage]);
+
+    // Keyboard navigation (Readest-like)
+    useEffect(() => {
+        const onKeyDown = (e) => {
+            if (settingsOpen || tocOpen) return;
+            const tag = (e.target?.tagName || '').toLowerCase();
+            if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
+            if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); goPrev(); }
+            else if (e.key === 'ArrowRight' || e.key === 'PageDown' || (e.key === ' ' && !e.shiftKey)) { e.preventDefault(); goNext(); }
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [goPrev, goNext, settingsOpen, tocOpen]);
 
     const progressLabel = isPdf && pdfNumPages
         ? `${pdfPage} / ${pdfNumPages}`
@@ -666,9 +699,13 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
                             <div className="rd-empty">暂无目录</div>
                         ) : (
                             <List dense disablePadding>
-                                {toc.map((item, idx) => (
+                                {toc.map((item, idx) => {
+                                    const itemHref = normalizeHref(item.href);
+                                    const active = activeTocHref && itemHref && activeTocHref === itemHref;
+                                    return (
                                     <ListItemButton
                                         key={`${item.href}-${idx}`}
+                                        selected={!!active}
                                         onClick={() => {
                                             if (isEpub) epubGoTo(item.href);
                                             else if (isPdf) {
@@ -677,14 +714,15 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
                                             }
                                         }}
                                         sx={{pl: 2 + (item.depth || 0) * 2}}
-                                        className="rd-toc-item"
+                                        className={`rd-toc-item ${active ? 'active' : ''}`}
                                     >
                                         <ListItemText
                                             primary={item.label}
                                             primaryTypographyProps={{fontSize: 14, lineHeight: 1.5, noWrap: false}}
                                         />
                                     </ListItemButton>
-                                ))}
+                                    );
+                                })}
                             </List>
                         )}
                     </div>

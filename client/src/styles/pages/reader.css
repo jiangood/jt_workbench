@@ -299,3 +299,17 @@
 
 /* Keep legacy class names harmlessly if referenced elsewhere */
 .reader-shell { }
+
+/* TOC active */
+.rd-toc-item.active,
+.rd-toc-item.Mui-selected {
+  background: color-mix(in srgb, var(--rd-accent) 12%, transparent) !important;
+  color: var(--rd-accent) !important;
+}
+.rd-toc-item.active .MuiListItemText-primary,
+.rd-toc-item.Mui-selected .MuiListItemText-primary {
+  font-weight: 600;
+}
+
+/* foliate-view host */
+.rd-foliate-view::part(filter) { /* no-op, reserved */ }
