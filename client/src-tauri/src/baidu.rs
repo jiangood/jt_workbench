@@ -119,12 +119,9 @@ fn status_value(app: &AppHandle) -> Result<Value, String> {
         .unwrap_or(false);
     let missing = missing_fields(&cfg, false);
     let app_name = cfg.app_name.trim_matches('/').trim().to_string();
-    let server_url = if raw.server_url.trim().is_empty() {
-        store::DEFAULT_SERVER_URL.to_string()
-    } else {
-        raw.server_url.trim().to_string()
-    };
+    let server_url = store::effective_server_url(&raw);
     Ok(json!({
+        "updateSource": store::normalized_update_source(&raw),
         "configured": missing.is_empty(),
         "missing": missing,
         "appKey": cfg.app_key,

@@ -28,7 +28,7 @@ npm run tauri build -- --debug --no-bundle        # 本地调试构建
 ```
 
 - 百度网盘配置、令牌保存在本机应用数据目录；设置页可选择「本机配置」（填写 AppKey / SecretKey）或「服务端配置」（填服务端地址与访问密码，从配置中心同步并缓存 AppKey / SecretKey / 产品名称；百度令牌仍在本机授权保存）；两种模式都可独立完成设备码授权，服务端不可用时客户端继续使用缓存配置运行。
-- 版本检查并发请求 GitHub 直连与镜像，全部失败时回退正常直连重试；应用内更新下载统一走 Rust 侧加速：自动并发探测 GitHub 直连与镜像源（gh-proxy / ghfast / ghproxy.net / moeyy 等），按可用源分片并发下载（Android 6 连接、桌面 8 连接，失败自动切换源并续传），分片或探测失败时回退普通单连接下载并优先 GitHub 直连；下载后 Android 按 Release `.sha256` 校验，桌面端按 Tauri Updater 签名校验后再安装。
+- 版本检查并发请求 GitHub 直连与镜像，全部失败时回退正常直连重试；应用内更新下载统一走 Rust 侧加速：自动并发探测 GitHub 直连与镜像源（gh-proxy / ghfast / ghproxy.net / moeyy 等），按可用源分片并发下载（Android 6 连接、桌面 8 连接，失败自动切换源并续传），分片或探测失败时回退普通单连接下载并优先 GitHub 直连；下载后 Android 按 Release `.sha256` 校验，桌面端按 Tauri Updater 签名校验后再安装。Android 可在「设置 → 关于与更新 → 更新来源」切换 GitHub / 国内服务器（`https://jt.soulsoup.cn/downloads/android/latest.json` 与 `latest.apk`，支持 Range 分片下载与 SHA256 校验）。
 - 用户数据位置：
   - 统一 JSON 数据目录：`.db/`（`笔记/index.json`、`书籍/book-progress.json`、`提醒/reminders.json`、`鱼池/stocks.json`、`知识星球/config.json`、`知识星球/meta.json`、`知识星球/topics/<group>/<YYYY-MM>.json`）
   - 内容目录：笔记 `笔记/`、书籍 `书籍/` 与 `书籍/已读完/`、音乐 `音乐/`、知识星球图片 `知识星球图片/`
@@ -52,7 +52,8 @@ SYS_DATA_DIR=./data cargo run -p jt-server -- run-once reminderScan
 | 能力 | 说明 |
 |------|------|
 | `reminderScan` | 每 10 分钟（Asia/Shanghai）：读取网盘 `.db/提醒/reminders.json`，按提醒时刻通过 SMTP 发送邮件；只读网盘、不回写，发送状态保存在 `/data/reminder-state.json` |
-| 配置中心 API | 容器内 `8080`（线上 Caddy 反代 `https://jt.soulsoup.cn`）：`GET /api/v1/config/baidu`、`GET /api/v1/status` 需 `Authorization: Bearer <访问密码>`；公开 `/`、`/health`、`/healthz` 探活 |
+| 配置中心 API | 容器内 `8080`（线上 Caddy 反代 `https://jt.soulsoup.cn`）：`GET /api/v1/config/baidu`、`GET /api/v1/status`、`PUT /api/v1/apps/android` 需 `Authorization: Bearer <访问密码>`；公开 `/`、`/health`、`/healthz` 探活、`/downloads/android/latest.json` 与 `/downloads/android/latest.apk`（支持 Range） |
+| Android APK 托管 | APK 与 `latest.json` 保存在 `/data/apps/android/`，保留最近 3 个版本；`clients.yml` 发布 tag 时通过 `secrets.JT_SERVER_PASSWORD` 自动上传（可选 `vars.JT_SERVER_URL`），客户端设置页可切换更新来源 |
 | 共享 crate | `jt-baidu` 被客户端 `src-tauri` 复用（认证/令牌刷新/设备码/错误分类/stat/read 等）；`jt-reminder` 承载提醒解析、重复规则、农历匹配与邮件 HTML |
 
 - 知识星球同步/回填已从服务端移除，全部由客户端手动触发并共享百度网盘 `.db/知识星球/` 与 `知识星球图片/` 数据。

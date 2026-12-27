@@ -42,6 +42,9 @@ pub struct AppConfig {
     /// 上次同步服务端配置的时间戳（毫秒）。
     #[serde(default)]
     pub server_synced_at: f64,
+    /// Android 更新来源："github"（默认 GitHub Releases）或 "server"（自建服务端）。
+    #[serde(default)]
+    pub update_source: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -130,6 +133,28 @@ pub fn is_server_mode(cfg: &AppConfig) -> bool {
     cfg.config_source.trim().eq_ignore_ascii_case("server")
 }
 
+pub fn is_server_update_source(cfg: &AppConfig) -> bool {
+    cfg.update_source.trim().eq_ignore_ascii_case("server")
+}
+
+pub fn normalized_update_source(cfg: &AppConfig) -> &'static str {
+    if is_server_update_source(cfg) {
+        "server"
+    } else {
+        "github"
+    }
+}
+
+/// 更新/配置共用的服务端地址（默认线上地址，去掉末尾斜杠）。
+pub fn effective_server_url(cfg: &AppConfig) -> String {
+    let raw = cfg.server_url.trim().trim_end_matches('/');
+    if raw.is_empty() {
+        DEFAULT_SERVER_URL.to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
 /// 当前生效的百度配置：本机模式用本地字段，服务端模式用缓存的配置中心配置。
 pub fn effective_config(cfg: &AppConfig) -> AppConfig {
     if !is_server_mode(cfg) {
@@ -153,6 +178,7 @@ pub fn effective_config(cfg: &AppConfig) -> AppConfig {
         device_token: String::new(),
         server_config: cfg.server_config.clone(),
         server_synced_at: cfg.server_synced_at,
+        update_source: cfg.update_source.clone(),
     }
 }
 
@@ -270,6 +296,22 @@ mod tests {
         assert_eq!(effective.secret_key, "server-s");
         assert_eq!(effective.app_name, "个人工作台");
         assert!(effective.device_token.is_empty());
+    }
+
+    #[test]
+    fn update_source_defaults_to_github_and_normalizes_server() {
+        let cfg = AppConfig::default();
+        assert_eq!(normalized_update_source(&cfg), "github");
+        assert!(!is_server_update_source(&cfg));
+        let cfg = AppConfig {
+            update_source: " SERVER ".into(),
+            server_url: " https://example.com/ ".into(),
+            ..Default::default()
+        };
+        assert_eq!(normalized_update_source(&cfg), "server");
+        assert_eq!(effective_server_url(&cfg), "https://example.com");
+        let empty = AppConfig::default();
+        assert_eq!(effective_server_url(&empty), DEFAULT_SERVER_URL);
     }
 
     #[test]

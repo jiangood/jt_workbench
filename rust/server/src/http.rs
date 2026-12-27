@@ -19,9 +19,10 @@ pub struct AppState {
     pub started_at: Instant,
     pub baidu: Arc<BaiduRemote>,
     pub last_run: Arc<Mutex<Option<Value>>>,
+    pub android_upload_lock: Arc<Mutex<()>>,
 }
 
-fn json_response(status: StatusCode, value: Value) -> Response {
+pub(crate) fn json_response(status: StatusCode, value: Value) -> Response {
     let mut resp = Json(value).into_response();
     *resp.status_mut() = status;
     let headers = resp.headers_mut();
@@ -48,7 +49,7 @@ async fn health(State(state): State<AppState>) -> Response {
     json_response(StatusCode::OK, health_value(&state))
 }
 
-fn auth_ok(headers: &HeaderMap) -> Result<(), Response> {
+pub(crate) fn auth_ok(headers: &HeaderMap) -> Result<(), Response> {
     let Some(expected) = current_password() else {
         return Err(json_response(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -144,6 +145,18 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(health))
         .route("/api/v1/config/baidu", get(get_baidu_config))
         .route("/api/v1/status", get(get_status))
+        .route(
+            "/api/v1/apps/android",
+            get(crate::apps::get_android_release_auth).put(crate::apps::upload_android_apk),
+        )
+        .route(
+            "/downloads/android/latest.json",
+            get(crate::apps::download_android_metadata),
+        )
+        .route(
+            "/downloads/android/latest.apk",
+            get(crate::apps::download_android_apk),
+        )
         .fallback(not_found)
         .with_state(state)
 }

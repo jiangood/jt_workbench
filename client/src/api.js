@@ -185,13 +185,15 @@ export const api = {
     encrypt: (plain, password) => invoke('crypto_encrypt', {plain, password}),
     decrypt: (stored, password) => invoke('crypto_decrypt', {stored, password}),
     checkUpdate: () => invoke('check_update'),
+    setUpdateSource: (source) => invoke('set_update_source', {source}),
     clearUpdateCache: () => invoke('clear_update_cache'),
-    downloadAndroidUpdate: (url, expectedSize, version, sha256Url) =>
+    downloadAndroidUpdate: (url, expectedSize, version, sha256Url, sha256) =>
         invoke('download_android_update', {
             url,
             expectedSize: expectedSize || null,
             version: version || null,
             sha256Url: sha256Url || null,
+            sha256: sha256 || null,
         }),
     downloadDesktopUpdate: () => invoke('download_desktop_update'),
     cancelUpdateDownload: () => invoke('cancel_update_download'),

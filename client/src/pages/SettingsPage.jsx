@@ -236,6 +236,8 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
 
     const readonlyAppName = status?.appName || DEFAULT_APP_NAME;
     const configSource = status?.configSource === 'server' ? 'server' : 'local';
+    const updateSource = status?.updateSource === 'server' ? 'server' : 'github';
+    const updateServerUrl = status?.serverUrl || DEFAULT_SERVER_URL;
     const isConfigured = !!status?.configured;
     const isAuthorized = !!status?.authorized;
     const platformLabel = PLATFORM_LABELS[appMeta.platform] || appMeta.platform || '桌面端';
@@ -410,6 +412,28 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
         }
     };
 
+    const changeUpdateSource = async (source) => {
+        if (updateBusy) return;
+        if ((source === 'server' ? 'server' : 'github') === updateSource) return;
+        setUpdateBusy('source');
+        setUpdateError('');
+        setUpdateMessage('');
+        try {
+            const next = await api.setUpdateSource(source);
+            onStatus(next);
+            updateCheckCache = null;
+            androidApkCache = null;
+            setUpdateInfo(null);
+            setAndroidApk(null);
+            setUpdateProgress(null);
+            setUpdateBusy('');
+            await checkUpdate();
+        } catch (err) {
+            setUpdateBusy('');
+            setUpdateError(`切换更新来源失败：${errorText(err)}`);
+        }
+    };
+
     const installAndroidUpdate = async () => {
         const asset = updateInfo?.asset;
         if (!asset?.downloadUrl) {
@@ -431,6 +455,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                     total || null,
                     updateInfo.latestVersion,
                     asset.sha256Url || null,
+                    asset.sha256 || null,
                 );
                 apkPath = downloaded?.path || '';
                 background = !!downloaded?.background;
@@ -1207,6 +1232,25 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                         </Button>
                     </SettingRow>
 
+                    {appMeta.platform === 'android' ? (
+                        <SettingRow
+                            icon={SwapHorizOutlinedIcon}
+                            tone="info"
+                            title="更新来源"
+                            description={updateSource === 'server'
+                                ? `国内服务器（${updateServerUrl}）检查并下载 APK`
+                                : 'GitHub Releases 检查并下载 APK（自动选择镜像加速）'}
+                        >
+                            <Switch
+                                checked={updateSource === 'server'}
+                                onChange={(event) => changeUpdateSource(event.target.checked ? 'server' : 'github')}
+                                disabled={!!updateBusy}
+                                edge="end"
+                                slotProps={{input: {'aria-label': '使用国内更新源'}}}
+                            />
+                        </SettingRow>
+                    ) : null}
+
                     {updateError ? (
                         <div className="settings-inline-note error" role="alert">{updateError}</div>
                     ) : null}
@@ -1306,7 +1350,9 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                 </div>
                 {updateInfo?.platform === 'android' && updateInfo?.hasUpdate ? (
                     <p className="settings-footnote">
-                        将在应用内下载 APK（自动选择最快镜像并分片并发下载），下载在后台运行，通知栏显示进度并支持取消；首次安装需允许「安装未知应用」。
+                        {updateSource === 'server'
+                            ? `将从国内服务器（${updateServerUrl}）下载 APK（分片并发下载并校验 SHA256），下载在后台运行，通知栏显示进度并支持取消；首次安装需允许「安装未知应用」。`
+                            : '将在应用内下载 APK（自动选择最快镜像并分片并发下载），下载在后台运行，通知栏显示进度并支持取消；首次安装需允许「安装未知应用」。'}
                     </p>
                 ) : null}
             </section>

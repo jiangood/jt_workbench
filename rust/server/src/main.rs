@@ -1,3 +1,4 @@
+mod apps;
 mod baidu;
 mod config;
 mod http;
@@ -261,6 +262,7 @@ async fn run_server(data_dir: PathBuf) -> Result<(), String> {
         started_at: Instant::now(),
         baidu,
         last_run,
+        android_upload_lock: Arc::new(Mutex::new(())),
     };
     let host = std::env::var("JT_SERVER_HOST")
         .or_else(|_| std::env::var("DEBUG_HTTP_HOST"))

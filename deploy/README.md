@@ -4,9 +4,9 @@
 
 `release.yml` 在 push `vX.Y.Z` tag（或手动指定 tag）时运行 Rust 检查、构建并推送 `:latest` 镜像至 GitHub Container Registry（GHCR），并创建 GitHub Release。镜像地址为 `ghcr.io/jiangood/jt_workbench`（仅 amd64），**本地不 docker build**。
 
-- 容器运行 `jt-server run`（Rust 单进程）：提醒邮件定时扫描（每 10 分钟，Asia/Shanghai）+ 服务端配置中心 HTTP API。
+- 容器运行 `jt-server run`（Rust 单进程）：提醒邮件定时扫描（每 10 分钟，Asia/Shanghai）+ 服务端配置中心 HTTP API + Android APK 托管（公开下载与鉴权上传）。
 - 监听容器 `8080`（compose 映射 `8906:8080`，线上由 Caddy 反代 `https://jt.soulsoup.cn`）；无业务数据 API、不代理网盘文件；客户端业务数据仍直连百度网盘。
-- 数据卷 `./data:/data` 保存配置/百度令牌、提醒发送状态；用户数据（笔记/星球/提醒/鱼池等）在百度网盘。
+- 数据卷 `./data:/data` 保存配置/百度令牌、提醒发送状态与 Android APK（`/data/apps/android/`，保留最近 3 个版本）；用户数据（笔记/星球/提醒/鱼池等）在百度网盘。
 - 保持单副本运行，避免定时任务重复执行。
 - Watchtower 监控 `:latest` 自动重建容器；发布后查看 `docker logs workbench` 确认启动与任务日志。
 
@@ -17,11 +17,28 @@
 | `GET /`、`GET /health`、`GET /healthz` | 无 | 存活检查（兼容旧监控字段） |
 | `GET /api/v1/config/baidu` | Bearer 访问密码 | 下发百度应用配置（AppKey / SecretKey / 产品名称，不含百度令牌） |
 | `GET /api/v1/status` | Bearer 访问密码 | 配置/百度授权/提醒任务状态 |
+| `PUT /api/v1/apps/android?version=X.Y.Z[&notes=...][&sha256=...]` | Bearer 访问密码 | 请求体为 APK 原始字节流：发布并更新最新 Android 版本（保留最近 3 个 APK，禁止回退到更低版本） |
+| `GET /api/v1/apps/android` | Bearer 访问密码 | 查看当前 Android APK 发布信息 |
+| `GET /downloads/android/latest.json` | 无 | 公开的 Android 更新元数据（版本、说明、大小、SHA256、下载路径） |
+| `GET /downloads/android/latest.apk` | 无 | 公开下载最新 APK，支持 HTTP Range（分片/断点续传） |
 
 - 旧 Python worker 的公开 `/debug`、`/logs`、`POST /debug/run` 调试接口已移除（不再暴露运行状态与日志）。
 - **访问密码（只支持环境变量）**：固定读取容器环境变量 **`pwd`**（小写，避免与系统自带的 `PWD` 冲突）。`docker-compose.yml` 已预留 `pwd: ${pwd:-}`，在 `deploy/.env` 中写 `pwd=你的密码`，或在 compose 的 `environment` 里直接设置 `pwd: "你的密码"` 后重建容器即可。
   - 未设置 `pwd` 时，`/api/v1/*` 接口返回 503（配置中心保持锁定），`/health` 等探活仍可用。
   - 客户端设置里只需填写同一个密码（服务端地址默认 `https://jt.soulsoup.cn`），不再需要账号或额外 token。
+
+### Android APK 发布
+
+- 客户端「设置 → 关于与更新 → 更新来源」可切换 Android 更新来源：关闭时走 GitHub Releases（镜像加速），开启后从服务端地址检查并下载 APK（自动使用「服务端地址」配置，默认 `https://jt.soulsoup.cn`）。
+- 发布 tag 时 `clients.yml` 会自动上传 APK 到自建服务端；需要在 GitHub 仓库配置 Secrets `JT_SERVER_PASSWORD`（与服务端环境变量 `pwd` 一致），可选 Variables `JT_SERVER_URL`（默认 `https://jt.soulsoup.cn`）。未配置密码时自动跳过。
+- 手动发布：
+  ```bash
+  curl -X PUT -H "Authorization: Bearer <pwd>" \
+    --data-binary @jt-workbench-2.25.0-android-arm64.apk \
+    "https://jt.soulsoup.cn/api/v1/apps/android?version=2.25.0"
+  curl -sS https://jt.soulsoup.cn/downloads/android/latest.json
+  ```
+- APK 与 `latest.json` 保存在 `/data/apps/android/`，随 `/data` 卷持久化；上传会校验 ZIP 文件头与可选 `sha256`，并清理只保留最新 3 个 APK。
 
 ## 从 Python worker 升级
 

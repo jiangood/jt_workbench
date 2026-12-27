@@ -1,0 +1,928 @@
+use crate::config::{read_json_file, shanghai_now, write_json_private};
+use crate::http::{auth_ok, json_response, AppState};
+use crate::{log_info, log_warn};
+use axum::body::{Body, Bytes};
+use axum::extract::{Query, State};
+use axum::http::header::{
+    ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE,
+    RANGE,
+};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use futures_util::stream::StreamExt;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, SeekFrom};
+
+/// Android APK 发布目录（相对 `/data`）。
+pub const ANDROID_DIR: &str = "apps/android";
+/// 单个 APK 最大体积（512 MiB）。
+pub const MAX_APK_BYTES: u64 = 512 * 1024 * 1024;
+/// 保留的 APK 版本数量（含最新版本）。
+pub const KEEP_VERSIONS: usize = 3;
+
+const LATEST_JSON: &str = "latest.json";
+const LATEST_APK_PATH: &str = "/downloads/android/latest.apk";
+const LATEST_METADATA_PATH: &str = "/downloads/android/latest.json";
+const APK_CONTENT_TYPE: &str = "application/vnd.android.package-archive";
+const STREAM_CHUNK: usize = 64 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidRelease {
+    pub version: String,
+    #[serde(default)]
+    pub notes: String,
+    pub file_name: String,
+    pub size: u64,
+    pub sha256: String,
+    pub published_at: String,
+    #[serde(default = "default_download_path")]
+    pub download_path: String,
+}
+
+fn default_download_path() -> String {
+    LATEST_APK_PATH.to_string()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UploadQuery {
+    version: String,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    sha256: Option<String>,
+}
+
+pub fn android_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join(ANDROID_DIR)
+}
+
+fn normalize_version(raw: &str) -> Option<String> {
+    let value = raw.trim().trim_start_matches(['v', 'V']);
+    let parts: Vec<&str> = value.split('.').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    if parts
+        .iter()
+        .all(|part| !part.is_empty() && part.len() <= 9 && part.chars().all(|c| c.is_ascii_digit()))
+    {
+        Some(value.to_string())
+    } else {
+        None
+    }
+}
+
+fn version_tuple(version: &str) -> (u64, u64, u64) {
+    let mut parts = version
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .split('.')
+        .map(|part| part.parse::<u64>().unwrap_or(0));
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+fn normalize_sha256(raw: &str) -> Option<String> {
+    let value = raw.trim().to_ascii_lowercase();
+    if value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex_encode(&Sha256::digest(bytes))
+}
+
+fn apk_file_name(version: &str) -> String {
+    format!("jt-workbench-{version}-android-arm64.apk")
+}
+
+fn safe_file_name(name: &str) -> Option<&str> {
+    if name.is_empty()
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+        || name.starts_with('.')
+    {
+        None
+    } else {
+        Some(name)
+    }
+}
+
+fn load_release(data_dir: &Path) -> Result<Option<AndroidRelease>, String> {
+    let path = android_dir(data_dir).join(LATEST_JSON);
+    let Some(value) = read_json_file(&path) else {
+        return Ok(None);
+    };
+    match serde_json::from_value::<AndroidRelease>(value) {
+        Ok(release) => Ok(Some(release)),
+        Err(err) => Err(format!("解析 {} 失败：{err}", path.display())),
+    }
+}
+
+fn release_value(release: &AndroidRelease) -> Value {
+    json!({
+        "version": release.version,
+        "notes": release.notes,
+        "fileName": release.file_name,
+        "size": release.size,
+        "sha256": release.sha256,
+        "publishedAt": release.published_at,
+        "downloadPath": release.download_path,
+        "metadataPath": LATEST_METADATA_PATH,
+    })
+}
+
+/// 清理历史 APK：按版本号保留最新 `KEEP_VERSIONS` 个以及当前发布文件。
+async fn prune_old_versions(dir: &Path, current_file: &str) {
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return;
+    };
+    let mut apks: Vec<(String, (u64, u64, u64))> = Vec::new();
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.ends_with(".apk") || name == current_file {
+            continue;
+        }
+        let version = name
+            .strip_prefix("jt-workbench-")
+            .and_then(|rest| rest.strip_suffix("-android-arm64.apk"));
+        let key = version.map(version_tuple).unwrap_or((0, 0, 0));
+        apks.push((name, key));
+    }
+    apks.sort_by(|a, b| b.1.cmp(&a.1));
+    let keep_other = KEEP_VERSIONS.saturating_sub(1);
+    for (name, _) in apks.into_iter().skip(keep_other) {
+        let path = dir.join(&name);
+        if let Err(err) = tokio::fs::remove_file(&path).await {
+            log_warn!("清理旧 APK 失败 {}：{err}", path.display());
+        } else {
+            log_info!("已清理旧 APK：{name}");
+        }
+    }
+}
+
+/// PUT /api/v1/apps/android?version=X.Y.Z[&notes=...][&sha256=...]
+/// 请求体为 APK 原始字节流，需要 Bearer 访问密码。
+pub async fn upload_android_apk(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<UploadQuery>,
+    body: Body,
+) -> Response {
+    if let Err(resp) = auth_ok(&headers) {
+        return resp;
+    }
+    let Some(version) = normalize_version(&query.version) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "version 格式应为 X.Y.Z", "code": "invalid_version"}),
+        );
+    };
+    let notes = query
+        .notes
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| format!("跨端客户端 v{version}"));
+    if notes.chars().count() > 4000 {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "notes 过长（最多 4000 字符）", "code": "notes_too_long"}),
+        );
+    }
+    let expected_sha = match query.sha256.as_deref() {
+        Some(raw) => match normalize_sha256(raw) {
+            Some(value) => Some(value),
+            None => {
+                return json_response(
+                    StatusCode::BAD_REQUEST,
+                    json!({"error": "sha256 应为 64 位十六进制", "code": "invalid_sha256"}),
+                );
+            }
+        },
+        None => None,
+    };
+
+    let _guard = state.android_upload_lock.lock().await;
+    let dir = android_dir(&state.data_dir);
+    if let Err(err) = tokio::fs::create_dir_all(&dir).await {
+        return json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"error": format!("创建 APK 目录失败：{err}")}),
+        );
+    }
+
+    match load_release(&state.data_dir) {
+        Ok(Some(existing)) => {
+            if version_tuple(&existing.version) > version_tuple(&version) {
+                return json_response(
+                    StatusCode::CONFLICT,
+                    json!({
+                        "error": format!("版本 {} 低于当前最新版本 {}，拒绝回退发布", version, existing.version),
+                        "code": "version_downgrade",
+                        "latestVersion": existing.version,
+                    }),
+                );
+            }
+        }
+        Ok(None) => {}
+        Err(err) => {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": err}),
+            );
+        }
+    }
+
+    let tmp_path = dir.join(format!(
+        ".upload-{}-{}.tmp",
+        std::process::id(),
+        shanghai_now().timestamp_millis()
+    ));
+    let mut file = match tokio::fs::File::create(&tmp_path).await {
+        Ok(file) => file,
+        Err(err) => {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": format!("创建上传临时文件失败：{err}")}),
+            );
+        }
+    };
+    let mut hasher = Sha256::new();
+    let mut size: u64 = 0;
+    let mut head = Vec::with_capacity(4);
+    let mut stream = body.into_data_stream();
+    let mut failure: Option<Response> = None;
+    while let Some(chunk) = stream.next().await {
+        let chunk = match chunk {
+            Ok(chunk) => chunk,
+            Err(err) => {
+                failure = Some(json_response(
+                    StatusCode::BAD_REQUEST,
+                    json!({"error": format!("读取上传数据失败：{err}")}),
+                ));
+                break;
+            }
+        };
+        size += chunk.len() as u64;
+        if size > MAX_APK_BYTES {
+            failure = Some(json_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                json!({
+                    "error": format!("APK 体积超过上限 {} MiB", MAX_APK_BYTES / 1024 / 1024),
+                    "code": "apk_too_large",
+                }),
+            ));
+            break;
+        }
+        if head.len() < 4 {
+            let take = (4 - head.len()).min(chunk.len());
+            head.extend_from_slice(&chunk[..take]);
+        }
+        hasher.update(chunk.as_ref());
+        if let Err(err) = file.write_all(&chunk).await {
+            failure = Some(json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": format!("写入 APK 失败：{err}")}),
+            ));
+            break;
+        }
+    }
+    if let Some(resp) = failure {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return resp;
+    }
+    if size == 0 {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "APK 内容为空", "code": "empty_body"}),
+        );
+    }
+    if !head.starts_with(b"PK\x03\x04") {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "不是有效的 APK（缺少 ZIP 文件头）", "code": "invalid_apk"}),
+        );
+    }
+    let sha256 = hex_encode(&hasher.finalize());
+    if let Some(expected) = expected_sha {
+        if expected != sha256 {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({
+                    "error": format!("sha256 校验失败：期望 {expected}，实际 {sha256}"),
+                    "code": "sha256_mismatch",
+                    "sha256": sha256,
+                }),
+            );
+        }
+    }
+    if let Err(err) = file.sync_all().await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"error": format!("写入 APK 失败：{err}")}),
+        );
+    }
+    drop(file);
+
+    let file_name = apk_file_name(&version);
+    let final_path = dir.join(&file_name);
+    if let Err(err) = tokio::fs::rename(&tmp_path, &final_path).await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"error": format!("保存 APK 失败：{err}")}),
+        );
+    }
+    let release = AndroidRelease {
+        version: version.clone(),
+        notes,
+        file_name: file_name.clone(),
+        size,
+        sha256: sha256.clone(),
+        published_at: shanghai_now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
+        download_path: LATEST_APK_PATH.to_string(),
+    };
+    let metadata = match serde_json::to_value(&release) {
+        Ok(value) => value,
+        Err(err) => {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": format!("序列化发布信息失败：{err}")}),
+            );
+        }
+    };
+    if let Err(err) = write_json_private(&dir.join(LATEST_JSON), &metadata) {
+        return json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"error": format!("写入 latest.json 失败：{err}")}),
+        );
+    }
+    prune_old_versions(&dir, &file_name).await;
+    log_info!("APK 已发布：v{version}（{size} 字节，sha256 {sha256}）");
+    json_response(
+        StatusCode::CREATED,
+        json!({"ok": true, "release": release_value(&release)}),
+    )
+}
+
+/// GET /api/v1/apps/android（需 Bearer 密码）：查看当前发布信息。
+pub async fn get_android_release_auth(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = auth_ok(&headers) {
+        return resp;
+    }
+    match load_release(&state.data_dir) {
+        Ok(Some(release)) => json_response(
+            StatusCode::OK,
+            json!({"configured": true, "release": release_value(&release)}),
+        ),
+        Ok(None) => json_response(
+            StatusCode::OK,
+            json!({"configured": false, "release": Value::Null}),
+        ),
+        Err(err) => json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"error": err}),
+        ),
+    }
+}
+
+/// GET /downloads/android/latest.json（公开）：客户端更新检查元数据。
+pub async fn download_android_metadata(State(state): State<AppState>) -> Response {
+    match load_release(&state.data_dir) {
+        Ok(Some(release)) => {
+            let mut resp = json_response(StatusCode::OK, release_value(&release));
+            resp.headers_mut()
+                .insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+            resp
+        }
+        Ok(None) => json_response(
+            StatusCode::NOT_FOUND,
+            json!({"error": "尚未发布 Android 客户端", "code": "android_release_not_found"}),
+        ),
+        Err(err) => json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"error": err}),
+        ),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ParsedRange {
+    Full,
+    Partial(u64, u64),
+}
+
+/// 解析单段 bytes Range；多段或未知单位按整文件响应。
+fn parse_range(header: &str, len: u64) -> Result<ParsedRange, ()> {
+    let Some(spec) = header.trim().strip_prefix("bytes=") else {
+        return Ok(ParsedRange::Full);
+    };
+    let spec = spec.trim();
+    if spec.contains(',') {
+        return Ok(ParsedRange::Full);
+    }
+    if len == 0 {
+        return Err(());
+    }
+    let Some((start_raw, end_raw)) = spec.split_once('-') else {
+        return Err(());
+    };
+    if start_raw.is_empty() {
+        let suffix: u64 = end_raw.trim().parse().map_err(|_| ())?;
+        if suffix == 0 {
+            return Err(());
+        }
+        let start = len.saturating_sub(suffix);
+        return Ok(ParsedRange::Partial(start, len - 1));
+    }
+    let start: u64 = start_raw.trim().parse().map_err(|_| ())?;
+    if start >= len {
+        return Err(());
+    }
+    let end = if end_raw.trim().is_empty() {
+        len - 1
+    } else {
+        let end: u64 = end_raw.trim().parse().map_err(|_| ())?;
+        if end < start {
+            return Err(());
+        }
+        end.min(len - 1)
+    };
+    Ok(ParsedRange::Partial(start, end))
+}
+
+fn file_body(file: tokio::fs::File, remaining: u64) -> Body {
+    let stream = futures_util::stream::unfold((file, remaining), |(mut file, remaining)| async move {
+        if remaining == 0 {
+            return None;
+        }
+        let want = remaining.min(STREAM_CHUNK as u64) as usize;
+        let mut buf = vec![0u8; want];
+        match file.read(&mut buf).await {
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                Some((
+                    Ok::<Bytes, std::io::Error>(Bytes::from(buf)),
+                    (file, remaining - n as u64),
+                ))
+            }
+            Err(err) => Some((Err(err), (file, 0))),
+        }
+    });
+    Body::from_stream(stream)
+}
+
+fn range_not_satisfiable(len: u64) -> Response {
+    let mut resp = json_response(
+        StatusCode::RANGE_NOT_SATISFIABLE,
+        json!({"error": "请求的下载范围无效", "code": "invalid_range"}),
+    );
+    if let Ok(value) = HeaderValue::from_str(&format!("bytes */{len}")) {
+        resp.headers_mut().insert(CONTENT_RANGE, value);
+    }
+    resp
+}
+
+/// GET /downloads/android/latest.apk（公开）：下载最新 APK，支持单段 Range。
+pub async fn download_android_apk(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let release = match load_release(&state.data_dir) {
+        Ok(Some(release)) => release,
+        Ok(None) => {
+            return json_response(
+                StatusCode::NOT_FOUND,
+                json!({"error": "尚未发布 Android 客户端", "code": "android_release_not_found"}),
+            );
+        }
+        Err(err) => {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": err}),
+            );
+        }
+    };
+    let Some(file_name) = safe_file_name(&release.file_name) else {
+        return json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"error": "发布信息中的文件名无效"}),
+        );
+    };
+    let dir = android_dir(&state.data_dir);
+    let path = dir.join(file_name);
+    let meta = match tokio::fs::metadata(&path).await {
+        Ok(meta) if meta.is_file() => meta,
+        _ => {
+            return json_response(
+                StatusCode::NOT_FOUND,
+                json!({"error": "APK 文件不存在", "code": "apk_not_found"}),
+            );
+        }
+    };
+    let len = meta.len();
+    let range = match headers.get(RANGE).and_then(|value| value.to_str().ok()) {
+        Some(raw) => match parse_range(raw, len) {
+            Ok(parsed) => parsed,
+            Err(()) => return range_not_satisfiable(len),
+        },
+        None => ParsedRange::Full,
+    };
+    let (status, start, end) = match range {
+        ParsedRange::Full => (StatusCode::OK, 0, len.saturating_sub(1)),
+        ParsedRange::Partial(start, end) => (StatusCode::PARTIAL_CONTENT, start, end),
+    };
+    let body_len = if len == 0 { 0 } else { end - start + 1 };
+    let mut file = match tokio::fs::File::open(&path).await {
+        Ok(file) => file,
+        Err(err) => {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": format!("打开 APK 失败：{err}")}),
+            );
+        }
+    };
+    if start > 0 && file.seek(SeekFrom::Start(start)).await.is_err() {
+        return json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"error": "读取 APK 失败"}),
+        );
+    }
+    let mut resp = file_body(file, body_len).into_response();
+    *resp.status_mut() = status;
+    let resp_headers = resp.headers_mut();
+    resp_headers.insert(CONTENT_TYPE, HeaderValue::from_static(APK_CONTENT_TYPE));
+    resp_headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    resp_headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    resp_headers.insert(
+        "X-Content-Type-Options",
+        HeaderValue::from_static("nosniff"),
+    );
+    if let Ok(value) = HeaderValue::from_str(&body_len.to_string()) {
+        resp_headers.insert(CONTENT_LENGTH, value);
+    }
+    if let Ok(value) = HeaderValue::from_str(&format!("attachment; filename=\"{file_name}\"")) {
+        resp_headers.insert(CONTENT_DISPOSITION, value);
+    }
+    if status == StatusCode::PARTIAL_CONTENT {
+        if let Ok(value) = HeaderValue::from_str(&format!("bytes {start}-{end}/{len}")) {
+            resp_headers.insert(CONTENT_RANGE, value);
+        }
+    }
+    resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use axum::Router;
+    use http_body_util::BodyExt;
+    use std::sync::Arc;
+    use std::time::Instant;
+    use tokio::sync::Mutex;
+    use tower::ServiceExt;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!("jt-server-{tag}-{}-{nanos}", std::process::id()))
+    }
+
+    fn test_router(data_dir: &Path) -> Router {
+        let client = crate::baidu::build_http_client();
+        let state = AppState {
+            data_dir: data_dir.to_path_buf(),
+            started_at: Instant::now(),
+            baidu: Arc::new(crate::baidu::BaiduRemote::new(
+                data_dir.to_path_buf(),
+                client,
+            )),
+            last_run: Arc::new(Mutex::new(None)),
+            android_upload_lock: Arc::new(Mutex::new(())),
+        };
+        crate::http::router(state)
+    }
+
+    async fn collect(response: Response) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("collect body")
+            .to_bytes()
+            .to_vec();
+        (status, headers, bytes)
+    }
+
+    fn put_request(uri: &str, auth: Option<&str>, body: &[u8]) -> Request<Body> {
+        let mut builder = Request::builder().method("PUT").uri(uri);
+        if let Some(token) = auth {
+            builder = builder.header("Authorization", format!("Bearer {token}"));
+        }
+        builder.body(Body::from(body.to_vec())).expect("request")
+    }
+
+    #[test]
+    fn normalize_version_and_range() {
+        assert_eq!(normalize_version("v2.25.0").as_deref(), Some("2.25.0"));
+        assert_eq!(normalize_version("2.25"), None);
+        assert_eq!(normalize_version("2.25.0-beta"), None);
+        assert_eq!(normalize_version("../2.25.0"), None);
+        assert_eq!(parse_range("bytes=0-3", 10), Ok(ParsedRange::Partial(0, 3)));
+        assert_eq!(parse_range("bytes=4-", 10), Ok(ParsedRange::Partial(4, 9)));
+        assert_eq!(parse_range("bytes=-4", 10), Ok(ParsedRange::Partial(6, 9)));
+        assert_eq!(parse_range("bytes=0-100", 10), Ok(ParsedRange::Partial(0, 9)));
+        assert_eq!(parse_range("bytes=10-", 10), Err(()));
+        assert_eq!(parse_range("bytes=5-2", 10), Err(()));
+        assert_eq!(parse_range("items=0-3", 10), Ok(ParsedRange::Full));
+        assert_eq!(parse_range("bytes=0-1,3-4", 10), Ok(ParsedRange::Full));
+    }
+
+    #[tokio::test]
+    async fn upload_download_and_range_flow() {
+        std::env::set_var("pwd", "test-secret");
+        let dir = temp_dir("apk");
+        let app = test_router(&dir);
+        let apk = b"PK\x03\x04fake-apk-content-for-test";
+
+        let (status, _, _) = collect(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/downloads/android/latest.json")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let (status, _, _) = collect(
+            app.clone()
+                .oneshot(put_request("/api/v1/apps/android?version=2.25.0", None, apk))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (status, _, _) = collect(
+            app.clone()
+                .oneshot(put_request(
+                    "/api/v1/apps/android?version=2.25.0",
+                    Some("wrong"),
+                    apk,
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let expected_sha = sha256_hex(apk);
+        let uri = format!(
+            "/api/v1/apps/android?version=2.25.0&notes=%E6%B5%8B%E8%AF%95%E7%89%88&sha256={expected_sha}"
+        );
+        let (status, _, body) = collect(
+            app.clone()
+                .oneshot(put_request(&uri, Some("test-secret"), apk))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{}", String::from_utf8_lossy(&body));
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["release"]["version"], "2.25.0");
+        assert_eq!(value["release"]["notes"], "测试版");
+        assert_eq!(value["release"]["sha256"], expected_sha);
+        assert_eq!(value["release"]["size"], apk.len());
+
+        let (status, headers, body) = collect(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/downloads/android/latest.json")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers.get(CACHE_CONTROL).and_then(|v| v.to_str().ok()),
+            Some("no-cache")
+        );
+        let metadata: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(metadata["version"], "2.25.0");
+        assert_eq!(metadata["downloadPath"], "/downloads/android/latest.apk");
+        assert_eq!(metadata["sha256"], expected_sha);
+
+        let (status, headers, body) = collect(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/downloads/android/latest.apk")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, apk);
+        assert_eq!(
+            headers.get(ACCEPT_RANGES).and_then(|v| v.to_str().ok()),
+            Some("bytes")
+        );
+        assert_eq!(
+            headers
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some(APK_CONTENT_TYPE)
+        );
+        assert_eq!(
+            headers
+                .get(CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok()),
+            Some(apk.len().to_string().as_str())
+        );
+
+        let (status, headers, body) = collect(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/downloads/android/latest.apk")
+                        .header("Range", "bytes=0-3")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(body, b"PK\x03\x04");
+        assert_eq!(
+            headers
+                .get(CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok()),
+            Some(format!("bytes 0-3/{}", apk.len()).as_str())
+        );
+
+        let (status, _, body) = collect(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/downloads/android/latest.apk")
+                        .header("Range", "bytes=4-")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(body, &apk[4..]);
+
+        let (status, headers, _) = collect(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/downloads/android/latest.apk")
+                        .header("Range", "bytes=9999-")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(
+            headers
+                .get(CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok()),
+            Some(format!("bytes */{}", apk.len()).as_str())
+        );
+
+        let (status, _, _) = collect(
+            app.clone()
+                .oneshot(put_request(
+                    &format!("/api/v1/apps/android?version=2.26.0&sha256={}", "0".repeat(64)),
+                    Some("test-secret"),
+                    apk,
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let (status, _, _) = collect(
+            app.clone()
+                .oneshot(put_request(
+                    "/api/v1/apps/android?version=bad",
+                    Some("test-secret"),
+                    apk,
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let (status, _, _) = collect(
+            app.clone()
+                .oneshot(put_request(
+                    "/api/v1/apps/android?version=2.26.0",
+                    Some("test-secret"),
+                    b"not-a-zip",
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let (status, _, _) = collect(
+            app.clone()
+                .oneshot(put_request(
+                    "/api/v1/apps/android?version=2.24.0",
+                    Some("test-secret"),
+                    apk,
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        // 发布更多版本后仅保留最新 3 个 APK。
+        for version in ["2.26.0", "2.27.0", "2.28.0"] {
+            let (status, _, body) = collect(
+                app.clone()
+                    .oneshot(put_request(
+                        &format!("/api/v1/apps/android?version={version}"),
+                        Some("test-secret"),
+                        apk,
+                    ))
+                    .await
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "{}", String::from_utf8_lossy(&body));
+        }
+        let mut names: Vec<String> = std::fs::read_dir(android_dir(&dir))
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.ends_with(".apk"))
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                "jt-workbench-2.26.0-android-arm64.apk",
+                "jt-workbench-2.27.0-android-arm64.apk",
+                "jt-workbench-2.28.0-android-arm64.apk",
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

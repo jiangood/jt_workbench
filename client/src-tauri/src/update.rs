@@ -83,6 +83,25 @@ struct Release {
     message: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerAndroidRelease {
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    notes: String,
+    #[serde(default)]
+    file_name: String,
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
+    sha256: String,
+    #[serde(default)]
+    published_at: String,
+    #[serde(default)]
+    download_path: String,
+}
+
 fn parse_version(raw: &str) -> Vec<u64> {
     let trimmed = raw.trim().trim_start_matches(['v', 'V']);
     let mut parts = Vec::new();
@@ -551,9 +570,91 @@ pub async fn clear_update_cache(app: AppHandle) -> Result<Value, String> {
     }))
 }
 
-/// 供 Android 检查 GitHub Release APK（桌面端使用 tauri-plugin-updater）。
+async fn fetch_server_android_release(base: &str) -> Result<ServerAndroidRelease, String> {
+    let url = format!("{base}/downloads/android/latest.json");
+    let resp = update_client()
+        .get(&url)
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|e| format!("检查更新失败：网络错误（{e}）"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("检查更新失败：HTTP {}", status.as_u16()));
+    }
+    match serde_json::from_str::<ServerAndroidRelease>(&text) {
+        Ok(release) if !release.version.trim().is_empty() => Ok(release),
+        Ok(_) => Err("检查更新失败：未找到发布版本".into()),
+        Err(err) => Err(format!("检查更新失败：返回数据格式错误（{err}）")),
+    }
+}
+
+async fn check_server_update(app: &AppHandle, cfg: &crate::store::AppConfig) -> Result<Value, String> {
+    let base = crate::store::effective_server_url(cfg);
+    let release = fetch_server_android_release(&base).await?;
+    let current = env!("CARGO_PKG_VERSION");
+    let latest = release
+        .version
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .to_string();
+    let has_update = compare_versions(&latest, current) == Ordering::Greater;
+    #[cfg(target_os = "android")]
+    prune_stale_update_cache(app, current, &latest).await;
+    #[cfg(not(target_os = "android"))]
+    let _ = app;
+    let raw_path = release.download_path.trim();
+    let download_path = if raw_path.is_empty() {
+        "/downloads/android/latest.apk"
+    } else {
+        raw_path
+    };
+    let download_url = if download_path.starts_with("https://") || download_path.starts_with("http://")
+    {
+        download_path.to_string()
+    } else if download_path.starts_with('/') {
+        format!("{base}{download_path}")
+    } else {
+        format!("{base}/{download_path}")
+    };
+    let file_name = if release.file_name.trim().is_empty() {
+        format!("jt-workbench-{latest}-android-arm64.apk")
+    } else {
+        release.file_name.trim().to_string()
+    };
+    let sha256 = release.sha256.trim().to_ascii_lowercase();
+    let asset = json!({
+        "name": file_name,
+        "size": release.size,
+        "downloadUrl": download_url,
+        "sha256Url": Value::Null,
+        "sha256": sha256,
+    });
+    Ok(json!({
+        "currentVersion": current,
+        "latestVersion": latest,
+        "hasUpdate": has_update,
+        "tag": format!("v{latest}"),
+        "name": format!("跨端客户端 v{latest}"),
+        "notes": release.notes,
+        "publishedAt": release.published_at,
+        "htmlUrl": Value::Null,
+        "platform": TARGET_OS,
+        "asset": asset,
+        "manualInstall": false,
+        "source": "server",
+    }))
+}
+
+/// 供 Android 检查更新（桌面端使用 tauri-plugin-updater）。
+/// 根据设置中的更新来源选择自建服务端或 GitHub Releases。
 #[tauri::command]
 pub async fn check_update(app: AppHandle) -> Result<Value, String> {
+    let cfg = crate::store::load_config(&app)?;
+    if crate::store::is_server_update_source(&cfg) {
+        return check_server_update(&app, &cfg).await;
+    }
     let release = fetch_release().await?;
     let current = env!("CARGO_PKG_VERSION");
     let latest = release.tag_name.trim().trim_start_matches(['v', 'V']).to_string();
@@ -590,6 +691,7 @@ pub async fn check_update(app: AppHandle) -> Result<Value, String> {
         "platform": TARGET_OS,
         "asset": asset,
         "manualInstall": false,
+        "source": "github",
     }))
 }
 
@@ -603,7 +705,10 @@ fn is_mirror_host(host: &str) -> bool {
 }
 
 #[allow(dead_code)]
-fn validate_download_url(raw: &str) -> Result<url::Url, String> {
+fn validate_download_url_with(
+    raw: &str,
+    extra_host: Option<&str>,
+) -> Result<url::Url, String> {
     let parsed =
         url::Url::parse(raw.trim()).map_err(|e| format!("更新包下载地址无效：{e}"))?;
     if parsed.scheme() != "https" && parsed.scheme() != "http" {
@@ -612,7 +717,8 @@ fn validate_download_url(raw: &str) -> Result<url::Url, String> {
     let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
     let allowed = host == "github.com"
         || is_mirror_host(&host)
-        || host.ends_with(".githubusercontent.com");
+        || host.ends_with(".githubusercontent.com")
+        || extra_host.is_some_and(|allowed_host| allowed_host.eq_ignore_ascii_case(&host));
     if !allowed {
         return Err("更新包下载地址来源不受支持".into());
     }
@@ -620,8 +726,16 @@ fn validate_download_url(raw: &str) -> Result<url::Url, String> {
 }
 
 #[allow(dead_code)]
-fn update_download_candidates(raw: &str) -> Result<Vec<String>, String> {
-    let parsed = validate_download_url(raw)?;
+fn validate_download_url(raw: &str) -> Result<url::Url, String> {
+    validate_download_url_with(raw, None)
+}
+
+#[allow(dead_code)]
+fn update_download_candidates_with(
+    raw: &str,
+    extra_host: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let parsed = validate_download_url_with(raw, extra_host)?;
     let primary = parsed.to_string();
     let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
     let mut candidates = vec![primary.clone()];
@@ -633,6 +747,24 @@ fn update_download_candidates(raw: &str) -> Result<Vec<String>, String> {
         }
     }
     Ok(candidates)
+}
+
+#[allow(dead_code)]
+fn update_download_candidates(raw: &str) -> Result<Vec<String>, String> {
+    update_download_candidates_with(raw, None)
+}
+
+/// 当更新来源为自建服务端时，允许下载地址使用已配置服务端的域名。
+#[allow(dead_code)]
+fn configured_server_host(app: &AppHandle) -> Option<String> {
+    let cfg = crate::store::load_config(app).ok()?;
+    if !crate::store::is_server_update_source(&cfg) {
+        return None;
+    }
+    let base = crate::store::effective_server_url(&cfg);
+    url::Url::parse(&base)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(|host| host.to_ascii_lowercase()))
 }
 
 fn rotate_candidates(candidates: &[String], primary: usize) -> Vec<String> {
@@ -1212,19 +1344,29 @@ pub async fn download_android_update(
     expected_size: Option<u64>,
     version: Option<String>,
     sha256_url: Option<String>,
+    sha256: Option<String>,
 ) -> Result<Value, String> {
     #[cfg(not(target_os = "android"))]
     {
-        let _ = (&app, &url, expected_size, version, sha256_url);
+        let _ = (&app, &url, expected_size, version, sha256_url, sha256);
         Err("仅 Android 支持应用内更新下载".into())
     }
     #[cfg(target_os = "android")]
     {
-        let candidates = update_download_candidates(&url)?;
+        let server_host = configured_server_host(&app);
+        let candidates = update_download_candidates_with(&url, server_host.as_deref())?;
         let sha256_candidates = match sha256_url.as_deref() {
-            Some(raw) if !raw.trim().is_empty() => Some(update_download_candidates(raw)?),
+            Some(raw) if !raw.trim().is_empty() => Some(update_download_candidates_with(
+                raw,
+                server_host.as_deref(),
+            )?),
             _ => None,
         };
+        let direct_sha256 = sha256
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| value.to_ascii_lowercase());
         let version = version
             .unwrap_or_default()
             .trim()
@@ -1285,16 +1427,20 @@ pub async fn download_android_update(
                 return Err(err);
             }
         };
-        if let Some(sha_candidates) = sha256_candidates {
-            let verify_result = match fetch_sha256_text(&sha_candidates).await {
+        let verify_result = if let Some(expected_hash) = direct_sha256.as_deref() {
+            verify_file_sha256(&temp, expected_hash)
+        } else if let Some(sha_candidates) = sha256_candidates {
+            match fetch_sha256_text(&sha_candidates).await {
                 Ok(expected_hash) => verify_file_sha256(&temp, &expected_hash),
                 Err(err) => Err(format!("更新包校验失败：{err}")),
-            };
-            if let Err(err) = verify_result {
-                let _ = fs::remove_file(&temp);
-                crate::update_service::fail(&version, &err).await;
-                return Err(err);
             }
+        } else {
+            Ok(())
+        };
+        if let Err(err) = verify_result {
+            let _ = fs::remove_file(&temp);
+            crate::update_service::fail(&version, &err).await;
+            return Err(err);
         }
         let apk = match validate_apk_for_update(&temp, &version, current) {
             Ok(apk) => apk,
@@ -1400,6 +1546,18 @@ pub async fn android_update_is_foreground() -> bool {
 }
 
 #[tauri::command]
+pub fn set_update_source(app: AppHandle, source: String) -> Result<Value, String> {
+    let mut cfg = crate::store::load_config(&app)?;
+    let normalized = source.trim().to_ascii_lowercase();
+    if normalized != "server" && normalized != "github" {
+        return Err("不支持的更新来源".into());
+    }
+    cfg.update_source = normalized;
+    crate::store::save_config(&app, &cfg)?;
+    crate::baidu::baidu_status(app)
+}
+
+#[tauri::command]
 pub fn cancel_android_update() {
     UPDATE_DOWNLOAD_CANCEL.store(true, AtomicOrdering::SeqCst);
 }
@@ -1471,6 +1629,21 @@ mod tests {
         assert!(update_download_candidates("https://example.com/app.apk").is_err());
         assert!(update_download_candidates("file:///etc/passwd").is_err());
         assert!(update_download_candidates("").is_err());
+    }
+
+    #[test]
+    fn update_download_candidates_allow_configured_server_host() {
+        let urls = update_download_candidates_with(
+            "https://jt.soulsoup.cn/downloads/android/latest.apk",
+            Some("jt.soulsoup.cn"),
+        )
+        .expect("server candidates");
+        assert_eq!(urls, vec!["https://jt.soulsoup.cn/downloads/android/latest.apk"]);
+        let other = update_download_candidates_with(
+            "https://cdn.example.com/app.apk",
+            Some("jt.soulsoup.cn"),
+        );
+        assert!(other.is_err());
     }
 
     #[test]

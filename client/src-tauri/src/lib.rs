@@ -225,6 +225,7 @@ pub fn run() {
             tts_service::tts_set_keep_awake,
             tts_service::tts_list_voices,
             update::check_update,
+            update::set_update_source,
             update::clear_update_cache,
             update::download_android_update,
             update::download_desktop_update,
