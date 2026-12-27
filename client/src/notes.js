@@ -159,16 +159,16 @@ export function folderTree(folders) {
 
 export function folderNameError(folders, name, parentId, excludeId = null) {
     const trimmed = String(name ?? '').trim();
-    if (!trimmed) return '请输入分组名称';
+    if (!trimmed) return '请输入文件夹名称';
     const parent = parentId || null;
-    const targetPath = safeSegment(trimmed, '未命名分组').toLowerCase();
+    const targetPath = safeSegment(trimmed, '未命名文件夹').toLowerCase();
     for (const folder of folders || []) {
         if (!folder || !folder.id || folder.id === excludeId) continue;
         if ((folder.parentId || null) !== parent) continue;
         const other = String(folder.name || '').trim();
         if (!other) continue;
-        if (other === trimmed || safeSegment(other, '未命名分组').toLowerCase() === targetPath) {
-            return `同一级下已存在分组「${other}」`;
+        if (other === trimmed || safeSegment(other, '未命名文件夹').toLowerCase() === targetPath) {
+            return `同一级下已存在文件夹「${other}」`;
         }
     }
     return '';

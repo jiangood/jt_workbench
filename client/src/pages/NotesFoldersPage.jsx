@@ -12,7 +12,7 @@ import CreateNewFolderOutlinedIcon from '@mui/icons-material/CreateNewFolderOutl
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import DriveFileMoveOutlinedIcon from '@mui/icons-material/DriveFileMoveOutlined';
 import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
-import LocalOfferOutlinedIcon from '@mui/icons-material/LocalOfferOutlined';
+import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
 import {errorText} from '../api.js';
 import {ConfirmModal, Modal, PromptModal} from '../components/Modal.jsx';
 import {folderDescendantIds, folderTree} from '../notes.js';
@@ -59,7 +59,7 @@ function MoveFolderModal({folder, folders, tree, onClose, onMove}) {
     return (
         <Modal
             open={open}
-            title="调整上级分组"
+            title="调整上级文件夹"
             onClose={pendingId ? undefined : onClose}
             width={420}
             footer={(
@@ -67,7 +67,7 @@ function MoveFolderModal({folder, folders, tree, onClose, onMove}) {
             )}
         >
             <div className="field-hint" style={{marginBottom: 10}}>
-                选择「{folder?.name || '未命名分组'}」的新上级分组：
+                选择「{folder?.name || '未命名文件夹'}」的新上级文件夹：
             </div>
             {error ? <div className="banner error small" role="alert">{error}</div> : null}
             <List className="folder-move-list" disablePadding>
@@ -82,7 +82,7 @@ function MoveFolderModal({folder, folders, tree, onClose, onMove}) {
                             sx={{visibility: folder && !folder.parentId ? 'visible' : 'hidden'}}
                         />
                     </ListItemIcon>
-                    <ListItemText primary="顶层分组" secondary="不放入任何上级分组" />
+                    <ListItemText primary="顶层文件夹" secondary="不放入任何上级文件夹" />
                 </ListItemButton>
                 {options.map((item) => {
                     const selected = folder?.parentId === item.folder.id;
@@ -101,7 +101,7 @@ function MoveFolderModal({folder, folders, tree, onClose, onMove}) {
                                 />
                             </ListItemIcon>
                             <ListItemText
-                                primary={item.folder.name || '未命名分组'}
+                                primary={item.folder.name || '未命名文件夹'}
                                 secondary={item.path}
                             />
                         </ListItemButton>
@@ -168,8 +168,8 @@ export default function NotesFoldersPage({
             mode: parentPath ? 'child' : 'create',
             parentId: folder?.id || null,
             parentPath: parentPath || null,
-            title: parentPath ? '新建子分组' : '新建分组',
-            label: parentPath ? `分组名称（上级：${parentPath}）` : '分组名称',
+            title: parentPath ? '新建子文件夹' : '新建文件夹',
+            label: parentPath ? `文件夹名称（上级：${parentPath}）` : '文件夹名称',
             initialValue: '',
             confirmText: '创建',
         });
@@ -179,8 +179,8 @@ export default function NotesFoldersPage({
         setPrompt({
             mode: 'rename',
             folder,
-            title: '重命名分组',
-            label: '分组名称',
+            title: '重命名文件夹',
+            label: '文件夹名称',
             initialValue: folder.name || '',
             confirmText: '保存',
         });
@@ -188,19 +188,19 @@ export default function NotesFoldersPage({
 
     const askDelete = (item) => {
         const folder = item.folder;
-        const name = folder.name || '未命名分组';
+        const name = folder.name || '未命名文件夹';
         const noteCount = noteCounts.byFolder.get(folder.id) || 0;
         const childCount = childCounts.get(folder.id) || 0;
-        const parts = [`确定删除分组「${item.path || name}」？`];
+        const parts = [`确定删除文件夹「${item.path || name}」？`];
         parts.push(noteCount > 0
             ? `其中 ${noteCount} 篇笔记不会被删除，会变为未分类。`
-            : '分组内笔记不会被删除。');
-        if (childCount > 0) parts.push(`其下 ${childCount} 个子分组会提升到上一级。`);
+            : '文件夹内笔记不会被删除。');
+        if (childCount > 0) parts.push(`其下 ${childCount} 个子文件夹会提升到上一级。`);
         setConfirm({
             folder,
-            title: '删除分组',
+            title: '删除文件夹',
             message: parts.join(''),
-            confirmText: '删除分组',
+            confirmText: '删除文件夹',
         });
     };
 
@@ -209,15 +209,15 @@ export default function NotesFoldersPage({
         const name = value.trim();
         if (prompt.mode === 'rename') {
             await onRename(prompt.folder.id, name);
-            const oldName = prompt.folder.name || '未命名分组';
+            const oldName = prompt.folder.name || '未命名文件夹';
             setPrompt(null);
-            flash(oldName === name ? '分组名称未变化' : `已重命名为「${name}」`);
+            flash(oldName === name ? '文件夹名称未变化' : `已重命名为「${name}」`);
             return;
         }
         await onCreate(name, prompt.parentId || null);
         const parentPath = prompt.parentPath;
         setPrompt(null);
-        flash(parentPath ? `已在「${parentPath}」下创建「${name}」` : `已创建分组「${name}」`);
+        flash(parentPath ? `已在「${parentPath}」下创建「${name}」` : `已创建文件夹「${name}」`);
     };
 
     const confirmDelete = async () => {
@@ -226,7 +226,7 @@ export default function NotesFoldersPage({
         try {
             await onDelete(folder.id);
             setConfirm(null);
-            flash(`已删除分组「${folder.name || '未命名分组'}」`);
+            flash(`已删除文件夹「${folder.name || '未命名文件夹'}」`);
         } catch (err) {
             setConfirm(null);
             setError(errorText(err));
@@ -253,9 +253,9 @@ export default function NotesFoldersPage({
                         返回笔记
                     </Button>
                     <div>
-                        <h2>分组管理</h2>
+                        <h2>文件夹管理</h2>
                         <p className="muted">
-                            统一管理笔记分组，可新建子分组、重命名、调整上级或删除；分组变更会同步到百度网盘笔记索引。
+                            统一管理笔记文件夹，可新建子文件夹、重命名、调整上级或删除；文件夹变更会同步到百度网盘笔记索引。
                         </p>
                     </div>
                 </div>
@@ -266,7 +266,7 @@ export default function NotesFoldersPage({
                         startIcon={<AddIcon/>}
                         onClick={() => openCreate(null, null)}
                     >
-                        新建分组
+                        新建文件夹
                     </Button>
                 </div>
             </div>
@@ -275,24 +275,24 @@ export default function NotesFoldersPage({
             {message ? <div className="banner info small" role="status">{message}</div> : null}
 
             <div className="notes-folders-summary">
-                <span>共 {folders.length} 个分组</span>
+                <span>共 {folders.length} 个文件夹</span>
                 <span>{activeCount} 篇笔记，其中 {noteCounts.ungrouped} 篇未分类</span>
             </div>
 
             {tree.length === 0 ? (
                 <div className="folder-manage-empty">
-                    <LocalOfferOutlinedIcon aria-hidden="true"/>
-                    <div>暂无分组</div>
-                    <p className="muted">创建分组后，可以在编辑笔记时选择分组，也可以继续添加子分组。</p>
+                    <FolderOutlinedIcon aria-hidden="true"/>
+                    <div>暂无文件夹</div>
+                    <p className="muted">创建文件夹后，可以在编辑笔记时选择文件夹，也可以继续添加子文件夹。</p>
                     <Button variant="outlined" size="small" startIcon={<AddIcon/>} onClick={() => openCreate(null, null)}>
-                        新建分组
+                        新建文件夹
                     </Button>
                 </div>
             ) : (
                 <div className="folder-manage-list">
                     {tree.map((item) => {
                         const folder = item.folder;
-                        const name = folder.name || '未命名分组';
+                        const name = folder.name || '未命名文件夹';
                         const noteCount = noteCounts.byFolder.get(folder.id) || 0;
                         const childCount = childCounts.get(folder.id) || 0;
                         return (
@@ -302,22 +302,22 @@ export default function NotesFoldersPage({
                                     style={{paddingLeft: item.depth * 20}}
                                 >
                                     <span className="folder-manage-icon">
-                                        <LocalOfferOutlinedIcon fontSize="small" aria-hidden="true"/>
+                                        <FolderOutlinedIcon fontSize="small" aria-hidden="true"/>
                                     </span>
                                     <div className="folder-manage-text">
                                         <div className="folder-manage-name" title={item.path || name}>{name}</div>
                                         <div className="folder-manage-meta">
                                             <span>{item.path || name}</span>
                                             <span>{noteCount} 篇笔记</span>
-                                            {childCount > 0 ? <span>{childCount} 个子分组</span> : null}
+                                            {childCount > 0 ? <span>{childCount} 个子文件夹</span> : null}
                                         </div>
                                     </div>
                                 </div>
                                 <div className="folder-manage-actions">
                                     <IconButton
                                         size="small"
-                                        title="新建子分组"
-                                        aria-label={`在「${item.path || name}」下新建子分组`}
+                                        title="新建子文件夹"
+                                        aria-label={`在「${item.path || name}」下新建子文件夹`}
                                         onClick={() => openCreate(folder, item.path || name)}
                                     >
                                         <CreateNewFolderOutlinedIcon fontSize="small"/>
@@ -325,7 +325,7 @@ export default function NotesFoldersPage({
                                     <IconButton
                                         size="small"
                                         title="重命名"
-                                        aria-label={`重命名分组「${item.path || name}」`}
+                                        aria-label={`重命名文件夹「${item.path || name}」`}
                                         onClick={() => openRename(folder)}
                                     >
                                         <EditOutlinedIcon fontSize="small"/>
@@ -333,7 +333,7 @@ export default function NotesFoldersPage({
                                     <IconButton
                                         size="small"
                                         title="调整上级"
-                                        aria-label={`调整分组「${item.path || name}」的上级`}
+                                        aria-label={`调整文件夹「${item.path || name}」的上级`}
                                         onClick={() => setMoveFolder(folder)}
                                     >
                                         <DriveFileMoveOutlinedIcon fontSize="small"/>
@@ -341,8 +341,8 @@ export default function NotesFoldersPage({
                                     <IconButton
                                         size="small"
                                         color="error"
-                                        title="删除分组"
-                                        aria-label={`删除分组「${item.path || name}」`}
+                                        title="删除文件夹"
+                                        aria-label={`删除文件夹「${item.path || name}」`}
                                         onClick={() => askDelete(item)}
                                     >
                                         <DeleteOutlineIcon fontSize="small"/>
@@ -381,8 +381,8 @@ export default function NotesFoldersPage({
                 onClose={() => setMoveFolder(null)}
                 onMove={async (folderId, parentId) => {
                     await onMove(folderId, parentId);
-                    const target = parentId ? (tree.find((item) => item.folder.id === parentId)?.path || '目标分组') : '顶层';
-                    flash(`已将「${moveFolderPath || '分组'}」调整到「${target}」`);
+                    const target = parentId ? (tree.find((item) => item.folder.id === parentId)?.path || '目标文件夹') : '顶层';
+                    flash(`已将「${moveFolderPath || '文件夹'}」调整到「${target}」`);
                 }}
             />
         </div>

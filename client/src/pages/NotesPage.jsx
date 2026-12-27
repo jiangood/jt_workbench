@@ -16,7 +16,7 @@ import MenuItem from '@mui/material/MenuItem';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
-import LocalOfferOutlinedIcon from '@mui/icons-material/LocalOfferOutlined';
+import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
 import RefreshIcon from '@mui/icons-material/Refresh';
@@ -549,7 +549,7 @@ export default function NotesPage({status}) {
         const parent = parentId || null;
         await mutateFolders((currentIndex) => {
             if (parent && !currentIndex.folders.some((folder) => folder.id === parent)) {
-                throw new Error('上级分组不存在');
+                throw new Error('上级文件夹不存在');
             }
             const conflict = folderNameError(currentIndex.folders, trimmed, parent);
             if (conflict) throw new Error(conflict);
@@ -563,7 +563,7 @@ export default function NotesPage({status}) {
         const trimmed = String(name ?? '').trim();
         await mutateFolders((currentIndex) => {
             const folder = currentIndex.folders.find((item) => item.id === folderId);
-            if (!folder) throw new Error('分组不存在');
+            if (!folder) throw new Error('文件夹不存在');
             const conflict = folderNameError(currentIndex.folders, trimmed, folder.parentId || null, folderId);
             if (conflict) throw new Error(conflict);
             folder.name = trimmed;
@@ -575,20 +575,20 @@ export default function NotesPage({status}) {
         const targetParent = parentId || null;
         await mutateFolders((currentIndex) => {
             const folder = currentIndex.folders.find((item) => item.id === folderId);
-            if (!folder) throw new Error('分组不存在');
+            if (!folder) throw new Error('文件夹不存在');
             if (targetParent) {
-                if (targetParent === folderId) throw new Error('不能将分组移动到自身');
+                if (targetParent === folderId) throw new Error('不能将文件夹移动到自身');
                 if (!currentIndex.folders.some((item) => item.id === targetParent)) {
-                    throw new Error('目标分组不存在');
+                    throw new Error('目标文件夹不存在');
                 }
                 if (folderDescendantIds(currentIndex.folders, folderId).has(targetParent)) {
-                    throw new Error('不能将分组移动到自己的子分组中');
+                    throw new Error('不能将文件夹移动到自己的子文件夹中');
                 }
             }
             if ((folder.parentId || null) === targetParent) return;
             const conflict = folderNameError(
                 currentIndex.folders,
-                folder.name || '未命名分组',
+                folder.name || '未命名文件夹',
                 targetParent,
                 folderId,
             );
@@ -601,7 +601,7 @@ export default function NotesPage({status}) {
         let removed = null;
         await mutateFolders((currentIndex) => {
             removed = currentIndex.folders.find((folder) => folder.id === folderId) || null;
-            if (!removed) throw new Error('分组不存在');
+            if (!removed) throw new Error('文件夹不存在');
             currentIndex.folders = currentIndex.folders.filter((folder) => folder.id !== folderId);
             const parentId = removed.parentId || null;
             for (const folder of currentIndex.folders) {
@@ -717,11 +717,11 @@ export default function NotesPage({status}) {
                 </Button>
 
                 <div className="side-title row">
-                    <span>分组</span>
+                    <span>文件夹</span>
                 </div>
                 <div className="folder-list group-tag-list">
                     {folders.length === 0 ? (
-                        <div className="side-empty">暂无分组</div>
+                        <div className="side-empty">暂无文件夹</div>
                     ) : folders.map((folder) => {
                         const path = folderPathOf(index.folders, folder.id);
                         const active = view === folder.id;
@@ -746,12 +746,12 @@ export default function NotesPage({status}) {
                     color="inherit"
                     className="side-item side-manage-btn"
                     onClick={() => setFolderManagerOpen(true)}
-                    title="统一管理分组"
-                    aria-label="管理分组"
+                    title="统一管理文件夹"
+                    aria-label="管理文件夹"
                 >
                     <span className="side-item-inner side-manage-inner">
-                        <LocalOfferOutlinedIcon fontSize="small" aria-hidden="true"/>
-                        <span>管理分组</span>
+                        <FolderOutlinedIcon fontSize="small" aria-hidden="true"/>
+                        <span>管理文件夹</span>
                     </span>
                 </Button>
             </aside>
@@ -926,8 +926,8 @@ export default function NotesPage({status}) {
 
                         <div className="editor-meta">
                             <div className="inline-label group-tag-field">
-                                <span>分组</span>
-                                <div className="group-tag-picker" role="group" aria-label="分组">
+                                <span>文件夹</span>
+                                <div className="group-tag-picker" role="group" aria-label="文件夹">
                                     <Chip
                                         size="small"
                                         clickable
