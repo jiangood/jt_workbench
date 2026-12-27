@@ -104,6 +104,76 @@ export function folderPathOf(folders, folderId) {
     return parts.join('/');
 }
 
+export function folderDescendantIds(folders, folderId) {
+    const list = (folders || []).filter((folder) => folder && folder.id);
+    const descendants = new Set();
+    if (!folderId) return descendants;
+    let changed = true;
+    while (changed) {
+        changed = false;
+        for (const folder of list) {
+            if (folder.id === folderId || descendants.has(folder.id)) continue;
+            if (folder.parentId === folderId || descendants.has(folder.parentId)) {
+                descendants.add(folder.id);
+                changed = true;
+            }
+        }
+    }
+    return descendants;
+}
+
+export function folderTree(folders) {
+    const list = (folders || []).filter((folder) => folder && folder.id);
+    const byParent = new Map();
+    for (const folder of list) {
+        const key = folder.parentId || '';
+        if (!byParent.has(key)) byParent.set(key, []);
+        byParent.get(key).push(folder);
+    }
+    const sortSiblings = (a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN');
+    for (const siblings of byParent.values()) siblings.sort(sortSiblings);
+    const out = [];
+    const seen = new Set();
+    const pathCache = new Map();
+    const resolvePath = (folder) => {
+        if (!pathCache.has(folder.id)) pathCache.set(folder.id, folderPathOf(list, folder.id));
+        return pathCache.get(folder.id);
+    };
+    const visit = (parentId, depth) => {
+        for (const folder of byParent.get(parentId) || []) {
+            if (seen.has(folder.id)) continue;
+            seen.add(folder.id);
+            out.push({folder, depth, path: resolvePath(folder)});
+            visit(folder.id, depth + 1);
+        }
+    };
+    visit('', 0);
+    for (const folder of list) {
+        if (seen.has(folder.id)) continue;
+        seen.add(folder.id);
+        out.push({folder, depth: 0, path: resolvePath(folder)});
+        visit(folder.id, 1);
+    }
+    return out;
+}
+
+export function folderNameError(folders, name, parentId, excludeId = null) {
+    const trimmed = String(name ?? '').trim();
+    if (!trimmed) return '请输入分组名称';
+    const parent = parentId || null;
+    const targetPath = safeSegment(trimmed, '未命名分组').toLowerCase();
+    for (const folder of folders || []) {
+        if (!folder || !folder.id || folder.id === excludeId) continue;
+        if ((folder.parentId || null) !== parent) continue;
+        const other = String(folder.name || '').trim();
+        if (!other) continue;
+        if (other === trimmed || safeSegment(other, '未命名分组').toLowerCase() === targetPath) {
+            return `同一级下已存在分组「${other}」`;
+        }
+    }
+    return '';
+}
+
 export function formatTime(value) {
     if (!value) return '';
     const text = String(value);

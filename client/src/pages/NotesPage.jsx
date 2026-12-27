@@ -17,6 +17,7 @@ import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import AddIcon from '@mui/icons-material/Add';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
+import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
 import RefreshIcon from '@mui/icons-material/Refresh';
@@ -27,6 +28,8 @@ import {CLOUD_PATHS, LEGACY_CLOUD_PATHS, readCloudText} from '../cloudData.js';
 import {
     buildPlainNoteFile,
     emptyIndex,
+    folderDescendantIds,
+    folderNameError,
     folderPathOf,
     formatTime,
     newId,
@@ -39,6 +42,7 @@ import {
 import {ConfirmModal, PasswordModal, PromptModal} from '../components/Modal.jsx';
 import {BackSelectField} from '../components/BackSelect.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
+import NotesFoldersPage from './NotesFoldersPage.jsx';
 
 const VIEW_ALL = 'all';
 const VIEW_STARRED = '__starred__';
@@ -98,6 +102,7 @@ export default function NotesPage({status}) {
     const [folderMenuAnchor, setFolderMenuAnchor] = useState(null);
     const [noteMenuAnchor, setNoteMenuAnchor] = useState(null);
     const [alert, setAlert] = useState(null);
+    const [folderManagerOpen, setFolderManagerOpen] = useState(false);
 
     const flash = (text) => setMessage(text);
 
@@ -127,6 +132,10 @@ export default function NotesPage({status}) {
     };
 
     useAndroidBack(() => {
+        if (folderManagerOpen) {
+            setFolderManagerOpen(false);
+            return true;
+        }
         if (folderMenu) {
             closeFolderMenu();
             return true;
@@ -144,7 +153,7 @@ export default function NotesPage({status}) {
             return true;
         }
         return false;
-    }, {enabled: !!folderMenu || !!noteMenu || !!draft || view !== VIEW_ALL});
+    }, {enabled: folderManagerOpen || !!folderMenu || !!noteMenu || !!draft || view !== VIEW_ALL});
 
     useEffect(() => {
         if (!message) return undefined;
@@ -543,6 +552,85 @@ export default function NotesPage({status}) {
         }
     };
 
+    const mutateFolders = async (mutator) => {
+        const currentIndex = normalizeIndex(JSON.parse(JSON.stringify(index)));
+        await mutator(currentIndex);
+        return saveIndex(currentIndex);
+    };
+
+    const createFolderRecord = async (name, parentId = null) => {
+        const trimmed = String(name ?? '').trim();
+        const parent = parentId || null;
+        await mutateFolders((currentIndex) => {
+            if (parent && !currentIndex.folders.some((folder) => folder.id === parent)) {
+                throw new Error('上级分组不存在');
+            }
+            const conflict = folderNameError(currentIndex.folders, trimmed, parent);
+            if (conflict) throw new Error(conflict);
+            const seq = currentIndex.folders.filter((folder) => (folder.parentId || null) === parent).length;
+            currentIndex.folders.push({id: newId(), name: trimmed, parentId: parent, seq});
+        });
+        return trimmed;
+    };
+
+    const renameFolderRecord = async (folderId, name) => {
+        const trimmed = String(name ?? '').trim();
+        await mutateFolders((currentIndex) => {
+            const folder = currentIndex.folders.find((item) => item.id === folderId);
+            if (!folder) throw new Error('分组不存在');
+            const conflict = folderNameError(currentIndex.folders, trimmed, folder.parentId || null, folderId);
+            if (conflict) throw new Error(conflict);
+            folder.name = trimmed;
+        });
+        return trimmed;
+    };
+
+    const moveFolderRecord = async (folderId, parentId = null) => {
+        const targetParent = parentId || null;
+        await mutateFolders((currentIndex) => {
+            const folder = currentIndex.folders.find((item) => item.id === folderId);
+            if (!folder) throw new Error('分组不存在');
+            if (targetParent) {
+                if (targetParent === folderId) throw new Error('不能将分组移动到自身');
+                if (!currentIndex.folders.some((item) => item.id === targetParent)) {
+                    throw new Error('目标分组不存在');
+                }
+                if (folderDescendantIds(currentIndex.folders, folderId).has(targetParent)) {
+                    throw new Error('不能将分组移动到自己的子分组中');
+                }
+            }
+            if ((folder.parentId || null) === targetParent) return;
+            const conflict = folderNameError(
+                currentIndex.folders,
+                folder.name || '未命名分组',
+                targetParent,
+                folderId,
+            );
+            if (conflict) throw new Error(conflict);
+            folder.parentId = targetParent;
+        });
+    };
+
+    const removeFolderRecord = async (folderId) => {
+        let removed = null;
+        await mutateFolders((currentIndex) => {
+            removed = currentIndex.folders.find((folder) => folder.id === folderId) || null;
+            if (!removed) throw new Error('分组不存在');
+            currentIndex.folders = currentIndex.folders.filter((folder) => folder.id !== folderId);
+            const parentId = removed.parentId || null;
+            for (const folder of currentIndex.folders) {
+                if ((folder.parentId || null) === folderId) folder.parentId = parentId;
+            }
+            for (const meta of Object.values(currentIndex.notes)) {
+                if (meta && meta.folderId === folderId) meta.folderId = null;
+            }
+        });
+        if (view === folderId) setView(VIEW_ALL);
+        if (draft?.folderId === folderId) {
+            setDraft((prev) => (prev ? {...prev, folderId: null, dirty: prev.dirty} : prev));
+        }
+    };
+
     const createFolder = () => {
         setPrompt({
             title: '新建目录',
@@ -550,32 +638,22 @@ export default function NotesPage({status}) {
             initialValue: '',
             confirmText: '创建',
             action: async (name) => {
-                const currentIndex = normalizeIndex(JSON.parse(JSON.stringify(index)));
-                const id = newId();
-                currentIndex.folders.push({id, name, parentId: null, seq: null});
-                await saveIndex(currentIndex);
+                const savedName = await createFolderRecord(name, null);
                 setPrompt(null);
-                flash(`已创建目录「${name}」`);
+                flash(`已创建目录「${savedName}」`);
             },
         });
     };
 
     const deleteFolder = (folder) => {
+        const childCount = (index.folders || []).filter((item) => item?.parentId === folder.id).length;
+        const childHint = childCount > 0 ? `；其下 ${childCount} 个子分组会提升到上一级` : '';
         setConfirm({
             title: '删除目录',
-            message: `确定删除目录「${folder.name}」？目录内笔记不会被删除，会变为未分类。`,
+            message: `确定删除目录「${folder.name}」？目录内笔记不会被删除，会变为未分类${childHint}。`,
             confirmText: '删除目录',
             action: async () => {
-                const currentIndex = normalizeIndex(JSON.parse(JSON.stringify(index)));
-                currentIndex.folders = currentIndex.folders.filter((f) => f.id !== folder.id);
-                for (const meta of Object.values(currentIndex.notes)) {
-                    if (meta && meta.folderId === folder.id) meta.folderId = null;
-                }
-                await saveIndex(currentIndex);
-                if (view === folder.id) setView(VIEW_ALL);
-                if (draft?.folderId === folder.id) {
-                    setDraft((prev) => (prev ? {...prev, folderId: null, dirty: prev.dirty} : prev));
-                }
+                await removeFolderRecord(folder.id);
                 setConfirm(null);
                 flash('目录已删除');
             },
@@ -626,6 +704,19 @@ export default function NotesPage({status}) {
     }
 
     const readOnly = !!draft?.deletedAt;
+
+    if (folderManagerOpen) {
+        return (
+            <NotesFoldersPage
+                index={index}
+                onBack={() => setFolderManagerOpen(false)}
+                onCreate={createFolderRecord}
+                onRename={renameFolderRecord}
+                onMove={moveFolderRecord}
+                onDelete={removeFolderRecord}
+            />
+        );
+    }
 
     return (
         <div className={`notes-layout ${draft ? 'editing' : ''}`}>
@@ -722,6 +813,19 @@ export default function NotesPage({status}) {
                         );
                     })}
                 </div>
+                <Button
+                    variant="text"
+                    color="inherit"
+                    className="side-item side-manage-btn"
+                    onClick={() => setFolderManagerOpen(true)}
+                    title="统一管理分组"
+                    aria-label="管理分组"
+                >
+                    <span className="side-item-inner side-manage-inner">
+                        <FolderOutlinedIcon fontSize="small" aria-hidden="true"/>
+                        <span>管理分组</span>
+                    </span>
+                </Button>
             </aside>
 
             <section className="notes-list">
