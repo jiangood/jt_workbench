@@ -1,39 +1,21 @@
 /**
- * 听书（Kokoro 端侧实时语音朗读）。
+ * 听书（系统语音朗读）。
  *
- * <p>Android 客户端由原生前台服务调用 Kokoro v1.1（sherpa-onnx）合成并播放；
- * Windows 客户端由 Rust 端 sherpa-onnx 按句实时合成 WAV，前端使用 Web Audio 播放。
+ * <p>Android 客户端由原生前台服务调用系统 TextToSpeech 引擎朗读；
+ * Windows 客户端使用 WebView2 的系统 speechSynthesis 语音引擎按句朗读。
  * 长文本按句子切块，保证高亮与进度稳定。</p>
  */
 
 import {api} from './api.js';
 
 const MAX_CHUNK = 80
-const VOLUME_KEY = 'reader:speech:volume'
 const VOICE_KEY = 'reader:speech:voice'
 const WATCHDOG_MS = 5000
 /** 原生/网页引擎正常会持续回调 progress；长时间没有任何进度视为卡死 */
 const STALL_MS = 120000
 
-/** Kokoro v1.1 内置中文参考音色（value 对应端侧 TtsModelMeta.VOICES 索引，所有音色共用同一模型包） */
-export const SPEECH_VOICES = [
-    {value: 0, label: '女声 · zf_001', hint: 'Kokoro 内置音色 · 清晰自然'},
-    {value: 1, label: '女声 · zf_002', hint: 'Kokoro 内置音色 · 温柔舒缓'},
-    {value: 2, label: '女声 · zf_003', hint: 'Kokoro 内置音色 · 明亮轻快'},
-    {value: 3, label: '女声 · zf_004', hint: 'Kokoro 内置音色 · 沉稳亲切'},
-    {value: 4, label: '男声 · zm_009', hint: 'Kokoro 内置音色 · 自然沉稳'},
-    {value: 5, label: '男声 · zm_010', hint: 'Kokoro 内置音色 · 轻松随意'},
-    {value: 6, label: '男声 · zm_011', hint: 'Kokoro 内置音色 · 浑厚有力'},
-    {value: 7, label: '男声 · zm_012', hint: 'Kokoro 内置音色 · 低缓陪伴'},
-]
-export const DEFAULT_SPEECH_VOICE = 0
-
-/** 可选音量档位：原生用 LoudnessEnhancer / 前端用 Web Audio 增益 */
-export const SPEECH_VOLUMES = [
-    {value: 1, label: '标准', hint: '1.0x'},
-    {value: 1.5, label: '增强', hint: '1.5x'},
-    {value: 2, label: '强力', hint: '2.0x'},
-]
+export const DEFAULT_SPEECH_VOICE = ''
+export const DEFAULT_SPEECH_VOICE_OPTION = {value: '', label: '系统默认', hint: '跟随系统语音设置'}
 
 /** 定时关闭可选时长（分钟） */
 export const SPEECH_SLEEP_OPTIONS = [
@@ -67,118 +49,128 @@ function isWindowsClient() {
     if (typeof window === 'undefined' || typeof navigator === 'undefined') return false
     if (!isTauriClient() || isAndroidClient()) return false
     if (!/Windows/i.test(String(navigator.userAgent || ''))) return false
-    return typeof window.AudioContext !== 'undefined' || typeof window.webkitAudioContext !== 'undefined'
+    return typeof window.speechSynthesis !== 'undefined'
+        && typeof window.SpeechSynthesisUtterance !== 'undefined'
 }
 
-/** Android 原生 Kokoro 服务与 Windows 端 sherpa-onnx Kokoro 实时合成均支持听书 */
+/** Android 原生系统 TextToSpeech 与 Windows WebView2 系统 speechSynthesis 均支持听书 */
 export function speechSupported() {
     if (typeof window === 'undefined' || typeof navigator === 'undefined') return false
     if (!isTauriClient()) return false
     return isAndroidClient() || isWindowsClient()
 }
 
-function voiceOption(value) {
-    const numeric = Number(value)
-    if (!Number.isFinite(numeric)) {
-        return SPEECH_VOICES.find(item => item.value === DEFAULT_SPEECH_VOICE) || SPEECH_VOICES[0]
+function normalizeSpeechVoices(raw) {
+    const source = Array.isArray(raw)
+        ? raw
+        : (Array.isArray(raw?.voices) ? raw.voices : [])
+    const result = [DEFAULT_SPEECH_VOICE_OPTION]
+    const seen = new Set([''])
+    for (const item of source) {
+        const value = String(item?.value ?? item?.id ?? item?.voiceURI ?? '').trim()
+        if (!value || seen.has(value)) continue
+        seen.add(value)
+        const label = String(item?.label ?? item?.name ?? value).trim() || value
+        const hint = String(item?.hint ?? item?.lang ?? '').trim()
+        result.push({value, label, hint})
     }
-    return SPEECH_VOICES.find(item => item.value === numeric)
-        || SPEECH_VOICES.find(item => item.value === DEFAULT_SPEECH_VOICE)
-        || SPEECH_VOICES[0]
+    return result
 }
 
-export function formatSpeechVoice(voice) {
-    return voiceOption(voice).label
+export function formatSpeechVoice(voice, voices = []) {
+    const value = String(voice ?? '')
+    if (!value) return DEFAULT_SPEECH_VOICE_OPTION.label
+    const found = (Array.isArray(voices) ? voices : []).find((item) => item.value === value)
+    return found?.label || value
 }
 
-/** 在线/已下载的离线语音模型状态统一成前端可用的字段 */
-export function normalizeSpeechModelStatus(raw) {
-    const data = raw && typeof raw === 'object' ? raw : {};
-    const status = String(data.status || 'missing');
-    const total = Math.max(0, Number(data.total) || 0);
-    const received = Math.max(0, Number(data.received) || 0);
-    let percent = Number(data.percent);
-    if (!Number.isFinite(percent)) {
-        percent = total > 0 ? Math.round((received * 100) / total) : 0;
-    }
-    const rawIndex = Number(data.fileIndex);
-    const rawSid = Number(data.sid);
-    return {
-        sid: Number.isFinite(rawSid) ? Math.trunc(rawSid) : -1,
-        voiceId: String(data.voiceId || ''),
-        status,
-        percent: Math.max(0, Math.min(100, Math.round(percent))),
-        received,
-        total,
-        fileIndex: Number.isFinite(rawIndex) ? Math.trunc(rawIndex) : -1,
-        fileCount: Math.max(0, Number(data.fileCount) || 0),
-        fileName: String(data.fileName || ''),
-        error: String(data.error || ''),
-        sizeLabel: String(data.sizeLabel || ''),
-        abiSupported: data.abiSupported !== false,
-    }
-}
-
-/** 订阅离线语音模型下载进度事件，返回取消订阅函数 */
-export function listenSpeechModelEvent(handler) {
-    if (!speechSupported()) return () => {}
-    let disposed = false
-    let cleanup = null
-    const unregister = (target) => {
-        try {
-            const result = target?.unregister?.()
-            if (result && typeof result.catch === 'function') result.catch(() => {})
-        } catch {
-            /* ignore */
+function waitForWebSpeechVoices(timeoutMs = 1500) {
+    const synth = typeof window !== 'undefined' ? window.speechSynthesis : null
+    if (!synth) return Promise.resolve([])
+    const current = synth.getVoices?.() || []
+    if (current.length) return Promise.resolve(current)
+    return new Promise((resolve) => {
+        let done = false
+        const finish = () => {
+            if (done) return
+            done = true
+            try {
+                synth.removeEventListener?.('voiceschanged', finish)
+            } catch {
+                /* ignore */
+            }
+            resolve(synth.getVoices?.() || [])
         }
-    }
-    if (isAndroidClient()) {
-        import('@tauri-apps/api/core')
-            .then(({addPluginListener}) => addPluginListener('tts-service', 'tts-model-event', (payload) => {
-                if (disposed) return
-                try {
-                    handler?.(payload)
-                } catch {
-                    /* 调用方已卸载 */
-                }
-            }))
-            .then((registered) => {
-                if (disposed) unregister(registered)
-                else cleanup = () => unregister(registered)
-            })
-            .catch(() => {})
-    } else {
-        import('@tauri-apps/api/event')
-            .then(({listen}) => listen('tts-model-event', (event) => {
-                if (disposed) return
-                try {
-                    handler?.(event?.payload)
-                } catch {
-                    /* 调用方已卸载 */
-                }
-            }))
-            .then((unlisten) => {
-                if (disposed) {
-                    try { unlisten?.() } catch { /* ignore */ }
-                } else {
-                    cleanup = unlisten
-                }
-            })
-            .catch(() => {})
-    }
-    return () => {
-        disposed = true
         try {
-            cleanup?.()
+            synth.addEventListener?.('voiceschanged', finish)
         } catch {
-            /* ignore */
+            /* 旧实现可能只支持 onvoiceschanged */
+            try {
+                const previous = synth.onvoiceschanged
+                synth.onvoiceschanged = (...args) => {
+                    try {
+                        previous?.(...args)
+                    } catch {
+                        /* ignore */
+                    }
+                    finish()
+                }
+            } catch {
+                /* ignore */
+            }
         }
+        window.setTimeout(finish, timeoutMs)
+    })
+}
+
+function mapWebSpeechVoices(raw) {
+    const list = Array.isArray(raw) ? raw : []
+    return list
+        .map((voice) => ({
+            value: String(voice?.voiceURI || voice?.name || '').trim(),
+            label: String(voice?.name || voice?.voiceURI || '').trim(),
+            hint: [
+                String(voice?.lang || '').trim(),
+                voice?.default ? '默认' : '',
+                voice?.localService === false ? '在线' : '本地',
+            ].filter(Boolean).join(' · '),
+            isChinese: /^zh/i.test(String(voice?.lang || '')),
+            isDefault: !!voice?.default,
+        }))
+        .filter((voice) => voice.value)
+        .sort((a, b) => {
+            if (a.isChinese !== b.isChinese) return a.isChinese ? -1 : 1
+            if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1
+            return a.label.localeCompare(b.label)
+        })
+        .map(({isChinese, isDefault, ...voice}) => voice)
+}
+
+/** 读取系统语音引擎可用音色；Android 读取原生 TextToSpeech，Windows 读取 WebView2 speechSynthesis */
+export async function loadSpeechVoices() {
+    if (!speechSupported()) return [DEFAULT_SPEECH_VOICE_OPTION]
+    try {
+        if (isAndroidClient()) {
+            const raw = await api.ttsListVoices()
+            return normalizeSpeechVoices(raw)
+        }
+        if (isWindowsClient()) {
+            const raw = await waitForWebSpeechVoices()
+            return normalizeSpeechVoices(mapWebSpeechVoices(raw))
+        }
+    } catch {
+        /* 读取系统音色失败时保持已有列表，不覆盖用户已选音色 */
+        return null
     }
+    return [DEFAULT_SPEECH_VOICE_OPTION]
 }
 
 export function loadSpeechVoice() {
     try {
-        return voiceOption(localStorage.getItem(VOICE_KEY)).value
+        const raw = String(localStorage.getItem(VOICE_KEY) || '').trim()
+        // 旧版本保存的是 Kokoro 音色数字索引，系统 TTS 下回退默认音色
+        if (!raw || /^\d+$/.test(raw)) return DEFAULT_SPEECH_VOICE
+        return raw
     } catch {
         return DEFAULT_SPEECH_VOICE
     }
@@ -186,34 +178,7 @@ export function loadSpeechVoice() {
 
 export function saveSpeechVoice(voice) {
     try {
-        localStorage.setItem(VOICE_KEY, String(voiceOption(voice).value))
-    } catch {
-        /* 隐私模式：只影响记忆 */
-    }
-}
-
-function volumeOption(value) {
-    const numeric = Number(value)
-    if (!Number.isFinite(numeric)) return SPEECH_VOLUMES[0]
-    return SPEECH_VOLUMES.find(item => Math.abs(item.value - numeric) < 0.001) || SPEECH_VOLUMES[0]
-}
-
-export function formatSpeechVolume(value) {
-    const item = volumeOption(value)
-    return `${item.label} ${item.hint}`
-}
-
-export function loadSpeechVolume() {
-    try {
-        return volumeOption(localStorage.getItem(VOLUME_KEY)).value
-    } catch {
-        return SPEECH_VOLUMES[0].value
-    }
-}
-
-export function saveSpeechVolume(volume) {
-    try {
-        localStorage.setItem(VOLUME_KEY, String(volumeOption(volume).value))
+        localStorage.setItem(VOICE_KEY, String(voice ?? ''))
     } catch {
         /* 隐私模式：只影响记忆 */
     }
@@ -480,28 +445,23 @@ export function domRangeForTextOffsets(root, start, end) {
     }
 }
 
-function clampVolume(value) {
-    const numeric = Number(value)
-    if (!Number.isFinite(numeric)) return 1
-    return Math.max(0, Math.min(2, numeric))
-}
-
-function base64ToArrayBuffer(base64) {
-    const binary = atob(String(base64 || ''))
-    const bytes = new Uint8Array(binary.length)
-    for (let i = 0; i < binary.length; i += 1) {
-        bytes[i] = binary.charCodeAt(i)
-    }
-    return bytes.buffer
+function findWebSpeechVoice(voiceId) {
+    const synth = typeof window !== 'undefined' ? window.speechSynthesis : null
+    if (!synth) return null
+    const id = String(voiceId || '')
+    if (!id) return null
+    const voices = synth.getVoices?.() || []
+    return voices.find((voice) => String(voice.voiceURI || '') === id)
+        || voices.find((voice) => String(voice.name || '') === id)
+        || null
 }
 
 /**
- * Windows 端播放引擎：调用 Rust 端 sherpa-onnx Kokoro 推理按句合成 WAV，再用 Web Audio 播放。
+ * Windows 端播放引擎：使用 WebView2 自带的系统 speechSynthesis 按句朗读。
  */
-class KokoroWebEngine {
-    constructor({emit, getVolume, getVoice}) {
+class SystemWebEngine {
+    constructor({emit, getVoice}) {
         this.emit = emit
-        this.getVolume = getVolume
         this.getVoice = getVoice
         this.gen = 0
         this.playToken = 0
@@ -510,15 +470,9 @@ class KokoroWebEngine {
         this.playing = false
         this.paused = false
         this.drained = false
-        this.currentSource = null
-        this.currentBuffer = null
-        this.currentStartedAt = 0
-        this.currentOffset = 0
+        this.currentUtterance = null
         this.progressTimer = 0
-        this.audioCtx = null
-        this.gainNode = null
-        this.synthCache = new Map()
-        this.synthChain = Promise.resolve()
+        this.tokenTimer = 0
     }
 
     start(chapter) {
@@ -527,7 +481,7 @@ class KokoroWebEngine {
         this.drained = false
         this.items = this._itemsFromChapter(chapter)
         this.cursor = -1
-        void this._playIndex(0)
+        this._playItem(0)
     }
 
     append(chapter, reset) {
@@ -538,7 +492,7 @@ class KokoroWebEngine {
             this.paused = wasPaused
             this.items = items
             this.cursor = -1
-            if (!this.paused) void this._playIndex(0)
+            if (!this.paused) this._playItem(0)
             return
         }
         if (!items.length) return
@@ -547,32 +501,18 @@ class KokoroWebEngine {
 
     stop() {
         this.gen += 1
-        this.playToken += 1
-        this._detachSource()
-        this._stopProgress()
-        this.currentBuffer = null
+        this._cancelSpeech()
         this.items = []
         this.cursor = -1
         this.playing = false
         this.paused = false
         this.drained = false
-        this.currentStartedAt = 0
-        this.currentOffset = 0
-        this.synthCache.clear()
-        this.synthChain = Promise.resolve()
     }
 
     pause() {
         if (this.paused) return
         this.paused = true
-        this.playToken += 1
-        if (this.currentSource && this.audioCtx) {
-            const duration = Number(this.currentBuffer?.duration) || 0
-            const elapsed = Math.max(0, this.audioCtx.currentTime - this.currentStartedAt)
-            this.currentOffset = Math.max(0, Math.min(duration, elapsed))
-        }
-        this._detachSource()
-        this._stopProgress()
+        this._cancelSpeech()
         this.playing = false
         this.emit('paused', -1, '')
     }
@@ -581,44 +521,28 @@ class KokoroWebEngine {
         if (!this.paused) return
         this.paused = false
         this.emit('resumed', -1, '')
-        if (this.cursor < 0) {
-            void this._playIndex(0)
-        } else {
-            void this._playIndex(this.cursor, {fromOffset: this.currentOffset || 0})
-        }
+        if (this.cursor < 0) this._playItem(0)
+        else this._playItem(this.cursor)
     }
 
     prev() {
         if (!this.items.length) return
-        if (this.cursor > 0) {
-            void this._playIndex(this.cursor - 1)
-        } else if (this.cursor >= 0) {
-            void this._playIndex(this.cursor, {fromOffset: 0})
-        }
+        if (this.cursor > 0) this._playItem(this.cursor - 1)
+        else if (this.cursor >= 0) this._playItem(this.cursor)
     }
 
     next() {
         if (!this.items.length) return
         const nextIndex = this.cursor + 1
-        if (nextIndex >= this.items.length) {
-            this._finish()
-        } else {
-            void this._playIndex(nextIndex)
-        }
-    }
-
-    setVolume() {
-        this._applyVolume()
+        if (nextIndex >= this.items.length) this._finish()
+        else this._playItem(nextIndex)
     }
 
     setVoice() {
         if (!this.items.length || this.cursor < 0) return
-        if (this.paused) {
-            this.currentBuffer = null
-            return
-        }
+        if (this.paused) return
         this.emit('voice-switching', -1, '')
-        void this._playIndex(this.cursor, {fromOffset: 0})
+        this._playItem(this.cursor)
     }
 
     _itemsFromChapter(chapter) {
@@ -628,38 +552,6 @@ class KokoroWebEngine {
             text: String(text || ''),
             index: base + index,
         }))
-    }
-
-    _ensureAudio() {
-        if (this.audioCtx) return this.audioCtx
-        const Ctx = window.AudioContext || window.webkitAudioContext
-        if (!Ctx) return null
-        this.audioCtx = new Ctx()
-        this.gainNode = this.audioCtx.createGain()
-        this.gainNode.gain.value = clampVolume(this.getVolume())
-        this.gainNode.connect(this.audioCtx.destination)
-        return this.audioCtx
-    }
-
-    _applyVolume() {
-        if (this.gainNode) this.gainNode.gain.value = clampVolume(this.getVolume())
-    }
-
-    _detachSource() {
-        const source = this.currentSource
-        this.currentSource = null
-        if (!source) return
-        try {
-            source.onended = null
-            source.stop()
-        } catch {
-            /* ignore */
-        }
-        try {
-            source.disconnect()
-        } catch {
-            /* ignore */
-        }
     }
 
     _stopProgress() {
@@ -678,162 +570,127 @@ class KokoroWebEngine {
         }, 1500)
     }
 
-    _fetchBuffer(text, sid) {
-        const key = `${sid}|${text}`
-        if (this.synthCache.has(key)) return this.synthCache.get(key)
-        const ctx = this._ensureAudio()
-        const task = this.synthChain.then(async () => {
-            const res = await api.ttsKokoroSynth(text, sid)
-            const wav = String(res?.wav || '')
-            if (!wav || !ctx) return null
-            const arrayBuffer = base64ToArrayBuffer(wav)
-            return await new Promise((resolve, reject) => {
-                try {
-                    const maybe = ctx.decodeAudioData(arrayBuffer.slice(0), resolve, reject)
-                    if (maybe && typeof maybe.then === 'function') maybe.then(resolve, reject)
-                } catch (err) {
-                    reject(err)
-                }
-            })
-        })
-        this.synthChain = task.catch(() => null)
-        const cached = task.catch((err) => {
-            this.synthCache.delete(key)
-            throw err
-        })
-        this.synthCache.set(key, cached)
-        if (this.synthCache.size > 12) {
-            const firstKey = this.synthCache.keys().next().value
-            if (firstKey !== key) this.synthCache.delete(firstKey)
+    _cancelSpeech() {
+        this.playToken += 1
+        this._stopProgress()
+        if (this.tokenTimer) {
+            window.clearTimeout(this.tokenTimer)
+            this.tokenTimer = 0
         }
-        return cached
+        const utterance = this.currentUtterance
+        this.currentUtterance = null
+        if (utterance) {
+            try {
+                utterance.onstart = null
+                utterance.onend = null
+                utterance.onerror = null
+            } catch {
+                /* ignore */
+            }
+        }
+        try {
+            window.speechSynthesis?.cancel?.()
+        } catch {
+            /* ignore */
+        }
     }
 
-    _prefetchNext(index, gen) {
-        const next = this.items[index + 1]
-        if (!next) return
-        const sid = this.getVoice()
-        const key = `${sid}|${next.text}`
-        if (this.synthCache.has(key)) return
-        void this._fetchBuffer(next.text, sid).catch(() => {
-            if (this.gen !== gen) return
-        })
-    }
-
-    async _playIndex(index, {fromOffset = 0} = {}) {
+    _playItem(index) {
         if (!this.items.length) return
         if (index < 0) index = 0
         if (index >= this.items.length) {
             this._finish()
             return
         }
+        if (this.paused) {
+            this.cursor = index
+            return
+        }
+        const synth = window.speechSynthesis
+        const Utterance = window.SpeechSynthesisUtterance
+        if (!synth || !Utterance) {
+            this.emit('error', -1, '')
+            return
+        }
         this.playToken += 1
         const token = this.playToken
         const gen = this.gen
-        this._detachSource()
         this._stopProgress()
-        this.playing = false
-        this.cursor = index
-        this.currentBuffer = null
-        this.currentStartedAt = 0
-        this.currentOffset = fromOffset
-        const item = this.items[index]
-        if (!item) return
-        if (this.paused) {
-            this.emit('chunk', item.index, item.text)
-            void this._fetchBuffer(item.text, this.getVoice()).then((buffer) => {
-                if (token === this.playToken && gen === this.gen) this.currentBuffer = buffer
-            }).catch(() => {})
-            return
+        if (this.tokenTimer) {
+            window.clearTimeout(this.tokenTimer)
+            this.tokenTimer = 0
         }
-        this.emit('buffering', -1, '')
-        let buffer = null
-        try {
-            buffer = await this._fetchBuffer(item.text, this.getVoice())
-        } catch (err) {
-            if (token !== this.playToken || gen !== this.gen) return
-            const message = typeof err === 'string' ? err : (err?.message || String(err || ''))
-            let lower = message.toLowerCase()
-            if (message.includes('neural-model')
-                || message.includes('缺少模型')
-                || message.includes('模型清单')
-                || message.includes('模型文件')) {
-                this.emit('neural-model-missing', -1, '')
-            } else if (lower.includes('onnx') || message.includes('运行库') || message.includes('neural-load')) {
-                this.emit('neural-load-failed', -1, '')
-            } else {
-                this.emit('neural-synth-failed', -1, '')
+        const previous = this.currentUtterance
+        this.currentUtterance = null
+        if (previous) {
+            try {
+                previous.onstart = null
+                previous.onend = null
+                previous.onerror = null
+            } catch {
+                /* ignore */
             }
-            return
-        }
-        if (token !== this.playToken || gen !== this.gen) return
-        if (!buffer) {
-            void this._playIndex(index + 1)
-            return
-        }
-        this.currentBuffer = buffer
-        this.currentOffset = fromOffset
-        this._prefetchNext(index, gen)
-        await this._startBuffer(buffer, fromOffset, token, gen, item)
-    }
-
-    async _startBuffer(buffer, offset, token, gen, item) {
-        const ctx = this._ensureAudio()
-        if (!ctx) {
-            this.emit('error', -1, '')
-            return
         }
         try {
-            if (ctx.state === 'suspended') await ctx.resume()
+            synth.cancel()
         } catch {
             /* ignore */
         }
-        if (token !== this.playToken || gen !== this.gen || this.paused) return
-        const duration = Number(buffer.duration) || 0
-        const startOffset = Math.max(0, Math.min(offset, Math.max(0, duration - 0.01)))
-        const source = ctx.createBufferSource()
-        source.buffer = buffer
-        source.connect(this.gainNode)
-        this._applyVolume()
-        this.currentSource = source
+        this.cursor = index
+        const item = this.items[index]
+        if (!item) return
+        const utterance = new Utterance(item.text)
+        utterance.lang = 'zh-CN'
+        utterance.volume = 1
+        const voice = findWebSpeechVoice(this.getVoice())
+        if (voice) {
+            utterance.voice = voice
+            if (voice.lang) utterance.lang = voice.lang
+        }
+        this.currentUtterance = utterance
         this.playing = true
         this.drained = false
-        this.currentStartedAt = ctx.currentTime - startOffset
-        this.currentOffset = startOffset
-        source.onended = () => {
-            if (token !== this.playToken || gen !== this.gen || this.currentSource !== source) return
-            this.currentSource = null
+        utterance.onstart = () => {
+            if (token !== this.playToken || gen !== this.gen) return
+            this.emit('chunk', item.index, item.text)
+            this._startProgress(gen)
+        }
+        utterance.onend = () => {
+            if (token !== this.playToken || gen !== this.gen || this.currentUtterance !== utterance) return
+            this.currentUtterance = null
             this.playing = false
             this._stopProgress()
-            this.currentOffset = 0
-            const nextIndex = this.cursor + 1
-            if (nextIndex < this.items.length) {
-                void this._playIndex(nextIndex)
-            } else {
-                this._finish()
-            }
+            const nextIndex = index + 1
+            if (nextIndex < this.items.length) this._playItem(nextIndex)
+            else this._finish()
         }
-        try {
-            source.start(0, startOffset)
-        } catch {
-            this.currentSource = null
+        utterance.onerror = (event) => {
+            if (token !== this.playToken || gen !== this.gen) return
+            const code = String(event?.error || '')
+            if (code === 'canceled' || code === 'interrupted') return
+            this.currentUtterance = null
             this.playing = false
+            this._stopProgress()
             this.emit('error', -1, '')
-            return
         }
-        this.emit('chunk', item.index, item.text)
-        this._startProgress(gen)
+        // 部分 WebView2 版本在 cancel 后立刻 speak 会被忽略，稍作延迟再朗读
+        this.tokenTimer = window.setTimeout(() => {
+            this.tokenTimer = 0
+            if (token !== this.playToken || gen !== this.gen) return
+            try {
+                if (synth.paused) synth.resume()
+                synth.speak(utterance)
+            } catch {
+                if (token === this.playToken && gen === this.gen) this.emit('error', -1, '')
+            }
+        }, 30)
     }
 
     _finish() {
-        this.playToken += 1
-        this._detachSource()
-        this._stopProgress()
+        this._cancelSpeech()
         this.playing = false
         this.paused = false
         this.drained = true
-        this.currentBuffer = null
-        this.currentOffset = 0
         this.emit('done', -1, '')
     }
 }
@@ -853,7 +710,6 @@ export class SpeechPlayer {
         this.onBusy = onBusy
         this.onText = onText
         this.onSleepTimer = onSleepTimer
-        this.volume = loadSpeechVolume()
         this.voice = loadSpeechVoice()
         this.active = false
         this.paused = false
@@ -870,7 +726,7 @@ export class SpeechPlayer {
         this.watchdog = 0
         this.listener = null
         this.listenerPromise = null
-        this.kokoro = null
+        this.web = null
         this.android = isAndroidClient()
         this.onVisibilityChange = () => {
             if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
@@ -982,15 +838,14 @@ export class SpeechPlayer {
         }
     }
 
-    ensureKokoroEngine() {
-        if (!this.kokoro) {
-            this.kokoro = new KokoroWebEngine({
+    ensureWebEngine() {
+        if (!this.web) {
+            this.web = new SystemWebEngine({
                 emit: (event, index, text) => this.handleEvent(event, index, text),
-                getVolume: () => this.volume,
                 getVoice: () => this.voice,
             })
         }
-        return this.kokoro
+        return this.web
     }
 
     start(chunks = [], label = '', bookTitle = '', meta = null, paragraphEnds = []) {
@@ -1015,7 +870,6 @@ export class SpeechPlayer {
             const request = api.ttsStart(
                 list,
                 label || '',
-                this.volume,
                 bookTitle || '',
                 this.voice,
             )
@@ -1023,7 +877,7 @@ export class SpeechPlayer {
                 this.fail('无法启动语音朗读', 'error')
             })
         } else {
-            this.ensureKokoroEngine().start({
+            this.ensureWebEngine().start({
                 texts: list,
                 base: 0,
             })
@@ -1057,7 +911,7 @@ export class SpeechPlayer {
                 this.fail('语音朗读中断', 'error')
             })
         } else {
-            this.ensureKokoroEngine().append({
+            this.ensureWebEngine().append({
                 texts: list,
                 base,
             }, reset)
@@ -1070,7 +924,7 @@ export class SpeechPlayer {
         this.paused = true
         this.emit()
         if (this.android) Promise.resolve(api.ttsPause()).catch(() => {})
-        else this.kokoro?.pause()
+        else this.web?.pause()
     }
 
     resume() {
@@ -1079,7 +933,7 @@ export class SpeechPlayer {
         this.lastProgressAt = Date.now()
         this.emit()
         if (this.android) Promise.resolve(api.ttsResume()).catch(() => {})
-        else this.kokoro?.resume()
+        else this.web?.resume()
     }
 
     toggle() {
@@ -1092,14 +946,14 @@ export class SpeechPlayer {
     prev() {
         if (!this.active) return false
         if (this.android) Promise.resolve(api.ttsPrev()).catch(() => {})
-        else this.kokoro?.prev()
+        else this.web?.prev()
         return true
     }
 
     next() {
         if (!this.active) return false
         if (this.android) Promise.resolve(api.ttsNext()).catch(() => {})
-        else this.kokoro?.next()
+        else this.web?.next()
         return true
     }
 
@@ -1117,7 +971,7 @@ export class SpeechPlayer {
         this.resetSleepTimer()
         if (wasActive) this.emit()
         if (this.android) Promise.resolve(api.ttsStop()).catch(() => {})
-        else this.kokoro?.stop()
+        else this.web?.stop()
         return wasActive
     }
 
@@ -1197,18 +1051,11 @@ export class SpeechPlayer {
         }
     }
 
-    setVolume(volume) {
-        this.volume = volumeOption(volume).value
-        saveSpeechVolume(this.volume)
-        if (this.android) Promise.resolve(api.ttsSetVolume(this.volume)).catch(() => {})
-        else this.kokoro?.setVolume()
-    }
-
     setVoice(voice) {
-        this.voice = voiceOption(voice).value
+        this.voice = String(voice ?? '')
         saveSpeechVoice(this.voice)
         if (this.android) Promise.resolve(api.ttsSetVoice(this.voice)).catch(() => {})
-        else this.kokoro?.setVoice()
+        else this.web?.setVoice()
     }
 
     toChunks(chunks) {
@@ -1315,20 +1162,14 @@ export class SpeechPlayer {
                 this.resetSleepTimer()
                 this.notifyNotice('定时关闭已停止朗读')
                 break
-            case 'neural-model-missing':
-                this.fail('离线语音模型尚未下载，请先下载。', 'neural-model-missing')
+            case 'language-unsupported':
+                this.fail('系统语音引擎不支持中文朗读，请安装中文语音后重试。', 'language-unsupported')
                 break
-            case 'neural-model-corrupt':
-                this.fail('离线语音模型文件校验失败，请重新下载。', 'neural-model-corrupt')
-                break
-            case 'neural-load-failed':
-                this.fail('离线语音模型加载失败，请重试。', 'neural-load-failed')
-                break
-            case 'neural-synth-failed':
-                this.fail('离线语音合成失败，请重试。', 'neural-synth-failed')
+            case 'tts-init-failed':
+                this.fail('系统语音引擎初始化失败，请检查系统 TTS 设置。', 'tts-init-failed')
                 break
             case 'unsupported':
-                this.fail('当前设备不支持离线语音朗读（需要 arm64 设备）。', 'unsupported')
+                this.fail('当前设备不支持系统语音朗读。', 'unsupported')
                 break
             case 'error':
                 this.fail('语音朗读失败，请重试', 'error')
@@ -1351,7 +1192,7 @@ export class SpeechPlayer {
         this.resetSleepTimer()
         this.emit()
         if (this.android) Promise.resolve(api.ttsStop()).catch(() => {})
-        else this.kokoro?.stop()
+        else this.web?.stop()
         try {
             this.onError?.(message, code || 'error')
         } catch {

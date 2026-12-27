@@ -12,39 +12,37 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaMetadata
-import android.media.MediaPlayer
-import android.media.PlaybackParams
-import android.media.audiofx.LoudnessEnhancer
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Binder
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import java.io.File
-import java.io.FileOutputStream
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
-import java.util.concurrent.Future
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.log10
-import kotlin.math.roundToInt
+import java.util.Locale
+
+/** 系统语音引擎返回的可选音色。 */
+data class TtsVoiceOption(
+    val value: String,
+    val label: String,
+    val hint: String,
+)
 
 /**
- * 原生语音合成（听书）。
+ * 原生系统语音朗读（听书）。
  *
  * <p>朗读队列放在原生侧，网页只需在开始/续读下一章时把切好的文本发过来；后台播放时
  * WebView 的 JS 定时器可能被节流，但每句读完由原生直接续读，不依赖网页回调。</p>
  *
- * <p>使用端侧离线语音 MeloTTS 轻量中英双语 / Kokoro 多音色（sherpa-onnx，ONNX Runtime CPU 推理，
- * 按引擎输出采样率，模型由下载界面提前安装到应用私有目录，朗读时完全离线、无兜底引擎）。每句合成到临时 WAV 后做
- * 响度归一，用 MediaPlayer + LoudnessEnhancer 播放，语速通过 MediaPlayer 播放参数调整；
- * 后台按顺序提前合成后续多句，尽量消除句子/段落之间的停顿。</p>
- *
- * <p>前台服务 + 常亮锁保证锁屏/切后台后继续朗读，通知栏提供暂停/继续/停止。</p>
+ * <p>使用设备自带的 Android TextToSpeech 引擎（跟随系统语音设置与系统音色），
+ * 逐句送入系统引擎按顺序播放，不再下载或打包任何离线语音模型。
+ * 前台服务 + 常亮锁保证锁屏/切后台后继续朗读，通知栏提供暂停/继续/停止。</p>
  */
 class TtsService : Service() {
 
@@ -58,11 +56,6 @@ class TtsService : Service() {
         private const val CHANNEL_ID = "jt_tts"
         private const val NOTIFICATION_ID = 4101
         private const val TAG = "JtTts"
-        private const val TTS_DIR = "tts"
-        /** 当前句之外最多提前合成的句数，避免句子/段落之间断档 */
-        private const val PREFETCH_AHEAD = 2
-        /** 首个片段就绪即开始播放，避免等待缓冲带来的首句静默 */
-        private const val START_BUFFER_READY = 1
     }
 
     interface Listener {
@@ -73,54 +66,31 @@ class TtsService : Service() {
         fun service(): TtsService = this@TtsService
     }
 
-    private data class SynthClip(
-        val index: Int,
-        val id: String,
-        val file: File,
-        var ready: Boolean = false,
-        /** 文本无可发音内容（纯英文/符号等），跳过该句而不是报合成失败 */
-        var skipped: Boolean = false,
-        var future: Future<*>? = null,
-        val cancelled: AtomicBoolean = AtomicBoolean(false)
-    )
-
     private val binder = LocalBinder()
     private val main = Handler(Looper.getMainLooper())
 
-    /* ---------------- 端侧神经语音 ---------------- */
+    /* ---------------- 系统语音引擎 ---------------- */
 
-    private val neuralExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
-        Thread({
-            try {
-                // 合成属于实时音频链路，提高线程优先级避免被普通后台任务挤压
-                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
-            } catch (_: Exception) {
-            }
-            runnable.run()
-        }, "jt-neural-tts").apply { isDaemon = true }
-    }
-    @Volatile
-    private var ttsEngine: TtsEngine? = null
-    private var loadedVoiceId = TtsModel.DEFAULT_VOICE_INDEX
-    private var neuralMode = false
-    private var neuralLoading = false
-    private var prepareToken = 0
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var ttsInitPending = false
+    private var appliedVoiceKey: String? = null
+    private var languageSupported = true
 
     private val chunks = ArrayList<String>()
     private var cursor = 0
     private var speaking = false
     private var waiting = false
     private var paused = false
-    private var rate = 1.0f
-    private var voiceId = TtsModel.DEFAULT_VOICE_INDEX
+    private var voiceId = ""
     private var label = ""
     private var bookTitle = ""
     @Volatile
     private var runId = 0
-    /** 新一轮朗读开始时等待缓冲达到 START_BUFFER_READY 再播放，降低开头卡顿 */
-    private var waitingForBuffer = false
+    private var utteranceSeq = 0
+    private var activeUtteranceId = ""
 
-    /* ---------------- 音频输出 ---------------- */
+    /* ---------------- 音频焦点 ---------------- */
 
     private val audioAttributes: AudioAttributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -137,16 +107,6 @@ class TtsService : Service() {
     private var focusHeld = false
     private var pausedByFocus = false
 
-    private var volumeGain = TtsModel.MIN_VOLUME
-    @Volatile
-    private var synthEpoch = 0
-    private var synthSeq = 0
-    /** 已提交合成的音频：key 为句子下标，value 包含合成中/已就绪的片段 */
-    private val synthClips = HashMap<Int, SynthClip>()
-    private var player: MediaPlayer? = null
-    private var enhancer: LoudnessEnhancer? = null
-    private var currentPlayFile: File? = null
-
     private var mediaSession: MediaSession? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var foreground = false
@@ -154,12 +114,57 @@ class TtsService : Service() {
 
     var listener: Listener? = null
 
+    private val utteranceListener = object : UtteranceProgressListener() {
+        override fun onStart(utteranceId: String?) {
+            main.post {
+                if (utteranceId == activeUtteranceId && speaking && !paused) {
+                    emit("progress")
+                }
+            }
+        }
+
+        override fun onDone(utteranceId: String?) {
+            main.post {
+                if (utteranceId != activeUtteranceId) return@post
+                activeUtteranceId = ""
+                if (!speaking || paused) return@post
+                cursor += 1
+                emit("progress")
+                if (cursor < chunks.size) speakCurrent() else onDrained()
+            }
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun onError(utteranceId: String?) {
+            onError(utteranceId, TextToSpeech.ERROR)
+        }
+
+        override fun onError(utteranceId: String?, errorCode: Int) {
+            main.post {
+                if (utteranceId != activeUtteranceId) return@post
+                activeUtteranceId = ""
+                if (!speaking || paused) return@post
+                Log.w(TAG, "系统语音朗读失败 errorCode=$errorCode")
+                fail("error")
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
-        cleanupTempFiles()
-        TtsModel.cleanupLegacy(this)
+        cleanupLegacyModelFiles()
         createChannel()
         setupMediaSession()
+        initTts()
+    }
+
+    /** 听书已改用系统 TTS，清理旧版本下载的离线语音模型与临时合成文件以释放空间 */
+    private fun cleanupLegacyModelFiles() {
+        try {
+            File(applicationContext.filesDir, "tts").deleteRecursively()
+            File(applicationContext.cacheDir, "tts").deleteRecursively()
+        } catch (_: Exception) {
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -183,17 +188,9 @@ class TtsService : Service() {
     override fun onDestroy() {
         runId += 1
         clearSleepTimer()
-        cancelNeuralPrepare()
-        releasePlayer()
-        cancelPendingSynth()
-        cleanupTempFiles()
+        invalidateUtterance()
+        releaseTts()
         abandonAudioFocus()
-        releaseEngine()
-        neuralMode = false
-        try {
-            neuralExecutor.shutdownNow()
-        } catch (_: Exception) {
-        }
         releaseWakeLock()
         mediaSession?.isActive = false
         mediaSession?.release()
@@ -201,7 +198,160 @@ class TtsService : Service() {
         super.onDestroy()
     }
 
-    fun isReady(): Boolean = speechReady()
+    fun isTtsInitialized(): Boolean = ttsReady || !ttsInitPending
+
+    fun isReady(): Boolean = ttsReady
+
+    fun availableVoices(): List<TtsVoiceOption> {
+        if (!ttsReady) return emptyList()
+        val engine = tts ?: return emptyList()
+        val voices = try {
+            engine.voices
+        } catch (e: Exception) {
+            Log.w(TAG, "读取系统音色列表失败", e)
+            null
+        } ?: return emptyList()
+        return voices
+            .filter { it != null }
+            .map { voice ->
+                val locale = voice.locale
+                val label = voice.name?.trim().orEmpty().ifBlank { locale.displayName }
+                val hint = buildList {
+                    locale.displayName.takeIf { it.isNotBlank() }?.let { add(it) }
+                    add(if (voice.isNetworkConnectionRequired) "在线" else "本地")
+                }.joinToString(" · ")
+                TtsVoiceOption(value = voice.name.orEmpty(), label = label, hint = hint)
+            }
+            .filter { it.value.isNotBlank() }
+            .distinctBy { it.value }
+            .sortedWith(
+                compareBy<TtsVoiceOption>(
+                    { !it.hint.contains("中文") && !it.value.startsWith("zh", true) && !it.value.startsWith("cmn", true) },
+                    { it.label.lowercase(Locale.ROOT) },
+                )
+            )
+    }
+
+    private fun initTts() {
+        if (ttsInitPending || ttsReady) return
+        ttsInitPending = true
+        appliedVoiceKey = null
+        try {
+            tts = TextToSpeech(applicationContext) { status ->
+                main.post { onTtsInit(status) }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "创建系统语音引擎失败", e)
+            ttsInitPending = false
+            if (speaking) fail("tts-init-failed")
+        }
+    }
+
+    private fun ensureTts() {
+        if (ttsReady || ttsInitPending) return
+        releaseTts()
+        initTts()
+    }
+
+    private fun releaseTts() {
+        val engine = tts
+        tts = null
+        ttsReady = false
+        ttsInitPending = false
+        appliedVoiceKey = null
+        if (engine != null) {
+            try {
+                engine.setOnUtteranceProgressListener(null)
+            } catch (_: Exception) {
+            }
+            try {
+                engine.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                engine.shutdown()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun onTtsInit(status: Int) {
+        ttsInitPending = false
+        val engine = tts
+        if (status != TextToSpeech.SUCCESS || engine == null) {
+            Log.w(TAG, "系统语音引擎初始化失败 status=$status")
+            if (speaking) fail("tts-init-failed")
+            return
+        }
+        ttsReady = true
+        appliedVoiceKey = null
+        try {
+            engine.setAudioAttributes(audioAttributes)
+            engine.setOnUtteranceProgressListener(utteranceListener)
+        } catch (e: Exception) {
+            Log.w(TAG, "配置系统语音引擎失败", e)
+        }
+        applyVoice(force = true)
+        updateNotification()
+        if (speaking && !paused) {
+            requestAudioFocus()
+            speakCurrent()
+        }
+    }
+
+    private fun applyVoice(force: Boolean = false) {
+        val engine = tts ?: return
+        if (!ttsReady) return
+        val key = voiceId
+        if (!force && key == appliedVoiceKey) return
+        appliedVoiceKey = key
+        val selected = if (key.isNotBlank()) {
+            try {
+                engine.voices?.firstOrNull { it?.name == key }
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        }
+        if (selected != null) {
+            val locale = selected.locale
+            if (locale != null) {
+                try {
+                    engine.setLanguage(locale)
+                } catch (_: Exception) {
+                }
+            }
+            val result = try {
+                engine.setVoice(selected)
+            } catch (_: Exception) {
+                TextToSpeech.ERROR
+            }
+            if (result == TextToSpeech.SUCCESS) {
+                languageSupported = true
+                return
+            }
+        }
+        languageSupported = applyDefaultChineseLanguage(engine)
+    }
+
+    private fun applyDefaultChineseLanguage(engine: TextToSpeech): Boolean {
+        val locales = listOf(
+            Locale.SIMPLIFIED_CHINESE,
+            Locale.CHINESE,
+            Locale.forLanguageTag("zh-CN"),
+            Locale.forLanguageTag("zh-TW"),
+        )
+        for (locale in locales) {
+            val result = try {
+                engine.setLanguage(locale)
+            } catch (_: Exception) {
+                TextToSpeech.LANG_NOT_SUPPORTED
+            }
+            if (result >= TextToSpeech.LANG_AVAILABLE) return true
+        }
+        return false
+    }
 
     /* ---------------- 队列控制 ---------------- */
 
@@ -209,15 +359,11 @@ class TtsService : Service() {
         list: List<String>,
         title: String,
         bookTitle: String = "",
-        voice: Int = TtsModel.DEFAULT_VOICE_INDEX,
-        volume: Float = TtsModel.MIN_VOLUME,
+        voice: String = "",
     ) {
         if (list.isEmpty()) return
-        voiceId = TtsModel.normalizeVoice(voice)
-        volumeGain = volume.coerceIn(TtsModel.MIN_VOLUME, TtsModel.MAX_VOLUME)
-        releasePlayer()
-        cancelPendingSynth()
-        cleanupTempFiles()
+        voiceId = voice.trim()
+        appliedVoiceKey = null
         pausedByFocus = false
         label = title
         this.bookTitle = bookTitle
@@ -227,16 +373,20 @@ class TtsService : Service() {
         paused = false
         speaking = true
         waiting = false
-        waitingForBuffer = true
         runId += 1
-        cancelNeuralPrepare()
+        invalidateUtterance()
         acquireWakeLock()
         ensureForeground()
-        if (!speaking) return
-        ensureStarted()
-        playOrPrepare()
-        updateNotification()
         emit("start")
+        if (ttsReady) {
+            applyVoice(force = true)
+            requestAudioFocus()
+            speakCurrent()
+        } else {
+            ensureTts()
+            emit("loading")
+            updateNotification()
+        }
     }
 
     fun appendQueue(list: List<String>, title: String, bookTitle: String = "") {
@@ -250,158 +400,25 @@ class TtsService : Service() {
         }
         chunks.addAll(list)
         if (idle) {
-            releasePlayer()
-            cancelPendingSynth()
+            invalidateUtterance()
             paused = false
             pausedByFocus = false
             waiting = false
             speaking = true
-            waitingForBuffer = false
             runId += 1
             acquireWakeLock()
             ensureForeground()
-            if (!speaking) return
-            ensureStarted()
-            playOrPrepare()
             emit("start")
-        } else if (neuralMode && !neuralLoading) {
-            fillPrefetch()
+            if (ttsReady) {
+                applyVoice(force = true)
+                requestAudioFocus()
+                speakCurrent()
+            } else {
+                ensureTts()
+                emit("loading")
+            }
         }
         updateNotification()
-    }
-
-    /** 当前是否具备开始朗读的条件：离线神经语音已就绪且不在准备模型 */
-    private fun speechReady(): Boolean = !neuralLoading && neuralMode
-
-    private fun sameEngineModel(first: Int, second: Int): Boolean {
-        val a = TtsModel.voice(TtsModel.normalizeVoice(first))
-        val b = TtsModel.voice(TtsModel.normalizeVoice(second))
-        return a.engine == b.engine && a.modelDir == b.modelDir
-    }
-
-    private fun createEngine(voice: TtsModel.Voice): TtsEngine =
-        if (voice.engine == "kokoro") {
-            KokoroTtsEngine(voice.modelDir(this), voice.modelFile, cpuThreads = 4)
-        } else {
-            VitsTtsEngine(voice.modelDir(this), voice.modelFile, cpuThreads = 4)
-        }
-
-    private fun playOrPrepare() {
-        if (neuralMode && sameEngineModel(loadedVoiceId, voiceId) && ttsEngine != null) {
-            requestAudioFocus()
-            playCurrent()
-            return
-        }
-        // 切换模型家族（MeloTTS / Kokoro）时需要重新加载对应模型
-        if (neuralMode || ttsEngine != null) releaseEngine()
-        prepareNeuralThenPlay()
-    }
-
-    private fun prepareNeuralThenPlay() {
-        cancelNeuralPrepare()
-        val rid = runId
-        val token = prepareToken
-        // 仅提供 arm64-v8a 的 ONNX Runtime 与模型
-        if (!TtsModel.abiSupported()) {
-            neuralLoading = true
-            failNeural("unsupported", rid, token)
-            return
-        }
-        neuralLoading = true
-        updateNotification()
-        loadNeuralAsync(rid, token)
-    }
-
-    private fun loadNeuralAsync(rid: Int, token: Int) {
-        neuralLoading = true
-        emit("loading")
-        val targetIndex = TtsModel.normalizeVoice(voiceId)
-        val targetVoice = TtsModel.voice(targetIndex)
-        neuralExecutor.execute {
-            var loaded: TtsEngine? = null
-            var missingModel = false
-            try {
-                if (!targetVoice.installed(this)) {
-                    missingModel = true
-                } else {
-                    if (rid != runId || token != prepareToken) return@execute
-                    loaded = createEngine(targetVoice)
-                }
-            } catch (t: Throwable) {
-                Log.e(TAG, "初始化离线语音失败", t)
-            }
-            if (rid != runId || token != prepareToken) {
-                loaded?.let { try { it.close() } catch (_: Exception) {} }
-                return@execute
-            }
-            if (loaded != null) {
-                // 旧引擎在合成线程上关闭，避免与正在进行的推理并发
-                ttsEngine?.let { old -> try { old.close() } catch (_: Exception) {} }
-            }
-            main.post {
-                if (rid != runId || token != prepareToken) {
-                    loaded?.let { try { it.close() } catch (_: Exception) {} }
-                    return@post
-                }
-                neuralLoading = false
-                if (loaded != null) {
-                    ttsEngine = loaded
-                    loadedVoiceId = targetIndex
-                    neuralMode = true
-                    updateNotification()
-                    if (speaking && !paused) {
-                        requestAudioFocus()
-                        playCurrent()
-                    }
-                } else if (missingModel) {
-                    failNeural("neural-model-missing", rid, token)
-                } else {
-                    failNeural("neural-load-failed", rid, token)
-                }
-            }
-        }
-    }
-
-    /** 离线语音准备失败：停止当前会话并通知前端（无兜底引擎） */
-    private fun failNeural(event: String, rid: Int = runId, token: Int = prepareToken) {
-        if (rid != runId || token != prepareToken) return
-        Log.w(TAG, "离线语音不可用：$event")
-        fail(event)
-    }
-
-    private fun cancelNeuralPrepare() {
-        prepareToken += 1
-        neuralLoading = false
-    }
-
-    /** 释放 ONNX Runtime 会话（在合成线程中顺序关闭，避免和推理并发） */
-    private fun releaseEngine() {
-        val engine = ttsEngine
-        ttsEngine = null
-        loadedVoiceId = -1
-        neuralMode = false
-        if (engine == null) return
-        try {
-            neuralExecutor.execute {
-                try {
-                    engine.close()
-                } catch (_: Exception) {
-                }
-            }
-        } catch (_: Exception) {
-            try {
-                engine.close()
-            } catch (_: Exception) {
-            }
-        }
-    }
-
-    /** 标记为已启动服务：解绑 Activity 后仍继续后台朗读 */
-    private fun ensureStarted() {
-        try {
-            startService(Intent(this, TtsService::class.java).setAction(ACTION_START))
-        } catch (_: Exception) {
-        }
     }
 
     /** 上一句 / 下一句（通知栏、锁屏与前端迷你条共用） */
@@ -418,17 +435,18 @@ class TtsService : Service() {
         val clamped = target.coerceIn(0, chunks.size - 1)
         if (clamped == cursor && !restartAtEdge) return
         cursor = clamped
-        releasePlayer()
-        cancelPendingSynth()
+        invalidateUtterance()
         if (speaking && !paused) {
-            if (!speechReady()) {
-                updateNotification()
-                return
+            if (ttsReady) {
+                applyVoice()
+                requestAudioFocus()
+                speakCurrent()
+            } else {
+                ensureTts()
+                emit("loading")
             }
-            playCurrent()
-        } else {
-            updateNotification()
         }
+        updateNotification()
     }
 
     fun pause() {
@@ -441,16 +459,8 @@ class TtsService : Service() {
     private fun pauseInternal() {
         if ((!speaking && !waiting) || paused) return
         paused = true
-        // 暂停后不再后台预合成，避免锁屏暂停时继续跑 CPU 推理
-        cancelPendingSynth()
+        invalidateUtterance()
         releaseWakeLock()
-        val mp = player
-        if (mp != null) {
-            try {
-                if (mp.isPlaying) mp.pause()
-            } catch (_: Exception) {
-            }
-        }
         updateNotification()
         emit("paused")
     }
@@ -469,19 +479,13 @@ class TtsService : Service() {
         if (cursor < chunks.size) {
             speaking = true
             waiting = false
-            requestAudioFocus()
-            val mp = player
-            if (mp != null) {
-                try {
-                    mp.start()
-                    applyPlaybackSpeed()
-                    fillPrefetch()
-                } catch (_: Exception) {
-                    releasePlayer()
-                    playCurrent()
-                }
+            if (ttsReady) {
+                applyVoice()
+                requestAudioFocus()
+                speakCurrent()
             } else {
-                playCurrent()
+                ensureTts()
+                emit("loading")
             }
         }
         updateNotification()
@@ -498,14 +502,9 @@ class TtsService : Service() {
         cursor = 0
         label = ""
         bookTitle = ""
-        waitingForBuffer = false
         runId += 1
-        cancelNeuralPrepare()
-        releasePlayer()
-        cancelPendingSynth()
-        cleanupTempFiles()
+        invalidateUtterance()
         abandonAudioFocus()
-        releaseEngine()
         releaseWakeLock()
         updatePlaybackState()
         removeForeground()
@@ -513,37 +512,26 @@ class TtsService : Service() {
         stopSelf()
     }
 
-    fun setRate(value: Float) {
-        rate = value.coerceIn(0.5f, 2.0f)
-        if (!speaking || neuralLoading || !neuralMode || paused) return
-        applyPlaybackSpeed()
-    }
-
-    /** 切换音色；同模型多音色直接切换说话人，不同模型（MeloTTS / Kokoro）才重新加载 */
-    fun setVoice(value: Int) {
-        val requested = TtsModel.normalizeVoice(value)
+    /** 切换系统音色；切换后从当前句重新朗读 */
+    fun setVoice(value: String) {
+        val requested = value.trim()
         if (requested == voiceId) return
         voiceId = requested
-        if (!speaking) return
-        cancelPendingSynth()
-        releasePlayer()
-        val sameEngine = neuralMode && !neuralLoading && ttsEngine != null &&
-            sameEngineModel(loadedVoiceId, requested)
-        if (!sameEngine) {
-            // 音色对应独立模型：释放旧引擎并异步加载新模型，完成后自动从当前句继续
-            releaseEngine()
-            prepareNeuralThenPlay()
+        appliedVoiceKey = null
+        if (!speaking || !ttsReady) {
+            if (speaking && !ttsReady) ensureTts()
             return
         }
-        if (!paused) {
-            emit("voice-switching")
-            playCurrent(suppressBuffering = true)
+        invalidateUtterance()
+        if (paused) {
+            applyVoice()
+            updateNotification()
+            return
         }
-    }
-
-    fun setVolume(value: Float) {
-        volumeGain = value.coerceIn(TtsModel.MIN_VOLUME, TtsModel.MAX_VOLUME)
-        applyVolumeGain()
+        emit("voice-switching")
+        applyVoice()
+        speakCurrent()
+        updateNotification()
     }
 
     /** 定时关闭：seconds <= 0 取消；后台/锁屏时仍由原生计时并停止播放 */
@@ -568,56 +556,64 @@ class TtsService : Service() {
         sleepRunnable = null
     }
 
-    /* ---------------- 合成与播放 ---------------- */
+    /* ---------------- 朗读 ---------------- */
 
-    private fun playCurrent(suppressBuffering: Boolean = false) {
-        if (!speaking || paused || neuralLoading || !neuralMode) return
-        while (true) {
-            if (cursor >= chunks.size) {
-                onDrained()
-                return
-            }
-            val text = chunks.getOrNull(cursor)
-            if (text.isNullOrBlank()) {
-                onDrained()
-                return
-            }
-            val clip = synthClips[cursor]
-            if (clip != null) {
-                if (!clip.ready) {
-                    if (speaking && !paused && !suppressBuffering) emit("buffering")
-                    return
-                }
-                if (clip.skipped) {
-                    // 该句没有可发音内容（如纯英文/符号）：直接续读下一句
-                    synthClips.remove(cursor)
-                    cursor += 1
-                    emit("progress")
-                    fillPrefetch()
-                    continue
-                }
-                if (waitingForBuffer) {
-                    val hasMore = (cursor + 1 until chunks.size).any {
-                        sanitizeSpeechText(chunks.getOrNull(it)).isNotBlank()
-                    }
-                    val readyCount = synthClips.values.count { it.ready && !it.skipped }
-                    if (hasMore && readyCount < START_BUFFER_READY) return
-                    waitingForBuffer = false
-                }
-                synthClips.remove(cursor)
-                startPlayer(clip.file, cursor)
-                return
-            }
-            scheduleSynth(cursor)
-            fillPrefetch()
-            if (speaking && !paused && !suppressBuffering) emit("buffering")
+    private fun invalidateUtterance() {
+        activeUtteranceId = ""
+        utteranceSeq += 1
+        try {
+            tts?.stop()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun speakCurrent() {
+        if (!speaking || paused) return
+        while (cursor < chunks.size && sanitizeSpeechText(chunks.getOrNull(cursor)).isBlank()) {
+            cursor += 1
+            emit("progress")
+        }
+        if (cursor >= chunks.size) {
+            onDrained()
             return
         }
+        if (!ttsReady) {
+            ensureTts()
+            emit("loading")
+            return
+        }
+        if (!languageSupported) {
+            fail("language-unsupported")
+            return
+        }
+        val engine = tts
+        if (engine == null) {
+            fail("tts-init-failed")
+            return
+        }
+        val rawText = chunks.getOrNull(cursor).orEmpty()
+        val text = sanitizeSpeechText(rawText)
+        utteranceSeq += 1
+        val utteranceId = "jt-$runId-$utteranceSeq-$cursor"
+        activeUtteranceId = utteranceId
+        val result = try {
+            engine.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle(), utteranceId)
+        } catch (e: Exception) {
+            Log.w(TAG, "调用系统语音朗读失败", e)
+            TextToSpeech.ERROR
+        }
+        if (result != TextToSpeech.SUCCESS) {
+            activeUtteranceId = ""
+            fail("error")
+            return
+        }
+        emit("chunk", cursor, rawText)
+        updateNotification()
     }
 
     /**
      * 朗读前的轻量文本清理：去掉零宽字符、脚注编号与 URL（避免把网址逐字符念出来），
-     * 保持正文与高亮映射不变，只影响送给合成引擎的文本。
+     * 保持正文与高亮映射不变，只影响送给系统语音引擎的文本。
      */
     private fun sanitizeSpeechText(text: String?): String {
         if (text.isNullOrBlank()) return ""
@@ -628,261 +624,10 @@ class TtsService : Service() {
         return value.ifBlank { text.trim() }
     }
 
-    /** 提交一句合成；后续多句会按顺序排在同一个合成线程里提前生成 */
-    private fun scheduleSynth(index: Int) {
-        if (!neuralMode || neuralLoading) return
-        if (synthClips.containsKey(index)) return
-        val text = sanitizeSpeechText(chunks.getOrNull(index))
-        if (text.isBlank()) return
-        val engine = ttsEngine ?: return
-        val file = newSynthFile(index)
-        val clip = SynthClip(index, "jt-n-$runId-$synthEpoch-$synthSeq-$index", file)
-        synthClips[index] = clip
-        val rid = runId
-        val epoch = synthEpoch
-        val requestedSpeaker = TtsModel.voice(voiceId).speakerId
-        val cancelled = clip.cancelled
-        clip.future = neuralExecutor.submit {
-            var ok = false
-            var skipped = false
-            try {
-                if (rid == runId && epoch == synthEpoch && !cancelled.get()) {
-                    val audio = engine.synthesize(text, requestedSpeaker) {
-                        cancelled.get() || rid != runId || epoch != synthEpoch
-                    }
-                    if (audio.samples.isEmpty()) {
-                        // 纯符号/表情等无可发音内容：底层返回空音频，标记跳过当前句
-                        skipped = true
-                        ok = true
-                    } else if (rid == runId && epoch == synthEpoch && !cancelled.get()) {
-                        val sampleRate = audio.sampleRate.takeIf { it > 0 } ?: TtsModel.SAMPLE_RATE
-                        ok = saveNormalizedWav(audio.samples, sampleRate, file)
-                    }
-                }
-            } catch (_: SynthesisCancelledException) {
-                // 切音色/跳句/暂停已放弃这段合成，立刻让出推理线程给新任务
-            } catch (t: Throwable) {
-                if (!cancelled.get() && rid == runId && epoch == synthEpoch) {
-                    Log.e(TAG, "离线语音合成失败", t)
-                }
-            }
-            if (!ok) deleteFile(file)
-            if (cancelled.get() || rid != runId || epoch != synthEpoch) return@submit
-            main.post {
-                if (cancelled.get() || rid != runId || epoch != synthEpoch) {
-                    deleteFile(file)
-                    return@post
-                }
-                if (!ok) {
-                    onNeuralSynthError(clip)
-                    return@post
-                }
-                if (skipped) {
-                    Log.i(TAG, "跳过无可发音内容的句子")
-                    clip.skipped = true
-                }
-                onSynthDone(clip)
-            }
-        }
-    }
-
-    /** 提前合成当前句之后的多句，填满播放缓冲，减少句子/段落之间等待合成的停顿 */
-    private fun fillPrefetch() {
-        if (!speaking || paused || neuralLoading || !neuralMode) return
-        val last = minOf(chunks.size - 1, cursor + PREFETCH_AHEAD)
-        if (last <= cursor) return
-        for (index in (cursor + 1)..last) {
-            if (!synthClips.containsKey(index)) scheduleSynth(index)
-        }
-    }
-
-    /**
-     * 把神经语音 PCM 写成 16-bit WAV：按有效语音帧（忽略静音/气声）做响度归一，
-     * 目标 RMS 约 -19dBFS，峰值限幅 0.97，并加 5ms 淡入淡出，
-     * 避免逐句合成带来的音量忽大忽小和播放边界爆音。
-     */
-    private fun saveNormalizedWav(samples: FloatArray, sampleRate: Int, file: File): Boolean {
-        if (samples.isEmpty() || sampleRate <= 0) return false
-        val frameLen = maxOf(1, sampleRate / 50)
-        val frameCount = (samples.size + frameLen - 1) / frameLen
-        val frameEnergy = DoubleArray(frameCount)
-        var peak = 0.0
-        for (i in samples.indices) {
-            val value = samples[i].toDouble()
-            frameEnergy[i / frameLen] += value * value
-            val magnitude = kotlin.math.abs(value)
-            if (magnitude > peak) peak = magnitude
-        }
-        var maxFrameEnergy = 0.0
-        for (energy in frameEnergy) {
-            if (energy > maxFrameEnergy) maxFrameEnergy = energy
-        }
-        val threshold = maxFrameEnergy * 0.01
-        var activeSq = 0.0
-        var activeSamples = 0
-        for (i in frameEnergy.indices) {
-            val energy = frameEnergy[i]
-            if (energy >= threshold && energy > 1e-9) {
-                val start = i * frameLen
-                val end = minOf(samples.size, start + frameLen)
-                activeSq += energy
-                activeSamples += (end - start)
-            }
-        }
-        val rms = if (activeSamples > 0) kotlin.math.sqrt(activeSq / activeSamples) else 0.0
-        var gain = if (rms > 1e-4) (0.11 / rms).coerceIn(0.2, 6.0).toFloat() else 1.0f
-        if (peak > 1e-5 && peak * gain > 0.97) gain = (0.97 / peak).toFloat()
-        val dataSize = samples.size * 2
-        val header = ByteArray(44)
-        fun putInt(offset: Int, value: Int) {
-            header[offset] = (value and 0xff).toByte()
-            header[offset + 1] = ((value shr 8) and 0xff).toByte()
-            header[offset + 2] = ((value shr 16) and 0xff).toByte()
-            header[offset + 3] = ((value shr 24) and 0xff).toByte()
-        }
-        fun putShort(offset: Int, value: Int) {
-            header[offset] = (value and 0xff).toByte()
-            header[offset + 1] = ((value shr 8) and 0xff).toByte()
-        }
-        header[0] = 'R'.code.toByte()
-        header[1] = 'I'.code.toByte()
-        header[2] = 'F'.code.toByte()
-        header[3] = 'F'.code.toByte()
-        putInt(4, 36 + dataSize)
-        header[8] = 'W'.code.toByte()
-        header[9] = 'A'.code.toByte()
-        header[10] = 'V'.code.toByte()
-        header[11] = 'E'.code.toByte()
-        header[12] = 'f'.code.toByte()
-        header[13] = 'm'.code.toByte()
-        header[14] = 't'.code.toByte()
-        header[15] = ' '.code.toByte()
-        putInt(16, 16)
-        putShort(20, 1)
-        putShort(22, 1)
-        putInt(24, sampleRate)
-        putInt(28, sampleRate * 2)
-        putShort(32, 2)
-        putShort(34, 16)
-        header[36] = 'd'.code.toByte()
-        header[37] = 'a'.code.toByte()
-        header[38] = 't'.code.toByte()
-        header[39] = 'a'.code.toByte()
-        putInt(40, dataSize)
-        val fade = minOf(sampleRate / 200, samples.size / 4)
-        return try {
-            FileOutputStream(file).use { out ->
-                out.write(header)
-                val chunk = ByteArray(4096 * 2)
-                var offset = 0
-                while (offset < samples.size) {
-                    val count = minOf(4096, samples.size - offset)
-                    var index = 0
-                    for (i in 0 until count) {
-                        val sourceIndex = offset + i
-                        var value = samples[sourceIndex] * gain
-                        if (fade > 0) {
-                            if (sourceIndex < fade) value *= sourceIndex.toFloat() / fade
-                            else if (sourceIndex >= samples.size - fade) {
-                                value *= (samples.size - 1 - sourceIndex).toFloat() / fade
-                            }
-                        }
-                        val pcm = (value.coerceIn(-1f, 1f) * 32767f).roundToInt()
-                        chunk[index] = (pcm and 0xff).toByte()
-                        chunk[index + 1] = ((pcm shr 8) and 0xff).toByte()
-                        index += 2
-                    }
-                    out.write(chunk, 0, index)
-                    offset += count
-                }
-            }
-            true
-        } catch (e: Exception) {
-            Log.w(TAG, "写入离线语音 WAV 失败", e)
-            deleteFile(file)
-            false
-        }
-    }
-
-    private fun onNeuralSynthError(clip: SynthClip) {
-        if (synthClips[clip.index] === clip) synthClips.remove(clip.index)
-        deleteFile(clip.file)
-        Log.w(TAG, "离线语音合成失败，停止朗读")
-        failNeural("neural-synth-failed")
-    }
-
-    private fun onSynthDone(clip: SynthClip) {
-        val current = synthClips[clip.index]
-        if (current !== clip) {
-            deleteFile(clip.file)
-            return
-        }
-        clip.ready = true
-        if (speaking && !paused && player == null) {
-            val current = synthClips[cursor]
-            if (current != null && current.ready) playCurrent()
-        }
-    }
-
-    private fun startPlayer(file: File, index: Int) {
-        releasePlayer()
-        if (!speaking || paused) {
-            deleteFile(file)
-            return
-        }
-        val mp = MediaPlayer()
-        player = mp
-        currentPlayFile = file
-        try {
-            mp.setAudioAttributes(audioAttributes)
-            mp.setDataSource(file.absolutePath)
-            mp.setOnCompletionListener { completed ->
-                if (completed === mp) main.post { onPlaybackComplete(mp, index) }
-            }
-            mp.setOnErrorListener { _, what, extra ->
-                Log.w(TAG, "MediaPlayer 播放错误 what=$what extra=$extra")
-                main.post { onPlaybackError(mp, index) }
-                true
-            }
-            mp.prepare()
-            applyVolumeGain()
-            mp.start()
-            applyPlaybackSpeed()
-            applyVolumeGain()
-            emit("chunk", index, chunks.getOrNull(index).orEmpty())
-            updateNotification()
-            fillPrefetch()
-        } catch (e: Exception) {
-            Log.w(TAG, "语音播放失败", e)
-            releasePlayer()
-            fail("error")
-        }
-    }
-
-    private fun onPlaybackComplete(mp: MediaPlayer, index: Int) {
-        if (player !== mp) return
-        releasePlayer()
-        if (!speaking || paused) return
-        if (index != cursor) return
-        cursor += 1
-        emit("progress")
-        fillPrefetch()
-        if (cursor < chunks.size) playCurrent() else onDrained()
-    }
-
-    private fun onPlaybackError(mp: MediaPlayer, index: Int) {
-        if (player !== mp) return
-        releasePlayer()
-        Log.w(TAG, "语音播放中断")
-        fail("error")
-    }
-
     private fun onDrained() {
-        releasePlayer()
-        cancelPendingSynth()
+        activeUtteranceId = ""
         speaking = false
         waiting = true
-        waitingForBuffer = false
         abandonAudioFocus()
         updateNotification()
         emit("done")
@@ -894,135 +639,17 @@ class TtsService : Service() {
         waiting = false
         paused = false
         pausedByFocus = false
-        waitingForBuffer = false
         chunks.clear()
         cursor = 0
         label = ""
         bookTitle = ""
         runId += 1
-        cancelNeuralPrepare()
-        releasePlayer()
-        cancelPendingSynth()
-        cleanupTempFiles()
+        invalidateUtterance()
         abandonAudioFocus()
-        releaseEngine()
         releaseWakeLock()
         updatePlaybackState()
         removeForeground()
         emit(event)
-    }
-
-    /* ---------------- 音量与临时文件 ---------------- */
-
-    /** 语速通过 MediaPlayer 的时间拉伸播放参数实现（保持音高，不需要重新合成） */
-    private fun applyPlaybackSpeed() {
-        val mp = player ?: return
-        try {
-            val params = (mp.playbackParams ?: PlaybackParams()).setSpeed(rate.coerceIn(0.5f, 2.0f))
-            params.setPitch(1.0f)
-            mp.playbackParams = params
-        } catch (e: Exception) {
-            Log.w(TAG, "调整播放语速失败", e)
-        }
-    }
-
-    private fun applyVolumeGain() {
-        val mp = player ?: return
-        if (volumeGain <= TtsModel.MIN_VOLUME + 0.001f) {
-            try {
-                enhancer?.enabled = false
-            } catch (_: Exception) {
-            }
-            return
-        }
-        try {
-            val effect = enhancer ?: LoudnessEnhancer(mp.audioSessionId).also { enhancer = it }
-            effect.setTargetGain(gainToMillibels(volumeGain))
-            effect.enabled = true
-        } catch (e: Exception) {
-            Log.w(TAG, "音量增强不可用，按原音量播放", e)
-            try {
-                enhancer?.release()
-            } catch (_: Exception) {
-            }
-            enhancer = null
-        }
-    }
-
-    private fun gainToMillibels(gain: Float): Int =
-        (20.0 * log10(gain.toDouble()) * 100.0).roundToInt().coerceAtLeast(0)
-
-    private fun releasePlayer() {
-        val mp = player
-        player = null
-        try {
-            enhancer?.enabled = false
-        } catch (_: Exception) {
-        }
-        try {
-            enhancer?.release()
-        } catch (_: Exception) {
-        }
-        enhancer = null
-        if (mp != null) {
-            try {
-                mp.setOnCompletionListener(null)
-                mp.setOnErrorListener(null)
-            } catch (_: Exception) {
-            }
-            try {
-                mp.stop()
-            } catch (_: Exception) {
-            }
-            try {
-                mp.reset()
-            } catch (_: Exception) {
-            }
-            try {
-                mp.release()
-            } catch (_: Exception) {
-            }
-        }
-        currentPlayFile?.let { deleteFile(it) }
-        currentPlayFile = null
-    }
-
-    private fun cancelPendingSynth() {
-        synthEpoch += 1
-        val pending = synthClips.values.toList()
-        synthClips.clear()
-        pending.forEach { clip ->
-            // 排队中的任务直接取消，正在推理的任务通过协作标记在下一帧中止
-            clip.cancelled.set(true)
-            clip.future?.cancel(false)
-            deleteFile(clip.file)
-        }
-    }
-
-    private fun ttsDir(): File = File(cacheDir, TTS_DIR)
-
-    private fun newSynthFile(index: Int): File {
-        synthSeq += 1
-        val dir = ttsDir()
-        if (!dir.exists()) dir.mkdirs()
-        val file = File(dir, "speech-$runId-$synthEpoch-$synthSeq-$index.wav")
-        deleteFile(file)
-        return file
-    }
-
-    private fun cleanupTempFiles() {
-        try {
-            ttsDir().listFiles()?.forEach { deleteFile(it) }
-        } catch (e: Exception) {
-            Log.w(TAG, "清理临时语音文件失败", e)
-        }
-    }
-
-    private fun deleteFile(file: File) {
-        try {
-            if (file.exists()) file.delete()
-        } catch (_: Exception) {
-        }
     }
 
     /* ---------------- 音频焦点 ---------------- */
@@ -1183,7 +810,7 @@ class TtsService : Service() {
         val preview = currentPreview()
         val titleText = label.ifBlank { bookTitle.ifBlank { "听书" } }
         val contentText = when {
-            neuralLoading -> "正在加载离线语音模型…"
+            speaking && !ttsReady -> "正在准备系统语音…"
             paused -> if (preview.isNotBlank()) "已暂停 · $preview" else "已暂停"
             speaking -> preview.ifBlank { "正在朗读…" }
             waiting -> "已读完本章"
@@ -1271,6 +898,7 @@ class TtsService : Service() {
         )
         val state = when {
             paused -> PlaybackState.STATE_PAUSED
+            speaking && !ttsReady -> PlaybackState.STATE_BUFFERING
             speaking -> PlaybackState.STATE_PLAYING
             waiting -> PlaybackState.STATE_BUFFERING
             else -> PlaybackState.STATE_STOPPED

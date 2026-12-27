@@ -2,7 +2,7 @@
  * 全局听书播放器（跨页面保持播放）。
  *
  * 原生 Android 听书队列由 SpeechPlayer 驱动；本模块负责在应用层面持有当前书籍、
- * 章节加载与预读、封面、模型弹窗与播放状态，供书籍页、阅读器和顶部状态栏共享。
+ * 章节加载与预读、封面、音色列表与播放状态，供书籍页、阅读器和顶部状态栏共享。
  * 切换页面不会销毁本模块，因此听书会像音乐一样继续播放。
  */
 
@@ -14,14 +14,12 @@ import {api, errorText} from './api.js';
 import {ensureBookProgressLoaded, getBookProgressFile, updateBookProgress} from './bookProgress.js';
 import {registerSpeechStopper, stopMusicForSpeech} from './playbackBus.js';
 import {
-    SPEECH_VOICES,
+    DEFAULT_SPEECH_VOICE_OPTION,
     SpeechPlayer,
     domToText,
-    formatSpeechVoice,
     loadSpeechVoice,
-    loadSpeechVolume,
+    loadSpeechVoices,
     saveSpeechVoice,
-    saveSpeechVolume,
     speechSupported,
     speechTitleInBody,
     splitSpeechTextDetailed,
@@ -70,17 +68,11 @@ const initialState = {
     chunkCount: 0,
     chapterCount: 0,
     voice: loadSpeechVoice(),
-    volume: loadSpeechVolume(),
+    voices: [DEFAULT_SPEECH_VOICE_OPTION],
     sleepMinutes: 0,
     sleepRemainingMs: 0,
     settingsOpen: false,
     notice: '',
-    modelModal: {
-        open: false,
-        intent: 'start',
-        notice: '',
-        voice: loadSpeechVoice(),
-    },
     reveal: null,
 };
 
@@ -134,10 +126,7 @@ let session = null;
 let sessionToken = 0;
 let coverUrl = '';
 let noticeTimer = 0;
-let pendingStart = null;
-let lastStartBook = null;
-let lastStartOptions = null;
-let startRequestSeq = 0;
+let voicesLoading = false;
 let lastProgressPersistAt = 0;
 let revealSeq = 0;
 
@@ -237,25 +226,7 @@ function handlePlayerState(status) {
     if (status === 'paused') persistSpeechProgress({force: true});
 }
 
-function handlePlayerError(message, code) {
-    if (code === 'neural-model-missing' || code === 'neural-model-corrupt') {
-        const voice = state.voice;
-        setState({
-            settingsOpen: false,
-            modelModal: {
-                open: true,
-                intent: 'start',
-                voice,
-                notice: code === 'neural-model-corrupt'
-                    ? '离线语音模型文件校验失败，请重新下载。'
-                    : (message || '请先下载离线语音模型。'),
-            },
-        });
-        if (lastStartBook) {
-            pendingStart = {book: lastStartBook, options: lastStartOptions || {}};
-        }
-        return;
-    }
+function handlePlayerError(message) {
     showNotice(message || '听书播放失败，请重试');
 }
 
@@ -285,7 +256,30 @@ function ensureSpeechPlayer() {
 
 export function initSpeechPlayer() {
     if (!speechSupported()) return null;
-    return ensureSpeechPlayer();
+    const player = ensureSpeechPlayer();
+    void refreshSpeechVoices();
+    return player;
+}
+
+/** 从系统语音引擎刷新可用音色列表；当前保存的音色已不可用时回退系统默认 */
+export async function refreshSpeechVoices() {
+    if (!speechSupported() || voicesLoading) return;
+    voicesLoading = true;
+    try {
+        const list = await loadSpeechVoices();
+        voicesLoading = false;
+        if (!Array.isArray(list) || !list.length) return;
+        const nextVoice = list.some((item) => item.value === state.voice)
+            ? state.voice
+            : DEFAULT_SPEECH_VOICE_OPTION.value;
+        if (nextVoice !== state.voice) {
+            saveSpeechVoice(nextVoice);
+            speech?.setVoice(nextVoice);
+        }
+        setState({voices: list, voice: nextVoice});
+    } catch {
+        voicesLoading = false;
+    }
 }
 
 function epubChapterLocation(current, index, fraction) {
@@ -773,8 +767,6 @@ async function beginBookSpeech(book, options = {}, voice = state.voice) {
     const token = ++sessionToken;
     disposeSession();
     revokeCover();
-    lastStartBook = book;
-    lastStartOptions = options || {};
     const normalizedBook = {
         id: book.id,
         title: book.title || '未命名书籍',
@@ -830,7 +822,6 @@ async function beginBookSpeech(book, options = {}, voice = state.voice) {
             return false;
         }
         stopMusicForSpeech();
-        player.setVolume(state.volume);
         player.setVoice(voice);
         nextSession.playingIndex = startIndex;
         nextSession.queuedIndex = startIndex;
@@ -876,39 +867,10 @@ export async function startBookSpeech(book, options = {}) {
     if (speech?.active || state.status !== 'idle' || state.starting) {
         stopSpeech();
     }
-    const requestId = ++startRequestSeq;
-    const voice = state.voice;
-    pendingStart = null;
-    setState({starting: true, notice: ''});
-    let model = null;
-    try {
-        model = await api.ttsModelStatus(voice);
-    } catch (err) {
-        if (requestId !== startRequestSeq) return false;
-        setState({starting: false});
-        showNotice(`检查离线语音模型失败：${errorText(err)}`);
-        return false;
-    }
-    if (requestId !== startRequestSeq) return false;
-    if (String(model?.status || '') !== 'installed') {
-        setState({
-            starting: false,
-            modelModal: {
-                open: true,
-                intent: 'start',
-                notice: '',
-                voice,
-            },
-        });
-        pendingStart = {book, options};
-        return false;
-    }
-    return beginBookSpeech(book, options, voice);
+    return beginBookSpeech(book, options, state.voice);
 }
 
 export function stopSpeech() {
-    startRequestSeq += 1;
-    pendingStart = null;
     if (speech?.active) {
         try {
             speech.stop();
@@ -952,87 +914,29 @@ export function revealSpeechText() {
     });
 }
 
-export function setSpeechVolume(volume) {
-    const value = Number(volume);
-    if (!Number.isFinite(value)) return;
-    setState({volume: value});
-    saveSpeechVolume(value);
-    speech?.setVolume(value);
-}
-
 function applySpeechVoice(voice) {
-    const value = Number(voice);
-    if (!Number.isFinite(value)) return;
-    const normalized = SPEECH_VOICES.some((item) => item.value === value)
-        ? value
-        : loadSpeechVoice();
-    setState({voice: normalized});
-    saveSpeechVoice(normalized);
-    speech?.setVoice(normalized);
+    const value = String(voice ?? '');
+    setState({voice: value});
+    saveSpeechVoice(value);
+    speech?.setVoice(value);
 }
 
-export async function changeSpeechVoice(voice) {
-    const value = Number(voice);
-    if (!Number.isFinite(value) || value === state.voice) return;
-    let model = null;
-    try {
-        model = await api.ttsModelStatus(value);
-    } catch (err) {
-        showNotice(`检查离线语音模型失败：${errorText(err)}`);
-        return;
-    }
-    if (String(model?.status || '') !== 'installed') {
-        setState({
-            settingsOpen: false,
-            modelModal: {
-                open: true,
-                intent: 'voice',
-                voice: value,
-                notice: `音色「${formatSpeechVoice(value)}」尚未下载，下载后即可切换。`,
-            },
-        });
-        return;
-    }
+export function changeSpeechVoice(voice) {
+    const value = String(voice ?? '');
+    if (value === state.voice) return;
+    if (!state.voices.some((item) => item.value === value)) return;
     applySpeechVoice(value);
 }
 
 export function openSpeechSettings() {
     if (!state.book) return;
     setState({settingsOpen: true});
+    void refreshSpeechVoices();
 }
 
 export function closeSpeechSettings() {
     if (!state.settingsOpen) return;
     setState({settingsOpen: false});
-}
-
-export function setSpeechModelVoice(voice) {
-    const value = Number(voice);
-    if (!Number.isFinite(value)) return;
-    setState((prev) => ({
-        modelModal: {...prev.modelModal, voice: value},
-    }));
-}
-
-export function closeSpeechModelModal() {
-    pendingStart = null;
-    setState((prev) => ({
-        modelModal: {...prev.modelModal, open: false, notice: ''},
-    }));
-}
-
-export function confirmSpeechModelReady() {
-    const modal = state.modelModal;
-    const voice = Number.isFinite(Number(modal.voice)) ? Number(modal.voice) : state.voice;
-    const pending = pendingStart;
-    pendingStart = null;
-    applySpeechVoice(voice);
-    setState((prev) => ({
-        modelModal: {...prev.modelModal, open: false, notice: ''},
-    }));
-    if (modal.intent === 'start' && pending) {
-        void beginBookSpeech(pending.book, pending.options || {}, voice);
-    }
 }
 
 export function setSpeechSleepTimer(minutes) {

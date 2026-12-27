@@ -12,8 +12,6 @@ mod tasks;
 mod stock;
 mod task_service;
 mod tts_service;
-#[cfg(target_os = "windows")]
-mod tts_kokoro;
 mod update;
 mod update_service;
 mod zsxq;
@@ -102,6 +100,7 @@ pub fn run() {
         .setup(|app| {
             // 旧版 AI 配置可能保存 API Key，功能移除后清理残留文件。
             store::cleanup_legacy_ai_config(app.handle());
+            store::cleanup_legacy_tts_models(app.handle());
             tasks::init(app.handle());
             // Windows 端恢复托盘模式偏好并创建系统托盘图标；开机自启动且开启静默启动时隐藏主窗口。
             desktop::setup(app.handle());
@@ -219,13 +218,9 @@ pub fn run() {
             tts_service::tts_stop,
             tts_service::tts_prev,
             tts_service::tts_next,
-            tts_service::tts_set_volume,
             tts_service::tts_set_voice,
             tts_service::tts_set_sleep_timer,
-            tts_service::tts_model_status,
-            tts_service::tts_download_model,
-            tts_service::tts_cancel_model_download,
-            tts_service::tts_kokoro_synth,
+            tts_service::tts_list_voices,
             update::check_update,
             update::clear_update_cache,
             update::download_android_update,

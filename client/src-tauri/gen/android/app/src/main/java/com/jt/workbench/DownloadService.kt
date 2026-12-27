@@ -665,7 +665,7 @@ class DownloadService : Service() {
             "后台下载",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "离线语音模型与应用更新等后台下载进度"
+            description = "后台下载任务与应用更新下载进度"
             setShowBadge(false)
         }
         manager.createNotificationChannel(channel)

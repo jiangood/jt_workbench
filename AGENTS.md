@@ -33,14 +33,14 @@
 - 服务端不再运行知识星球同步任务；知识星球同步/历史回填/评论补齐全部由客户端手动触发并写百度网盘；旧库 `open-admin.db` 的 `zsxq_*` 导出迁移已由历史 Python worker 完成，Rust 服务直接复用现有网盘数据，不访问旧库。
 - 提醒邮件任务只读网盘 `.db/提醒/reminders.json`，不回写网盘；发送状态保存在 `/data/reminder-state.json`。邮件/百度令牌等密钥只放本地 `/data` 或环境变量；`email.proxy` 暂不支持。
 - **上传一律支持分片**：客户端大文件上传继续走百度网盘分片上传实现。
-- **听书朗读**：客户端听书统一使用 Kokoro v1.1（sherpa-onnx）端侧实时 TTS。Android 由原生前台服务 `TtsService` 调用 `KokoroTtsEngine`（sherpa-onnx JNI）合成章节音频片段并通过 `MediaPlayer` 队列播放（保留通知栏/锁屏/定时关闭/暂停继续/后台播放）；Windows 由 Rust 侧 `tts_kokoro` 模块按句实时合成 WAV，前端用 Web Audio 播放。首次使用按需下载约 370MB 离线语音模型（8 个中文音色共用同一份模型，发布在固定 prerelease `vits-model-v4`）；按句子切块高亮并支持切换音色、音量与定时关闭，不提供独立播放页与语速调整。不使用系统 TTS，也不再包含 MOSS 离线生成、云端预生成音频与预生成任务；历史 `moss-model-*` 与 `vits-model-*` GitHub Release 资产仍按约定保留不删除（`cleanup-releases.yml` 继续保留这两类 tag）。
-- **Android R8 混淆红线（曾两次导致听书闪退）**：Release 启用了 R8，任何由 JNI/native 按固定类名、字段名、方法名访问的 Java/Kotlin 类必须在 `client/src-tauri/gen/android/app/proguard-rules.pro` 中显式 `-keep`，否则会正常编译但运行时在加载/推理瞬间闪退。当前听书使用 sherpa-onnx（`com.k2fsa.sherpa.onnx.**` 已 keep）与 `MediaPlayer`；升级 sherpa-onnx JNI 或原生依赖时需检查并补 keep 规则，并用 Release APK 实测相关功能。
+- **听书朗读**：客户端听书统一使用系统 TTS（Android 原生 `TextToSpeech`，Windows 使用 WebView2 的 `window.speechSynthesis` 系统语音）。Android 由原生前台服务 `TtsService` 调系统语音引擎逐句队列朗读（保留通知栏/锁屏/定时关闭/暂停继续/后台播放，暂停后从当前句开头继续），并在启动时清理旧版离线模型目录；Windows 由前端 `SystemWebEngine` 调系统语音逐句朗读。音色列表来自系统语音设置，按句子切块高亮并支持切换音色与定时关闭，不提供独立播放页、语速调整与音量增强；不再下载或打包任何离线语音模型，也不再包含 MOSS 离线生成、云端预生成音频与预生成任务；历史 `moss-model-*` 与 `vits-model-*` GitHub Release 资产仍按约定保留不删除（`cleanup-releases.yml` 继续保留这两类 tag）。
+- **Android R8 混淆红线**：Release 启用了 R8，任何由 JNI/native 按固定类名、字段名、方法名访问的 Java/Kotlin 类必须在 `client/src-tauri/gen/android/app/proguard-rules.pro` 中显式 `-keep`，否则会正常编译但运行时在加载/推理瞬间闪退。当前听书已使用系统 `TextToSpeech`，不再依赖 sherpa-onnx/ONNX Runtime，保留此红线供后续新增原生依赖时检查并实测 Release APK。
 - 原生客户端依赖优先选择 star 多、维护活跃的组件；客户端业务数据请求不使用服务端 API（仅可选的配置中心同步经 Rust 侧调用 `/api/v1/config/baidu`、`/api/v1/status`）。
 - **编码红线**：改文件一律使用 UTF-8；避免使用会破坏编码的 PowerShell 重定向/读写方式，优先用编辑工具或 Node 脚本。
 
 ## 发布与运维
 
-- **发布前 Android 模拟器实测（用户约定，2026-12-25）**：每次发布前必须在本地 Android 模拟器（SDK `/root/android-sdk`，`~/android-sdk/emulator/emulator`，可用 AVD 见 `~/.android/avd/` 如 `jt_e2e`、`music_test`；`adb` 在 `/root/android-sdk/platform-tools/adb`）安装最新 Release APK 并实际跑通变更相关核心路径（启动、网盘/笔记/星球/鱼池等数据加载、听书 Kokoro 实时 TTS 等），确认无闪退/功能异常后才允许打 tag 发布；模拟器测试未通过不得发布。
+- **发布前 Android 模拟器实测（用户约定，2026-12-25）**：每次发布前必须在本地 Android 模拟器（SDK `/root/android-sdk`，`~/android-sdk/emulator/emulator`，可用 AVD 见 `~/.android/avd/` 如 `jt_e2e`、`music_test`；`adb` 在 `/root/android-sdk/platform-tools/adb`）安装最新 Release APK 并实际跑通变更相关核心路径（启动、网盘/笔记/星球/鱼池等数据加载、听书系统 TTS 等），确认无闪退/功能异常后才允许打 tag 发布；模拟器测试未通过不得发布。
 - **版本发布**：push `vX.Y.Z` tag（或 `workflow_dispatch`）触发 `release.yml` 构建并推送 `jt-server` 的 `:latest` 镜像、创建 GitHub Release；`release.yml` 随后以 `main` 为触发 ref 调用 `clients.yml`（checkout 传入的 tag 代码，`publish=true`）构建客户端安装包、更新签名与 `latest.json` 并附加到该 Release，Rust/Gradle 缓存归属默认分支以便后续发布复用。
 - **线上自动更新**：目标机由 Watchtower 监控 `ghcr.io/jiangood/jt_workbench:latest`，约每 5 分钟检查一次；发现新镜像后自动拉取、按 60 秒优雅停止旧容器、启动新容器并清理旧镜像。tag 发布成功后即进入自动部署队列，**不要默认要求手工 `docker compose pull && up -d`**；发布后应监控 Watchtower 日志和线上健康状态（`docker logs workbench` 与 `https://jt.soulsoup.cn/health`）。
 - 部署 compose 使用 GHCR 地址 `ghcr.io/jiangood/jt_workbench:latest`；数据卷 `./data:/data`（容器内 `/data`）保存 `worker-config.json`、`baidu-token.json`、`reminder-state.json` 与旧 `open-admin.db`（保留只读）。`docker compose pull && docker compose up -d` 仅作为无 Watchtower 环境或应急恢复的手动方式（包为私有时目标机需先 `docker login ghcr.io`；详见 `deploy/README.md`）。

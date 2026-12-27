@@ -5,6 +5,7 @@ import BottomNavigationAction from '@mui/material/BottomNavigationAction';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import CircularProgress from '@mui/material/CircularProgress';
+import Drawer from '@mui/material/Drawer';
 import IconButton from '@mui/material/IconButton';
 import List from '@mui/material/List';
 import ListItem from '@mui/material/ListItem';
@@ -12,8 +13,10 @@ import ListItemButton from '@mui/material/ListItemButton';
 import ListItemIcon from '@mui/material/ListItemIcon';
 import ListItemText from '@mui/material/ListItemText';
 import Toolbar from '@mui/material/Toolbar';
+import CloseIcon from '@mui/icons-material/Close';
 import CloudOutlinedIcon from '@mui/icons-material/CloudOutlined';
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
+import MenuIcon from '@mui/icons-material/Menu';
 import FormatListBulletedOutlinedIcon from '@mui/icons-material/FormatListBulletedOutlined';
 import MenuBookOutlinedIcon from '@mui/icons-material/MenuBookOutlined';
 import MusicNoteOutlinedIcon from '@mui/icons-material/MusicNoteOutlined';
@@ -37,16 +40,12 @@ import {isAndroidClient} from './speech.js';
 import MusicMiniBar from './components/MusicMiniBar.jsx';
 import NowPlayingPlayer from './components/NowPlayingPlayer.jsx';
 import {GlobalSpeechMiniBar, SpeechGlobalToast} from './components/SpeechPlayerUi.jsx';
-import {SpeechModelModal} from './components/SpeechModelModal.jsx';
 import {SpeechSettingsModal} from './components/SpeechSettingsModal.jsx';
 import {initMusicPlayer, releaseMusicPlayer, useMusicSelector} from './musicPlayer.js';
 import {setBookProgressAuthorized} from './bookProgress.js';
 import {
-    closeSpeechModelModal,
     closeSpeechSettings,
-    confirmSpeechModelReady,
     initSpeechPlayer,
-    setSpeechModelVoice,
     stopSpeech,
     useSpeechPlayer,
 } from './speechPlayer.js';
@@ -61,6 +60,28 @@ const PAGES = [
 ];
 
 const TASK_PAGE = {key: 'tasks', label: '任务', icon: FormatListBulletedOutlinedIcon};
+const REMINDER_PAGE = {key: 'reminders', label: '提醒', icon: NotificationsOutlinedIcon};
+// 手机端底部仅保留 4 个高频快捷入口，其余模块收进顶部抽屉
+const MOBILE_TABS = PAGES.slice(0, 4);
+
+function NavItemButton({item, active, onClick}) {
+    const Icon = item.icon;
+    return (
+        <ListItem disablePadding>
+            <ListItemButton
+                component="button"
+                type="button"
+                selected={active}
+                className={`jt-nav-item ${active ? 'is-active' : ''}`.trim()}
+                aria-current={active ? 'page' : undefined}
+                onClick={onClick}
+            >
+                <ListItemIcon className="jt-nav-icon"><Icon/></ListItemIcon>
+                <ListItemText primary={item.label}/>
+            </ListItemButton>
+        </ListItem>
+    );
+}
 
 function BellButton({active, onClick, className = ''}) {
     return (
@@ -85,6 +106,7 @@ export default function App() {
     const contentRef = useRef(null);
     const [bootError, setBootError] = useState('');
     const [playerOpen, setPlayerOpen] = useState(false);
+    const [menuOpen, setMenuOpen] = useState(false);
     const activeTrackId = useMusicSelector((value) => value.currentTrack?.id || null);
     const speech = useSpeechPlayer();
     const speechActive = !!speech.book && (speech.status !== 'idle' || speech.starting);
@@ -92,6 +114,7 @@ export default function App() {
     const navPages = isAndroidClient() ? PAGES : [...PAGES, TASK_PAGE];
 
     const navigate = useCallback((next) => {
+        setMenuOpen(false);
         if (!next || next === pageRef.current) return;
         historyRef.current = [...historyRef.current.slice(-19), pageRef.current];
         setPageHistory(historyRef.current);
@@ -110,6 +133,10 @@ export default function App() {
     }, []);
 
     useAndroidBack(goBack, {enabled: pageHistory.length > 0, priority: -10});
+    useAndroidBack(() => {
+        setMenuOpen(false);
+        return true;
+    }, {enabled: menuOpen, priority: 10});
 
     useEffect(() => {
         if (contentRef.current) contentRef.current.scrollTop = 0;
@@ -219,7 +246,7 @@ export default function App() {
     };
 
     const openSettings = () => navigate('settings');
-    const tabValue = navPages.some((item) => item.key === page) ? page : null;
+    const tabValue = MOBILE_TABS.some((item) => item.key === page) ? page : null;
 
     return (
         <Box className={`app-shell jt-shell ${hasMini ? 'has-mini' : ''} ${activeTrackId && speechActive ? 'has-both-mini' : ''}`.trim()}>
@@ -236,25 +263,14 @@ export default function App() {
                 <div className="jt-side-nav">
                     <div className="jt-side-label">工作台</div>
                     <List disablePadding>
-                        {navPages.map((item) => {
-                            const Icon = item.icon;
-                            const active = page === item.key;
-                            return (
-                                <ListItem key={item.key} disablePadding>
-                                    <ListItemButton
-                                        component="button"
-                                        type="button"
-                                        selected={active}
-                                        className={`jt-nav-item ${active ? 'is-active' : ''}`.trim()}
-                                        aria-current={active ? 'page' : undefined}
-                                        onClick={() => navigate(item.key)}
-                                    >
-                                        <ListItemIcon className="jt-nav-icon"><Icon/></ListItemIcon>
-                                        <ListItemText primary={item.label}/>
-                                    </ListItemButton>
-                                </ListItem>
-                            );
-                        })}
+                        {navPages.map((item) => (
+                            <NavItemButton
+                                key={item.key}
+                                item={item}
+                                active={page === item.key}
+                                onClick={() => navigate(item.key)}
+                            />
+                        ))}
                     </List>
                 </div>
 
@@ -292,11 +308,91 @@ export default function App() {
                 </div>
             </Box>
 
+            <Drawer
+                anchor="left"
+                open={menuOpen}
+                onClose={() => setMenuOpen(false)}
+                className="jt-drawer"
+            >
+                <Box component="nav" className="jt-shell jt-drawer-panel" aria-label="主导航">
+                    <div className="jt-brand-row">
+                        <BrandLogo className="brand-mark"/>
+                        <div className="jt-brand-text">
+                            <div className="jt-brand-title">个人工作台</div>
+                            <div className="jt-brand-sub">本地客户端</div>
+                        </div>
+                        <IconButton
+                            color="inherit"
+                            className="jt-header-btn"
+                            onClick={() => setMenuOpen(false)}
+                            aria-label="关闭菜单"
+                            title="关闭"
+                        >
+                            <CloseIcon/>
+                        </IconButton>
+                    </div>
+
+                    <div className="jt-side-nav">
+                        <div className="jt-side-label">工作台</div>
+                        <List disablePadding>
+                            {navPages.map((item) => (
+                                <NavItemButton
+                                    key={item.key}
+                                    item={item}
+                                    active={page === item.key}
+                                    onClick={() => navigate(item.key)}
+                                />
+                            ))}
+                            <NavItemButton
+                                item={REMINDER_PAGE}
+                                active={page === 'reminders'}
+                                onClick={() => navigate('reminders')}
+                            />
+                        </List>
+                    </div>
+
+                    <div className="jt-side-foot">
+                        <List disablePadding>
+                            <NavItemButton
+                                item={{key: 'settings', label: '设置', icon: SettingsOutlinedIcon}}
+                                active={page === 'settings'}
+                                onClick={openSettings}
+                            />
+                        </List>
+                        <div className="jt-side-status">
+                            <List disablePadding>
+                                <ListItem disablePadding>
+                                    <ListItemButton
+                                        component="button"
+                                        type="button"
+                                        className="jt-status-item"
+                                        onClick={openSettings}
+                                    >
+                                        <span className={`jt-status-dot ${status.authorized ? 'is-ok' : ''}`.trim()}/>
+                                        <ListItemText primary={status.authorized ? '百度网盘已连接' : '尚未授权'}/>
+                                    </ListItemButton>
+                                </ListItem>
+                            </List>
+                        </div>
+                    </div>
+                </Box>
+            </Drawer>
+
             <Box className="jt-main">
                 <Box className="jt-page">
                     <AppBar position="static" elevation={0} color="inherit" className="jt-mobile-header">
                         <Toolbar disableGutters className="jt-mobile-toolbar">
                             <div className="jt-mobile-bar">
+                                <IconButton
+                                    color="inherit"
+                                    className="jt-header-btn jt-mobile-menu-btn"
+                                    onClick={() => setMenuOpen(true)}
+                                    aria-label="打开菜单"
+                                    title="菜单"
+                                    aria-expanded={menuOpen}
+                                >
+                                    <MenuIcon/>
+                                </IconButton>
                                 <div className="jt-mobile-brand">
                                     <BrandLogo className="brand-mark"/>
                                     <div className="jt-brand-text">
@@ -347,7 +443,7 @@ export default function App() {
                             }}
                             showLabels
                         >
-                            {navPages.map((item) => {
+                            {MOBILE_TABS.map((item) => {
                                 const Icon = item.icon;
                                 return (
                                     <BottomNavigationAction
@@ -386,15 +482,6 @@ export default function App() {
             <SpeechSettingsModal
                 open={!!speech.settingsOpen}
                 onClose={closeSpeechSettings}
-            />
-            <SpeechModelModal
-                open={!!speech.modelModal?.open}
-                intent={speech.modelModal?.intent || 'start'}
-                notice={speech.modelModal?.notice || ''}
-                voice={speech.modelModal?.voice ?? speech.voice}
-                onVoiceChange={setSpeechModelVoice}
-                onClose={closeSpeechModelModal}
-                onReady={confirmSpeechModelReady}
             />
             <div id="jt-reader-root"/>
         </Box>

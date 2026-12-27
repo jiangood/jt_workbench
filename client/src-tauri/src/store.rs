@@ -81,6 +81,13 @@ pub fn cleanup_legacy_ai_config(app: &AppHandle) {
     }
 }
 
+/// 听书改用系统 TTS 后，旧版离线语音模型（Kokoro 等约 370MB）不再使用，启动时清理释放空间。
+pub fn cleanup_legacy_tts_models(app: &AppHandle) {
+    if let Ok(dir) = app_data_dir(app) {
+        let _ = fs::remove_dir_all(dir.join("tts"));
+    }
+}
+
 fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(app_data_dir(app)?.join("baidu-config.json"))
 }

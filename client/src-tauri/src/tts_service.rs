@@ -1,9 +1,6 @@
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
-#[cfg(not(target_os = "windows"))]
-use serde_json::json;
-use serde_json::Value;
-use tauri::AppHandle;
+use serde_json::{json, Value};
 
 #[cfg(target_os = "android")]
 use std::sync::OnceLock;
@@ -13,8 +10,8 @@ use tauri::plugin::PluginHandle;
 #[cfg(target_os = "android")]
 static SERVICE_HANDLE: OnceLock<PluginHandle<tauri::Wry>> = OnceLock::new();
 
-/// Android 原生听书（sherpa-onnx Kokoro 实时 TTS）服务插件：语音朗读队列、通知栏控制与后台播放。
-/// Windows 端实时合成由 `tts_kokoro` 模块提供，前端按句合成 WAV 后本地播放。
+/// Android 原生听书（系统 TextToSpeech）服务插件：语音朗读队列、通知栏控制与后台播放。
+/// Windows 端使用 WebView2 的系统 speechSynthesis 语音引擎（前端直接调用），不经过 Rust 合成。
 pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("tts-service")
         .setup(|_app, _api| {
@@ -52,9 +49,8 @@ async fn invoke_android_value(
 pub async fn tts_start(
     chunks: Vec<String>,
     title: String,
-    volume: Option<f64>,
     book_title: Option<String>,
-    sid: Option<i64>,
+    voice: Option<String>,
 ) -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
@@ -64,14 +60,13 @@ pub async fn tts_start(
                 "chunks": chunks,
                 "title": title,
                 "bookTitle": book_title.unwrap_or_default(),
-                "volume": volume.unwrap_or(1.0),
-                "sid": sid.unwrap_or(0),
+                "voice": voice.unwrap_or_default(),
             }),
         )
         .await?;
     }
     #[cfg(not(target_os = "android"))]
-    let _ = (chunks, title, volume, book_title, sid);
+    let _ = (chunks, title, book_title, voice);
     Ok(())
 }
 
@@ -134,20 +129,11 @@ pub async fn tts_next() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn tts_set_volume(volume: f64) -> Result<(), String> {
+pub async fn tts_set_voice(voice: String) -> Result<(), String> {
     #[cfg(target_os = "android")]
-    invoke_android("setVolume", json!({ "volume": volume })).await?;
+    invoke_android("setVoice", json!({ "voice": voice })).await?;
     #[cfg(not(target_os = "android"))]
-    let _ = volume;
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn tts_set_voice(sid: i64) -> Result<(), String> {
-    #[cfg(target_os = "android")]
-    invoke_android("setVoice", json!({ "sid": sid })).await?;
-    #[cfg(not(target_os = "android"))]
-    let _ = sid;
+    let _ = voice;
     Ok(())
 }
 
@@ -160,89 +146,15 @@ pub async fn tts_set_sleep_timer(minutes: i64) -> Result<(), String> {
     Ok(())
 }
 
+/// 读取系统语音引擎可用音色列表（Android 原生 TextToSpeech；Windows 由前端读取 speechSynthesis）。
 #[tauri::command]
-pub async fn tts_model_status(app: AppHandle, sid: Option<i64>) -> Result<Value, String> {
+pub async fn tts_list_voices() -> Result<Value, String> {
     #[cfg(target_os = "android")]
     {
-        let _ = app;
-        return invoke_android_value("modelStatus", json!({ "sid": sid.unwrap_or(0) })).await;
+        return invoke_android_value("listVoices", json!({})).await;
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(not(target_os = "android"))]
     {
-        return crate::tts_kokoro::model_status(&app, sid.unwrap_or(0));
-    }
-    #[cfg(all(not(target_os = "android"), not(target_os = "windows")))]
-    {
-        let _ = (app, sid);
-        Ok(json!({
-            "status": "unsupported",
-            "percent": 0,
-            "received": 0,
-            "total": 0,
-            "fileIndex": -1,
-            "fileCount": 0,
-            "fileName": "",
-            "error": "",
-            "sizeLabel": "",
-            "abiSupported": false,
-        }))
-    }
-}
-
-#[tauri::command]
-pub async fn tts_download_model(app: AppHandle, sid: Option<i64>) -> Result<Value, String> {
-    #[cfg(target_os = "android")]
-    {
-        let _ = app;
-        return invoke_android_value("downloadModel", json!({ "sid": sid.unwrap_or(0) })).await;
-    }
-    #[cfg(target_os = "windows")]
-    {
-        return crate::tts_kokoro::start_model_download(&app, sid.unwrap_or(0));
-    }
-    #[cfg(all(not(target_os = "android"), not(target_os = "windows")))]
-    {
-        let _ = (app, sid);
-        Err("当前客户端不支持离线语音模型下载".to_string())
-    }
-}
-
-#[tauri::command]
-pub async fn tts_cancel_model_download(app: AppHandle, sid: Option<i64>) -> Result<Value, String> {
-    #[cfg(target_os = "android")]
-    {
-        let _ = app;
-        return invoke_android_value("cancelModelDownload", json!({ "sid": sid.unwrap_or(0) }))
-            .await;
-    }
-    #[cfg(target_os = "windows")]
-    {
-        return crate::tts_kokoro::cancel_model_download(&app, sid.unwrap_or(0));
-    }
-    #[cfg(all(not(target_os = "android"), not(target_os = "windows")))]
-    {
-        let _ = (app, sid);
-        Ok(json!({ "status": "unsupported" }))
-    }
-}
-
-/// Windows 端按句实时合成 Kokoro 音频：返回 { wav: base64, sampleRate }。
-#[tauri::command]
-pub async fn tts_kokoro_synth(
-    app: AppHandle,
-    text: String,
-    sid: Option<i64>,
-) -> Result<Value, String> {
-    #[cfg(target_os = "windows")]
-    {
-        let sid = sid.unwrap_or(0);
-        tauri::async_runtime::spawn_blocking(move || crate::tts_kokoro::synthesize(&app, &text, sid))
-            .await
-            .map_err(|e| format!("离线语音合成失败：{e}"))?
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (app, text, sid);
-        Err("当前平台不支持 Windows 实时语音合成".to_string())
+        Ok(json!({ "voices": [] }))
     }
 }

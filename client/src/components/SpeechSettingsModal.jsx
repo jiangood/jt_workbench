@@ -3,17 +3,13 @@ import Button from '@mui/material/Button';
 import {Modal} from './Modal.jsx';
 import {
     SPEECH_SLEEP_OPTIONS,
-    SPEECH_VOICES,
-    SPEECH_VOLUMES,
     formatSleepRemaining,
     formatSpeechVoice,
-    formatSpeechVolume,
 } from '../speech.js';
 import {
     changeSpeechVoice,
     revealSpeechText,
     setSpeechSleepTimer,
-    setSpeechVolume,
     stopSpeech,
     useSpeechPlayer,
 } from '../speechPlayer.js';
@@ -21,17 +17,19 @@ import {
 function statusText(speech) {
     if (speech.starting) return '正在准备听书…';
     if (speech.status === 'paused') return '已暂停';
-    if (speech.busy === 'loading') return '正在加载离线语音模型…';
-    if (speech.busy === 'buffering') return '正在合成语音…';
+    if (speech.busy === 'loading') return '正在准备系统语音…';
     if (speech.busy === 'voice') return '正在切换音色…';
     return speech.chapterTitle ? `正在朗读 · ${speech.chapterTitle}` : '正在朗读…';
 }
 
-/** 听书设置弹窗：音色、音量与定时关闭（不提供独立播放页与语速调整） */
+/** 听书设置弹窗：系统音色与定时关闭（不提供独立播放页与语速调整） */
 export function SpeechSettingsModal({open, onClose}) {
     const speech = useSpeechPlayer();
-    const selectedVoice = Number(speech.voice);
-    const activeVoice = SPEECH_VOICES.find((item) => item.value === selectedVoice);
+    const voices = Array.isArray(speech.voices) && speech.voices.length
+        ? speech.voices
+        : [{value: '', label: '系统默认', hint: '跟随系统语音设置'}];
+    const selectedVoice = String(speech.voice ?? '');
+    const activeVoice = voices.find((item) => item.value === selectedVoice);
     const timerActive = Number(speech.sleepMinutes) > 0;
     const timerText = timerActive ? `剩余 ${formatSleepRemaining(speech.sleepRemainingMs)}` : '未开启';
 
@@ -86,61 +84,33 @@ export function SpeechSettingsModal({open, onClose}) {
                 <section className="speech-settings-section">
                     <div className="speech-settings-section-head">
                         <h3>音色</h3>
-                        <span className="speech-settings-current">{formatSpeechVoice(selectedVoice)}</span>
+                        <span className="speech-settings-current">{formatSpeechVoice(selectedVoice, voices)}</span>
                     </div>
                     <div className="speech-settings-grid" role="radiogroup" aria-label="选择音色">
-                        {SPEECH_VOICES.map((item) => {
+                        {voices.map((item) => {
                             const active = selectedVoice === item.value;
                             return (
                                 <button
-                                    key={item.value}
+                                    key={item.value || '__default__'}
                                     type="button"
                                     role="radio"
                                     aria-checked={active}
                                     className={`speech-settings-choice${active ? ' is-active' : ''}`}
                                     onClick={() => {
-                                        if (!active) void changeSpeechVoice(item.value);
+                                        if (!active) changeSpeechVoice(item.value);
                                     }}
                                     disabled={active}
                                 >
                                     <span>{item.label}</span>
+                                    {item.hint ? <small>{item.hint}</small> : null}
                                 </button>
                             );
                         })}
                     </div>
                     <p className="speech-settings-hint">
-                        8 个中文音色共用同一份离线模型，切换后立即从当前句继续朗读，并会记住选择。
+                        使用设备系统语音引擎朗读，音色列表来自系统语音设置；切换后从当前句继续朗读，并会记住选择。
                         {activeVoice?.hint ? `当前：${activeVoice.hint}。` : ''}
                     </p>
-                </section>
-
-                <section className="speech-settings-section">
-                    <div className="speech-settings-section-head">
-                        <h3>音量</h3>
-                        <span className="speech-settings-current">{formatSpeechVolume(speech.volume)}</span>
-                    </div>
-                    <div className="speech-settings-grid is-compact" role="radiogroup" aria-label="选择音量">
-                        {SPEECH_VOLUMES.map((item) => {
-                            const active = Math.abs(Number(speech.volume) - item.value) < 0.001;
-                            return (
-                                <button
-                                    key={item.value}
-                                    type="button"
-                                    role="radio"
-                                    aria-checked={active}
-                                    className={`speech-settings-choice${active ? ' is-active' : ''}`}
-                                    onClick={() => {
-                                        if (!active) setSpeechVolume(item.value);
-                                    }}
-                                    disabled={active}
-                                >
-                                    <span>{item.label}</span>
-                                    <small>{item.hint}</small>
-                                </button>
-                            );
-                        })}
-                    </div>
-                    <p className="speech-settings-hint">音量增强基于系统响度增强，适合嘈杂环境，不会重新合成音频。</p>
                 </section>
 
                 <section className="speech-settings-section">

@@ -96,8 +96,8 @@ export const api = {
     audioEngineSetReplayGain: (mode) => invoke('audio_engine_set_replaygain', {mode}),
     audioEngineState: () => invoke('audio_engine_state'),
     audioEngineShutdown: () => invoke('audio_engine_shutdown'),
-    ttsStart: (chunks, title, volume, bookTitle = '', sid = 0) =>
-        invoke('tts_start', {chunks, title, volume, bookTitle, sid: Number(sid)}),
+    ttsStart: (chunks, title, bookTitle = '', voice = '') =>
+        invoke('tts_start', {chunks, title, bookTitle, voice: String(voice || '')}),
     ttsAppend: (chunks, title, bookTitle = '') =>
         invoke('tts_append', {chunks, title, bookTitle}),
     ttsPause: () => invoke('tts_pause'),
@@ -105,13 +105,9 @@ export const api = {
     ttsStop: () => invoke('tts_stop'),
     ttsPrev: () => invoke('tts_prev'),
     ttsNext: () => invoke('tts_next'),
-    ttsSetVolume: (volume) => invoke('tts_set_volume', {volume}),
-    ttsSetVoice: (sid) => invoke('tts_set_voice', {sid: Number(sid)}),
+    ttsSetVoice: (voice) => invoke('tts_set_voice', {voice: String(voice || '')}),
     ttsSetSleepTimer: (minutes) => invoke('tts_set_sleep_timer', {minutes}),
-    ttsModelStatus: (sid = 0) => invoke('tts_model_status', {sid: Number(sid)}),
-    ttsDownloadModel: (sid = 0) => invoke('tts_download_model', {sid: Number(sid)}),
-    ttsCancelModelDownload: (sid = 0) => invoke('tts_cancel_model_download', {sid: Number(sid)}),
-    ttsKokoroSynth: (text, sid = 0) => invoke('tts_kokoro_synth', {text, sid: Number(sid)}),
+    ttsListVoices: () => invoke('tts_list_voices'),
     musicAutoLyrics: (id, overwrite = false) =>
         invoke('music_auto_lyrics', {id: id || null, overwrite: !!overwrite}),
     musicAutoMetadata: (id, overwrite = false, writeLyrics = true) =>

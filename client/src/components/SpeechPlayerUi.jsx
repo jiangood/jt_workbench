@@ -47,9 +47,8 @@ export function PlayIcon({size = 20}) {
 export function speechBusyLabel(busy) {
     switch (busy) {
         case 'loading':
-            return '正在加载离线语音模型…';
         case 'buffering':
-            return '正在合成语音…';
+            return '正在准备系统语音…';
         case 'voice':
             return '正在切换音色…';
         default:

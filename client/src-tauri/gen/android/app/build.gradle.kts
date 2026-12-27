@@ -76,12 +76,6 @@ android {
     buildFeatures {
         buildConfig = true
     }
-    sourceSets {
-        getByName("main") {
-            // 端侧神经语音（sherpa-onnx，Apache-2.0）JNI 库
-            jniLibs.srcDir("../../../sherpa-onnx/jniLibs")
-        }
-    }
 }
 
 kotlin {
