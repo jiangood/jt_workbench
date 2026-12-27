@@ -180,7 +180,7 @@ export default function App() {
         import('@tauri-apps/api/core')
             .then(({addPluginListener}) =>
                 addPluginListener('update-service', 'update-cancel', () => {
-                    api.cancelAndroidUpdate().catch(() => {});
+                    api.cancelUpdateDownload().catch(() => {});
                 })
             )
             .then((handle) => {

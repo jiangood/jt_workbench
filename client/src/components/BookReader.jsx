@@ -294,7 +294,7 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
             setLoading(true);
             setError('');
             try {
-                const bytes = await api.bookGetCached(book.id, book.version);
+                const bytes = await api.bookGetFile(book.id, book.path, book.version, book.format);
                 if (cancelled) return;
                 const name = book.name || `${book.title || 'book'}.epub`;
                 const file = new File([bytes], name, {type: 'application/epub+zip'});
@@ -399,7 +399,7 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
             setPdfNumPages(0);
             setPdfPage(1);
             try {
-                const bytes = await api.bookGetCached(book.id, book.version);
+                const bytes = await api.bookGetFile(book.id, book.path, book.version, book.format);
                 if (cancelled) return;
                 loadingTask = pdfjsLib.getDocument({data: bytes.slice ? bytes.slice(0) : bytes});
                 const doc = await loadingTask.promise;
