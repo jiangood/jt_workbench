@@ -2,7 +2,7 @@ import React from 'react';
 import CircularProgress from '@mui/material/CircularProgress';
 import IconButton from '@mui/material/IconButton';
 import CloseIcon from '@mui/icons-material/Close';
-import {playSibling, stopAndClear, togglePlayPause, useMusicPlayer} from '../musicPlayer.js';
+import {playSibling, stopAndClear, togglePlayPause, toggleShuffle, useMusicPlayer} from '../musicPlayer.js';
 import {currentLyricIndex, formatClock, trackSubtitle} from '../music.js';
 import MusicArtwork from './MusicArtwork.jsx';
 import MusicIcon from './MusicIcons.jsx';
@@ -54,6 +54,22 @@ export default function MusicMiniBar({onOpen, hidden = false, className = ''}) {
                         {displaySubtitle || '未知歌手'}
                     </div>
                 </div>
+                {state.shuffleEnabled ? (
+                    <IconButton
+                        color="primary"
+                        size="small"
+                        className="music-mini-btn music-mini-shuffle is-active"
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            toggleShuffle();
+                        }}
+                        aria-label="关闭随机播放"
+                        aria-pressed="true"
+                        title="随机播放已开启，点击关闭"
+                    >
+                        <MusicIcon name="shuffle" size={16}/>
+                    </IconButton>
+                ) : null}
                 <IconButton
                     color="primary"
                     size="small"

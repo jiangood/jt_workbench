@@ -93,6 +93,7 @@ let fallbackTried = false;
 let pendingSeekMs = null;
 let tickHandle = null;
 let prefsLoaded = false;
+const dirtyPrefKeys = new Set();
 let progressListenerReady = false;
 let serviceListenerReady = false;
 let serviceSignature = '';
@@ -156,16 +157,18 @@ function ensurePrefs() {
     api.cacheGet(MUSIC_PREFS_CACHE).then((raw) => {
         if (!raw) return;
         const prefs = normalizePlayerPrefs(raw);
-        setState({
-            repeatMode: prefs.repeatMode,
-            shuffleEnabled: prefs.shuffle,
-            playbackSpeed: prefs.playbackSpeed,
-        });
-        applySpeed();
+        const patch = {};
+        if (!dirtyPrefKeys.has('repeatMode')) patch.repeatMode = prefs.repeatMode;
+        if (!dirtyPrefKeys.has('shuffle')) patch.shuffleEnabled = prefs.shuffle;
+        if (!dirtyPrefKeys.has('playbackSpeed')) patch.playbackSpeed = prefs.playbackSpeed;
+        if (!Object.keys(patch).length) return;
+        setState(patch);
+        if ('playbackSpeed' in patch) applySpeed();
     }).catch(() => {});
 }
 
-function persistPrefs() {
+function persistPrefs(changedKey = '') {
+    if (changedKey) dirtyPrefKeys.add(changedKey);
     const prefs = {
         repeatMode: state.repeatMode,
         shuffle: state.shuffleEnabled,
@@ -469,46 +472,67 @@ function ensureAudio() {
     return audio;
 }
 
+function shuffleIds(ids) {
+    const shuffled = [...ids];
+    for (let i = shuffled.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+    return shuffled;
+}
+
+function trackIds(tracks) {
+    const seen = new Set();
+    const ids = [];
+    for (const track of tracks || []) {
+        if (!track?.id || seen.has(track.id)) continue;
+        seen.add(track.id);
+        ids.push(track.id);
+    }
+    return ids;
+}
+
 function resetShuffleOrder(currentId, tracks) {
-    const ids = (tracks || state.queue).filter((track) => track?.id).map((track) => track.id);
+    const ids = trackIds(tracks || state.queue);
     if (!ids.length) {
         shuffleOrder = [];
         return;
     }
     if (!ids.includes(currentId)) {
-        const shuffled = [...ids];
-        for (let i = shuffled.length - 1; i > 0; i -= 1) {
-            const j = Math.floor(Math.random() * (i + 1));
-            [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-        }
-        shuffleOrder = shuffled;
+        shuffleOrder = shuffleIds(ids);
         return;
     }
-    const rest = ids.filter((id) => id !== currentId);
-    for (let i = rest.length - 1; i > 0; i -= 1) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [rest[i], rest[j]] = [rest[j], rest[i]];
+    shuffleOrder = [currentId, ...shuffleIds(ids.filter((id) => id !== currentId))];
+}
+
+function nextShuffleRound(currentId, tracks) {
+    const ids = trackIds(tracks || state.queue);
+    if (!ids.length) {
+        shuffleOrder = [];
+        return [];
     }
-    shuffleOrder = [currentId, ...rest];
+    const next = shuffleIds(ids);
+    if (next.length > 1 && next[0] === currentId) {
+        const j = 1 + Math.floor(Math.random() * (next.length - 1));
+        [next[0], next[j]] = [next[j], next[0]];
+    }
+    shuffleOrder = next;
+    return next;
 }
 
 function syncShuffleOrder(tracks, currentId) {
-    const ids = (tracks || state.queue).filter((track) => track?.id).map((track) => track.id);
+    const ids = trackIds(tracks || state.queue);
     if (!ids.length) {
         shuffleOrder = [];
         return;
     }
-    const existing = shuffleOrder.filter((id) => ids.includes(id));
+    const existing = [...new Set(shuffleOrder)].filter((id) => ids.includes(id));
     const missing = ids.filter((id) => !existing.includes(id));
-    for (let i = missing.length - 1; i > 0; i -= 1) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [missing[i], missing[j]] = [missing[j], missing[i]];
-    }
     const current = currentId || state.currentTrack?.id;
     if (current && ids.includes(current) && !existing.includes(current)) {
-        shuffleOrder = [current, ...existing, ...missing];
+        shuffleOrder = [current, ...existing, ...shuffleIds(missing)];
     } else {
-        shuffleOrder = [...existing, ...missing];
+        shuffleOrder = [...existing, ...shuffleIds(missing)];
     }
 }
 
@@ -520,27 +544,43 @@ function navigate(direction, auto = false) {
     if (state.shuffleEnabled) {
         syncShuffleOrder(tracks, current.id);
         const ids = shuffleOrder;
-        if (!ids.length) return false;
+        const total = ids.length;
+        if (!total) return false;
         const index = ids.indexOf(current.id);
         if (index < 0) {
             candidate = tracks.find((track) => track.id === ids[0]) || null;
-        } else {
-            const total = ids.length;
-            let cursor = index;
-            for (let step = 0; step < total; step += 1) {
-                if (direction > 0) {
-                    cursor += 1;
-                    if (cursor >= total) {
-                        if (auto && state.repeatMode !== 'all') return false;
-                        cursor = 0;
+        } else if (direction > 0) {
+            if (index < total - 1) {
+                for (let cursor = index + 1; cursor < total; cursor += 1) {
+                    const found = tracks.find((track) => track.id === ids[cursor]);
+                    if (found) {
+                        candidate = found;
+                        break;
                     }
-                } else {
-                    cursor = (cursor - 1 + total) % total;
                 }
+            }
+            if (!candidate) {
+                if (auto && state.repeatMode !== 'all') return false;
+                const nextIds = nextShuffleRound(current.id, tracks);
+                if (nextIds.length) {
+                    candidate = tracks.find((track) => track.id === nextIds[0]) || null;
+                }
+            }
+        } else {
+            for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
                 const found = tracks.find((track) => track.id === ids[cursor]);
                 if (found) {
                     candidate = found;
                     break;
+                }
+            }
+            if (!candidate) {
+                for (let cursor = total - 1; cursor >= 0; cursor -= 1) {
+                    const found = tracks.find((track) => track.id === ids[cursor]);
+                    if (found) {
+                        candidate = found;
+                        break;
+                    }
                 }
             }
         }
@@ -923,6 +963,16 @@ export function playTrack(track, tracks) {
     return startTrack(track, {tracks: queue, restartShuffle: true});
 }
 
+export function playShuffled(tracks) {
+    const queue = (Array.isArray(tracks) ? tracks : state.queue).filter((track) => track?.id);
+    if (!queue.length) return false;
+    const startTrackItem = queue[Math.floor(Math.random() * queue.length)];
+    setState({shuffleEnabled: true});
+    persistPrefs('shuffle');
+    playTrack(startTrackItem, queue);
+    return true;
+}
+
 export function togglePlayPause() {
     if (!state.currentTrack || state.isPreparing) return;
     ensureAudio();
@@ -1000,7 +1050,7 @@ export function toggleShuffle() {
     } else {
         shuffleOrder = [];
     }
-    persistPrefs();
+    persistPrefs('shuffle');
 }
 
 export function cycleRepeatMode() {
@@ -1008,7 +1058,7 @@ export function cycleRepeatMode() {
     const index = order.indexOf(state.repeatMode);
     const repeatMode = order[(index + 1) % order.length];
     setState({repeatMode});
-    persistPrefs();
+    persistPrefs('repeatMode');
 }
 
 export function updatePlaybackSpeed(speed) {
@@ -1016,7 +1066,7 @@ export function updatePlaybackSpeed(speed) {
     setState({playbackSpeed: value});
     applySpeed();
     syncSystemPlayback(true);
-    persistPrefs();
+    persistPrefs('playbackSpeed');
 }
 
 function clearSleepTimerInternal() {

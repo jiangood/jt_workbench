@@ -248,7 +248,7 @@ export default function NowPlayingPlayer({onClose}) {
                 <div className="now-playing-info">
                     <div className="now-playing-title">{track.title || '未命名音乐'}</div>
                     <div className="now-playing-sub">
-                        {trackSubtitle(track)} · {statusText}
+                        {trackSubtitle(track)} · {statusText}{state.shuffleEnabled ? ' · 随机播放' : ''}
                     </div>
                     {qualityText && audioQuality.tier !== 'unknown' ? (
                         <div className="now-playing-quality">
@@ -310,6 +310,7 @@ export default function NowPlayingPlayer({onClose}) {
                         className={`player-mode-btn ${state.shuffleEnabled ? 'is-active' : ''}`}
                         onClick={toggleShuffle}
                         aria-label={state.shuffleEnabled ? '随机播放已开启' : '随机播放已关闭'}
+                        aria-pressed={state.shuffleEnabled}
                         title={state.shuffleEnabled ? '随机播放已开启' : '随机播放'}
                     >
                         <MusicIcon name="shuffle" size={20}/>

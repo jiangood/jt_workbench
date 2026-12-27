@@ -39,6 +39,7 @@ import {
 import {
     clearAutoCacheQueue,
     markCachesRemoved,
+    playShuffled,
     playTrack,
     removeTrackCache,
     togglePlayPause,
@@ -363,6 +364,12 @@ export default function MusicPage({status}) {
             return;
         }
         playTrack(playableTracks[0], playableTracks);
+    };
+
+    const handleShufflePlay = () => {
+        setMenuTrackId('');
+        if (!playableTracks.length) return;
+        playShuffled(playableTracks);
     };
 
     const openFolder = (path) => {
@@ -731,6 +738,16 @@ export default function MusicPage({status}) {
                         {currentInView && isPreparing
                             ? <CircularProgress size={16} color="inherit" aria-hidden="true"/>
                             : <MusicIcon name={currentInView && isPlaying ? 'pause' : 'play'} size={18}/>}
+                    </Button>
+                    <Button
+                        className="music-shuffle-play"
+                        variant="outlined"
+                        onClick={handleShufflePlay}
+                        disabled={!playableTracks.length || (currentInView && isPreparing)}
+                        title={`随机播放当前列表（${playableTracks.length} 首）`}
+                        aria-label="随机播放当前列表"
+                    >
+                        <MusicIcon name="shuffle" size={18}/>
                     </Button>
                     <Button variant="outlined" size="small" onClick={() => load(true)} disabled={loading}>
                         {loading ? '刷新中…' : '刷新'}
