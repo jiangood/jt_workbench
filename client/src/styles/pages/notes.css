@@ -1,8 +1,8 @@
 /* 笔记 */
-.notes-layout { display: flex; height: 100%; min-height: 0; box-sizing: border-box; background: var(--bg); }
-.notes-sidebar { width: 170px; flex-shrink: 0; display: flex; flex-direction: column; gap: 2px; padding: 14px 8px; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; background: var(--panel-soft); border-right: 1px solid var(--border); }
+.notes-layout { display: flex; height: 100%; min-height: 0; box-sizing: border-box; background: var(--panel); }
+.notes-sidebar { width: 180px; flex-shrink: 0; display: flex; flex-direction: column; gap: 2px; padding: 14px 10px; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; background: var(--panel-soft); border-right: 1px solid var(--border); }
 .notes-sidebar::-webkit-scrollbar { display: none; }
-.side-title { display: flex; align-items: center; justify-content: space-between; padding: 4px 8px 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.side-title { display: flex; align-items: center; justify-content: space-between; padding: 4px 8px 8px; font-size: 12px; font-weight: 600; color: var(--muted); }
 .side-title.row { margin-top: 10px; }
 .side-item.MuiButton-root { justify-content: flex-start; width: 100%; min-width: 0; min-height: 34px; margin: 0; padding: 6px 8px; border-radius: 8px; font-size: 13px; line-height: 1.4; color: var(--text); }
 .side-item.MuiButton-root:hover { background: var(--panel-hover); }
@@ -22,8 +22,8 @@
 .side-actions .jt-more-btn { width: 28px; height: 28px; min-width: 28px; min-height: 28px; margin: 0; padding: 0; }
 .side-add-btn.MuiIconButton-root { width: 32px; height: 32px; min-width: 32px; min-height: 32px; }
 .side-empty, .list-empty { padding: 16px 10px; text-align: center; color: var(--muted); font-size: 12px; }
-.notes-list { width: 328px; flex-shrink: 0; display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-right: 1px solid var(--border); }
-.list-toolbar { display: flex; align-items: center; gap: 6px; padding: 10px 8px; border-bottom: 1px solid var(--border); }
+.notes-list { width: 320px; flex-shrink: 0; display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-right: 1px solid var(--border); }
+.list-toolbar { display: flex; align-items: center; gap: 8px; padding: 12px 10px; border-bottom: 1px solid var(--border); background: var(--panel); }
 .list-toolbar .notes-search { flex: 1 1 0; min-width: 0; max-width: none; }
 .list-toolbar .notes-search .MuiInputBase-input { font-size: 13px; }
 .list-toolbar .notes-search .MuiInputAdornment-root { margin-right: 2px; }
@@ -39,7 +39,7 @@
 .note-item-title > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .badges { display: flex; align-items: center; gap: 2px; font-size: 12px; flex-shrink: 0; }
 .note-item-meta { display: flex; gap: 8px; margin-top: 2px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; }
-.note-editor { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 16px 18px 12px; background: var(--panel); }
+.note-editor { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 20px 24px 16px; background: var(--panel); }
 .editor-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; color: var(--muted); }
 .editor-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .editor-head .title-input { flex: 1; min-width: 140px; }
@@ -51,7 +51,7 @@
 .content-editor { flex: 1 1 auto; min-height: 180px; display: flex; flex-direction: column; }
 .content-editor .MuiInputBase-root { flex: 1; align-items: stretch; }
 .content-editor textarea { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 14px; line-height: 1.6; resize: none; }
-.editor-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 9px 12px; background: var(--panel-soft); border: 1px solid var(--border); border-radius: 12px; }
+.editor-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; padding: 10px 14px; background: var(--panel-soft); border: 1px solid var(--border); border-radius: 10px; }
 .inline-label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; flex-shrink: 0; }
 .inline-label > span { white-space: nowrap; flex-shrink: 0; }
 .notes-folder-select { width: 160px; min-width: 120px; max-width: 200px; }

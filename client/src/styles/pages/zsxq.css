@@ -63,7 +63,7 @@
 .zsxq-detail-title h2 { margin: 0; font-size: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .zsxq-detail-title p { margin: 0; }
 .zsxq-column-desc { margin: 0 0 12px; font-size: 13px; line-height: 1.6; color: var(--muted); }
-.zsxq-column-list.MuiList-root, .zsxq-toc-list.MuiList-root { margin: 0 0 14px; padding: 0; overflow: hidden; background: var(--panel); border: 1px solid var(--border); border-radius: 16px; box-shadow: var(--shadow-sm); }
+.zsxq-column-list.MuiList-root, .zsxq-toc-list.MuiList-root { margin: 0 0 14px; padding: 0; overflow: hidden; background: var(--panel); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow-sm); }
 .zsxq-column-list .MuiListItem-root:last-child, .zsxq-toc-list .MuiListItem-root:last-child { border-bottom: 0; }
 .zsxq-column-item.MuiListItemButton-root { padding: 10px 14px; gap: 4px; }
 .zsxq-column-icon.MuiListItemIcon-root { min-width: 34px; color: var(--accent); }
@@ -107,7 +107,7 @@
     white-space: nowrap;
 }
 .zsxq-menu-danger.MuiMenuItem-root { color: var(--danger); }
-.zsxq-setup { padding: 18px; margin: 0; border-radius: 16px; }
+.zsxq-setup { padding: 18px; margin: 0; border-radius: 14px; }
 .zsxq-setup h3 { margin: 0 0 8px; font-size: 16px; }
 .zsxq-setup-steps { margin: 0 0 12px; padding-left: 18px; font-size: 13px; line-height: 1.8; }
 .zsxq-cookie-hint { margin-bottom: 8px; line-height: 1.6; }

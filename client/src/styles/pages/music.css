@@ -12,18 +12,18 @@
     .music-search.is-open { display: block; }
 }
 .music-summary { margin-left: auto; white-space: nowrap; }
-.music-list { margin-top: 0; background: var(--panel); border: 1px solid var(--border); border-radius: 16px; overflow: hidden; box-shadow: var(--shadow-sm); }
+.music-list { margin-top: 0; background: var(--panel); border: 1px solid var(--border); border-radius: 14px; overflow: hidden; box-shadow: var(--shadow-sm); }
 .music-list > .MuiListItemButton-root + .MuiListItemButton-root { border-top: 1px solid var(--border); }
 .music-folder-nav { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
 .music-breadcrumb { min-width: 0; max-width: 100%; overflow-x: auto; }
 .music-breadcrumb .MuiLink-root, .music-breadcrumb .MuiTypography-root { font-size: 13px; }
 .music-breadcrumb-current { font-weight: 600; }
-.music-folder-row.MuiListItemButton-root { gap: 10px; padding: 8px 12px; border-radius: 0; }
+.music-folder-row.MuiListItemButton-root { gap: 12px; padding: 10px 14px; border-radius: 0; }
 .music-folder-icon { flex-shrink: 0; }
 .music-folder-row .MuiListItemText-root { min-width: 0; margin: 0; }
 .music-folder-name { display: block; font-size: 14px; font-weight: 600; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .music-folder-count { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); }
-.music-row.MuiListItemButton-root { gap: 10px; padding: 8px 8px 8px 12px; border-radius: 0; }
+.music-row.MuiListItemButton-root { gap: 12px; padding: 10px 8px 10px 14px; border-radius: 0; }
 .music-row.is-current { background: var(--accent-soft); }
 .music-row-art { position: relative; flex-shrink: 0; display: flex; align-items: center; }
 .music-row-main { min-width: 0; flex: 1; }
@@ -85,7 +85,7 @@
 .now-playing-head { display: flex; align-items: center; gap: 6px; min-height: 50px; }
 .now-playing-head-title { flex: 1; text-align: center; font-size: 16px; font-weight: 700; }
 .now-playing-head-spacer { width: 38px; }
-.now-playing-notice { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 9px; margin-bottom: 6px; font-size: 12px; }
+.now-playing-notice { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 8px; margin-bottom: 6px; font-size: 12px; }
 .now-playing-notice > span { flex: 1; min-width: 0; }
 .now-playing-notice .MuiButton-root { flex-shrink: 0; white-space: nowrap; margin: 0; min-height: 32px; padding: 4px 8px; font-size: 12px; }
 .now-playing-notice.error { background: var(--danger-soft); color: var(--danger); }

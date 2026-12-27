@@ -10,7 +10,7 @@
 .tasks-result { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); border: 1px solid var(--accent-border); font-size: 13px; }
 .tasks-logs { margin: 8px 0 0; max-height: 260px; overflow: auto; padding: 10px 12px; border-radius: 10px; background: var(--log-bg); color: var(--log-fg); border: 1px solid var(--border); font-family: ui-monospace, Menlo, monospace; font-size: 11px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
 .tasks-summary { padding: 0; margin-bottom: 4px; }
-.tasks-stat { margin: 0; height: 100%; border-radius: 16px; }
+.tasks-stat { margin: 0; height: 100%; border-radius: 14px; }
 .tasks-stat .MuiCardContent-root,
 .tasks-stat .MuiCardContent-root:last-child { padding: 10px 12px; }
 .tasks-stat h2 { margin: 2px 0 0; font-size: 22px; font-weight: 700; line-height: 1.2; }

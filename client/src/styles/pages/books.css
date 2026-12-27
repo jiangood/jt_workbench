@@ -5,9 +5,9 @@
 .books-filter { order: 2; flex: 0 0 auto; width: auto; max-width: 100%; }
 .books-filter .MuiToggleButton-root { flex: 0 0 auto; min-width: 76px; min-height: 36px; padding: 6px 12px; font-size: 13px; }
 .netdisk-sort-dir { width: 36px; height: 36px; margin: 0; }
-.book-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 18px 14px; align-items: start; }
+.book-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 22px 18px; align-items: start; }
 .book-card { position: relative; min-width: 0; cursor: pointer; outline: none; }
-.book-card:hover .book-cover { transform: translateY(-2px); box-shadow: var(--shadow-md); }
+.book-card:hover  .book-cover { transform: translateY(-2px); box-shadow: var(--shadow-md); }
 .book-cover-shell { position: relative; }
 .book-cover {
     position: relative;

@@ -9,7 +9,7 @@
     padding: 16px;
     margin-bottom: 24px;
     border: 1px solid var(--border);
-    border-radius: 18px;
+    border-radius: 16px;
     background: var(--panel);
     box-shadow: var(--shadow-sm);
 }
@@ -45,7 +45,7 @@
 .settings-card {
     overflow: hidden;
     border: 1px solid var(--border);
-    border-radius: 16px;
+    border-radius: 14px;
     background: var(--panel);
     box-shadow: var(--shadow-sm);
 }
@@ -69,7 +69,7 @@
     flex-shrink: 0;
     width: 32px;
     height: 32px;
-    border-radius: 9px;
+    border-radius: 8px;
     background: var(--badge-bg);
     color: var(--muted);
 }
