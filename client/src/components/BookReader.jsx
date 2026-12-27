@@ -23,7 +23,7 @@ import {pdfPageTextFromItems} from '../pdfText.js';
 import {api, errorText} from '../api.js';
 import {ReaderSpeechMiniBar} from './SpeechPlayerUi.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
-import {speechSupported} from '../speech.js';
+import {domToText, speechSupported, splitSpeechTextDetailed} from '../speech.js';
 import {startBookSpeech, toggleSpeechPlayback, useSpeechPlayer} from '../speechPlayer.js';
 import {
     DEFAULT_READER_PREFS,
@@ -38,6 +38,7 @@ import {
 
 // Readest-like kernel for EPUB: foliate-js (MIT, same engine lineage as Readest).
 import { makeBook } from '../vendor/foliate-js/view.js';
+import { Overlayer } from '../vendor/foliate-js/overlayer.js';
 
 pdfjsLib.GlobalWorkerOptions.workerPort = new PdfWorker();
 
@@ -589,6 +590,138 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
             pdfGoToPage(idx + 1);
         }
     }, [ttsForThisBook, speech.status, speech.chapterIndex, isEpub, isPdf, pdfGoToPage]);
+
+    // EPUB TTS highlight: best-effort sentence/chunk highlight in foliate view.
+    const clearTtsHighlight = useCallback(() => {
+        const view = viewRef.current;
+        const contents = view?.renderer?.getContents?.() || [];
+        for (const item of contents) {
+            try { item?.overlayer?.remove?.('__tts__'); } catch { /* ignore */ }
+        }
+    }, []);
+
+    useEffect(() => {
+        if (!isEpub || !ttsForThisBook) {
+            clearTtsHighlight();
+            return;
+        }
+        const view = viewRef.current;
+        const idx = Number(speech.chapterIndex);
+        const chunkText = String(speech.text || '').trim();
+        if (!view?.renderer || !Number.isFinite(idx) || idx < 0 || !chunkText) {
+            clearTtsHighlight();
+            return;
+        }
+
+        let cancelled = false;
+        const timer = setTimeout(() => {
+            if (cancelled) return;
+            try {
+                const contents = view.renderer.getContents?.() || [];
+                const content = contents.find((c) => c.index === idx) || contents[0];
+                const doc = content?.doc;
+                const overlayer = content?.overlayer;
+                if (!doc || !overlayer) return;
+
+                // Build text-node map.
+                const walker = doc.createTreeWalker(doc.body || doc.documentElement, NodeFilter.SHOW_TEXT);
+                const nodes = [];
+                let full = '';
+                while (walker.nextNode()) {
+                    const node = walker.currentNode;
+                    const value = String(node.nodeValue || '');
+                    if (!value) continue;
+                    const start = full.length;
+                    full += value;
+                    nodes.push({node, start, end: full.length});
+                }
+                if (!full || !nodes.length) { clearTtsHighlight(); return; }
+
+                // Normalize for matching (collapse whitespace).
+                const normFull = full.replace(/\s+/g, ' ');
+                const normNeedle = chunkText.replace(/\s+/g, ' ').trim();
+                if (!normNeedle) { clearTtsHighlight(); return; }
+
+                // Estimate start position by chunk index ratio.
+                const total = Math.max(1, Number(speech.chunkCount) || 1);
+                const chunkIdx = clamp(Number(speech.chunkIndex) || 0, 0, total - 1);
+                const approx = Math.floor((chunkIdx / total) * normFull.length);
+
+                let pos = -1;
+                // Search near approx first, then global.
+                const windowStart = Math.max(0, approx - 400);
+                pos = normFull.indexOf(normNeedle, windowStart);
+                if (pos < 0 || pos > approx + Math.max(800, normNeedle.length * 4)) {
+                    const globalPos = normFull.indexOf(normNeedle);
+                    if (globalPos >= 0) pos = globalPos;
+                }
+                if (pos < 0) {
+                    // try shorter prefix
+                    const shortNeedle = normNeedle.slice(0, Math.min(24, normNeedle.length)).trim();
+                    if (shortNeedle.length >= 6) {
+                        pos = normFull.indexOf(shortNeedle, windowStart);
+                        if (pos < 0) pos = normFull.indexOf(shortNeedle);
+                    }
+                }
+                if (pos < 0) { clearTtsHighlight(); return; }
+
+                // Map normalized pos back to original string pos (approx by counting chars).
+                const mapNormToOrig = (target) => {
+                    let ni = 0;
+                    let oi = 0;
+                    while (oi < full.length && ni < target) {
+                        const ch = full[oi];
+                        const isWs = /\s/.test(ch);
+                        if (isWs) {
+                            // skip collapsed whitespace in original
+                            oi++;
+                            while (oi < full.length && /\s/.test(full[oi])) oi++;
+                            ni++; // one space in normalized
+                        } else {
+                            oi++;
+                            ni++;
+                        }
+                    }
+                    return oi;
+                };
+                const origStart = clamp(mapNormToOrig(pos), 0, full.length);
+                const origEnd = clamp(mapNormToOrig(pos + normNeedle.length), origStart + 1, full.length);
+
+                const findNodePos = (offset) => {
+                    for (const n of nodes) {
+                        if (offset >= n.start && offset < n.end) return {node: n.node, offset: offset - n.start};
+                        if (offset === n.end) return {node: n.node, offset: n.node.nodeValue.length};
+                    }
+                    const last = nodes[nodes.length - 1];
+                    return {node: last.node, offset: last.node.nodeValue.length};
+                };
+                const s = findNodePos(origStart);
+                const e = findNodePos(origEnd);
+                const range = doc.createRange();
+                range.setStart(s.node, s.offset);
+                range.setEnd(e.node, e.offset);
+
+                clearTtsHighlight();
+                overlayer.add('__tts__', range, Overlayer?.highlight ? Overlayer.highlight : ((rects) => {
+                    const g = doc.createElementNS('http://www.w3.org/2000/svg', 'g');
+                    g.setAttribute('fill', 'rgba(255, 235, 59, 0.35)');
+                    for (const {left, top, width, height} of rects) {
+                        const el = doc.createElementNS('http://www.w3.org/2000/svg', 'rect');
+                        el.setAttribute('x', left);
+                        el.setAttribute('y', top);
+                        el.setAttribute('width', width);
+                        el.setAttribute('height', height);
+                        g.append(el);
+                    }
+                    return g;
+                }), {color: 'rgba(255, 220, 80, 0.35)'});
+            } catch {
+                /* ignore highlight errors */
+            }
+        }, 120);
+
+        return () => { cancelled = true; clearTimeout(timer); };
+    }, [isEpub, ttsForThisBook, speech.chapterIndex, speech.chunkIndex, speech.text, speech.chunkCount, clearTtsHighlight]);
 
     // --- UI handlers ---
     const onCloseReader = useCallback(() => {
