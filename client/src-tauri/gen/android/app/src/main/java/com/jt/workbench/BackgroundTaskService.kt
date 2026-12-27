@@ -132,11 +132,18 @@ class BackgroundTaskService : Service() {
       val svc = instance
       if (svc != null) {
         svc.mainHandler.post { svc.onTaskFinished(finished, message, success) }
-      } else if (finished != null && !appInForeground) {
-        createChannel(context)
-        val text = message.ifBlank { if (success) "任务已完成" else "任务失败" }
+      } else if (finished != null) {
         val manager = context.getSystemService(NotificationManager::class.java)
-        manager?.notify(finished.notifId, buildResultNotification(context, finished.title, text, success))
+        if (!appInForeground) {
+          createChannel(context)
+          val text = message.ifBlank { if (success) "任务已完成" else "任务失败" }
+          manager?.notify(
+            finished.notifId,
+            buildResultNotification(context, finished.title, text, success),
+          )
+        } else {
+          manager?.cancel(finished.notifId)
+        }
       }
     }
 
@@ -268,6 +275,24 @@ class BackgroundTaskService : Service() {
     super.onCreate()
     instance = this
     createChannel(this)
+    clearStaleTaskNotifications()
+  }
+
+  private fun clearStaleTaskNotifications() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    val manager = getSystemService(NotificationManager::class.java) ?: return
+    try {
+      for (entry in manager.activeNotifications) {
+        val notification = entry.notification
+        if (notification.channelId != CHANNEL_ID) continue
+        // 只清理遗留的进行中进度通知；已完成的普通通知保留给用户查看或手动清除。
+        if (notification.flags and Notification.FLAG_ONGOING_EVENT != 0) {
+          manager.cancel(entry.id)
+        }
+      }
+    } catch (e: Exception) {
+      Log.w(TAG, "清理遗留任务通知失败", e)
+    }
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -405,6 +430,9 @@ class BackgroundTaskService : Service() {
     val text = message.ifBlank { if (success) "任务已完成" else "任务失败" }
     if (!appInForeground) {
       manager?.notify(task.notifId, buildResultNotification(this, task.title, text, success))
+    } else {
+      // 前台模式下不展示完成通知，但必须清掉该任务独立的后台进度通知，避免残留卡在通知栏。
+      manager?.cancel(task.notifId)
     }
 
     val remaining = activeSnapshots()
