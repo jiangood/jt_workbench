@@ -3,6 +3,7 @@ use crate::{http, store};
 use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
 use aes::Aes128;
 use base64::Engine;
+use md5::{Digest as Md5Digest, Md5};
 use regex::Regex;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -20,17 +21,15 @@ use tauri::{AppHandle, Emitter};
 
 const BASE_URL: &str = "https://api.zsxq.com";
 const WEB_ORIGIN: &str = "https://wx.zsxq.com";
-/// 网页端当前前端版本（wx.zsxq.com 的 `td` 常量），/v2 普通接口的 x-version。
-const WEB_VERSION: &str = "2.102.0";
-/// 网页端 /v3 接口的 x-version（wx.zsxq.com 的 `nd` 常量）。
-const V3_X_VERSION: &str = "3.28.0";
-/// 附件下载地址接口走 App token，实测 2.83.0 可用，更高版本会命中 1059 风控。
+/// 知识星球 App 端接口版本，普通接口（星球/话题/评论/专栏/附件）统一使用 App authorization token。
 const APP_VERSION: &str = "2.83.0";
 const APP_UA: &str = "xiaomiquan/2.83.0 SDK/1.0.0";
-const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
-const SEC_CH_UA: &str = "\"Not.A/Brand\";v=\"24\", \"Chromium\";v=\"158\"";
-const ACCEPT_LANGUAGE: &str = "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7";
-const ABTEST_COOKIE: &str = "abtest_env=product";
+const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+/// 网页端 /v3 登录接口专用版本号与浏览器请求头（仅扫码登录换取 Token 时使用）。
+const V3_X_VERSION: &str = "3.28.0";
+const QR_BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
+const QR_SEC_CH_UA: &str = "\"Not.A/Brand\";v=\"24\", \"Chromium\";v=\"158\"";
+const QR_ACCEPT_LANGUAGE: &str = "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7";
 /// 网页端登录接口写入的 access token Cookie 名。
 const ACCESS_TOKEN_COOKIE: &str = "zsxq_access_token";
 /// 网页端登录接口使用的 RSA 公钥（PKCS#1 v1.5 加密临时 AES Key）。
@@ -43,8 +42,6 @@ kRDOKW8M8sIgNowp1ot/m00QB65j1B/rqAsTLod0bSe0W++v5SEkNh+XrEO9/d+c
 zsDOeUL+NqhO6+EPjwJVxHn0PnvgaNKQ51OpniNV9WLtEyjv/A674zot2zA9VEX/
 MwIDAQAB
 -----END PUBLIC KEY-----";
-/// 1059 原地重试成功后额外静默时长，避免紧接着的下一个请求再次命中。
-const RISK_RECOVERY_PAUSE_MS: u64 = 2000;
 const TOPICS_PER_PAGE: usize = 20;
 const COMMENTS_PER_PAGE: usize = 30;
 const MAX_COMMENT_PAGES: usize = 30;
@@ -1407,6 +1404,24 @@ fn normalize_token(raw: &str) -> String {
         .to_string()
 }
 
+fn md5_hex(input: &str) -> String {
+    let mut hasher = Md5::new();
+    Md5Digest::update(&mut hasher, input.as_bytes());
+    hex::encode(Md5Digest::finalize(hasher))
+}
+
+fn device_id_for_token(token: &str) -> String {
+    let digest = md5_hex(&format!("jt-workbench-zsxq:{token}"));
+    format!(
+        "{}-{}-{}-{}-{}",
+        &digest[0..9],
+        &digest[9..13],
+        &digest[13..17],
+        &digest[17..21],
+        &digest[21..32]
+    )
+}
+
 fn zsxq_uuid() -> String {
     let hex32: String = uuid::Uuid::new_v4().simple().to_string();
     format!(
@@ -1446,18 +1461,6 @@ fn zsxq_request_id() -> String {
 /// 与网页端一致：SHA1(完整 URL + " " + 秒级时间戳 + " " + x-request-id) 的小写十六进制。
 fn zsxq_signature(url: &str, timestamp: &str, request_id: &str) -> String {
     sha1_hex(&format!("{url} {timestamp} {request_id}"))
-}
-
-fn zsxq_cookie_header(token: &str) -> String {
-    format!("{ABTEST_COOKIE}; {ACCESS_TOKEN_COOKIE}={token}")
-}
-
-fn api_version_for_path(path: &str) -> &'static str {
-    if path.contains("/v3/") || path.starts_with("/v3/") {
-        V3_X_VERSION
-    } else {
-        WEB_VERSION
-    }
 }
 
 fn cookie_value_from_set_cookie(header: &str, name: &str) -> Option<String> {
@@ -1578,19 +1581,19 @@ async fn exchange_wechat_login_code(
     let request_id = zsxq_request_id();
     let signature = zsxq_signature(&url, &timestamp, &request_id);
     let adduid = load_or_create_aduid(app);
-    let client = http::client_builder(BROWSER_UA)
+    let client = http::client_builder(QR_BROWSER_UA)
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(|e| format!("创建知识星球登录客户端失败：{e}"))?;
     let response = client
         .post(&url)
         .header("Accept", "application/json, text/plain, */*")
-        .header("Accept-Language", ACCEPT_LANGUAGE)
+        .header("Accept-Language", QR_ACCEPT_LANGUAGE)
         .header("Content-Type", "text/plain")
-        .header("User-Agent", BROWSER_UA)
+        .header("User-Agent", QR_BROWSER_UA)
         .header("Origin", WEB_ORIGIN)
         .header("Referer", format!("{WEB_ORIGIN}/"))
-        .header("sec-ch-ua", SEC_CH_UA)
+        .header("sec-ch-ua", QR_SEC_CH_UA)
         .header("sec-ch-ua-mobile", "?0")
         .header("sec-ch-ua-platform", "\"Windows\"")
         .header("sec-fetch-dest", "empty")
@@ -2453,7 +2456,7 @@ struct ApiClient {
 }
 
 impl ApiClient {
-    fn new(token: &str, device_id: String) -> Result<Self, ZsxqApiError> {
+    fn new(token: &str) -> Result<Self, ZsxqApiError> {
         let token = normalize_token(token);
         if token.is_empty() {
             return Err(ZsxqApiError::new(401, "未配置知识星球 Token，无法鉴权知识星球请求"));
@@ -2464,7 +2467,7 @@ impl ApiClient {
             .build()
             .map_err(|e| ZsxqApiError::new(0, format!("创建请求客户端失败：{e}")))?;
         Ok(Self {
-            device_id,
+            device_id: device_id_for_token(&token),
             token,
             retry_count: 3,
             retry_pause_secs: 3,
@@ -2488,65 +2491,21 @@ impl ApiClient {
     }
 
     async fn request(&mut self, path: &str, query: &[(String, String)]) -> Result<Value, ZsxqApiError> {
-        self.request_with_auth(path, query, false).await
-    }
-
-    /// `app_auth=false`：按网页端真实请求（Cookie + SHA1 签名 + 浏览器请求头）；
-    /// `app_auth=true`：附件下载地址接口使用 App authorization token。
-    async fn request_with_auth(
-        &mut self,
-        path: &str,
-        query: &[(String, String)],
-        app_auth: bool,
-    ) -> Result<Value, ZsxqApiError> {
-        let mut url = reqwest::Url::parse(&format!("{BASE_URL}{path}"))
-            .map_err(|e| ZsxqApiError::new(0, format!("构造知识星球请求地址失败：{e}")))?;
-        if !query.is_empty() {
-            let mut pairs = url.query_pairs_mut();
-            for (key, value) in query {
-                pairs.append_pair(key, value);
-            }
-        }
-        let url_text = url.to_string();
+        let url = format!("{BASE_URL}{path}");
         let mut attempt = 0u32;
         let mut risk_attempt = 0u32;
         loop {
             self.pace().await;
-            let request = if app_auth {
-                self.client
-                    .get(url.clone())
-                    .header("Accept", "application/json, text/plain, */*")
-                    .header("Accept-Language", "zh-CN")
-                    .header("User-Agent", APP_UA)
-                    .header("authorization", &self.token)
-                    .header("x-request-id", zsxq_request_id())
-                    .header("x-version", APP_VERSION)
-                    .header("x-aduid", &self.device_id)
-            } else {
-                let timestamp = (now_ms() / 1000).to_string();
-                let request_id = zsxq_request_id();
-                let signature = zsxq_signature(&url_text, &timestamp, &request_id);
-                self.client
-                    .get(url.clone())
-                    .header("Accept", "application/json, text/plain, */*")
-                    .header("Accept-Language", ACCEPT_LANGUAGE)
-                    .header("User-Agent", BROWSER_UA)
-                    .header("Origin", WEB_ORIGIN)
-                    .header("Referer", format!("{WEB_ORIGIN}/"))
-                    .header("sec-ch-ua", SEC_CH_UA)
-                    .header("sec-ch-ua-mobile", "?0")
-                    .header("sec-ch-ua-platform", "\"Windows\"")
-                    .header("sec-fetch-dest", "empty")
-                    .header("sec-fetch-mode", "cors")
-                    .header("sec-fetch-site", "same-site")
-                    .header("priority", "u=1, i")
-                    .header("x-request-id", &request_id)
-                    .header("x-version", api_version_for_path(path))
-                    .header("x-aduid", &self.device_id)
-                    .header("x-timestamp", &timestamp)
-                    .header("x-signature", &signature)
-                    .header("Cookie", zsxq_cookie_header(&self.token))
-            };
+            let request = self
+                .client
+                .get(&url)
+                .query(query)
+                .header("Accept", "application/json, text/plain, */*")
+                .header("Accept-Language", "zh-CN")
+                .header("authorization", &self.token)
+                .header("x-request-id", zsxq_request_id())
+                .header("x-version", APP_VERSION)
+                .header("x-aduid", &self.device_id);
             let response = match request.send().await {
                 Ok(resp) => resp,
                 Err(err) => {
@@ -2568,10 +2527,7 @@ impl ApiClient {
                 tokio::time::sleep(Duration::from_secs(attempt as u64)).await;
                 continue;
             }
-            if status_code == 429
-                && risk_attempt < self.retry_count
-                && self.total_risk_retries < 20
-            {
+            if status_code == 429 && risk_attempt < self.retry_count {
                 risk_attempt += 1;
                 self.total_risk_retries += 1;
                 let delay = self.retry_pause_secs * (1u64 << (risk_attempt - 1));
@@ -2597,10 +2553,6 @@ impl ApiClient {
                 }
             };
             if data.get("succeeded").and_then(|v| v.as_bool()).unwrap_or(false) {
-                if risk_attempt > 0 {
-                    let jitter = now_ms().rem_euclid(1000) as u64;
-                    tokio::time::sleep(Duration::from_millis(RISK_RECOVERY_PAUSE_MS + jitter)).await;
-                }
                 return Ok(data
                     .get("resp_data")
                     .cloned()
@@ -2731,11 +2683,7 @@ impl ApiClient {
 
     async fn file_download_url(&mut self, file_id: &str) -> Result<String, ZsxqApiError> {
         let data = self
-            .request_with_auth(
-                &format!("/v2/files/{}/download_url", file_id.trim()),
-                &[],
-                true,
-            )
+            .request(&format!("/v2/files/{}/download_url", file_id.trim()), &[])
             .await?;
         let url = json_text(&data, "download_url");
         if url.is_empty() {
@@ -4141,8 +4089,7 @@ async fn sync_core(app: &AppHandle, backfill: bool) -> Result<Value, String> {
     if let Some(cooling) = cooldown_message(&meta) {
         return Ok(json!({"status": "COOLDOWN", "message": cooling}));
     }
-    let device_id = load_or_create_aduid(app);
-    let mut client = match ApiClient::new(&token, device_id) {
+    let mut client = match ApiClient::new(&token) {
         Ok(client) => client,
         Err(err) => {
             return Ok(json!({
@@ -4361,8 +4308,7 @@ pub async fn zsxq_sync_topic(app: AppHandle, topic_id: String) -> Result<Value, 
     if let Some(cooling) = cooldown_message(&meta) {
         return Ok(json!({"status": "COOLDOWN", "message": cooling}));
     }
-    let device_id = load_or_create_aduid(&app);
-    let mut client = match ApiClient::new(&token, device_id) {
+    let mut client = match ApiClient::new(&token) {
         Ok(client) => client,
         Err(err) => {
             return Ok(json!({
@@ -4599,8 +4545,7 @@ pub async fn zsxq_download_file(
             if token.is_empty() {
                 return Err("未配置知识星球 Token，无法下载附件".into());
             }
-            let device_id = load_or_create_aduid(&app);
-            let mut client = ApiClient::new(&token, device_id).map_err(|e| e.message)?;
+            let mut client = ApiClient::new(&token).map_err(|e| e.message)?;
             let url = client
                 .file_download_url(&file_id)
                 .await
@@ -4812,10 +4757,10 @@ mod tests {
         assert_eq!(normalize_token("token123"), "token123");
         assert_eq!(normalize_token("Bearer token123"), "token123");
         assert_eq!(normalize_token(cookie), "token123");
-        assert_eq!(zsxq_cookie_header("token123"), "abtest_env=product; zsxq_access_token=token123");
-        let device = zsxq_uuid();
+        let device = device_id_for_token("token123");
         assert_eq!(device.len(), 9 + 1 + 4 + 1 + 4 + 1 + 4 + 1 + 11);
-        assert_ne!(device, zsxq_uuid());
+        assert_eq!(device, device_id_for_token("token123"));
+        assert_ne!(device, device_id_for_token("token456"));
         let legacy = ZsxqConfig {
             token: String::new(),
             cookie: cookie.to_string(),
@@ -4832,12 +4777,6 @@ mod tests {
             "5f0a1b2c-3d4e-4f50-8a9b-0c1d2e3f4a5b",
         );
         assert_eq!(signature, "aaf00b3c83a2e096cada10165845f96ea967fece");
-    }
-
-    #[test]
-    fn api_versions_match_web_client() {
-        assert_eq!(api_version_for_path("/v2/groups"), "2.102.0");
-        assert_eq!(api_version_for_path("/v3/access_tokens"), "3.28.0");
     }
 
     #[test]

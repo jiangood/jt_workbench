@@ -30,7 +30,7 @@
 
 知识星球模块：
 
-- 在「知识星球」页首次使用时粘贴知识星球访问 Token（也兼容 `Bearer` 前缀或含 `zsxq_access_token` 的 Cookie 文本），客户端将其作为 `authorization` 请求头直连 `api.zsxq.com`；Token 保存到百度网盘 `.db/知识星球/config.json`（字段 `token`），本机 `zsxq/config.json`（0600 权限）保留一份缓存供离线使用，旧版 Cookie 配置会自动读取兼容；清除 Token 会同时清除网盘配置且不会删除已同步内容；
+- 在「知识星球」页首次使用时粘贴知识星球访问 Token（也兼容 `Bearer` 前缀或含 `zsxq_access_token` 的 Cookie 文本），客户端将其作为 `authorization` 请求头（`x-version=2.83.0`、固定设备号、App UA）直连 `api.zsxq.com`；Token 保存到百度网盘 `.db/知识星球/config.json`（字段 `token`），本机 `zsxq/config.json`（0600 权限）保留一份缓存供离线使用，旧版 Cookie 配置会自动读取兼容；清除 Token 会同时清除网盘配置且不会删除已同步内容；桌面端另支持微信扫码登录获取 Token；
 - 后台 worker 已恢复知识星球定时任务（`zsxqSync` 每 15 分钟增量并检测帖子删除状态、`zsxqCommentBackfill` 每 30 分钟评论回填、`zsxqBackfill` 每小时历史回填），并把结果合并导出到网盘 `.db/知识星球/meta.json`、`.db/知识星球/topics/<group>.json` 与 `知识星球图片/`；客户端需手动点击「同步」/「更多 → 历史回填」或「刷新」触发，不会自动同步；
 - 客户端「同步」拉取各星球最新话题与专栏列表/首屏（专栏默认 24 小时同步一次），「更多 → 历史回填」按游标向更早翻页补全历史话题与专栏，均支持「取消」；点击「刷新」会拉取网盘中的最新 Cookie 与数据并合并到本机缓存，打开页面不自动访问网盘；
 - 同步沿用服务端的风控策略：Token `authorization` + 固定设备号、请求间隔与随机抖动、1059/40001 原地退避重试、触发后风控冷却（240 分钟起逐次翻倍，最长 12 小时，更换 Token 自动清空冷却）；
