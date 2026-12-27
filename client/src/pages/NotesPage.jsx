@@ -689,15 +689,15 @@ export default function NotesPage({status}) {
                             <div
                                 key={folder.id}
                                 className={`side-item folder ${view === folder.id ? 'active' : ''}`}
-                                role="button"
-                                tabIndex={0}
-                                aria-current={view === folder.id ? 'true' : undefined}
-                                onClick={() => setView(folder.id)}
-                                onKeyDown={(e) => {
-                                    if (e.key === 'Enter') setView(folder.id);
-                                }}
                             >
-                                <span className="folder-name" title={path}>{path}</span>
+                                <button
+                                    type="button"
+                                    className="folder-select"
+                                    aria-current={view === folder.id ? 'true' : undefined}
+                                    onClick={() => setView(folder.id)}
+                                >
+                                    <span className="folder-name" title={path}>{path}</span>
+                                </button>
                                 <span className="side-actions">
                                     <span className="count">{countForFolder(folder.id)}</span>
                                     <IconButton
@@ -758,9 +758,9 @@ export default function NotesPage({status}) {
                         新建
                     </Button>
                 </div>
-                {offline ? <div className="banner warn small">离线缓存模式</div> : null}
-                {error ? <div className="banner error small">{error}</div> : null}
-                {message ? <div className="banner info small">{message}</div> : null}
+                {offline ? <div className="banner warn small" role="status">离线缓存模式</div> : null}
+                {error ? <div className="banner error small" role="alert">{error}</div> : null}
+                {message ? <div className="banner info small" role="status">{message}</div> : null}
                 <List className="note-items">
                     {loading && notes.length === 0 ? (
                         <div className="list-empty">加载中…</div>
@@ -808,9 +808,9 @@ export default function NotesPage({status}) {
                     </div>
                 ) : (
                     <>
-                        {offline ? <div className="banner warn small mobile-editor-banner">离线缓存模式</div> : null}
-                        {error ? <div className="banner error small mobile-editor-banner">{error}</div> : null}
-                        {message ? <div className="banner info small mobile-editor-banner">{message}</div> : null}
+                        {offline ? <div className="banner warn small mobile-editor-banner" role="status">离线缓存模式</div> : null}
+                        {error ? <div className="banner error small mobile-editor-banner" role="alert">{error}</div> : null}
+                        {message ? <div className="banner info small mobile-editor-banner" role="status">{message}</div> : null}
                         <div className="editor-head">
                             <Button
                                 variant="text"
@@ -840,9 +840,9 @@ export default function NotesPage({status}) {
                                 <Button
                                     variant="outlined"
                                     size="small"
+                                    className="editor-more-btn"
                                     aria-label="更多笔记操作"
                                     title="更多操作"
-                                    sx={{minWidth: 32, width: 32, height: 32, px: 0}}
                                     onClick={(e) => {
                                         e.stopPropagation();
                                         if (noteMenu) {

@@ -875,9 +875,9 @@ export default function MusicPage({status}) {
                 </div>
             ) : null}
 
-            {offline ? <div className="banner warn">离线缓存模式：曲库列表与已缓存歌曲来自本机，联网后可刷新同步网盘。</div> : null}
-            {error ? <div className="banner error">{error}</div> : null}
-            {message ? <div className={`banner ${messageKind}`}>{message}</div> : null}
+            {offline ? <div className="banner warn" role="status">离线缓存模式：曲库列表与已缓存歌曲来自本机，联网后可刷新同步网盘。</div> : null}
+            {error ? <div className="banner error" role="alert">{error}</div> : null}
+            {message ? <div className={`banner ${messageKind}`} role={messageKind === 'error' ? 'alert' : 'status'}>{message}</div> : null}
             {loading && mergedTracks.length === 0 ? (
                 <div className="list-state list-state-card">
                     <CircularProgress size={22} aria-hidden="true"/>

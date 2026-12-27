@@ -68,8 +68,21 @@ export default function NowPlayingPlayer({onClose}) {
 
     React.useEffect(() => {
         const previous = document.activeElement;
-        overlayRef.current?.focus();
+        const overlay = overlayRef.current;
+        const parent = overlay?.parentElement;
+        const inerted = [];
+        if (parent) {
+            Array.from(parent.children).forEach((el) => {
+                if (el === overlay) return;
+                if (!el.hasAttribute('inert')) {
+                    el.setAttribute('inert', '');
+                    inerted.push(el);
+                }
+            });
+        }
+        overlay?.focus();
         return () => {
+            inerted.forEach((el) => el.removeAttribute('inert'));
             if (previous && typeof previous.focus === 'function' && document.contains(previous)) {
                 try {
                     previous.focus();
@@ -82,6 +95,35 @@ export default function NowPlayingPlayer({onClose}) {
 
     React.useEffect(() => {
         const handleKeyDown = (event) => {
+            const sheetOpen = showQueue || showSpeed || showSleep || showFx || showOutput;
+            if (event.key === 'Tab' && !sheetOpen) {
+                const overlay = overlayRef.current;
+                if (!overlay) return;
+                const focusables = Array.from(overlay.querySelectorAll(
+                    'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+                )).filter((el) => el.offsetParent !== null || el === document.activeElement);
+                if (!focusables.length) {
+                    event.preventDefault();
+                    overlay.focus();
+                    return;
+                }
+                const first = focusables[0];
+                const last = focusables[focusables.length - 1];
+                const active = document.activeElement;
+                if (!focusables.includes(active)) {
+                    event.preventDefault();
+                    (event.shiftKey ? last : first).focus();
+                    return;
+                }
+                if (event.shiftKey && active === first) {
+                    event.preventDefault();
+                    last.focus();
+                } else if (!event.shiftKey && active === last) {
+                    event.preventDefault();
+                    first.focus();
+                }
+                return;
+            }
             if (event.key !== 'Escape' || event.defaultPrevented) return;
             if (showQueue) {
                 event.preventDefault();

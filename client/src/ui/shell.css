@@ -131,7 +131,7 @@
     width: 100%;
     max-width: 100%;
     min-width: 0;
-    padding: 0 12px;
+    padding: 0 calc(12px + var(--jt-safe-right)) 0 calc(12px + var(--jt-safe-left));
     min-height: var(--jt-mobile-bar-height);
 }
 .jt-mobile-brand { display: flex; align-items: center; gap: 8px; min-width: 0; flex-shrink: 0; }
@@ -192,7 +192,7 @@
 .jt-drawer .MuiDrawer-paper {
     width: min(84vw, 300px);
     box-sizing: border-box;
-    padding: calc(var(--jt-safe-top) + 14px) 12px calc(var(--jt-safe-bottom) + 12px);
+    padding: calc(var(--jt-safe-top) + 14px) calc(12px + var(--jt-safe-right)) calc(var(--jt-safe-bottom) + 12px) calc(12px + var(--jt-safe-left));
     background: var(--panel);
     color: var(--text);
     border-right: 1px solid var(--border);
@@ -249,9 +249,14 @@
     .jt-shell .jt-connection-btn { height: 44px; min-height: 44px; }
 }
 
+@media (max-width: 600px) {
+    .jt-shell.has-mini .jt-mobile-brand { display: none; }
+}
+
 @media (max-width: 420px) {
+    .jt-shell.has-mini .jt-mobile-actions .jt-header-btn { display: none; }
     .jt-mobile-brand .jt-brand-text { display: none; }
-    .jt-mobile-bar { gap: 6px; padding: 0 8px; }
+    .jt-mobile-bar { gap: 6px; padding: 0 calc(8px + var(--jt-safe-right)) 0 calc(8px + var(--jt-safe-left)); }
     .jt-mobile-actions { gap: 4px; }
     .jt-shell .jt-connection-btn {
         width: 44px;
@@ -261,6 +266,10 @@
         justify-content: center;
     }
     .jt-shell .jt-connection-btn > .jt-connection-label { display: none; }
+}
+
+@media (pointer: coarse), (max-width: 899px) {
+    .jt-shell .jt-status-item { min-height: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -435,7 +435,7 @@ function ReminderEditorModal({open, item, onClose, onSave}) {
                     </ListItem>
                 </List>
 
-                {error ? <div className="form-error">{error}</div> : null}
+                {error ? <div className="form-error" role="alert">{error}</div> : null}
             </div>
         </Modal>
     );
@@ -787,14 +787,14 @@ export default function RemindersPage({status, onBack}) {
                 {visibleViews.length !== allViews.length ? ` · 当前显示 ${visibleViews.length} 条` : ''}
             </div>
 
-            {offline ? <div className="banner warn">离线缓存模式：提醒列表来自本机缓存，联网后可刷新同步网盘。</div> : null}
-            {error ? <div className="banner error">{error}</div> : null}
-            {syncWarning ? <div className="banner warn">{syncWarning}</div> : null}
-            {message ? <div className="banner info">{message}</div> : null}
+            {offline ? <div className="banner warn" role="status">离线缓存模式：提醒列表来自本机缓存，联网后可刷新同步网盘。</div> : null}
+            {error ? <div className="banner error" role="alert">{error}</div> : null}
+            {syncWarning ? <div className="banner warn" role="status">{syncWarning}</div> : null}
+            {message ? <div className="banner info" role="status">{message}</div> : null}
 
             {loading && file.items.length === 0 ? (
                 <div className="list-state list-state-card">
-                    <CircularProgress size={24}/>
+                    <CircularProgress size={24} aria-hidden="true"/>
                     <span>正在加载提醒…</span>
                 </div>
             ) : visibleViews.length === 0 ? (

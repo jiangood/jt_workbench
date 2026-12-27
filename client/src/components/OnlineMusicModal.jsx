@@ -1,11 +1,13 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import Button from '@mui/material/Button';
 import CircularProgress from '@mui/material/CircularProgress';
+import IconButton from '@mui/material/IconButton';
 import LinearProgress from '@mui/material/LinearProgress';
 import MenuItem from '@mui/material/MenuItem';
 import TextField from '@mui/material/TextField';
 import ToggleButton from '@mui/material/ToggleButton';
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
+import CloseIcon from '@mui/icons-material/Close';
 import {api, errorText} from '../api.js';
 import {formatBytes} from '../notes.js';
 import {MUSIC_ONLINE_QUALITY_CACHE, formatDurationSeconds} from '../music.js';
@@ -59,6 +61,7 @@ export default function OnlineMusicModal({
     const [busy, setBusy] = useState(null);
     const [pending, setPending] = useState(null);
     const [progress, setProgress] = useState(null);
+    const [minimized, setMinimized] = useState(false);
     const searchSeqRef = useRef(0);
 
     const runSearch = useCallback(async (rawKeyword, rawSource) => {
@@ -98,8 +101,10 @@ export default function OnlineMusicModal({
     useEffect(() => {
         if (!open) {
             searchSeqRef.current += 1;
+            setMinimized(false);
             return undefined;
         }
+        setMinimized(false);
         const initialKeyword = replaceTrack
             ? [replaceTrack.title, replaceTrack.artist]
                 .map((value) => String(value || '').trim())
@@ -290,14 +295,40 @@ export default function OnlineMusicModal({
         ? sourceErrors.map((item) => `${sourceLabel(item.source)}：${item.message}`).join('；')
         : '';
 
+    if (minimized) {
+        return (
+            <div className="online-bg-status" role="status" aria-live="polite">
+                {busy ? <CircularProgress size={15} aria-hidden="true"/> : null}
+                <span className="online-bg-text">
+                    {busy ? busyText : (error || notice || '在线音乐操作已完成')}
+                </span>
+                <Button size="small" variant="outlined" onClick={() => setMinimized(false)}>查看</Button>
+                {!busy ? (
+                    <IconButton
+                        size="small"
+                        aria-label="关闭提示"
+                        onClick={() => {
+                            setMinimized(false);
+                            onClose?.();
+                        }}
+                    >
+                        <CloseIcon fontSize="small"/>
+                    </IconButton>
+                ) : null}
+            </div>
+        );
+    }
+
     return (
         <Modal
             open={open}
             title={replaceTrack ? '在线搜索并更换歌曲' : '在线全网搜索下载'}
             width={720}
-            onClose={busy ? undefined : onClose}
+            onClose={busy ? () => setMinimized(true) : onClose}
             footer={(
-                <Button color="inherit" onClick={onClose} disabled={!!busy}>关闭</Button>
+                <Button color="inherit" onClick={busy ? () => setMinimized(true) : onClose}>
+                    {busy ? '后台运行' : '关闭'}
+                </Button>
             )}
         >
             <div className="online-music-modal">

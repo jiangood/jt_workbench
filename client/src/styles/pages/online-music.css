@@ -24,3 +24,26 @@
 .online-progress-track.MuiLinearProgress-root { flex: 1 0 100%; height: 5px; border-radius: 3px; }
 .online-confirm { padding: 10px 12px; background: var(--warn-soft); border: 1px solid var(--warn-border); border-radius: 10px; font-size: 12px; display: flex; flex-direction: column; gap: 8px; }
 .online-confirm-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.online-bg-status {
+    position: fixed;
+    right: 16px;
+    bottom: calc(16px + var(--jt-safe-bottom));
+    z-index: 200;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    max-width: min(420px, calc(100vw - 24px));
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--panel);
+    color: var(--text);
+    box-shadow: var(--shadow-lg);
+    font-size: 13px;
+}
+.online-bg-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (pointer: coarse), (max-width: 760px) {
+    .online-bg-status { left: calc(12px + var(--jt-safe-left)); right: calc(12px + var(--jt-safe-right)); max-width: none; }
+    .online-bg-status .MuiButton-root,
+    .online-bg-status .MuiIconButton-root { min-height: 44px; }
+}

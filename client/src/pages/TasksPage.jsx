@@ -413,7 +413,7 @@ export default function TasksPage({status}) {
                                 </div>
                             </div>
 
-                            {task.error ? <div className="banner error tasks-error">{task.error}</div> : null}
+                            {task.error ? <div className="banner error tasks-error" role="alert">{task.error}</div> : null}
 
                             {task.status === 'success' && result ? (
                                 <div className="tasks-result">

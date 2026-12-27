@@ -112,6 +112,9 @@
 .zsxq-setup-steps { margin: 0 0 12px; padding-left: 18px; font-size: 13px; line-height: 1.8; }
 .zsxq-cookie-hint { margin-bottom: 8px; line-height: 1.6; }
 .zsxq-config-danger { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
+@media (pointer: coarse), (max-width: 760px) {
+    .zsxq-tabs .MuiToggleButton-root { min-height: 44px; }
+}
 @media (max-width: 760px) {
     .zsxq-search { max-width: none; }
 }

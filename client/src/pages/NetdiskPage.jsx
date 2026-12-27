@@ -351,9 +351,9 @@ export default function NetdiskPage({status}) {
                 </div>
             </div>
 
-            {offline ? <div className="banner warn">离线缓存模式：当前目录 / 预览内容来自本机缓存，联网后可刷新同步网盘。</div> : null}
-            {error ? <div className="banner error">{error}</div> : null}
-            {message ? <div className="banner info">{message}</div> : null}
+            {offline ? <div className="banner warn" role="status">离线缓存模式：当前目录 / 预览内容来自本机缓存，联网后可刷新同步网盘。</div> : null}
+            {error ? <div className="banner error" role="alert">{error}</div> : null}
+            {message ? <div className="banner info" role="status">{message}</div> : null}
 
             <div className="netdisk-toolbar">
                 <Breadcrumbs className="netdisk-breadcrumb" aria-label="当前路径">
@@ -460,7 +460,7 @@ export default function NetdiskPage({status}) {
                         variant="contained"
                         size="small"
                         startIcon={String(busy).startsWith('upload')
-                            ? <CircularProgress size={15} color="inherit"/>
+                            ? <CircularProgress size={15} color="inherit" aria-hidden="true"/>
                             : <CloudUploadOutlinedIcon/>}
                         onClick={pickAndUpload}
                         disabled={!!busy}
@@ -481,7 +481,7 @@ export default function NetdiskPage({status}) {
 
             {loading ? (
                 <div className="list-state">
-                    <CircularProgress size={24}/>
+                    <CircularProgress size={24} aria-hidden="true"/>
                     <span>加载中…</span>
                 </div>
             ) : sortedItems.length === 0 ? (

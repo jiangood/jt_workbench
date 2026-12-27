@@ -32,28 +32,24 @@ export default function MusicMiniBar({onOpen, hidden = false, className = ''}) {
             <div className="music-mini-progress">
                 <div style={{width: `${progress}%`}}/>
             </div>
-            <div
-                className="music-mini-body"
-                role="button"
-                tabIndex={0}
-                onClick={onOpen}
-                onKeyDown={(event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault();
-                        onOpen?.();
-                    }
-                }}
-            >
-                <MusicArtwork track={track} size="xs"/>
-                <div className="music-mini-info">
-                    <div className="music-mini-title-row">
-                        <span className="music-mini-title">{track.title || '未命名音乐'}</span>
-                        {timeText ? <span className="music-mini-time">{timeText}</span> : null}
+            <div className="music-mini-body">
+                <button
+                    type="button"
+                    className="music-mini-open"
+                    onClick={onOpen}
+                    aria-label={`打开播放器：${track.title || '未命名音乐'}`}
+                >
+                    <MusicArtwork track={track} size="xs"/>
+                    <div className="music-mini-info">
+                        <div className="music-mini-title-row">
+                            <span className="music-mini-title">{track.title || '未命名音乐'}</span>
+                            {timeText ? <span className="music-mini-time">{timeText}</span> : null}
+                        </div>
+                        <div className={`music-mini-sub ${lines.length && index >= 0 && !state.isPreparing && !state.isBuffering && !state.playerError ? 'is-lyric' : ''}`}>
+                            {displaySubtitle || '未知歌手'}
+                        </div>
                     </div>
-                    <div className={`music-mini-sub ${lines.length && index >= 0 && !state.isPreparing && !state.isBuffering && !state.playerError ? 'is-lyric' : ''}`}>
-                        {displaySubtitle || '未知歌手'}
-                    </div>
-                </div>
+                </button>
                 {state.shuffleEnabled ? (
                     <IconButton
                         color="primary"

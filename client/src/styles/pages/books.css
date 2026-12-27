@@ -68,6 +68,11 @@
     .book-cover-title { font-size: 12px; }
     .book-title { font-size: 12px; }
 }
+@media (pointer: coarse), (max-width: 760px) {
+    .books-filter .MuiToggleButton-root { min-height: 44px; }
+    .books-sort-dir.MuiButton-root,
+    .books-sort-dir.MuiIconButton-root { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
+}
 @media (pointer: coarse) {
     .book-tool-btn { width: 44px; height: 44px; }
     .book-tool-btn.MuiIconButton-root { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }

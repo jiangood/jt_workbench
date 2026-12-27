@@ -221,7 +221,7 @@ export default function App() {
                     {bootError
                         ? <div className="form-error">{bootError}</div>
                         : <div className="muted small jt-splash-status">
-                            <CircularProgress size={16} thickness={5}/>
+                            <CircularProgress size={16} thickness={5} aria-hidden="true"/>
                             正在读取本机配置…
                         </div>}
                 </div>
@@ -245,7 +245,7 @@ export default function App() {
 
     return (
         <Box className={`app-shell jt-shell ${hasMini ? 'has-mini' : ''} ${activeTrackId && speechActive ? 'has-both-mini' : ''}`.trim()}>
-            <Box component="aside" className="jt-sidebar jt-chrome">
+            <Box component="aside" className="jt-sidebar jt-chrome" aria-label="侧边栏">
                 <div className="jt-brand-row">
                     <BrandLogo className="brand-mark"/>
                     <div className="jt-brand-text">
@@ -255,7 +255,7 @@ export default function App() {
                     <BellButton active={page === 'reminders'} onClick={() => navigate('reminders')}/>
                 </div>
 
-                <div className="jt-side-nav">
+                <Box component="nav" className="jt-side-nav" aria-label="主导航">
                     <div className="jt-side-label">工作台</div>
                     <List disablePadding>
                         {navPages.map((item) => (
@@ -266,8 +266,13 @@ export default function App() {
                                 onClick={() => navigate(item.key)}
                             />
                         ))}
+                        <NavItemButton
+                            item={REMINDER_PAGE}
+                            active={page === 'reminders'}
+                            onClick={() => navigate('reminders')}
+                        />
                     </List>
-                </div>
+                </Box>
 
                 <div className="jt-side-foot">
                     <List disablePadding>

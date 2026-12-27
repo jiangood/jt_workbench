@@ -73,9 +73,9 @@
 
 /* 触控目标：可点击筛选/标签 chip 与行内操作按钮 */
 @media (pointer: coarse), (max-width: 760px) {
-    .stock-tag-chip.MuiChip-root { height: 40px; font-size: 13px; border-radius: 10px; }
+    .stock-tag-chip.MuiChip-root { height: 44px; font-size: 13px; border-radius: 10px; }
     .stock-tag-chip .MuiChip-label { padding-left: 11px; padding-right: 11px; }
-    .stock-tag-chip.is-small.MuiChip-root { height: 40px; font-size: 12px; }
+    .stock-tag-chip.is-small.MuiChip-root { height: 44px; font-size: 12px; }
     .stock-tag-chip.is-small .MuiChip-label { padding-left: 10px; padding-right: 10px; }
     .stock-chip-count { font-size: 12px; }
     .stock-table .jt-more-btn,

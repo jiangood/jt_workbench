@@ -141,34 +141,29 @@ export function GlobalSpeechMiniBar({className = '', hidden = false}) {
             <div className="music-mini-progress">
                 <div style={{width: `${progress}%`}}/>
             </div>
-            <div
-                className="music-mini-body"
-                role="button"
-                tabIndex={0}
-                aria-label="打开听书设置"
-                title="打开听书设置"
-                onClick={openSpeechSettings}
-                onKeyDown={(event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault();
-                        openSpeechSettings();
-                    }
-                }}
-            >
-                <div className={`speech-mini-cover${speech.coverUrl ? ' has-cover' : ''}`}>
-                    {speech.coverUrl ? (
-                        <img className="speech-mini-cover-img" src={speech.coverUrl} alt="" draggable={false}/>
-                    ) : (
-                        String(speech.book?.title || '听').trim().slice(0, 1) || '听'
-                    )}
-                </div>
-                <div className="music-mini-info">
-                    <div className="music-mini-title-row">
-                        <span className="music-mini-title">{speech.book?.title || '听书'}</span>
-                        {timerText ? <span className="music-mini-time speech-mini-timer">{timerText}</span> : null}
+            <div className="music-mini-body">
+                <button
+                    type="button"
+                    className="music-mini-open"
+                    onClick={openSpeechSettings}
+                    aria-label="打开听书设置"
+                    title="打开听书设置"
+                >
+                    <div className={`speech-mini-cover${speech.coverUrl ? ' has-cover' : ''}`}>
+                        {speech.coverUrl ? (
+                            <img className="speech-mini-cover-img" src={speech.coverUrl} alt="" draggable={false}/>
+                        ) : (
+                            String(speech.book?.title || '听').trim().slice(0, 1) || '听'
+                        )}
                     </div>
-                    <div className="music-mini-sub">{subtitle}</div>
-                </div>
+                    <div className="music-mini-info">
+                        <div className="music-mini-title-row">
+                            <span className="music-mini-title">{speech.book?.title || '听书'}</span>
+                            {timerText ? <span className="music-mini-time speech-mini-timer">{timerText}</span> : null}
+                        </div>
+                        <div className="music-mini-sub">{subtitle}</div>
+                    </div>
+                </button>
                 <IconButton
                     color="inherit"
                     className="music-mini-btn"

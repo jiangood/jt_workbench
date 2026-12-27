@@ -1486,7 +1486,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                     />
                 </div>
                 {appKeyChanged ? (
-                    <p className="field-hint warn" style={{marginTop: 10}}>
+                    <p className="field-hint warn" role="status" style={{marginTop: 10}}>
                         修改 AppKey 会清除本机授权，保存后需要重新授权。
                     </p>
                 ) : null}

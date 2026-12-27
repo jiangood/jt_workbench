@@ -862,7 +862,7 @@ export default function ZsxqPage({onNavigate}) {
                         <p className="muted">在客户端直连知识星球接口，把话题、专栏与评论同步到本机阅读。</p>
                     </div>
                 </div>
-                {message ? <div className={`banner ${messageKind}`}>{message}</div> : null}
+                {message ? <div className={`banner ${messageKind}`} role={messageKind === 'error' ? 'alert' : 'status'}>{message}</div> : null}
                 <Card variant="outlined" className="zsxq-setup">
                     <h3>连接知识星球</h3>
                     <ol className="zsxq-setup-steps">
@@ -880,7 +880,7 @@ export default function ZsxqPage({onNavigate}) {
                         placeholder="粘贴知识星球 Token"
                         slotProps={{htmlInput: {spellCheck: false}}}
                     />
-                    {configError ? <div className="form-error">{configError}</div> : null}
+                    {configError ? <div className="form-error" role="alert">{configError}</div> : null}
                     <div className="actions">
                         <Button variant="contained" size="small" onClick={saveConfig} disabled={configSaving}>
                             {configSaving ? '保存中…' : '保存 Token'}
@@ -960,7 +960,7 @@ export default function ZsxqPage({onNavigate}) {
                     <Divider/>
                     <MenuItem onClick={() => setDetailMenuOpen(false)}>取消</MenuItem>
                 </Menu>
-                {message ? <div className={`banner ${messageKind}`}>{message}</div> : null}
+                {message ? <div className={`banner ${messageKind}`} role={messageKind === 'error' ? 'alert' : 'status'}>{message}</div> : null}
                 {detailLoading ? (
                     <div className="list-state">
                         <CircularProgress size={24} aria-hidden="true"/>
@@ -1201,7 +1201,7 @@ export default function ZsxqPage({onNavigate}) {
                         </p>
                     </div>
                 </div>
-                {message ? <div className={`banner ${messageKind}`}>{message}</div> : null}
+                {message ? <div className={`banner ${messageKind}`} role={messageKind === 'error' ? 'alert' : 'status'}>{message}</div> : null}
                 {openedColumn.description ? (
                     <p className="zsxq-column-desc">{openedColumn.description}</p>
                 ) : null}
@@ -1338,8 +1338,8 @@ export default function ZsxqPage({onNavigate}) {
                     <span>{syncProgress || (backendRunning ? '后台同步进行中…' : '正在同步…')}</span>
                 </div>
             ) : null}
-            {message ? <div className={`banner ${messageKind}`}>{message}</div> : null}
-            {listError ? <div className="banner error">{listError}</div> : null}
+            {message ? <div className={`banner ${messageKind}`} role={messageKind === 'error' ? 'alert' : 'status'}>{message}</div> : null}
+            {listError ? <div className="banner error" role="alert">{listError}</div> : null}
 
             <div className="zsxq-toolbar">
                 <ToggleButtonGroup
@@ -1543,7 +1543,7 @@ export default function ZsxqPage({onNavigate}) {
                         htmlInput: {spellCheck: false},
                     }}
                 />
-                {configError ? <div className="form-error">{configError}</div> : null}
+                {configError ? <div className="form-error" role="alert">{configError}</div> : null}
                 {overview?.configured ? (
                     <div className="actions zsxq-config-danger">
                         <Button

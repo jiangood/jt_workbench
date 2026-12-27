@@ -930,12 +930,12 @@ export default function BooksPage({status}) {
                 </div>
             </div>
 
-            {offline ? <div className="banner warn">离线缓存模式：书架列表来自本机缓存，联网后可刷新同步网盘。</div> : null}
-            {error ? <div className="banner error">{error}</div> : null}
-            {syncWarning ? <div className="banner warn">{syncWarning}</div> : null}
-            {message ? <div className="banner info">{message}</div> : null}
+            {offline ? <div className="banner warn" role="status">离线缓存模式：书架列表来自本机缓存，联网后可刷新同步网盘。</div> : null}
+            {error ? <div className="banner error" role="alert">{error}</div> : null}
+            {syncWarning ? <div className="banner warn" role="status">{syncWarning}</div> : null}
+            {message ? <div className="banner info" role="status">{message}</div> : null}
             {uploadStatus ? (
-                <div className={`banner ${uploadStatus.error ? 'error' : 'info'}`}>{uploadStatus.text}</div>
+                <div className={`banner ${uploadStatus.error ? 'error' : 'info'}`} role={uploadStatus.error ? 'alert' : 'status'}>{uploadStatus.text}</div>
             ) : null}
 
             {loading && books.length === 0 ? (
