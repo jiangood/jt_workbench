@@ -108,7 +108,6 @@ let serviceCommandChain = Promise.resolve();
 let shuffleOrder = [];
 let sleepDeadline = null;
 let sleepInterval = null;
-const autoPending = new Map();
 
 // libmpv 统一音频引擎状态（Windows / Android）
 let mpvDetectPromise = null;
@@ -709,7 +708,7 @@ function adoptMpvNext(track) {
     });
     syncMediaSession();
     void loadLyrics(track, seq);
-    enqueueAutoCache(state.queue, track.id, {skipCurrentIfCached: true});
+    cacheCurrentTrack(track);
     queueMpvNext(track, state.queue);
     syncSystemPlayback(true);
 }
@@ -1109,7 +1108,7 @@ async function startDownloadAndPlay(track, seq) {
         }
         setState({isPreparing: false, isStreaming: false, downloadProgress: null});
         playAudioSource(track, result, seq);
-        enqueueAutoCache(state.queue, track.id);
+        cacheCurrentTrack(track);
     } catch (err) {
         if (seq !== playSeq) return;
         setState({
@@ -1123,7 +1122,7 @@ async function startDownloadAndPlay(track, seq) {
     }
 }
 
-async function startStreamAndPlay(track, seq, queue) {
+async function startStreamAndPlay(track, seq) {
     const support = formatSupportInfo(track.format || extensionOf(track.filename));
     if (support.supported === false) {
         setState({
@@ -1150,7 +1149,7 @@ async function startStreamAndPlay(track, seq, queue) {
         activeStreamToken = stream.token;
         setState({isPreparing: false, isStreaming: true, isBuffering: true});
         playStreamSource(track, url, seq);
-        enqueueAutoCache(queue, track.id);
+        cacheCurrentTrack(track);
     } catch (err) {
         if (seq !== playSeq) return;
         setState({notice: `在线播放不可用，正在下载到本地后播放：${errorText(err)}`});
@@ -1168,6 +1167,12 @@ async function loadLyrics(track, seq) {
     try {
         const text = await api.musicGetLrc(track.id, path, track.lrcVersion || '');
         if (seq !== playSeq) return;
+        const current = trackCacheInfo(track, state.cacheInfo);
+        updateCacheInfo(track.id, {
+            ...current,
+            lyricCached: true,
+            lyricCachedVersion: track.lrcVersion || null,
+        });
         setState({lyricLines: parseLrc(text || ''), lyricLoading: false});
     } catch {
         if (seq !== playSeq) return;
@@ -1180,6 +1185,7 @@ async function startTrack(track, {tracks: nextTracks, restartShuffle = false} = 
     stopSpeechForMusic();
     initMusicPlayer();
     const seq = ++playSeq;
+    cancelAutoCache();
     await detectAudioEngine();
     if (seq !== playSeq) return;
     const queue = Array.isArray(nextTracks) ? nextTracks : state.queue;
@@ -1229,14 +1235,14 @@ async function startTrack(track, {tracks: nextTracks, restartShuffle = false} = 
     const info = trackCacheInfo(track, state.cacheInfo);
     if (Number(info.cachedSize || 0) > 0) {
         playAudioSource(track, info, seq);
-        enqueueAutoCache(queue, track.id, {skipCurrentIfCached: true});
+        cacheCurrentTrack(track);
         return;
     }
     if (mpvAvailable) {
         await startDownloadAndPlay(track, seq);
         return;
     }
-    await startStreamAndPlay(track, seq, queue);
+    await startStreamAndPlay(track, seq);
 }
 
 export function playTrack(track, tracks) {
@@ -1468,8 +1474,7 @@ function stopInternal(clearQueue) {
     }
     revokeBlobUrl();
     shuffleOrder = [];
-    autoPending.clear();
-    api.musicAutoCacheCancel().catch(() => {});
+    cancelAutoCache();
     setState({
         currentTrack: null,
         queue: clearQueue ? [] : state.queue,
@@ -1503,8 +1508,7 @@ export function releaseMusicPlayer() {
 }
 
 export function clearAutoCacheQueue() {
-    autoPending.clear();
-    api.musicAutoCacheCancel().catch(() => {});
+    cancelAutoCache();
 }
 
 function applyEvictedIds(result) {
@@ -1542,9 +1546,6 @@ export function updateTrackInfo(track) {
     const patch = {};
     for (const key of metaKeys) {
         if (track[key] !== undefined) patch[key] = track[key];
-    }
-    if (autoPending.has(track.id)) {
-        autoPending.set(track.id, {...autoPending.get(track.id), ...patch});
     }
     const cacheKeys = ['cachedSize', 'cachedVersion', 'cachedAt', 'cacheStale', 'cachedFilename', 'cachedFormat', 'audioQuality'];
     let nextCacheInfo = state.cacheInfo;
@@ -1588,30 +1589,21 @@ export async function removeTrackCache(track) {
     return nextInfo;
 }
 
-export function enqueueAutoCache(tracks, priorityId = null, options = {}) {
-    if (!Array.isArray(tracks) || !tracks.length) return;
-    const eligible = (track) => {
-        if (!track?.id || !track.path || !track.version) return false;
-        if (track.id === state.currentTrack?.id) return false;
-        const info = trackCacheInfo(track, state.cacheInfo);
-        const hasAudio = Number(info.cachedSize || 0) > 0;
-        if (hasAudio && !info.cacheStale && (!track.hasLrc || info.lyricCached)) return false;
-        if (options.skipCurrentIfCached && hasAudio && state.currentTrack?.id === track.id) return false;
-        return true;
-    };
-    const ordered = [];
-    if (priorityId) {
-        const priority = tracks.find((track) => track.id === priorityId);
-        if (priority && eligible(priority)) ordered.push(priority);
+function cancelAutoCache() {
+    api.musicAutoCacheCancel().catch(() => {});
+}
+
+function cacheCurrentTrack(track) {
+    if (!track?.id || !track.path || !track.version) {
+        cancelAutoCache();
+        return;
     }
-    for (const track of tracks) {
-        if (priorityId && track.id === priorityId) continue;
-        if (eligible(track)) ordered.push(track);
+    const info = trackCacheInfo(track, state.cacheInfo);
+    if (Number(info.cachedSize || 0) > 0) {
+        cancelAutoCache();
+        return;
     }
-    autoPending.clear();
-    for (const track of ordered) autoPending.set(track.id, track);
-    if (!ordered.length) return;
-    const payload = ordered.map((track) => ({
+    api.musicAutoCacheStart({
         id: track.id,
         path: track.path,
         version: track.version,
@@ -1621,6 +1613,6 @@ export function enqueueAutoCache(tracks, priorityId = null, options = {}) {
         hasLrc: !!track.hasLrc,
         lrcPath: track.lrcPath || null,
         lrcVersion: track.lrcVersion || null,
-    }));
-    api.musicAutoCacheStart(payload, state.currentTrack?.id || null).catch(() => {});
+    }).catch(() => {});
 }
+

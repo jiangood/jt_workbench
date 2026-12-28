@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::http::{Request, Response};
@@ -35,8 +35,11 @@ const STREAM_CHUNK_SIZE: u64 = 1024 * 1024;
 const STREAM_SESSION_TTL_MS: i64 = 6 * 60 * 60 * 1000;
 const CACHE_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
-static AUTO_CACHE_RUNNING: AtomicBool = AtomicBool::new(false);
-static AUTO_CACHE_STOP: AtomicBool = AtomicBool::new(false);
+static AUTO_CACHE_GEN: AtomicU64 = AtomicU64::new(0);
+
+fn auto_cache_superseded(generation: u64) -> bool {
+    AUTO_CACHE_GEN.load(Ordering::SeqCst) != generation
+}
 
 #[derive(Debug, Clone)]
 struct StreamSession {
@@ -1344,6 +1347,7 @@ async fn music_cache_file_core(
     task: Option<&BackgroundTask>,
     message_prefix: Option<String>,
     batch_progress: Option<(usize, usize)>,
+    cancel_generation: Option<u64>,
 ) -> Result<Value, String> {
     let (id, ext) = validate_track_request(&id, &path, &version, format.as_deref())?;
     let rel = validate_music_path(&path)?.0;
@@ -1379,6 +1383,9 @@ async fn music_cache_file_core(
         &temp,
         false,
         |received, total| {
+            if cancel_generation.is_some_and(auto_cache_superseded) {
+                return false;
+            }
             if total.is_some() {
                 last_total = total;
             }
@@ -1542,6 +1549,7 @@ pub async fn music_cache_file(
         Some(&task),
         None,
         None,
+        None,
     )
     .await;
     match result {
@@ -1574,167 +1582,140 @@ pub async fn music_cache_file(
 }
 
 #[tauri::command]
-pub async fn music_auto_cache_start(
-    app: AppHandle,
-    tracks: Vec<Value>,
-    current_id: Option<String>,
-) -> Result<Value, String> {
-    if AUTO_CACHE_RUNNING.swap(true, Ordering::SeqCst) {
-        return Ok(json!({"started": false, "running": true}));
-    }
-    AUTO_CACHE_STOP.store(false, Ordering::SeqCst);
-    let current_id = current_id.unwrap_or_default();
+pub async fn music_auto_cache_start(app: AppHandle, track: Value) -> Result<Value, String> {
+    let generation = AUTO_CACHE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     tauri::async_runtime::spawn(async move {
-        run_auto_cache_task(app, tracks, current_id).await;
+        run_auto_cache_task(app, track, generation).await;
     });
-    Ok(json!({"started": true, "running": true}))
+    Ok(json!({"started": true}))
 }
 
 #[tauri::command]
 pub fn music_auto_cache_cancel() -> Value {
-    AUTO_CACHE_STOP.store(true, Ordering::SeqCst);
-    json!({"cancelled": AUTO_CACHE_RUNNING.load(Ordering::SeqCst)})
+    AUTO_CACHE_GEN.fetch_add(1, Ordering::SeqCst);
+    json!({"cancelled": true})
 }
 
-async fn run_auto_cache_task(app: AppHandle, tracks: Vec<Value>, current_id: String) {
-    let mut valid: Vec<(String, String, String, Option<String>, String, Option<String>, Option<String>, String)> = Vec::new();
-    for item in tracks {
-        let id = item.get("id").and_then(Value::as_str).unwrap_or("").trim().to_string();
-        let path = item.get("path").and_then(Value::as_str).unwrap_or("").trim().to_string();
-        let version = item.get("version").and_then(Value::as_str).unwrap_or("").trim().to_string();
-        let format = item.get("format").and_then(Value::as_str).map(|v| v.to_string());
-        let title = item
-            .get("title")
-            .and_then(Value::as_str)
-            .map(|v| v.to_string())
-            .unwrap_or_default();
-        if id.is_empty() || path.is_empty() || version.is_empty() || id == current_id {
-            continue;
-        }
-        let has_lrc = item.get("hasLrc").and_then(Value::as_bool).unwrap_or(false);
-        let lrc_path = item
-            .get("lrcPath")
-            .and_then(Value::as_str)
-            .map(|v| v.to_string());
-        let lrc_version = item
-            .get("lrcVersion")
-            .and_then(Value::as_str)
-            .map(|v| v.to_string());
-        valid.push((id, path, version, format, title, has_lrc.then_some(lrc_path).flatten(), lrc_version, String::new()));
+async fn run_auto_cache_task(app: AppHandle, item: Value, generation: u64) {
+    let id = item
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let path = item
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let version = item
+        .get("version")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let format = item.get("format").and_then(Value::as_str).map(|v| v.to_string());
+    let title = item
+        .get("title")
+        .and_then(Value::as_str)
+        .map(|v| v.to_string())
+        .unwrap_or_default();
+    let has_lrc = item.get("hasLrc").and_then(Value::as_bool).unwrap_or(false);
+    let lrc_path = item
+        .get("lrcPath")
+        .and_then(Value::as_str)
+        .map(|v| v.to_string());
+    let lrc_version = item
+        .get("lrcVersion")
+        .and_then(Value::as_str)
+        .map(|v| v.to_string());
+    if id.is_empty()
+        || path.is_empty()
+        || version.is_empty()
+        || auto_cache_superseded(generation)
+    {
+        return;
     }
-    let total = valid.len();
+    let label = if title.trim().is_empty() {
+        id.clone()
+    } else {
+        title.clone()
+    };
     let task = BackgroundTask::start(
         "music-auto-cache",
-        &format!("后台缓存音乐（{} 首）", total),
+        &format!("后台缓存音乐（{label}）"),
         "准备开始缓存…",
         Some(0),
     )
     .await;
-    let mut failures = 0usize;
-    let mut done = 0usize;
-    let mut completed: Vec<String> = Vec::new();
-    for (id, path, version, format, title, lrc_path, lrc_version, _) in valid {
-        if AUTO_CACHE_STOP.load(Ordering::SeqCst) || task.is_cancelled() {
-            break;
-        }
-        let percent = if total > 0 {
-            Some(((done as f64 / total as f64) * 100.0).round().min(100.0) as u32)
-        } else {
-            None
-        };
-        let label = if title.trim().is_empty() { &id } else { &title };
-        if task.progress(percent, &format!("正在缓存 {}（{}/{}）", label, done + 1, total)).await {
-            break;
-        }
-        let keep_ids = if current_id.is_empty() {
-            Vec::new()
-        } else {
-            vec![current_id.clone()]
-        };
-        let result = music_cache_file_core(
-            app.clone(),
-            id.clone(),
-            path,
-            version,
-            format,
-            Some(keep_ids),
-            Some(&task),
-            Some(format!("{}（{}/{}）", label, done + 1, total)),
-            Some((done, total)),
-        )
-        .await;
-        match result {
-            Ok(value) => {
-                let cached = value
-                    .get("cachedSize")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0)
-                    > 0;
-                if !cached {
-                    failures += 1;
-                    if failures >= 2 {
-                        break;
-                    }
-                } else {
-                    failures = 0;
-                    done += 1;
-                    completed.push(id.clone());
-                    let mut lyric_cached = false;
-                    let mut lyric_cached_version: Option<String> = None;
-                    if let (Some(lrc_path), Some(lrc_version)) = (lrc_path, lrc_version.clone()) {
-                        if music_get_lrc_inner(&app, id.clone(), lrc_path, lrc_version.clone())
-                            .await
-                            .is_ok()
-                        {
-                            lyric_cached = true;
-                            lyric_cached_version = Some(lrc_version);
-                        }
-                    }
-                    let mut payload = json!({
-                        "id": id,
-                        "result": value,
-                        "lyricCached": lyric_cached,
-                        "lyricCachedVersion": lyric_cached_version,
-                        "done": done,
-                        "total": total,
-                    });
-                    if let Some(obj) = payload.as_object_mut() {
-                        obj.insert("title".into(), json!(title));
-                    }
-                    let _ = app.emit("music-auto-cache-item", payload);
-                }
-            }
-            Err(err) => {
-                if task.is_cancelled() || AUTO_CACHE_STOP.load(Ordering::SeqCst) {
-                    break;
-                }
-                failures += 1;
-                if failures >= 2 {
-                    let _ = app.emit(
-                        "music-auto-cache-item",
-                        json!({"id": id, "error": err, "title": title, "done": done, "total": total}),
-                    );
-                    break;
-                }
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(30)).await;
+    if auto_cache_superseded(generation) {
+        task.finish(false, "已取消缓存").await;
+        return;
     }
-    AUTO_CACHE_RUNNING.store(false, Ordering::SeqCst);
-    let cancelled = AUTO_CACHE_STOP.load(Ordering::SeqCst) || task.is_cancelled();
-    let _ = app.emit(
-        "music-auto-cache-finished",
-        json!({
-            "done": done,
-            "total": total,
-            "cancelled": cancelled,
-            "completed": completed,
-        }),
-    );
-    if cancelled {
-        task.finish(false, "已取消后台缓存").await;
-    } else {
-        task.finish(true, &format!("已缓存 {} 首音乐", done)).await;
+    let result = music_cache_file_core(
+        app.clone(),
+        id.clone(),
+        path,
+        version,
+        format,
+        Some(vec![id.clone()]),
+        Some(&task),
+        Some(label),
+        None,
+        Some(generation),
+    )
+    .await;
+    if auto_cache_superseded(generation) {
+        task.finish(false, "已取消缓存").await;
+        return;
+    }
+    match result {
+        Ok(value) => {
+            let cached_size = value.get("cachedSize").and_then(Value::as_u64).unwrap_or(0);
+            if cached_size == 0 {
+                task.finish(false, "音乐缓存失败").await;
+                return;
+            }
+            let mut lyric_cached = false;
+            let mut lyric_cached_version: Option<String> = None;
+            if has_lrc {
+                if let (Some(lrc_path), Some(lrc_version)) = (lrc_path, lrc_version) {
+                    if music_get_lrc_inner(&app, id.clone(), lrc_path, lrc_version.clone())
+                        .await
+                        .is_ok()
+                    {
+                        lyric_cached = true;
+                        lyric_cached_version = Some(lrc_version);
+                    }
+                }
+            }
+            if auto_cache_superseded(generation) {
+                task.finish(false, "已取消缓存").await;
+                return;
+            }
+            let _ = app.emit(
+                "music-auto-cache-item",
+                json!({
+                    "id": id,
+                    "result": value,
+                    "lyricCached": lyric_cached,
+                    "lyricCachedVersion": lyric_cached_version,
+                    "done": 1,
+                    "total": 1,
+                    "title": title,
+                }),
+            );
+            task.finish(true, &format!("音乐已缓存（{}）", format_bytes(cached_size)))
+                .await;
+        }
+        Err(err) => {
+            if auto_cache_superseded(generation) || task.is_cancelled() {
+                task.finish(false, "已取消缓存").await;
+            } else {
+                task.finish(false, &err).await;
+            }
+        }
     }
 }
 
