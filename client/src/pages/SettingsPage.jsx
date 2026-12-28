@@ -50,6 +50,7 @@ const DESKTOP_PREFS_DEFAULT = {
 };
 let updateCheckCache = null;
 let androidApkCache = null;
+let androidDownloadTask = null;
 
 function normalizeDesktopUpdate(update, platform, currentVersion) {
     if (!update) {
@@ -544,13 +545,22 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                 setUpdateBusy('downloading');
                 const total = Number(asset.size) || 0;
                 setUpdateProgress({downloaded: 0, total, percent: 0});
-                const downloaded = await api.downloadAndroidUpdate(
-                    asset.downloadUrl,
-                    total || null,
-                    updateInfo.latestVersion,
-                    asset.sha256Url || null,
-                    asset.sha256 || null,
-                );
+                let task = androidDownloadTask;
+                if (!task || task.key !== cacheKey) {
+                    let promise;
+                    promise = api.downloadAndroidUpdate(
+                        asset.downloadUrl,
+                        total || null,
+                        updateInfo.latestVersion,
+                        asset.sha256Url || null,
+                        asset.sha256 || null,
+                    ).finally(() => {
+                        if (androidDownloadTask?.promise === promise) androidDownloadTask = null;
+                    });
+                    task = {key: cacheKey, promise};
+                    androidDownloadTask = task;
+                }
+                const downloaded = await task.promise;
                 apkPath = downloaded?.path || '';
                 background = !!downloaded?.background;
                 if (!apkPath) throw new Error('下载结果无效');

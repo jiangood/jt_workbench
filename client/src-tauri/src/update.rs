@@ -39,7 +39,34 @@ const ANDROID_UPDATE_META_FILE: &str = "jt-workbench-update.meta";
 #[allow(dead_code)]
 const DESKTOP_UPDATE_TEMP_FILE: &str = "jt-workbench-update-setup.part";
 static UPDATE_DOWNLOAD_CANCEL: AtomicBool = AtomicBool::new(false);
+#[allow(dead_code)]
+static ANDROID_UPDATE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 const ANDROID_CANCEL_MESSAGE: &str = "已取消下载";
+
+/// 防止同一进程内并发触发两次 Android APK 下载（如快速双击、页面重建后重复点击）。
+#[allow(dead_code)]
+struct AndroidUpdateDownloadGuard;
+
+#[allow(dead_code)]
+impl AndroidUpdateDownloadGuard {
+    fn acquire() -> Option<Self> {
+        ANDROID_UPDATE_IN_FLIGHT
+            .compare_exchange(
+                false,
+                true,
+                AtomicOrdering::SeqCst,
+                AtomicOrdering::SeqCst,
+            )
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for AndroidUpdateDownloadGuard {
+    fn drop(&mut self) {
+        ANDROID_UPDATE_IN_FLIGHT.store(false, AtomicOrdering::SeqCst);
+    }
+}
 
 fn download_cancelled() -> bool {
     UPDATE_DOWNLOAD_CANCEL.load(AtomicOrdering::SeqCst)
@@ -1353,6 +1380,9 @@ pub async fn download_android_update(
     }
     #[cfg(target_os = "android")]
     {
+        let Some(_download_guard) = AndroidUpdateDownloadGuard::acquire() else {
+            return Err("更新包正在下载中，请勿重复触发下载".into());
+        };
         let server_host = configured_server_host(&app);
         let candidates = update_download_candidates_with(&url, server_host.as_deref())?;
         let sha256_candidates = match sha256_url.as_deref() {
@@ -1570,6 +1600,15 @@ pub fn cancel_update_download() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_update_download_guard_blocks_concurrent_downloads() {
+        let first = AndroidUpdateDownloadGuard::acquire();
+        assert!(first.is_some());
+        assert!(AndroidUpdateDownloadGuard::acquire().is_none());
+        drop(first);
+        assert!(AndroidUpdateDownloadGuard::acquire().is_some());
+    }
 
     #[test]
     fn version_compare_works() {
