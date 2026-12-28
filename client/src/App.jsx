@@ -273,7 +273,6 @@ export default function App() {
         <Box className={`app-shell jt-shell ${hasMini ? 'has-mini' : ''} ${hasMusicMini ? 'has-music-mini' : ''} ${hasSpeechMini ? 'has-speech-mini' : ''} ${hasMusicMini && hasSpeechMini ? 'has-both-mini' : ''}`.trim()}>
             <Box component="aside" className="jt-sidebar jt-chrome" aria-label="侧边栏">
                 <div className="jt-brand-row">
-                    <BrandLogo className="brand-mark"/>
                     <div className="jt-brand-text">
                         <div className="jt-brand-title">个人工作台</div>
                         <div className="jt-brand-sub">本地客户端</div>
@@ -342,7 +341,6 @@ export default function App() {
             >
                 <Box component="nav" className="jt-shell jt-drawer-panel" aria-label="主导航">
                     <div className="jt-brand-row">
-                        <BrandLogo className="brand-mark"/>
                         <div className="jt-brand-text">
                             <div className="jt-brand-title">个人工作台</div>
                             <div className="jt-brand-sub">本地客户端</div>
@@ -420,7 +418,6 @@ export default function App() {
                                     <MenuIcon/>
                                 </IconButton>
                                 <div className="jt-mobile-brand">
-                                    <BrandLogo className="brand-mark"/>
                                     <div className="jt-brand-text">
                                         <div className="jt-brand-title">个人工作台</div>
                                         <div className="jt-brand-sub">本地客户端</div>

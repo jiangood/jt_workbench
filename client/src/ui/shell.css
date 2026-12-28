@@ -1,6 +1,6 @@
 /* 应用外壳（移动优先 + 桌面侧栏） */
 :root {
-    --jt-sidebar-width: 232px;
+    --jt-sidebar-width: 176px;
     --jt-mobile-bar-height: 56px;
 }
 
@@ -20,7 +20,7 @@
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
-    padding: 16px 12px 12px;
+    padding: 14px 10px 10px;
     background: var(--panel);
     border-right: 1px solid var(--border);
     color: var(--text);
@@ -29,8 +29,8 @@
 .jt-brand-row {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 4px 6px 20px;
+    gap: 8px;
+    padding: 2px 4px 14px;
 }
 
 .brand-mark {
@@ -57,7 +57,7 @@
 .jt-shell .jt-nav-item {
     position: relative;
     margin-bottom: 2px;
-    padding: 0 12px;
+    padding: 0 10px;
     min-height: 42px;
     border-radius: 10px;
     background: transparent;
@@ -79,7 +79,7 @@
     border-radius: 0 3px 3px 0;
     background: var(--accent);
 }
-.jt-shell .jt-nav-item .jt-nav-icon { min-width: 30px; color: var(--muted); }
+.jt-shell .jt-nav-item .jt-nav-icon { min-width: 28px; color: var(--muted); }
 .jt-shell .jt-nav-item:hover .jt-nav-icon { color: var(--text-soft); }
 .jt-shell .jt-nav-item.is-active .jt-nav-icon { color: var(--accent); }
 .jt-shell .jt-nav-item .MuiSvgIcon-root { font-size: 20px; }
@@ -90,8 +90,8 @@
 .jt-side-status { margin-top: 8px; padding: 0 2px; }
 .jt-shell .jt-status-item {
     min-height: 40px;
-    padding: 6px 12px;
-    gap: 10px;
+    padding: 6px 10px;
+    gap: 8px;
     border-radius: 10px;
     background: transparent;
     border: 1px solid var(--border);
@@ -133,7 +133,6 @@
     min-height: var(--jt-mobile-bar-height);
 }
 .jt-mobile-brand { display: flex; align-items: center; gap: 10px; min-width: 0; flex-shrink: 0; }
-.jt-mobile-brand .brand-mark { width: 30px; height: 30px; border-radius: 8px; }
 .jt-mobile-brand .jt-brand-text { min-width: 0; }
 .jt-mobile-brand .jt-brand-title { font-size: 15px; font-weight: 700; }
 .jt-mobile-brand .jt-brand-sub { display: none; }
@@ -171,7 +170,7 @@
 
 /* ---------- 移动端抽屉菜单 ---------- */
 .jt-drawer .MuiDrawer-paper {
-    width: min(82vw, 300px);
+    width: min(78vw, 264px);
     box-sizing: border-box;
     padding: calc(var(--jt-safe-top) + 12px) calc(10px + var(--jt-safe-right)) calc(var(--jt-safe-bottom) + 12px) calc(10px + var(--jt-safe-left));
     background: var(--panel);
@@ -185,7 +184,7 @@
     height: 100%;
     min-height: 0;
 }
-.jt-drawer-panel .jt-brand-row { padding: 4px 6px 20px; }
+.jt-drawer-panel .jt-brand-row { padding: 2px 4px 14px; }
 .jt-drawer-panel .jt-brand-row .jt-header-btn {
     width: 40px;
     height: 40px;
