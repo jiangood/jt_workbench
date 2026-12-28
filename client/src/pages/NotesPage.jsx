@@ -1,4 +1,5 @@
 import React, {useEffect, useMemo, useState} from 'react';
+import Badge from '@mui/material/Badge';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Checkbox from '@mui/material/Checkbox';
@@ -16,11 +17,14 @@ import MenuItem from '@mui/material/MenuItem';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
+import CreateNewFolderOutlinedIcon from '@mui/icons-material/CreateNewFolderOutlined';
+import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
+import StarBorderIcon from '@mui/icons-material/StarBorder';
 import StarIcon from '@mui/icons-material/Star';
 import {api, errorText} from '../api.js';
 import {CLOUD_PATHS, LEGACY_CLOUD_PATHS, readCloudText} from '../cloudData.js';
@@ -707,30 +711,41 @@ export default function NotesPage({status}) {
                             <Chip size="small" label={activeCount} className="side-count"/>
                         </span>
                     </Button>
-                    <Button
-                        variant="text"
-                        color="inherit"
-                        className={`side-item ${view === VIEW_STARRED ? 'active' : ''}`}
-                        aria-pressed={view === VIEW_STARRED}
-                        onClick={() => setView(VIEW_STARRED)}
-                    >
-                        <span className="side-item-inner">
-                            <span>加星</span>
-                            <Chip size="small" label={starredCount} className="side-count"/>
-                        </span>
-                    </Button>
-                    <Button
-                        variant="text"
-                        color="inherit"
-                        className={`side-item ${view === VIEW_TRASH ? 'active' : ''}`}
-                        aria-pressed={view === VIEW_TRASH}
-                        onClick={() => setView(VIEW_TRASH)}
-                    >
-                        <span className="side-item-inner">
-                            <span>回收站</span>
-                            <Chip size="small" label={trashCount} className="side-count"/>
-                        </span>
-                    </Button>
+                    <div className="notes-side-quick">
+                        <IconButton
+                            size="small"
+                            className={`side-quick-btn ${view === VIEW_STARRED ? 'active' : ''}`}
+                            aria-pressed={view === VIEW_STARRED}
+                            aria-label="加星"
+                            title="加星"
+                            onClick={() => setView(VIEW_STARRED)}
+                        >
+                            <Badge badgeContent={starredCount} max={999} showZero color="default">
+                                <StarBorderIcon fontSize="small" aria-hidden="true"/>
+                            </Badge>
+                        </IconButton>
+                        <IconButton
+                            size="small"
+                            className={`side-quick-btn ${view === VIEW_TRASH ? 'active' : ''}`}
+                            aria-pressed={view === VIEW_TRASH}
+                            aria-label="回收站"
+                            title="回收站"
+                            onClick={() => setView(VIEW_TRASH)}
+                        >
+                            <Badge badgeContent={trashCount} max={999} showZero color="default">
+                                <DeleteOutlineIcon fontSize="small" aria-hidden="true"/>
+                            </Badge>
+                        </IconButton>
+                        <IconButton
+                            size="small"
+                            className="side-quick-btn"
+                            onClick={() => setFolderManagerOpen(true)}
+                            title="统一管理文件夹"
+                            aria-label="管理文件夹"
+                        >
+                            <CreateNewFolderOutlinedIcon fontSize="small" aria-hidden="true"/>
+                        </IconButton>
+                    </div>
                 </div>
 
                 <div className="notes-folder-section">
@@ -784,19 +799,6 @@ export default function NotesPage({status}) {
                         })}
                     </List>
                 </div>
-                <Button
-                    variant="text"
-                    color="inherit"
-                    className="side-item side-manage-btn"
-                    onClick={() => setFolderManagerOpen(true)}
-                    title="统一管理文件夹"
-                    aria-label="管理文件夹"
-                >
-                    <span className="side-item-inner side-manage-inner">
-                        <FolderOutlinedIcon fontSize="small" aria-hidden="true"/>
-                        <span>管理文件夹</span>
-                    </span>
-                </Button>
             </aside>
 
             <section className="notes-list">
