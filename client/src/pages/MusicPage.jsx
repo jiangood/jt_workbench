@@ -343,14 +343,6 @@ export default function MusicPage({status}) {
         }
     }, [mergedTracks, folderPath]);
 
-    const cachedCount = useMemo(
-        () => mergedTracks.filter((track) => {
-            const info = trackCacheInfo(track, cacheInfo);
-            return Number(info.cachedSize || 0) > 0;
-        }).length,
-        [mergedTracks, cacheInfo],
-    );
-
     const listEntries = useMemo(() => {
         if (searchTracks) return searchTracks.map((track) => ({type: 'track', track}));
         const entries = folderView.folders.map((folder) => ({type: 'folder', folder}));
@@ -1200,10 +1192,10 @@ export default function MusicPage({status}) {
                 </Typography>
                 <MenuItem
                     onClick={askClearCache}
-                    disabled={!cacheStats.audioCount && !cacheStats.lyricCount && !cachedCount}
+                    disabled={!cacheStats.audioCount && !cacheStats.lyricCount}
                     sx={{color: 'error.main'}}
                 >
-                    {`清理本地音乐文件（${cachedCount} 首${cacheStats.audioBytes > 0 ? ` · ${formatBytes(cacheStats.audioBytes)}` : ''}）`}
+                    {`清理本地音乐文件${cacheStats.audioBytes > 0 ? `（${formatBytes(cacheStats.audioBytes)}）` : ''}`}
                 </MenuItem>
                 <MenuItem onClick={() => setHeaderMenuOpen(false)}>取消</MenuItem>
             </Menu>
