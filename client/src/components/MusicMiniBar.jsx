@@ -17,6 +17,7 @@ export default function MusicMiniBar({onOpen, hidden = false, className = ''}) {
     const progress = state.durationMs > 0
         ? Math.min(100, Math.max(0, (state.positionMs / state.durationMs) * 100))
         : (state.isPreparing ? (state.downloadProgress?.percent || 0) : 0);
+    const progressValue = Math.round(Math.min(100, Math.max(0, Number(progress) || 0)));
     const statusText = state.isPreparing
         ? `正在缓存${state.downloadProgress?.percent == null ? '…' : ` ${state.downloadProgress.percent}%`}`
         : state.isBuffering
@@ -33,7 +34,14 @@ export default function MusicMiniBar({onOpen, hidden = false, className = ''}) {
             role="region"
             aria-label="正在播放"
         >
-            <div className="music-mini-progress">
+            <div
+                className="music-mini-progress"
+                role="progressbar"
+                aria-label="播放进度"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={progressValue}
+            >
                 <div style={{width: `${progress}%`}}/>
             </div>
             <div className="music-mini-body">

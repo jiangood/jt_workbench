@@ -440,6 +440,10 @@ export default function MusicPage({status}) {
 
     const handleRowClick = (track) => {
         setMenuTrackId('');
+        if (currentTrack?.id === track.id && !playerError) {
+            togglePlayPause();
+            return;
+        }
         playTrack(track, playableTracks);
     };
 
@@ -482,6 +486,22 @@ export default function MusicPage({status}) {
     const openFolder = (path) => {
         setMenuTrackId('');
         setFolderPath(path);
+    };
+
+    const handleTabKeyDown = (event) => {
+        const index = MUSIC_TABS.findIndex((tab) => tab.key === viewTab);
+        if (index < 0) return;
+        let next = null;
+        if (event.key === 'ArrowRight') next = (index + 1) % MUSIC_TABS.length;
+        else if (event.key === 'ArrowLeft') next = (index - 1 + MUSIC_TABS.length) % MUSIC_TABS.length;
+        else if (event.key === 'Home') next = 0;
+        else if (event.key === 'End') next = MUSIC_TABS.length - 1;
+        else return;
+        event.preventDefault();
+        const nextKey = MUSIC_TABS[next].key;
+        switchTab(nextKey);
+        const buttons = event.currentTarget.parentElement?.querySelectorAll('[role="tab"]');
+        buttons?.[next]?.focus();
     };
 
     const goParentFolder = () => {
@@ -873,85 +893,95 @@ export default function MusicPage({status}) {
             ? `保存中${progressPercent != null ? ` ${progressPercent}%` : ''}`
             : current && playerError
                 ? '无法播放'
-                : streaming
-                    ? (playing ? '在线播放' : isBuffering ? '在线缓冲中' : '在线播放已暂停')
-                    : playing ? '播放中' : isBuffering ? '缓冲中' : '已暂停';
+                : isBuffering
+                    ? (streaming ? '在线缓冲中' : '缓冲中')
+                    : streaming
+                        ? (playing ? '在线播放' : '在线播放已暂停')
+                        : playing ? '播放中' : '已暂停';
         return (
-            <ListItemButton
+            <div
                 key={track.id}
                 className={`music-row${current ? ' is-current' : ''}`}
-                onClick={() => handleRowClick(track)}
             >
-                <div className="music-row-art">
-                    <MusicArtwork track={track} size="row"/>
-                    {current ? (
-                        <span className={`music-row-playing${playing ? ' is-playing' : ''}`} aria-hidden="true">
-                            <i/><i/><i/>
-                        </span>
-                    ) : null}
-                </div>
-                <div className="music-row-main">
-                    <div className="music-row-title-line">
-                        <h3 className="music-row-title">{track.title || '未命名音乐'}</h3>
+                <button
+                    type="button"
+                    className="music-row-trigger"
+                    onClick={() => handleRowClick(track)}
+                >
+                    <div className="music-row-art">
+                        <MusicArtwork track={track} size="row"/>
                         {current ? (
-                            <span
-                                className={`music-row-state${playerError ? ' is-error' : ''}`}
-                                title={playerError || statusText}
-                            >
-                                {statusText}
-                            </span>
-                        ) : null}
-                        {formatInfo.supported === false ? (
-                            <Chip
-                                size="small"
-                                className="music-pill"
-                                color="warning"
-                                label={`${String(track.format || 'audio').toUpperCase()} !`}
-                                title={formatInfo.hint || undefined}
-                            />
-                        ) : null}
-                    </div>
-                    <div className="music-row-sub">
-                        <span className="music-row-sub-text">{trackSubtitle(track)}</span>
-                        {qualityKnown ? (
-                            <span
-                                className={`music-quality-tag is-${String(quality.tier || '').toLowerCase()}`}
-                                title={qualityTitle}
-                            >
-                                {qualityTierLabel(quality.tier)}
-                            </span>
-                        ) : null}
-                        {cached ? (
-                            <span className="music-row-cache" title={stale ? '本地文件有新版本' : '已保存到本地同步盘，可离线播放'}>
-                                <MusicIcon name="cache" size={13}/>
-                                <span>{stale ? '待更新' : '本地'}</span>
-                            </span>
-                        ) : null}
-                        {track.folder ? (
-                            <span className="music-row-folder" title={`${MUSIC_DIR}/${track.folder}`}>
-                                {track.folder}
+                            <span className={`music-row-playing${playing ? ' is-playing' : ''}`} aria-hidden="true">
+                                <i/><i/><i/>
                             </span>
                         ) : null}
                     </div>
-                </div>
-                <div className="music-row-end">
+                    <div className="music-row-main">
+                        <div className="music-row-title-line">
+                            <span className="music-row-title" title={track.title || '未命名音乐'}>
+                                {track.title || '未命名音乐'}
+                            </span>
+                            {current ? (
+                                <span
+                                    className={`music-row-state${playerError ? ' is-error' : ''}`}
+                                    title={playerError || statusText}
+                                >
+                                    {statusText}
+                                </span>
+                            ) : null}
+                            {formatInfo.supported === false ? (
+                                <Chip
+                                    component="span"
+                                    size="small"
+                                    className="music-pill"
+                                    color="warning"
+                                    label={`${String(track.format || 'audio').toUpperCase()} !`}
+                                    title={formatInfo.hint || undefined}
+                                />
+                            ) : null}
+                        </div>
+                        <div className="music-row-sub">
+                            <span className="music-row-sub-text">{trackSubtitle(track)}</span>
+                            {qualityKnown ? (
+                                <span
+                                    className={`music-quality-tag is-${String(quality.tier || '').toLowerCase()}`}
+                                    title={qualityTitle}
+                                >
+                                    {qualityTierLabel(quality.tier)}
+                                </span>
+                            ) : null}
+                            {cached ? (
+                                <span className="music-row-cache" title={stale ? '本地文件有新版本' : '已保存到本地同步盘，可离线播放'}>
+                                    <MusicIcon name="cache" size={13}/>
+                                    <span>{stale ? '待更新' : '本地'}</span>
+                                </span>
+                            ) : null}
+                            {track.folder ? (
+                                <span className="music-row-folder" title={`${MUSIC_DIR}/${track.folder}`}>
+                                    {track.folder}
+                                </span>
+                            ) : null}
+                        </div>
+                    </div>
                     {Number(track.duration) > 0 ? (
                         <span className="music-duration">{formatDurationSeconds(track.duration)}</span>
                     ) : null}
-                    <IconButton
-                        size="small"
-                        className="jt-more-btn"
-                        onClick={(event) => {
-                            event.stopPropagation();
-                            rowMenuAnchorRef.current = event.currentTarget;
-                            setMenuTrackId(menuOpen ? '' : track.id);
-                        }}
-                        aria-label="歌曲操作"
-                    >
-                        <MoreHorizIcon/>
-                    </IconButton>
-                </div>
-            </ListItemButton>
+                </button>
+                <IconButton
+                    size="small"
+                    className="jt-more-btn"
+                    onClick={(event) => {
+                        event.stopPropagation();
+                        rowMenuAnchorRef.current = event.currentTarget;
+                        setMenuTrackId(menuOpen ? '' : track.id);
+                    }}
+                    aria-label="歌曲操作"
+                    aria-haspopup="menu"
+                    aria-expanded={menuOpen}
+                >
+                    <MoreHorizIcon/>
+                </IconButton>
+            </div>
         );
     };
 
@@ -1024,7 +1054,7 @@ export default function MusicPage({status}) {
                             <div className="music-album-art">
                                 <MusicArtwork track={group.artworkTrack} size="card"/>
                             </div>
-                            <div className="music-album-name">{group.name}</div>
+                            <div className="music-album-name" title={group.name}>{group.name}</div>
                             <div className="music-album-sub">{group.artist} · {group.count} 首</div>
                         </button>
                     ))}
@@ -1083,7 +1113,7 @@ export default function MusicPage({status}) {
                                 {groupInitial(group.name)}
                             </span>
                             <span className="music-artist-main">
-                                <span className="music-artist-name">{group.name}</span>
+                                <span className="music-artist-name" title={group.name}>{group.name}</span>
                                 <span className="music-artist-sub">{group.count} 首 · {group.albumCount} 张专辑</span>
                             </span>
                         </button>
@@ -1226,6 +1256,8 @@ export default function MusicPage({status}) {
                             variant="outlined"
                             onClick={() => setHeaderMenuOpen((value) => !value)}
                             aria-label="更多操作"
+                            aria-haspopup="menu"
+                            aria-expanded={headerMenuOpen}
                             endIcon={<MoreHorizIcon/>}
                         >
                             更多
@@ -1285,8 +1317,10 @@ export default function MusicPage({status}) {
                         type="button"
                         role="tab"
                         aria-selected={viewTab === tab.key}
+                        tabIndex={viewTab === tab.key ? 0 : -1}
                         className={`music-tab-btn${viewTab === tab.key ? ' is-active' : ''}`}
                         onClick={() => switchTab(tab.key)}
+                        onKeyDown={handleTabKeyDown}
                     >
                         <MusicIcon name={tab.icon} size={17}/>
                         <span>{tab.label}</span>
@@ -1323,11 +1357,12 @@ export default function MusicPage({status}) {
                 <div className="music-summary">{summaryText}</div>
             </div>
 
-            {offline ? <div className="banner warn" role="status">离线模式：曲库列表与本地音乐文件来自本地同步盘，联网后可刷新同步网盘。</div> : null}
-            {error ? <div className="banner error" role="alert">{error}</div> : null}
+            {offline ? (
+                <div className="banner warn" role="status">{error || '离线模式：曲库列表与本地音乐文件来自本地同步盘，联网后可刷新同步网盘。'}</div>
+            ) : error ? <div className="banner error" role="alert">{error}</div> : null}
             {message ? <div className={`banner ${messageKind}`} role={messageKind === 'error' ? 'alert' : 'status'}>{message}</div> : null}
             {loading && mergedTracks.length === 0 ? (
-                <div className="list-state list-state-card">
+                <div className="list-state list-state-card" role="status">
                     <CircularProgress size={22} aria-hidden="true"/>
                     <span>正在加载音乐…</span>
                 </div>
@@ -1336,7 +1371,10 @@ export default function MusicPage({status}) {
                     <MusicNoteOutlinedIcon className="list-state-icon" style={{fontSize: 30}} aria-hidden="true"/>
                     <div className="list-state-title">音乐库为空</div>
                     <div className="muted small">请在「网盘」中上传音频文件到「音乐」目录，或使用在线下载添加歌曲</div>
-                    <Button size="small" variant="contained" onClick={() => load(true)} disabled={loading}>刷新</Button>
+                    <div className="music-empty-actions">
+                        <Button size="small" variant="contained" onClick={() => load(true)} disabled={loading}>刷新</Button>
+                        <Button size="small" variant="outlined" onClick={() => openOnlineSearch(null)}>在线下载</Button>
+                    </div>
                 </div>
             ) : renderCurrentTab()}
 

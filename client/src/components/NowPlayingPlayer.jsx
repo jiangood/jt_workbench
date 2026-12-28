@@ -340,7 +340,7 @@ export default function NowPlayingPlayer({onClose}) {
                 </div>
 
                 {notice ? (
-                    <div className={`now-playing-notice ${state.playerError ? 'error' : 'warn'}`} role="status">
+                    <div className={`now-playing-notice ${state.playerError ? 'error' : 'warn'}`} role={state.playerError ? 'alert' : 'status'}>
                         <span>{notice}</span>
                         <Button size="small" className="notice-action" onClick={clearNotice}>知道了</Button>
                     </div>
@@ -475,6 +475,7 @@ export default function NowPlayingPlayer({onClose}) {
                             onChangeCommitted={commitSeek}
                             disabled={!durationMs || isPreparing}
                             aria-label="播放进度"
+                            getAriaValueText={(value) => `${formatPlayTime(value)} / ${formatPlayTime(durationMs)}`}
                         />
                         <div className="now-playing-times">
                             <span>{formatPlayTime(isPreparing ? 0 : shownPosition)}</span>
@@ -888,7 +889,6 @@ function SheetDialog({open, onClose, title, closeLabel, className = '', maxHeigh
                     display: 'flex',
                     flexDirection: 'column',
                     background: 'var(--panel)',
-                    'aria-label': title,
                 },
             }}
             sx={{'& .MuiDialog-container': {alignItems: 'flex-end'}}}
@@ -912,7 +912,7 @@ function SheetDialog({open, onClose, title, closeLabel, className = '', maxHeigh
                     <CloseIcon/>
                 </IconButton>
             </DialogTitle>
-            <DialogContent sx={{px: 0, py: 0, overflowY: 'auto', flex: 1}}>
+            <DialogContent sx={{px: 0, py: 0, overflowY: 'auto', flex: 1, pb: 'var(--jt-safe-bottom)'}}>
                 {children}
             </DialogContent>
         </Dialog>

@@ -335,6 +335,8 @@ a { color: var(--accent); }
     .reader-icon-btn { width: 44px; height: 44px; }
     .music-mini-btn.MuiIconButton-root { width: 44px; height: 44px; }
     .jt-header-btn { width: 44px; height: 44px; }
+    .jt-modal-foot .MuiButton-root { min-height: 44px; }
+    .jt-modal-header .MuiIconButton-root { width: 44px; height: 44px; }
 }
 @media (min-width: 900px) {
     .jt-shell.has-speech-mini .notes-layout { padding-top: 68px; }

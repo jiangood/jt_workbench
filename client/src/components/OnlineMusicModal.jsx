@@ -471,14 +471,14 @@ export default function OnlineMusicModal({
                     </div>
                 ) : null}
 
-                <div className="online-results">
+                <div className="online-results" aria-busy={loading}>
                     {loading ? (
-                        <div className="online-empty">
+                        <div className="online-empty" role="status">
                             <CircularProgress size={15} aria-hidden="true"/>
                             <span>正在全网搜索歌曲…</span>
                         </div>
                     ) : results.length === 0 ? (
-                        <div className="online-empty">
+                        <div className="online-empty" role="status">
                             {searched
                                 ? '没有找到匹配的歌曲，换个关键词或来源试试'
                                 : '输入歌名或歌手后点击搜索'}

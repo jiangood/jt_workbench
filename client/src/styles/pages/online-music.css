@@ -4,10 +4,12 @@
 .online-search-row .jt-input, .online-search-row .MuiTextField-root { flex: 1; min-width: 0; width: auto; }
 .online-search-btn.MuiButton-root { gap: 6px; flex-shrink: 0; }
 .online-filters { display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
-.online-sources.MuiToggleButtonGroup-root { display: flex; width: 100%; }
+.online-sources.MuiToggleButtonGroup-root { display: flex; width: 100%; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.online-sources.MuiToggleButtonGroup-root::-webkit-scrollbar { display: none; }
 .online-sources .MuiToggleButton-root { flex: 1 0 auto; min-width: 0; padding: 5px 8px; font-size: 12px; text-transform: none; }
-.online-quality { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); }
-.online-quality-select.MuiSelect-root { min-width: 180px; }
+.online-quality { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.online-quality > span { flex-shrink: 0; }
+.online-quality-select.MuiSelect-root { min-width: 160px; flex: 1 1 160px; max-width: 220px; }
 .online-results { display: flex; flex-direction: column; gap: 6px; max-height: 46vh; overflow-y: auto; }
 .online-result-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel-soft); }
 .online-result-main { flex: 1; min-width: 0; }
@@ -42,8 +44,17 @@
     font-size: 13px;
 }
 .online-bg-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jt-shell.has-music-mini .online-bg-status { bottom: calc(92px + var(--jt-safe-bottom)); }
 @media (pointer: coarse), (max-width: 760px) {
     .online-bg-status { left: calc(12px + var(--jt-safe-left)); right: calc(12px + var(--jt-safe-right)); max-width: none; }
     .online-bg-status .MuiButton-root,
     .online-bg-status .MuiIconButton-root { min-height: 44px; }
+    .online-search-btn.MuiButton-root,
+    .online-result-btn.MuiButton-root,
+    .online-confirm-actions .MuiButton-root { min-height: 44px; }
+    .online-sources .MuiToggleButton-root { min-height: 44px; }
+    .online-quality-select.MuiSelect-root { min-height: 44px; }
+}
+@media (pointer: coarse) {
+    .online-result-btn.MuiButton-root { min-width: 64px; }
 }
