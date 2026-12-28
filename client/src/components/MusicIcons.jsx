@@ -4,9 +4,11 @@ import CheckRoundedIcon from '@mui/icons-material/CheckRounded';
 import ChevronDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import CloudDoneIcon from '@mui/icons-material/CloudDoneOutlined';
 import CloudDownloadIcon from '@mui/icons-material/CloudDownloadOutlined';
+import CloudIcon from '@mui/icons-material/CloudOutlined';
 import CloseIcon from '@mui/icons-material/Close';
 import FolderOpenIcon from '@mui/icons-material/FolderOpen';
 import FormatListNumberedRoundedIcon from '@mui/icons-material/FormatListNumberedRounded';
+import GraphicEqIcon from '@mui/icons-material/GraphicEqOutlined';
 import HeadphonesIcon from '@mui/icons-material/HeadphonesOutlined';
 import LibraryMusicIcon from '@mui/icons-material/LibraryMusicOutlined';
 import LyricsIcon from '@mui/icons-material/LyricsOutlined';
@@ -40,6 +42,8 @@ const ICONS = {
     online: CloudDownloadIcon,
     refresh: RefreshIcon,
     cache: CloudDoneIcon,
+    remote: CloudIcon,
+    quality: GraphicEqIcon,
     songs: LibraryMusicIcon,
     album: AlbumIcon,
     artist: PersonOutlineIcon,

@@ -845,35 +845,36 @@ export default function MusicPage({status}) {
                                 />
                             ) : null}
                         </div>
-                        {(showSubtitle || showQuality || cached || (searching && track.folder)) ? (
-                            <div className="music-row-sub">
-                                {showSubtitle ? (
-                                    <span className="music-row-sub-text">{subtitle}</span>
-                                ) : null}
-                                {showQuality ? (
-                                    <span
-                                        className={`music-quality-tag is-${qualityTier}`}
-                                        title={qualityTitle}
-                                    >
-                                        {qualityTierLabel(quality.tier)}
-                                    </span>
-                                ) : null}
-                                {cached ? (
-                                    <span
-                                        className={`music-row-cache${stale ? ' is-stale' : ''}`}
-                                        title={stale ? '本地文件有新版本' : '已保存到本地同步盘，可离线播放'}
-                                        aria-label={stale ? '本地文件有新版本' : '已保存到本地'}
-                                    >
-                                        <MusicIcon name="cache" size={14}/>
-                                    </span>
-                                ) : null}
-                                {searching && track.folder ? (
-                                    <span className="music-row-folder" title={`${MUSIC_DIR}/${track.folder}`}>
-                                        {track.folder}
-                                    </span>
-                                ) : null}
-                            </div>
-                        ) : null}
+                        <div className="music-row-sub">
+                            {showSubtitle ? (
+                                <span className="music-row-sub-text">{subtitle}</span>
+                            ) : null}
+                            {showQuality ? (
+                                <span
+                                    className={`music-quality-tag is-${qualityTier}`}
+                                    title={`音质：${qualityTitle || qualityTierLabel(quality.tier)}`}
+                                    aria-label={`音质：${qualityTierLabel(quality.tier)}`}
+                                    role="img"
+                                >
+                                    <MusicIcon name="quality" size={13}/>
+                                </span>
+                            ) : null}
+                            <span
+                                className={`music-row-cache${cached ? (stale ? ' is-stale' : '') : ' is-remote'}`}
+                                title={cached
+                                    ? (stale ? '本地文件有新版本' : '已保存到本地同步盘，可离线播放')
+                                    : '仅云端保存，尚未下载到本地'}
+                                aria-label={cached ? (stale ? '本地文件有新版本' : '已下载到本地') : '尚未下载到本地'}
+                                role="img"
+                            >
+                                <MusicIcon name={cached ? 'cache' : 'remote'} size={14}/>
+                            </span>
+                            {searching && track.folder ? (
+                                <span className="music-row-folder" title={`${MUSIC_DIR}/${track.folder}`}>
+                                    {track.folder}
+                                </span>
+                            ) : null}
+                        </div>
                     </div>
                     {Number(track.duration) > 0 ? (
                         <span className="music-duration">{formatDurationSeconds(track.duration)}</span>
