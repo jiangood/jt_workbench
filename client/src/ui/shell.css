@@ -1,6 +1,6 @@
 /* 应用外壳（移动优先 + 桌面侧栏） */
 :root {
-    --jt-sidebar-width: 176px;
+    --jt-sidebar-width: 164px;
     --jt-mobile-bar-height: 56px;
 }
 
@@ -20,7 +20,7 @@
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
-    padding: 14px 10px 10px;
+    padding: 14px 8px 10px;
     background: var(--panel);
     border-right: 1px solid var(--border);
     color: var(--text);
@@ -30,7 +30,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 2px 4px 14px;
+    padding: 2px 2px 12px;
 }
 
 .brand-mark {
@@ -46,7 +46,7 @@
 .jt-brand-sub { margin-top: 2px; font-size: 11px; color: var(--muted); }
 
 .jt-side-label {
-    padding: 0 12px 10px;
+    padding: 0 8px 8px;
     font-size: 11px;
     font-weight: 600;
     letter-spacing: 0.06em;
@@ -57,8 +57,8 @@
 .jt-shell .jt-nav-item {
     position: relative;
     margin-bottom: 2px;
-    padding: 0 10px;
-    min-height: 42px;
+    padding: 0 8px;
+    min-height: 40px;
     border-radius: 10px;
     background: transparent;
     color: var(--text-soft);
@@ -79,7 +79,7 @@
     border-radius: 0 3px 3px 0;
     background: var(--accent);
 }
-.jt-shell .jt-nav-item .jt-nav-icon { min-width: 28px; color: var(--muted); }
+.jt-shell .jt-nav-item .jt-nav-icon { min-width: 26px; color: var(--muted); }
 .jt-shell .jt-nav-item:hover .jt-nav-icon { color: var(--text-soft); }
 .jt-shell .jt-nav-item.is-active .jt-nav-icon { color: var(--accent); }
 .jt-shell .jt-nav-item .MuiSvgIcon-root { font-size: 20px; }
@@ -90,8 +90,8 @@
 .jt-side-status { margin-top: 8px; padding: 0 2px; }
 .jt-shell .jt-status-item {
     min-height: 40px;
-    padding: 6px 10px;
-    gap: 8px;
+    padding: 6px 8px;
+    gap: 7px;
     border-radius: 10px;
     background: transparent;
     border: 1px solid var(--border);
@@ -170,9 +170,9 @@
 
 /* ---------- 移动端抽屉菜单 ---------- */
 .jt-drawer .MuiDrawer-paper {
-    width: min(78vw, 264px);
+    width: min(64vw, 224px);
     box-sizing: border-box;
-    padding: calc(var(--jt-safe-top) + 12px) calc(10px + var(--jt-safe-right)) calc(var(--jt-safe-bottom) + 12px) calc(10px + var(--jt-safe-left));
+    padding: calc(var(--jt-safe-top) + 10px) calc(8px + var(--jt-safe-right)) calc(var(--jt-safe-bottom) + 10px) calc(8px + var(--jt-safe-left));
     background: var(--panel);
     color: var(--text);
     border-right: 1px solid var(--border);
@@ -184,7 +184,7 @@
     height: 100%;
     min-height: 0;
 }
-.jt-drawer-panel .jt-brand-row { padding: 2px 4px 14px; }
+.jt-drawer-panel .jt-brand-row { padding: 2px 2px 12px; }
 .jt-drawer-panel .jt-brand-row .jt-header-btn {
     width: 40px;
     height: 40px;
