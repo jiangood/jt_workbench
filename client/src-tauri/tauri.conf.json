@@ -1,6 +1,6 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "jt-workbench",
+  "productName": "个人工作台",
   "version": "2.63.7",
   "identifier": "com.jt.workbench",
   "build": {
