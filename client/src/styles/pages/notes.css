@@ -1,72 +1,109 @@
 /* 笔记 */
 .notes-layout { display: flex; height: 100%; min-height: 0; box-sizing: border-box; background: var(--panel); }
-.notes-sidebar { width: 180px; flex-shrink: 0; display: flex; flex-direction: column; gap: 2px; padding: 14px 10px; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; background: var(--panel-soft); border-right: 1px solid var(--border); }
+.notes-sidebar { width: 188px; flex-shrink: 0; display: flex; flex-direction: column; gap: 10px; padding: 14px 10px 12px; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; background: var(--panel-soft); border-right: 1px solid var(--border); }
 .notes-sidebar::-webkit-scrollbar { display: none; }
-.side-title { display: flex; align-items: center; justify-content: space-between; padding: 4px 8px 8px; font-size: 12px; font-weight: 600; color: var(--muted); }
-.side-title.row { margin-top: 10px; }
-.side-item.MuiButton-root { justify-content: flex-start; width: 100%; min-width: 0; min-height: 34px; margin: 0; padding: 6px 8px; border-radius: 8px; font-size: 13px; line-height: 1.4; color: var(--text); }
-.side-item.MuiButton-root:hover { background: var(--panel-hover); }
-.side-item-inner { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
-.side-count.MuiChip-root { flex-shrink: 0; height: 20px; min-width: 24px; font-size: 12px; font-weight: 500; background: var(--panel); color: var(--muted); border: 1px solid var(--border); border-radius: 999px; }
-.side-count .MuiChip-label { padding: 0 6px; }
+.side-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px 2px; font-size: 12px; font-weight: 600; letter-spacing: 0.02em; color: var(--muted); }
+.side-title.row { margin-top: 0; }
+.side-title-btn.MuiIconButton-root { width: 26px; height: 26px; min-width: 26px; min-height: 26px; margin: 0 -4px 0 0; padding: 0; border-radius: 8px; color: var(--muted); }
+.side-title-btn.MuiIconButton-root:hover { background: var(--panel-hover); color: var(--text); }
+.side-item.MuiButton-root { justify-content: flex-start; width: 100%; min-width: 0; min-height: 36px; margin: 0; padding: 7px 8px; border-radius: 9px; font-size: 13px; line-height: 1.4; color: var(--text-soft); text-align: left; }
+.side-item.MuiButton-root:hover { background: var(--panel-hover); color: var(--text); }
+.side-item-inner { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-width: 0; }
+.side-item-label { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+.side-item-label > .MuiSvgIcon-root { flex-shrink: 0; font-size: 17px; color: var(--muted); }
+.side-item-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-count { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; min-width: 22px; height: 20px; padding: 0 6px; font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--muted); background: var(--panel); border: 1px solid var(--border); border-radius: 999px; }
 .side-item.active.MuiButton-root { background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; }
-.side-item.active .side-count.MuiChip-root { color: var(--accent-strong); border-color: transparent; font-weight: 600; }
+.side-item.active .side-item-label > .MuiSvgIcon-root { color: var(--accent); }
+.side-item.active .side-count { color: var(--accent-strong); border-color: transparent; font-weight: 600; }
 .notes-side-filters { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.notes-folder-section { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.folder-list { flex: 1; overflow: auto; }
-.folder-list.group-tag-list { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 6px; padding: 2px 4px 6px; }
-.folder-mobile-list { display: none; }
-.group-tag.MuiChip-root { max-width: 100%; height: 28px; font-size: 12px; background: var(--panel); border-color: var(--border); color: var(--text); }
-.group-tag.MuiChip-root:hover { background: var(--panel-hover); }
-.group-tag.active.MuiChip-root { background: var(--accent-soft); color: var(--accent-strong); border-color: var(--accent-border); }
-.group-tag .MuiChip-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.notes-side-quick { display: flex; align-items: center; gap: 2px; padding: 2px; }
-.side-quick-btn.MuiIconButton-root { flex: 1; min-width: 34px; height: 34px; min-height: 34px; margin: 0; padding: 0; border-radius: 8px; color: var(--text); }
-.side-quick-btn.MuiIconButton-root:hover { background: var(--panel-hover); }
-.side-quick-btn.MuiIconButton-root.active { background: var(--accent-soft); color: var(--accent-strong); }
-.side-quick-btn .MuiBadge-badge { min-width: 15px; height: 15px; padding: 0 3px; font-size: 9.5px; line-height: 1; font-weight: 600; color: var(--muted); background: var(--panel); border: 1px solid var(--border); }
-.side-quick-btn.active .MuiBadge-badge { color: var(--accent-strong); border-color: transparent; font-weight: 700; }
+.notes-folder-section { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 2px; }
+.folder-list { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; overflow-x: hidden; }
+.side-folder-item.MuiButton-root { padding-left: var(--folder-indent, 8px); }
 .side-empty, .list-empty { padding: 16px 10px; text-align: center; color: var(--muted); font-size: 12px; }
-.notes-list { width: 320px; flex-shrink: 0; display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-right: 1px solid var(--border); }
-.list-toolbar { display: flex; align-items: center; gap: 8px; padding: 12px 10px; border-bottom: 1px solid var(--border); background: var(--panel); }
+.list-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 160px; }
+.list-empty > .MuiSvgIcon-root { font-size: 30px; opacity: 0.55; }
+.notes-list { width: 312px; flex-shrink: 0; display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-right: 1px solid var(--border); }
+.list-toolbar { display: flex; align-items: center; gap: 6px; padding: 12px 10px; border-bottom: 1px solid var(--border); background: var(--panel); }
 .list-toolbar .notes-search { flex: 1 1 0; min-width: 0; max-width: none; }
-.list-toolbar .notes-search .MuiInputBase-input { font-size: 13px; }
-.list-toolbar .notes-search .MuiInputAdornment-root { margin-right: 2px; }
-.list-toolbar .list-refresh-btn.MuiIconButton-root { width: 32px; height: 32px; min-width: 32px; min-height: 32px; margin: 0; padding: 0; flex-shrink: 0; }
-.list-toolbar .MuiButton-root { flex-shrink: 0; white-space: nowrap; min-height: 32px; padding: 4px 9px; font-size: 12px; }
-.notes-list .note-items { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 6px; }
-.note-item.MuiListItemButton-root { display: flex; align-items: flex-start; padding: 9px 10px; margin: 0 0 4px; border-radius: 10px; font-size: 13px; min-height: 0; }
+.list-toolbar .notes-search .MuiOutlinedInput-root { height: 34px; border-radius: 999px; background: var(--panel-soft); }
+.list-toolbar .notes-search .MuiOutlinedInput-notchedOutline { border-color: transparent; }
+.list-toolbar .notes-search .MuiOutlinedInput-root:hover .MuiOutlinedInput-notchedOutline { border-color: var(--border-strong); }
+.list-toolbar .notes-search .MuiOutlinedInput-root.Mui-focused .MuiOutlinedInput-notchedOutline { border-color: var(--accent); }
+.list-toolbar .notes-search .MuiInputBase-input { padding: 7px 0; font-size: 13px; }
+.list-toolbar .notes-search .MuiInputAdornment-root { margin-left: 4px; color: var(--muted); }
+.list-toolbar .list-refresh-btn.MuiIconButton-root { width: 34px; height: 34px; min-width: 34px; min-height: 34px; margin: 0; padding: 0; flex-shrink: 0; color: var(--muted); }
+.list-toolbar .list-refresh-btn.MuiIconButton-root:hover { background: var(--panel-hover); color: var(--text); }
+.list-toolbar .new-note-btn.MuiButton-root { flex-shrink: 0; min-height: 34px; padding: 4px 11px; border-radius: 999px; font-size: 13px; }
+.list-toolbar .new-note-btn .MuiButton-startIcon { margin-right: 4px; margin-left: 0; }
+.list-toolbar .new-note-btn .MuiButton-startIcon .MuiSvgIcon-root { font-size: 17px; }
+.notes-list > .banner { margin: 8px 10px 0; padding: 8px 10px; font-size: 12px; }
+.notes-list .note-items { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 8px 8px 12px; }
+.note-item.MuiListItemButton-root { display: flex; align-items: flex-start; gap: 9px; padding: 10px; margin: 0 0 4px; border-radius: 10px; min-height: 0; font-size: 13px; background: transparent; transition: background-color 0.16s var(--ease), box-shadow 0.16s var(--ease); }
 .note-item.MuiListItemButton-root:hover { background: var(--panel-hover); }
-.note-item.active.MuiListItemButton-root { background: var(--accent-soft); }
+.note-item.active.MuiListItemButton-root { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-border); }
+.note-item-icon { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 24px; height: 24px; margin-top: 1px; border-radius: 7px; background: var(--panel-soft); color: var(--muted); }
+.note-item-icon .MuiSvgIcon-root { font-size: 16px; }
+.note-item.active .note-item-icon { background: var(--panel); color: var(--accent); }
 .note-item .MuiListItemText-root { margin: 0; min-width: 0; flex: 1; }
-.note-item-body { display: flex; flex-direction: column; gap: 2px; width: 100%; min-width: 0; text-align: left; white-space: normal; }
-.note-item-title { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 13px; font-weight: 600; }
+.note-item-body { display: flex; flex-direction: column; gap: 4px; width: 100%; min-width: 0; text-align: left; white-space: normal; }
+.note-item-title { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 13.5px; font-weight: 600; line-height: 1.45; color: var(--text); }
 .note-item-title > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.badges { display: flex; align-items: center; gap: 2px; font-size: 12px; flex-shrink: 0; }
-.note-item-meta { display: flex; align-items: center; gap: 8px; margin-top: 2px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; }
-.note-group-tag.MuiChip-root { height: 20px; font-size: 11px; background: var(--panel-soft); color: var(--accent-strong); }
-.note-group-tag .MuiChip-label { padding: 0 6px; }
-.note-editor { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 20px 24px 16px; background: var(--panel); }
-.editor-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; color: var(--muted); }
-.editor-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.editor-head .title-input { flex: 1; min-width: 140px; }
-.editor-head .title-input .MuiInputBase-input { font-size: 19px; font-weight: 700; }
-.editor-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
-.editor-actions .MuiButton-root { min-height: 32px; }
-.editor-actions .editor-more-btn.MuiButton-root { min-width: 32px; width: 32px; height: 32px; min-height: 32px; padding: 0; }
+.badges { display: flex; align-items: center; gap: 3px; flex-shrink: 0; font-size: 12px; }
+.note-item-meta { display: flex; align-items: center; gap: 8px; overflow: hidden; font-size: 11.5px; font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
+.note-group-tag.MuiChip-root { height: 19px; max-width: 120px; font-size: 10.5px; background: var(--panel-soft); color: var(--accent-strong); border-color: var(--border); }
+.note-item.active .note-group-tag.MuiChip-root { background: var(--panel); }
+.note-group-tag .MuiChip-label { padding: 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-editor { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 18px 26px 14px; overflow-y: auto; overflow-x: hidden; background: var(--panel); }
+.editor-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px; text-align: center; color: var(--muted); }
+.editor-empty-icon { display: inline-flex; align-items: center; justify-content: center; width: 64px; height: 64px; margin-bottom: 4px; border-radius: 20px; background: var(--panel-soft); color: var(--muted); }
+.editor-empty-icon .MuiSvgIcon-root { font-size: 32px; }
+.editor-empty h3 { margin: 0; font-size: 16px; font-weight: 600; color: var(--text); }
+.editor-empty p { max-width: 360px; margin: 0; font-size: 13px; line-height: 1.7; }
+.editor-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.editor-title-block { flex: 1; min-width: 140px; display: flex; flex-direction: column; gap: 2px; }
+.note-title-input { width: 100%; min-width: 0; height: 34px; padding: 0; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 21px; font-weight: 700; line-height: 1.35; letter-spacing: -0.01em; }
+.note-title-input::placeholder { color: var(--muted); font-weight: 500; opacity: 0.7; }
+.note-title-input:disabled { color: var(--text-soft); -webkit-text-fill-color: var(--text-soft); cursor: default; }
+.note-title-input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: 4px; }
+.editor-statusline { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 11.5px; color: var(--muted); }
+.editor-save-state { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; white-space: nowrap; }
+.editor-save-state::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--success); flex-shrink: 0; }
+.editor-save-state.is-dirty { color: var(--warn); }
+.editor-save-state.is-dirty::before { background: var(--warn); }
+.editor-status-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.editor-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; margin-left: auto; }
+.editor-actions .MuiButton-root { min-height: 34px; padding: 5px 12px; border-radius: 9px; font-size: 13px; }
+.editor-icon-btn.MuiIconButton-root,
+.editor-actions .editor-more-btn.MuiIconButton-root { width: 34px; height: 34px; min-width: 34px; min-height: 34px; margin: 0; padding: 0; border-radius: 9px; color: var(--muted); }
+.editor-icon-btn.MuiIconButton-root:hover,
+.editor-actions .editor-more-btn.MuiIconButton-root:hover { background: var(--panel-hover); color: var(--text); }
+.editor-icon-btn.is-starred.MuiIconButton-root { color: #d99a1f; }
+@media (prefers-color-scheme: dark) {
+    .editor-icon-btn.is-starred.MuiIconButton-root { color: #e7b45f; }
+}
 .editor-back.MuiButton-root, .mobile-editor-banner { display: none; }
-.content-editor { flex: 1 1 auto; min-height: 180px; display: flex; flex-direction: column; }
-.content-editor .MuiInputBase-root { flex: 1; align-items: stretch; }
-.content-editor textarea { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 14px; line-height: 1.6; resize: none; }
-.editor-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; padding: 10px 14px; background: var(--panel-soft); border: 1px solid var(--border); border-radius: 10px; }
-.inline-label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; flex-shrink: 0; }
-.inline-label > span { white-space: nowrap; flex-shrink: 0; }
-.inline-label.group-tag-field { flex: 1 1 100%; align-items: flex-start; flex-wrap: wrap; gap: 6px 8px; white-space: normal; }
+.editor-paper { flex: 1 1 auto; min-height: 160px; display: flex; margin: 0; }
+.note-body-input { flex: 1; width: 100%; min-height: 160px; padding: 14px 2px; border: 0; outline: 0; resize: none; background: transparent; color: var(--text); font: inherit; font-size: 15px; line-height: 1.8; caret-color: var(--accent); }
+.note-body-input::placeholder { color: var(--muted); opacity: 0.65; }
+.note-body-input:disabled { color: var(--text-soft); -webkit-text-fill-color: var(--text-soft); cursor: default; }
+.note-body-input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; border-radius: 6px; }
+.editor-meta { display: flex; flex-direction: column; gap: 8px; padding: 12px 0 0; border-top: 1px solid var(--border); }
+.editor-meta-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; min-width: 0; }
+.editor-meta-row.folder-row { align-items: flex-start; gap: 8px 10px; }
+.inline-label { display: flex; align-items: center; flex-shrink: 0; gap: 6px; padding-top: 3px; font-size: 12px; color: var(--muted); white-space: nowrap; }
 .group-tag-picker { flex: 1 1 180px; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.group-tag.MuiChip-root { max-width: 100%; height: 26px; font-size: 12px; border-color: var(--border); border-radius: 999px; background: var(--panel-soft); color: var(--text-soft); }
+.group-tag.MuiChip-root:hover { background: var(--panel-hover); }
+.group-tag.active.MuiChip-root { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; }
+.group-tag .MuiChip-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .group-tag-picker .group-tag.MuiChip-root { height: 26px; font-size: 12px; }
-.editor-meta .jt-checkbox { margin-right: 0; }
-.editor-meta .notes-password-input { flex: 1 1 180px; width: auto; max-width: 240px; }
-.editor-foot { display: flex; justify-content: space-between; gap: 8px; padding-top: 4px; }
+.editor-meta .jt-checkbox { margin: 0 4px 0 0; }
+.editor-meta .jt-checkbox .MuiFormControlLabel-label { font-size: 12.5px; color: var(--text-soft); }
+.editor-meta .jt-checkbox .MuiCheckbox-root { padding: 4px; }
+.editor-meta .notes-password-input { flex: 1 1 160px; width: auto; max-width: 220px; }
+.editor-meta .notes-password-input .MuiOutlinedInput-root { border-radius: 8px; background: var(--panel-soft); }
+.editor-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; }
 
 /* 分组管理 */
 .notes-folders-header-main { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
@@ -96,45 +133,57 @@
     .notes-layout { flex-direction: column; }
     .notes-layout:not(.editing) .note-editor { display: none; }
     .notes-layout.editing .notes-sidebar, .notes-layout.editing .notes-list { display: none; }
-    .notes-sidebar { width: 100%; flex-direction: column; align-items: stretch; gap: 6px; padding: 10px 12px 8px; border-right: none; border-bottom: 1px solid var(--border); overflow: visible; }
-    .notes-side-filters { flex-direction: row; align-items: center; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+    .notes-sidebar { width: 100%; flex-direction: column; align-items: stretch; gap: 8px; padding: 10px 12px 8px; overflow: visible; background: var(--panel); border-right: none; border-bottom: 1px solid var(--border); }
+    .notes-sidebar > .side-title:first-child { display: none; }
+    .notes-side-filters { flex-direction: row; align-items: center; gap: 6px; overflow-x: auto; scrollbar-width: none; padding-bottom: 1px; }
     .notes-side-filters::-webkit-scrollbar { display: none; }
-    .notes-sidebar .side-item.MuiButton-root { border: 1px solid var(--border); background: var(--panel); border-radius: 999px; padding: 6px 12px; }
-    .notes-sidebar .side-item.MuiButton-root.active { border-color: var(--accent-border); background: var(--accent-soft); }
-    .notes-sidebar .side-title { display: none; }
-    .notes-sidebar .side-item { width: auto; flex-shrink: 0; white-space: nowrap; }
-    .notes-sidebar .side-item.MuiButton-root { width: auto; min-height: 34px; }
-    .notes-side-quick { flex: 0 0 auto; gap: 6px; padding: 0; }
-    .side-quick-btn.MuiIconButton-root { flex: 0 0 auto; width: 40px; height: 34px; min-height: 34px; border: 1px solid var(--border); background: var(--panel); border-radius: 999px; }
-    .side-quick-btn.MuiIconButton-root.active { border-color: var(--accent-border); background: var(--accent-soft); }
-    .notes-folder-section { flex: 0 0 auto; min-height: 0; }
-    .folder-list { display: flex; flex: 0 0 auto; overflow: visible; }
-    .folder-list.group-tag-list { display: none; }
-    .folder-mobile-list.MuiList-root { display: flex; flex-direction: column; gap: 2px; max-height: min(30vh, 220px); margin: 0 -4px; padding: 0; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
-    .folder-mobile-item.MuiListItemButton-root { min-height: 40px; padding: 6px 8px; gap: 8px; border-radius: 8px; font-size: 13px; color: var(--text); }
-    .folder-mobile-item.MuiListItemButton-root:hover { background: var(--panel-hover); }
-    .folder-mobile-item.MuiListItemButton-root.active { background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; }
-    .folder-mobile-icon { display: inline-flex; align-items: center; flex-shrink: 0; color: var(--muted); }
-    .folder-mobile-item.active .folder-mobile-icon { color: var(--accent-strong); }
-    .folder-mobile-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
-    .folder-mobile-list .side-count.MuiChip-root { background: var(--panel-soft); }
-    .folder-mobile-item.active .side-count.MuiChip-root { color: var(--accent-strong); border-color: transparent; }
-    .folder-mobile-list .side-empty { width: 100%; }
+    .notes-side-filters .side-item.MuiButton-root { width: auto; flex: 0 0 auto; min-height: 34px; padding: 6px 11px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); font-size: 12.5px; white-space: nowrap; }
+    .notes-side-filters .side-item.MuiButton-root:hover { background: var(--panel-hover); }
+    .notes-side-filters .side-item.active.MuiButton-root { border-color: var(--accent-border); background: var(--accent-soft); }
+    .notes-side-filters .side-item-label { gap: 5px; }
+    .notes-side-filters .side-item-label > .MuiSvgIcon-root { font-size: 16px; }
+    .notes-side-filters .side-count { min-width: 20px; height: 18px; padding: 0 5px; font-size: 10.5px; background: var(--panel-soft); }
+    .notes-folder-section { flex: 0 0 auto; flex-direction: row; align-items: center; gap: 6px; min-height: 0; }
+    .notes-folder-section .side-title.row { flex-shrink: 0; margin: 0; padding: 0 0 0 4px; font-size: 11.5px; }
+    .notes-folder-section .side-title-btn.MuiIconButton-root { width: 32px; height: 32px; min-width: 32px; min-height: 32px; margin: 0; }
+    .folder-list { flex: 1; min-width: 0; flex-direction: row; align-items: center; gap: 6px; overflow-x: auto; overflow-y: hidden; padding: 1px 0; scrollbar-width: none; }
+    .folder-list::-webkit-scrollbar { display: none; }
+    .folder-list .side-folder-item.MuiButton-root { width: auto; flex: 0 0 auto; min-height: 32px; padding: 5px 10px !important; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); font-size: 12px; white-space: nowrap; }
+    .folder-list .side-folder-item.MuiButton-root:hover { background: var(--panel-hover); }
+    .folder-list .side-folder-item.active.MuiButton-root { border-color: var(--accent-border); background: var(--accent-soft); }
+    .folder-list .side-folder-item .side-item-label { gap: 5px; }
+    .folder-list .side-folder-item .side-item-label > .MuiSvgIcon-root { font-size: 15px; }
+    .folder-list .side-folder-item .side-count { min-width: 20px; height: 18px; padding: 0 5px; font-size: 10.5px; }
+    .folder-list .side-empty { width: 100%; padding: 8px 4px; text-align: left; }
     .notes-list { width: 100%; flex: 1; border-right: none; }
-    .note-editor { padding: 12px; }
-    .editor-back.MuiButton-root { display: inline-flex; }
+    .list-toolbar { padding: 10px 12px; }
+    .notes-list .note-items { padding: 8px 10px 16px; }
+    .note-editor { padding: 12px 14px calc(12px + var(--jt-safe-bottom)); }
+    .editor-head { align-items: center; flex-wrap: nowrap; gap: 6px; padding-bottom: 10px; }
+    .editor-back.MuiButton-root { display: inline-flex; flex-shrink: 0; min-height: 34px; padding: 4px 4px 4px 0; }
+    .editor-title-block { flex: 1 1 0; min-width: 0; }
+    .note-title-input { font-size: 18px; }
+    .editor-actions { margin-left: auto; }
+    .editor-meta .notes-password-input { max-width: none; }
     .mobile-editor-banner { display: block; }
     .notes-folders-header-main { align-items: flex-start; }
     .folder-manage-main { min-width: 0; }
     .folder-manage-row { padding: 10px; }
 }
+@media (max-width: 420px) {
+    .note-title-input { font-size: 17px; }
+    .editor-status-meta { display: none; }
+    .editor-actions { gap: 2px; }
+}
 @media (pointer: coarse), (max-width: 760px) {
-    .editor-actions .editor-more-btn.MuiButton-root { width: 44px; min-width: 44px; height: 44px; min-height: 44px; }
+    .editor-icon-btn.MuiIconButton-root,
+    .editor-actions .editor-more-btn.MuiIconButton-root { width: 40px; min-width: 40px; height: 40px; min-height: 40px; }
 }
 @media (pointer: coarse) {
-    .side-quick-btn.MuiIconButton-root { min-height: 44px; }
-    .folder-mobile-item.MuiListItemButton-root { min-height: 44px; }
+    .side-item.MuiButton-root { min-height: 44px; }
     .list-toolbar .list-refresh-btn.MuiIconButton-root { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
-    .list-toolbar .MuiButton-root { min-height: 44px; }
+    .list-toolbar .new-note-btn.MuiButton-root { min-height: 44px; }
+    .list-toolbar .notes-search .MuiOutlinedInput-root { height: 44px; }
+    .editor-actions .MuiButton-root { min-height: 42px; }
     .folder-manage-actions .MuiIconButton-root { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
 }

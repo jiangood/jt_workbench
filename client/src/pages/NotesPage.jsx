@@ -1,5 +1,4 @@
 import React, {useEffect, useMemo, useState} from 'react';
-import Badge from '@mui/material/Badge';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Checkbox from '@mui/material/Checkbox';
@@ -16,9 +15,11 @@ import Menu from '@mui/material/Menu';
 import MenuItem from '@mui/material/MenuItem';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
+import AddIcon from '@mui/icons-material/Add';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
 import CreateNewFolderOutlinedIcon from '@mui/icons-material/CreateNewFolderOutlined';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
+import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
@@ -656,10 +657,8 @@ export default function NotesPage({status}) {
         return list;
     }, [index, view, keyword, draft?.id, draft?.content]);
 
-    const folders = useMemo(
-        () => folderTree(index.folders).map((item) => item.folder),
-        [index.folders],
-    );
+    const folderItems = useMemo(() => folderTree(index.folders), [index.folders]);
+    const folders = useMemo(() => folderItems.map((item) => item.folder), [folderItems]);
 
     const countForFolder = (folderId) =>
         Object.values(index.notes || {}).filter((note) => note && !note.deletedAt && note.folderId === folderId).length;
@@ -707,38 +706,53 @@ export default function NotesPage({status}) {
                         onClick={() => setView(VIEW_ALL)}
                     >
                         <span className="side-item-inner">
-                            <span>全部笔记</span>
-                            <Chip size="small" label={activeCount} className="side-count"/>
+                            <span className="side-item-label">
+                                <DescriptionOutlinedIcon fontSize="small" aria-hidden="true"/>
+                                <span>全部笔记</span>
+                            </span>
+                            <span className="side-count">{activeCount}</span>
                         </span>
                     </Button>
-                    <div className="notes-side-quick">
-                        <IconButton
-                            size="small"
-                            className={`side-quick-btn ${view === VIEW_STARRED ? 'active' : ''}`}
-                            aria-pressed={view === VIEW_STARRED}
-                            aria-label="加星"
-                            title="加星"
-                            onClick={() => setView(VIEW_STARRED)}
-                        >
-                            <Badge badgeContent={starredCount} max={999} showZero color="default">
-                                <StarBorderIcon fontSize="small" aria-hidden="true"/>
-                            </Badge>
-                        </IconButton>
-                        <IconButton
-                            size="small"
-                            className={`side-quick-btn ${view === VIEW_TRASH ? 'active' : ''}`}
-                            aria-pressed={view === VIEW_TRASH}
-                            aria-label="回收站"
-                            title="回收站"
-                            onClick={() => setView(VIEW_TRASH)}
-                        >
-                            <Badge badgeContent={trashCount} max={999} showZero color="default">
+                    <Button
+                        variant="text"
+                        color="inherit"
+                        className={`side-item ${view === VIEW_STARRED ? 'active' : ''}`}
+                        aria-pressed={view === VIEW_STARRED}
+                        onClick={() => setView(VIEW_STARRED)}
+                    >
+                        <span className="side-item-inner">
+                            <span className="side-item-label">
+                                {view === VIEW_STARRED
+                                    ? <StarIcon fontSize="small" aria-hidden="true"/>
+                                    : <StarBorderIcon fontSize="small" aria-hidden="true"/>}
+                                <span>加星</span>
+                            </span>
+                            <span className="side-count">{starredCount}</span>
+                        </span>
+                    </Button>
+                    <Button
+                        variant="text"
+                        color="inherit"
+                        className={`side-item ${view === VIEW_TRASH ? 'active' : ''}`}
+                        aria-pressed={view === VIEW_TRASH}
+                        onClick={() => setView(VIEW_TRASH)}
+                    >
+                        <span className="side-item-inner">
+                            <span className="side-item-label">
                                 <DeleteOutlineIcon fontSize="small" aria-hidden="true"/>
-                            </Badge>
-                        </IconButton>
+                                <span>回收站</span>
+                            </span>
+                            <span className="side-count">{trashCount}</span>
+                        </span>
+                    </Button>
+                </div>
+
+                <div className="notes-folder-section">
+                    <div className="side-title row">
+                        <span>文件夹</span>
                         <IconButton
                             size="small"
-                            className="side-quick-btn"
+                            className="side-title-btn"
                             onClick={() => setFolderManagerOpen(true)}
                             title="统一管理文件夹"
                             aria-label="管理文件夹"
@@ -746,58 +760,33 @@ export default function NotesPage({status}) {
                             <CreateNewFolderOutlinedIcon fontSize="small" aria-hidden="true"/>
                         </IconButton>
                     </div>
-                </div>
-
-                <div className="notes-folder-section">
-                    <div className="side-title row">
-                        <span>文件夹</span>
-                    </div>
-                    <div className="folder-list group-tag-list">
-                        {folders.length === 0 ? (
+                    <div className="folder-list">
+                        {folderItems.length === 0 ? (
                             <div className="side-empty">暂无文件夹</div>
-                        ) : folders.map((folder) => {
-                            const path = folderPathOf(index.folders, folder.id);
+                        ) : folderItems.map(({folder, depth, path}) => {
                             const active = view === folder.id;
                             return (
-                                <Chip
+                                <Button
                                     key={folder.id}
-                                    size="small"
-                                    clickable
-                                    className={`group-tag ${active ? 'active' : ''}`}
-                                    label={`${path} · ${countForFolder(folder.id)}`}
-                                    title={path}
-                                    variant={active ? 'filled' : 'outlined'}
-                                    color={active ? 'primary' : 'default'}
-                                    aria-current={active ? 'true' : undefined}
-                                    onClick={() => setView(folder.id)}
-                                />
-                            );
-                        })}
-                    </div>
-                    <List dense disablePadding className="folder-mobile-list">
-                        {folders.length === 0 ? (
-                            <div className="side-empty">暂无文件夹</div>
-                        ) : folders.map((folder) => {
-                            const path = folderPathOf(index.folders, folder.id);
-                            const active = view === folder.id;
-                            return (
-                                <ListItemButton
-                                    key={folder.id}
-                                    className={`folder-mobile-item ${active ? 'active' : ''}`}
-                                    selected={active}
+                                    variant="text"
+                                    color="inherit"
+                                    className={`side-item side-folder-item ${active ? 'active' : ''}`}
+                                    style={{'--folder-indent': `${8 + depth * 14}px`}}
                                     aria-current={active ? 'true' : undefined}
                                     title={path}
                                     onClick={() => setView(folder.id)}
                                 >
-                                    <span className="folder-mobile-icon">
-                                        <FolderOutlinedIcon fontSize="small" aria-hidden="true"/>
+                                    <span className="side-item-inner">
+                                        <span className="side-item-label">
+                                            <FolderOutlinedIcon fontSize="small" aria-hidden="true"/>
+                                            <span className="side-item-text">{folder.name || '未命名文件夹'}</span>
+                                        </span>
+                                        <span className="side-count">{countForFolder(folder.id)}</span>
                                     </span>
-                                    <span className="folder-mobile-name">{path}</span>
-                                    <Chip size="small" label={countForFolder(folder.id)} className="side-count"/>
-                                </ListItemButton>
+                                </Button>
                             );
                         })}
-                    </List>
+                    </div>
                 </div>
             </aside>
 
@@ -831,7 +820,14 @@ export default function NotesPage({status}) {
                             ? <CircularProgress size={16} color="inherit" aria-hidden="true"/>
                             : <RefreshIcon fontSize="small"/>}
                     </IconButton>
-                    <Button variant="contained" size="small" onClick={newNote} disabled={view === VIEW_TRASH}>
+                    <Button
+                        variant="contained"
+                        size="small"
+                        className="new-note-btn"
+                        startIcon={<AddIcon/>}
+                        onClick={newNote}
+                        disabled={view === VIEW_TRASH}
+                    >
                         新建
                     </Button>
                 </div>
@@ -840,15 +836,33 @@ export default function NotesPage({status}) {
                 {message ? <div className="banner info small" role="status">{message}</div> : null}
                 <List className="note-items">
                     {loading && notes.length === 0 ? (
-                        <div className="list-empty">加载中…</div>
+                        <div className="list-empty">
+                            <CircularProgress size={18} aria-hidden="true"/>
+                            <span>加载中…</span>
+                        </div>
                     ) : notes.length === 0 ? (
-                        <div className="list-empty">暂无笔记</div>
+                        <div className="list-empty">
+                            <DescriptionOutlinedIcon aria-hidden="true"/>
+                            <span>
+                                {keyword.trim()
+                                    ? '没有找到匹配的笔记'
+                                    : view === VIEW_STARRED
+                                        ? '暂无加星笔记'
+                                        : view === VIEW_TRASH
+                                            ? '回收站是空的'
+                                            : '暂无笔记'}
+                            </span>
+                        </div>
                     ) : notes.map((note) => (
                         <ListItemButton
                             key={note.id}
                             className={`note-item ${draft?.id === note.id ? 'active' : ''}`}
+                            aria-current={draft?.id === note.id ? 'true' : undefined}
                             onClick={() => openNote(note)}
                         >
+                            <span className="note-item-icon">
+                                <DescriptionOutlinedIcon fontSize="small" aria-hidden="true"/>
+                            </span>
                             <ListItemText
                                 disableTypography
                                 primary={(
@@ -862,7 +876,9 @@ export default function NotesPage({status}) {
                                                 {note.encrypted
                                                     ? <LockOutlinedIcon sx={{fontSize: 14, color: 'text.secondary'}} titleAccess="已加密"/>
                                                     : null}
-                                                {openingId === note.id ? <span>…</span> : null}
+                                                {openingId === note.id
+                                                    ? <CircularProgress size={12} aria-label="正在打开"/>
+                                                    : null}
                                             </span>
                                         </span>
                                         <span className="note-item-meta">
@@ -883,9 +899,12 @@ export default function NotesPage({status}) {
                 </List>
             </section>
 
-            <main className="note-editor">
+            <main className={`note-editor ${readOnly ? 'is-readonly' : ''}`}>
                 {!draft ? (
                     <div className="editor-empty">
+                        <span className="editor-empty-icon">
+                            <DescriptionOutlinedIcon aria-hidden="true"/>
+                        </span>
                         <h3>选择一篇笔记开始编辑</h3>
                         <p className="muted">笔记正文与索引直接存储在百度网盘「笔记」目录，并镜像保存到本地同步盘。</p>
                     </div>
@@ -905,23 +924,46 @@ export default function NotesPage({status}) {
                             >
                                 返回
                             </Button>
-                            <TextField
-                                className="jt-input title-input"
-                                variant="outlined"
-                                value={draft.title}
-                                onChange={(event) => patchDraft({title: event.target.value || ''})}
-                                placeholder="笔记标题"
-                                disabled={readOnly}
-                                slotProps={{htmlInput: {'aria-label': '笔记标题'}}}
-                            />
+                            <div className="editor-title-block">
+                                <input
+                                    className="note-title-input"
+                                    value={draft.title}
+                                    onChange={(event) => patchDraft({title: event.target.value || ''})}
+                                    placeholder="笔记标题"
+                                    disabled={readOnly}
+                                    aria-label="笔记标题"
+                                />
+                                <div className="editor-statusline">
+                                    <span className={`editor-save-state ${draft.dirty ? 'is-dirty' : ''}`}>
+                                        {saving
+                                            ? '保存中…'
+                                            : draft.dirty
+                                                ? '有未保存修改'
+                                                : draft.id
+                                                    ? '已保存'
+                                                    : '新建笔记'}
+                                    </span>
+                                    {draft.updateTime ? (
+                                        <span className="editor-status-meta">{formatTime(draft.updateTime)}</span>
+                                    ) : null}
+                                </div>
+                            </div>
                             <div className="editor-actions">
                                 {draft.id ? (
-                                    <Button variant="outlined" size="small" onClick={() => toggleStar(draft.id)}>
-                                        {draft.starred ? '取消加星' : '加星'}
-                                    </Button>
+                                    <IconButton
+                                        size="small"
+                                        className={`editor-icon-btn ${draft.starred ? 'is-starred' : ''}`}
+                                        onClick={() => toggleStar(draft.id)}
+                                        title={draft.starred ? '取消加星' : '加星'}
+                                        aria-label={draft.starred ? '取消加星' : '加星'}
+                                        aria-pressed={!!draft.starred}
+                                    >
+                                        {draft.starred
+                                            ? <StarIcon fontSize="small" aria-hidden="true"/>
+                                            : <StarBorderIcon fontSize="small" aria-hidden="true"/>}
+                                    </IconButton>
                                 ) : null}
-                                <Button
-                                    variant="outlined"
+                                <IconButton
                                     size="small"
                                     className="editor-more-btn"
                                     aria-label="更多笔记操作"
@@ -936,8 +978,8 @@ export default function NotesPage({status}) {
                                         }
                                     }}
                                 >
-                                    <MoreHorizIcon fontSize="small"/>
-                                </Button>
+                                    <MoreHorizIcon fontSize="small" aria-hidden="true"/>
+                                </IconButton>
                                 {draft.deletedAt ? (
                                     <Button variant="outlined" size="small" onClick={() => restoreNote(draft.id)}>恢复</Button>
                                 ) : (
@@ -957,26 +999,26 @@ export default function NotesPage({status}) {
                             <div className="banner warn small">这篇笔记位于回收站，仅可查看；恢复后才能编辑。</div>
                         ) : null}
 
-                        <TextField
-                            className="jt-input content-editor"
-                            variant="outlined"
-                            multiline
-                            minRows={8}
-                            value={draft.content}
-                            onChange={(e) => patchDraft({content: e.target.value || ''})}
-                            placeholder="在这里输入 Markdown 正文…"
-                            disabled={readOnly}
-                            slotProps={{htmlInput: {spellCheck: false, 'aria-label': '笔记正文'}}}
-                        />
+                        <div className="editor-paper">
+                            <textarea
+                                className="note-body-input"
+                                value={draft.content}
+                                onChange={(e) => patchDraft({content: e.target.value || ''})}
+                                placeholder="在这里输入 Markdown 正文…"
+                                disabled={readOnly}
+                                spellCheck={false}
+                                aria-label="笔记正文"
+                            />
+                        </div>
 
                         <div className="editor-meta">
-                            <div className="inline-label group-tag-field">
-                                <span>文件夹</span>
+                            <div className="editor-meta-row folder-row">
+                                <span className="inline-label">文件夹</span>
                                 <div className="group-tag-picker" role="group" aria-label="文件夹">
                                     <Chip
                                         size="small"
                                         clickable
-                                        className="group-tag"
+                                        className={`group-tag ${!draft.folderId ? 'active' : ''}`}
                                         label="未分类"
                                         variant={!draft.folderId ? 'filled' : 'outlined'}
                                         color={!draft.folderId ? 'primary' : 'default'}
@@ -993,6 +1035,7 @@ export default function NotesPage({status}) {
                                                 clickable
                                                 className={`group-tag ${active ? 'active' : ''}`}
                                                 label={path}
+                                                title={path}
                                                 variant={active ? 'filled' : 'outlined'}
                                                 color={active ? 'primary' : 'default'}
                                                 disabled={readOnly}
@@ -1002,57 +1045,60 @@ export default function NotesPage({status}) {
                                     })}
                                 </div>
                             </div>
-                            <FormControlLabel
-                                className="jt-checkbox"
-                                control={(
-                                    <Checkbox
-                                        checked={!!draft.encrypted}
-                                        onChange={(e) => patchDraft({encrypted: e.target.checked})}
-                                        disabled={readOnly}
-                                    />
-                                )}
-                                label="加密此笔记"
-                            />
-                            {draft.encrypted ? (
-                                <TextField
-                                    className="jt-input notes-password-input"
-                                    variant="outlined"
-                                    type="password"
-                                    value={draft.innerPassword}
-                                    onChange={(e) => patchDraft({innerPassword: e.target.value || ''})}
-                                    placeholder="笔记密码（至少 4 位）"
-                                    disabled={readOnly}
-                                    slotProps={{htmlInput: {'aria-label': '笔记密码'}}}
+                            <div className="editor-meta-row security-row">
+                                <FormControlLabel
+                                    className="jt-checkbox"
+                                    control={(
+                                        <Checkbox
+                                            size="small"
+                                            checked={!!draft.encrypted}
+                                            onChange={(e) => patchDraft({encrypted: e.target.checked})}
+                                            disabled={readOnly}
+                                        />
+                                    )}
+                                    label="加密此笔记"
                                 />
-                            ) : null}
-                            <FormControlLabel
-                                className="jt-checkbox"
-                                control={(
-                                    <Checkbox
-                                        checked={!!draft.outerEnabled}
-                                        onChange={(e) => patchDraft({outerEnabled: e.target.checked})}
+                                {draft.encrypted ? (
+                                    <TextField
+                                        className="jt-input notes-password-input"
+                                        variant="outlined"
+                                        type="password"
+                                        value={draft.innerPassword}
+                                        onChange={(e) => patchDraft({innerPassword: e.target.value || ''})}
+                                        placeholder="笔记密码（至少 4 位）"
                                         disabled={readOnly}
+                                        slotProps={{htmlInput: {'aria-label': '笔记密码'}}}
                                     />
-                                )}
-                                label="外层加密整个文件"
-                            />
-                            {draft.outerEnabled ? (
-                                <TextField
-                                    className="jt-input notes-password-input"
-                                    variant="outlined"
-                                    type="password"
-                                    value={draft.outerPassword}
-                                    onChange={(e) => patchDraft({outerPassword: e.target.value || ''})}
-                                    placeholder="文件密码（至少 4 位）"
-                                    disabled={readOnly}
-                                    slotProps={{htmlInput: {'aria-label': '文件密码'}}}
+                                ) : null}
+                                <FormControlLabel
+                                    className="jt-checkbox"
+                                    control={(
+                                        <Checkbox
+                                            size="small"
+                                            checked={!!draft.outerEnabled}
+                                            onChange={(e) => patchDraft({outerEnabled: e.target.checked})}
+                                            disabled={readOnly}
+                                        />
+                                    )}
+                                    label="外层加密整个文件"
                                 />
-                            ) : null}
+                                {draft.outerEnabled ? (
+                                    <TextField
+                                        className="jt-input notes-password-input"
+                                        variant="outlined"
+                                        type="password"
+                                        value={draft.outerPassword}
+                                        onChange={(e) => patchDraft({outerPassword: e.target.value || ''})}
+                                        placeholder="文件密码（至少 4 位）"
+                                        disabled={readOnly}
+                                        slotProps={{htmlInput: {'aria-label': '文件密码'}}}
+                                    />
+                                ) : null}
+                            </div>
                         </div>
                         <div className="editor-foot">
                             <span className="muted small">
-                                {draft.dirty ? '有未保存修改' : '已同步'}
-                                {draft.id ? ` · ID ${draft.id.slice(0, 8)}` : ' · 新建笔记'}
+                                {draft.id ? `ID ${draft.id.slice(0, 8)}` : '新建笔记'}
                             </span>
                             <span className="muted small">{draft.content.length} 字符</span>
                         </div>
