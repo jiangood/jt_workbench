@@ -584,25 +584,27 @@ fn cache_response(
             obj.insert("cacheStale".into(), json!(false));
         }
     }
-    if let Some((path, _, _)) = local_audio_path(app, id, Some(rel)) {
-        if let Some(tags) = meta_fields_from_audio(&path, version) {
-            if let Some(obj) = value.as_object_mut() {
-                if let Some(title) = tags.title {
-                    obj.insert("title".into(), json!(title));
+    if !crate::vfs::unified_storage_on_windows() {
+        if let Some((path, _, _)) = local_audio_path(app, id, Some(rel)) {
+            if let Some(tags) = meta_fields_from_audio(&path, version) {
+                if let Some(obj) = value.as_object_mut() {
+                    if let Some(title) = tags.title {
+                        obj.insert("title".into(), json!(title));
+                    }
+                    if let Some(artist) = tags.artist {
+                        obj.insert("artist".into(), json!(artist));
+                    }
+                    if let Some(album) = tags.album {
+                        obj.insert("album".into(), json!(album));
+                    }
+                    if let Some(duration) = tags.duration {
+                        obj.insert("duration".into(), json!(duration));
+                    }
+                    if let Some(quality) = tags.audio_quality {
+                        obj.insert("audioQuality".into(), json!(quality));
+                    }
+                    obj.insert("hasTags".into(), json!(tags.has_tags));
                 }
-                if let Some(artist) = tags.artist {
-                    obj.insert("artist".into(), json!(artist));
-                }
-                if let Some(album) = tags.album {
-                    obj.insert("album".into(), json!(album));
-                }
-                if let Some(duration) = tags.duration {
-                    obj.insert("duration".into(), json!(duration));
-                }
-                if let Some(quality) = tags.audio_quality {
-                    obj.insert("audioQuality".into(), json!(quality));
-                }
-                obj.insert("hasTags".into(), json!(tags.has_tags));
             }
         }
     }
@@ -897,6 +899,20 @@ async fn ensure_audio_cache_file(
     version: &str,
     ext: &str,
 ) -> Result<PathBuf, String> {
+    if crate::vfs::unified_storage_on_windows() {
+        let target = crate::vfs::ensure_placeholder(app, rel)?;
+        let size = fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
+        let meta = AudioCacheMeta {
+            version: version.to_string(),
+            size,
+            format: ext.to_string(),
+            path: rel.to_string(),
+            cached_at: now_millis(),
+        };
+        let raw = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
+        write_atomic(&audio_meta_path(app, id)?, &raw)?;
+        return Ok(target);
+    }
     let target = store::sync_path(app, rel)?;
     if cached_current(app, id, rel, ext, version) {
         return Ok(target);
@@ -972,6 +988,20 @@ fn write_audio_cache_after_edit(
     bytes: &[u8],
     version: &str,
 ) -> Result<Value, String> {
+    if crate::vfs::unified_storage_on_windows() {
+        let _ = crate::vfs::ensure_placeholder(app, rel);
+        crate::vfs::notify_remote_change(app, &[rel.to_string()]);
+        let meta = AudioCacheMeta {
+            version: version.to_string(),
+            size: bytes.len() as u64,
+            format: ext.to_string(),
+            path: rel.to_string(),
+            cached_at: now_millis(),
+        };
+        let raw = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
+        write_atomic(&audio_meta_path(app, id)?, &raw)?;
+        return Ok(cache_response(app, id, rel, version, ext, false, None));
+    }
     let target = store::sync_path(app, rel)?;
     write_atomic(&target, bytes)?;
     let meta = AudioCacheMeta {
@@ -1149,6 +1179,9 @@ async fn music_list_core(app: AppHandle) -> Result<Value, String> {
             .filter(|meta| meta.version == version)
             .cloned()
             .or_else(|| {
+                if crate::vfs::unified_storage_on_windows() {
+                    return None;
+                }
                 if !cached_current(&app, &id, &remote_path, &draft.ext, &version) {
                     return None;
                 }
@@ -1332,6 +1365,30 @@ async fn music_cache_file_core(
     let version = version.trim().to_string();
     let _ = keep_ids;
     if cached_current(&app, &id, &rel, &ext, &version) {
+        return Ok(cache_response(&app, &id, &rel, &version, &ext, false, None));
+    }
+    if crate::vfs::unified_storage_on_windows() {
+        let target = crate::vfs::ensure_placeholder(&app, &rel)?;
+        let size = fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
+        let meta = AudioCacheMeta {
+            version: version.clone(),
+            size,
+            format: ext.clone(),
+            path: rel.clone(),
+            cached_at: now_millis(),
+        };
+        let raw = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
+        write_atomic(&audio_meta_path(&app, &id)?, &raw)?;
+        let _ = app.emit(
+            "music-cache-progress",
+            json!({
+                "id": id,
+                "received": size,
+                "total": size,
+                "percent": 100,
+                "done": true,
+            }),
+        );
         return Ok(cache_response(&app, &id, &rel, &version, &ext, false, None));
     }
     let cfg = match baidu::ensure_config(&app, false) {
@@ -1659,15 +1716,20 @@ async fn run_auto_cache_task(app: AppHandle, item: Value, generation: u64) {
 fn remove_cached_track_files(app: &AppHandle, id: &str) {
     let meta = read_audio_meta(app, id);
     if let Some(meta) = meta.as_ref() {
-        if let Ok(path) = store::sync_path(app, &meta.path) {
-            if path.is_file() {
-                let _ = fs::remove_file(path);
-            }
-        }
         let lrc_rel = sidecar_rel(&meta.path, ".lrc");
-        if let Ok(path) = store::sync_path(app, &lrc_rel) {
-            if path.is_file() {
-                let _ = fs::remove_file(path);
+        if crate::vfs::unified_storage_on_windows() {
+            let _ = crate::vfs::dehydrate_rel(app, &meta.path);
+            let _ = crate::vfs::dehydrate_rel(app, &lrc_rel);
+        } else {
+            if let Ok(path) = store::sync_path(app, &meta.path) {
+                if path.is_file() {
+                    let _ = fs::remove_file(path);
+                }
+            }
+            if let Ok(path) = store::sync_path(app, &lrc_rel) {
+                if path.is_file() {
+                    let _ = fs::remove_file(path);
+                }
             }
         }
     }
@@ -1760,11 +1822,18 @@ pub fn music_cache_stats(app: AppHandle) -> Result<Value, String> {
         let Ok(meta) = fs::metadata(&path) else {
             continue;
         };
+        let on_disk = if crate::vfs::unified_storage_on_windows() {
+            crate::vfs::placeholder_on_disk_size(&path).unwrap_or(0)
+        } else {
+            meta.len()
+        };
         if name.to_lowercase().ends_with(".lrc") {
-            lyric_count += 1;
-        } else if is_audio_ext(&extension_of(&name)) && meta.len() > 0 {
+            if !crate::vfs::unified_storage_on_windows() || on_disk > 0 {
+                lyric_count += 1;
+            }
+        } else if is_audio_ext(&extension_of(&name)) && meta.len() > 0 && on_disk > 0 {
             audio_count += 1;
-            audio_bytes += meta.len();
+            audio_bytes += on_disk;
         }
     }
     Ok(json!({
@@ -1798,6 +1867,20 @@ pub fn music_cache_clear(app: AppHandle, keep_id: Option<String>) -> Result<Valu
         if keep_audio.as_deref() == Some(path.as_path())
             || keep_lrc.as_deref() == Some(path.as_path())
         {
+            continue;
+        }
+        if crate::vfs::unified_storage_on_windows() {
+            let len = crate::vfs::placeholder_on_disk_size(&path).unwrap_or(0);
+            if let Ok(rel) = path.strip_prefix(&dir) {
+                let rel = rel.to_string_lossy().replace('\\', "/");
+                let rel = format!("{MUSIC_DIR}/{rel}");
+                if crate::vfs::dehydrate_rel(&app, &rel).is_ok() {
+                    if len > 0 {
+                        removed_files += 1;
+                        removed_bytes += len;
+                    }
+                }
+            }
             continue;
         }
         let len = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
@@ -1931,7 +2014,12 @@ async fn music_get_lrc_inner(
     match baidu::read_bytes_remote(&app, &cfg, &rel).await {
         Ok(Some(bytes)) => {
             let text = decode_lrc_bytes(&bytes)?;
-            write_atomic(&lrc_file, text.as_bytes())?;
+            if crate::vfs::unified_storage_on_windows() {
+                let _ = crate::vfs::ensure_placeholder(app, &rel);
+                crate::vfs::notify_remote_change(app, &[rel.clone()]);
+            } else {
+                write_atomic(&lrc_file, text.as_bytes())?;
+            }
             let meta = LrcCacheMeta {
                 version: version.clone(),
                 cached_at: now_millis(),
@@ -2227,6 +2315,14 @@ fn handle_local_audio_protocol(
     raw_name: &str,
     request: &Request<Vec<u8>>,
 ) -> Response<Vec<u8>> {
+    if crate::vfs::unified_storage_on_windows() {
+        // 确保占位符存在；首次读取由 cfapi 按需水合。
+        if let Some(id) = raw_name.split('.').next() {
+            if let Some(audio_meta) = read_audio_meta(app, id) {
+                let _ = crate::vfs::ensure_placeholder(app, &audio_meta.path);
+            }
+        }
+    }
     let Some(id) = raw_name.split('.').next() else {
         return not_found_response();
     };

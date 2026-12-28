@@ -264,9 +264,10 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
     let show_item = MenuItem::with_id(app, "tray-show", "显示主窗口", true, None::<&str>)?;
+    let open_sync_item = MenuItem::with_id(app, "tray-open-sync", "打开同步文件夹", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, "tray-quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show_item, &separator, &quit_item])?;
+    let menu = Menu::with_items(app, &[&show_item, &open_sync_item, &separator, &quit_item])?;
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
@@ -279,6 +280,11 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     builder
         .on_menu_event(|app, event| match event.id().as_ref() {
             "tray-show" => show_main_window(app),
+            "tray-open-sync" => {
+                if let Err(err) = crate::vfs::vfs_open_folder(app.clone()) {
+                    eprintln!("打开同步文件夹失败：{err}");
+                }
+            }
             "tray-quit" => quit_app(app),
             _ => {}
         })

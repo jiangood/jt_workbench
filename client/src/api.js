@@ -183,6 +183,11 @@ export const api = {
     syncDiskInfo: () => invoke('sync_disk_info'),
     syncReadText: (path) => invoke('sync_disk_read_text', {path}),
     syncWriteText: (path, content) => invoke('sync_disk_write_text', {path, content}),
+    vfsStatus: () => invoke('vfs_status'),
+    vfsSetFolder: (folder) => invoke('vfs_set_folder', {folder: folder || null}),
+    vfsOpenFolder: () => invoke('vfs_open_folder'),
+    vfsRefresh: (rel = null) => invoke('vfs_refresh', {rel}),
+    vfsFreeSpace: (rel = null) => invoke('vfs_free_space', {rel}),
     appCacheStats: () => invoke('app_cache_stats'),
     appCacheClear: (keepMusicId = null) =>
         invoke('app_cache_clear', {keepMusicId: keepMusicId || null}),

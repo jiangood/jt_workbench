@@ -119,13 +119,18 @@ fn sync_root_from(base: &Path, app_name: &str) -> PathBuf {
     base.join(sanitize_dir_name(app_name))
 }
 
-/// 用户可见的本地同步盘根目录：`文档/<appName>/`，对应网盘 `/apps/<appName>/`。
-pub fn sync_root(app: &AppHandle) -> Result<PathBuf, String> {
+/// 默认同步文件夹根目录：`文档/<appName>/`，对应网盘 `/apps/<appName>/`。
+pub fn default_sync_root(app: &AppHandle) -> Result<PathBuf, String> {
     let base = sync_base_dir(app)?;
     let app_name = sync_project_name(app)?;
     let root = sync_root_from(&base, &app_name);
-    fs::create_dir_all(&root).map_err(|e| format!("创建本地同步盘目录失败：{e}"))?;
+    fs::create_dir_all(&root).map_err(|e| format!("创建同步文件夹目录失败：{e}"))?;
     Ok(root)
+}
+
+/// 用户可见的只读同步文件夹根目录（Windows 上为 cfapi 同步根，可配置路径）。
+pub fn sync_root(app: &AppHandle) -> Result<PathBuf, String> {
+    crate::vfs::sync_folder(app)
 }
 
 pub(crate) fn sync_path(app: &AppHandle, rel: &str) -> Result<PathBuf, String> {
@@ -134,6 +139,11 @@ pub(crate) fn sync_path(app: &AppHandle, rel: &str) -> Result<PathBuf, String> {
 }
 
 pub(crate) fn sync_write_bytes(app: &AppHandle, rel: &str, bytes: &[u8]) -> Result<(), String> {
+    if crate::vfs::unified_storage_on_windows() {
+        let _ = crate::vfs::ensure_placeholder(app, rel);
+        crate::vfs::notify_remote_change(app, &[rel.to_string()]);
+        return Ok(());
+    }
     let path = sync_path(app, rel)?;
     let parent = path.parent().ok_or_else(|| "本地同步盘路径无效".to_string())?;
     fs::create_dir_all(parent).map_err(|e| format!("创建本地同步盘目录失败：{e}"))?;
@@ -156,6 +166,10 @@ pub(crate) fn sync_write_bytes(app: &AppHandle, rel: &str, bytes: &[u8]) -> Resu
 }
 
 pub(crate) fn sync_copy_local_file(app: &AppHandle, rel: &str, source: &Path) -> Result<(), String> {
+    if crate::vfs::unified_storage_on_windows() {
+        crate::vfs::notify_remote_change(app, &[rel.to_string()]);
+        return Ok(());
+    }
     let bytes = fs::read(source).map_err(|e| format!("读取本地文件失败：{e}"))?;
     sync_write_bytes(app, rel, &bytes)
 }
@@ -171,6 +185,10 @@ pub(crate) fn sync_read_text(app: &AppHandle, rel: &str) -> Result<Option<String
 }
 
 pub(crate) fn sync_remove_path(app: &AppHandle, rel: &str) -> Result<(), String> {
+    if crate::vfs::unified_storage_on_windows() {
+        crate::vfs::notify_remote_change(app, &[rel.to_string()]);
+        return Ok(());
+    }
     let path = sync_path(app, rel)?;
     if path.is_dir() {
         fs::remove_dir_all(&path).map_err(|e| format!("删除本地同步盘目录失败：{e}"))?;
@@ -184,6 +202,12 @@ pub(crate) fn sync_move_path(app: &AppHandle, old_rel: &str, new_rel: &str) -> R
     let old_rel = crate::baidu::normalize_rel(old_rel, false)?;
     let new_rel = crate::baidu::normalize_rel(new_rel, false)?;
     if old_rel == new_rel {
+        return Ok(());
+    }
+    if crate::vfs::unified_storage_on_windows() {
+        crate::vfs::notify_remote_change(app, &[old_rel.clone()]);
+        let _ = crate::vfs::ensure_placeholder(app, &new_rel);
+        crate::vfs::notify_remote_change(app, &[new_rel]);
         return Ok(());
     }
     let old_path = sync_path(app, &old_rel)?;

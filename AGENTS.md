@@ -26,6 +26,7 @@
 ## 开发约定
 
 - 客户端 JSON 数据统一存百度网盘 `.db/`：笔记 `.db/笔记/index.json`、知识星球 `.db/知识星球/`、书籍进度 `.db/书籍/book-progress.json`、提醒 `.db/提醒/reminders.json`、鱼池 `.db/鱼池/stocks.json`；旧 `工作台数据/` 与 `*/.jt/` 路径仅作读取兼容迁移；本机只做缓存与离线兜底。
+- **Windows 同步文件夹（只读，常驻必开启）**：通过 Windows Cloud Files API（cfapi）注册同步根，默认 `文档/<appName>/`，可在设置中选择其他 NTFS 空目录（配置存本机 `vfs-config.json`），映射 `/apps/<appName>/` 并隐藏 `.db/`。同步文件夹是 Windows 端唯一本机文件存储，资源管理器与应用内播放/阅读都在读取时按需水合并下载，无启用/关闭开关；一律只读，写入只通过百度网盘或应用内百度 API 完成并刷新占位符，禁止直接 `fs::write` 占位符。Android 无 cfapi，继续使用应用数据目录内部缓存。
 - 客户端无账号体系，百度 OAuth 设备码授权；令牌/配置保存在本机应用数据目录，不写入网盘。
 - 配置来源二选一：本机模式（本地 key 配置）或服务端配置模式（从配置中心同步 appKey/secretKey/appName 并缓存本机，离线/服务端不可用时继续使用缓存；配置只下发应用配置，不托管/下发百度 refreshToken，每端仍各自设备码授权保存令牌）。服务端变更 `appName` 会改变网盘根目录 `/apps/<appName>`，客户端必须提示确认后才能切换，不得静默覆盖。
 - 分工红线：**服务端只做采集/定时任务与简单计算**；展示类计算在客户端（Rust/JS）完成。客户端行情请求优先放 Rust 侧（避免 WebView CORS/Referer 限制）。

@@ -25,6 +25,7 @@ import SwapHorizOutlinedIcon from '@mui/icons-material/SwapHorizOutlined';
 import SystemUpdateAltOutlinedIcon from '@mui/icons-material/SystemUpdateAltOutlined';
 import VisibilityOffOutlinedIcon from '@mui/icons-material/VisibilityOffOutlined';
 import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
+import {open as openDialog} from '@tauri-apps/plugin-dialog';
 import {check as checkDesktopUpdate} from '@tauri-apps/plugin-updater';
 import {canInstall, install as installAndroidApk, requestInstallPermission} from 'tauri-plugin-android-installer-api';
 import {api, errorText} from '../api.js';
@@ -216,7 +217,8 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
         cacheBytes: 0,
         updateBytes: 0,
     });
-    const [syncInfo, setSyncInfo] = useState({rootPath: '', appName: ''});
+    const [syncInfo, setSyncInfo] = useState({rootPath: '', appName: '', folderPath: '', state: 'starting', message: ''});
+    const [vfsBusy, setVfsBusy] = useState('');
     const [cacheClearOpen, setCacheClearOpen] = useState(false);
     const [cacheClearing, setCacheClearing] = useState(false);
     const [allCacheClearOpen, setAllCacheClearOpen] = useState(false);
@@ -252,10 +254,11 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
     };
 
     const refreshCacheStats = useCallback(async () => {
-        const [musicResult, appResult, syncResult] = await Promise.allSettled([
+        const [musicResult, appResult, syncResult, vfsResult] = await Promise.allSettled([
             api.musicCacheStats(),
             api.appCacheStats(),
             api.syncDiskInfo(),
+            api.vfsStatus(),
         ]);
         if (musicResult.status === 'fulfilled') {
             const stats = musicResult.value;
@@ -276,12 +279,95 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
             });
         }
         if (syncResult.status === 'fulfilled') {
-            setSyncInfo({
+            setSyncInfo((previous) => ({
+                ...previous,
                 rootPath: String(syncResult.value?.rootPath || ''),
                 appName: String(syncResult.value?.appName || ''),
-            });
+            }));
+        }
+        if (vfsResult.status === 'fulfilled') {
+            const info = vfsResult.value || {};
+            setSyncInfo((previous) => ({
+                ...previous,
+                rootPath: String(info.rootPath || previous.rootPath || ''),
+                appName: String(info.appName || previous.appName || ''),
+                folderPath: String(info.folderPath || ''),
+                supported: !!info.supported,
+                state: String(info.state || 'starting'),
+                message: String(info.message || ''),
+            }));
         }
     }, []);
+
+    const chooseSyncFolder = async () => {
+        if (vfsBusy) return;
+        try {
+            const selected = await openDialog({
+                directory: true,
+                multiple: false,
+                defaultPath: syncInfo.folderPath || undefined,
+            });
+            if (!selected || Array.isArray(selected)) return;
+            setVfsBusy('folder');
+            await api.vfsSetFolder(selected);
+            await refreshCacheStats();
+            setMessage(`同步文件夹已切换到 ${selected}`);
+        } catch (err) {
+            setMessage(`切换同步文件夹失败：${errorText(err)}`);
+        } finally {
+            setVfsBusy('');
+        }
+    };
+
+    const resetSyncFolder = async () => {
+        if (vfsBusy) return;
+        setVfsBusy('reset');
+        try {
+            await api.vfsSetFolder(null);
+            await refreshCacheStats();
+            setMessage('同步文件夹已恢复默认位置');
+        } catch (err) {
+            setMessage(`恢复默认同步文件夹失败：${errorText(err)}`);
+        } finally {
+            setVfsBusy('');
+        }
+    };
+
+    const openSyncFolder = async () => {
+        try {
+            await api.vfsOpenFolder();
+        } catch (err) {
+            setMessage(`打开同步文件夹失败：${errorText(err)}`);
+        }
+    };
+
+    const refreshSyncFolder = async () => {
+        if (vfsBusy) return;
+        setVfsBusy('refresh');
+        try {
+            await api.vfsRefresh();
+            await refreshCacheStats();
+            setMessage('已刷新同步文件夹元数据');
+        } catch (err) {
+            setMessage(`刷新同步文件夹失败：${errorText(err)}`);
+        } finally {
+            setVfsBusy('');
+        }
+    };
+
+    const freeSyncSpace = async () => {
+        if (vfsBusy) return;
+        setVfsBusy('free');
+        try {
+            const result = await api.vfsFreeSpace();
+            await refreshCacheStats();
+            setMessage(`已释放同步文件夹空间 ${formatBytes(Number(result?.bytes) || 0)}`);
+        } catch (err) {
+            setMessage(`释放同步文件夹空间失败：${errorText(err)}`);
+        } finally {
+            setVfsBusy('');
+        }
+    };
 
     useEffect(() => {
         setForm({
@@ -1168,27 +1254,64 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
             ) : null}
 
             <section className="settings-group" aria-labelledby="settings-storage-title">
-                <h3 className="settings-group-title" id="settings-storage-title">本地同步盘与缓存</h3>
+                <h3 className="settings-group-title" id="settings-storage-title">同步文件夹与缓存</h3>
                 <div className="settings-card">
                     <SettingRow
                         icon={FolderOutlinedIcon}
                         tone="info"
-                        title="本地同步盘"
-                        description={syncInfo.rootPath || '文档/<产品名称>'}
+                        title="同步文件夹（只读）"
+                        description={syncInfo.folderPath || syncInfo.rootPath || '文档/<产品名称>'}
                     >
-                        <span className="settings-value">对应网盘 /apps/{readonlyAppName}</span>
+                        <span className="settings-value">
+                            {syncInfo.supported
+                                ? (syncInfo.state === 'connected'
+                                    ? '已连接'
+                                    : syncInfo.state === 'error' ? '异常' : '启动中…')
+                                : '仅 Windows 启用'}
+                        </span>
                     </SettingRow>
+                    {syncInfo.supported && syncInfo.message ? (
+                        <div className={`settings-inline-note${syncInfo.state === 'error' ? ' error' : ''}`} role="status">
+                            {syncInfo.message}
+                        </div>
+                    ) : null}
+                    <SettingRow
+                        icon={CloudDoneOutlinedIcon}
+                        title="网盘根目录"
+                        description="同步文件夹始终开启，只读；写入请通过百度网盘或应用内操作"
+                    >
+                        <span className="settings-value">/apps/{readonlyAppName}</span>
+                    </SettingRow>
+                    {syncInfo.supported ? (
+                        <div className="settings-card-actions">
+                            <Button variant="outlined" size="small" onClick={chooseSyncFolder} disabled={!!vfsBusy}>
+                                {vfsBusy === 'folder' ? '切换中…' : '选择文件夹'}
+                            </Button>
+                            <Button variant="text" size="small" onClick={resetSyncFolder} disabled={!!vfsBusy}>
+                                恢复默认位置
+                            </Button>
+                            <Button variant="outlined" size="small" onClick={openSyncFolder}>
+                                打开文件夹
+                            </Button>
+                            <Button variant="outlined" size="small" onClick={refreshSyncFolder} disabled={!!vfsBusy}>
+                                {vfsBusy === 'refresh' ? '刷新中…' : '刷新'}
+                            </Button>
+                            <Button variant="outlined" size="small" onClick={freeSyncSpace} disabled={!!vfsBusy}>
+                                {vfsBusy === 'free' ? '释放中…' : '释放空间'}
+                            </Button>
+                        </div>
+                    ) : null}
                     <SettingRow
                         icon={MusicNoteOutlinedIcon}
-                        title="本地音乐文件"
-                        description={`${cacheStats.audioCount} 首 · 按需保存，不自动清理`}
+                        title="同步文件夹音乐占用"
+                        description={`${cacheStats.audioCount} 首 · 已下载到本机的文件占用`}
                     >
                         <span className="settings-value">{formatBytes(cacheStats.audioBytes)}</span>
                     </SettingRow>
                     <SettingRow
                         icon={SubtitlesOutlinedIcon}
-                        title="本地歌词文件"
-                        description="随音乐保存在本地同步盘"
+                        title="已下载歌词"
+                        description="随音乐保存在同步文件夹"
                     >
                         <span className="settings-value">{cacheStats.lyricCount} 份</span>
                     </SettingRow>
@@ -1216,11 +1339,11 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                             onClick={() => setCacheClearOpen(true)}
                             disabled={cacheClearing || allCacheClearing || !hasCache}
                         >
-                            {cacheClearing ? '清理中…' : '清理本地音乐文件'}
+                            {cacheClearing ? '清理中…' : '释放音乐本地内容'}
                         </Button>
                         {onNavigate ? (
                             <Button variant="text" size="small" onClick={() => onNavigate('books')}>
-                                管理本地书籍文件
+                                管理本地书籍
                             </Button>
                         ) : null}
                         {activeTrackId ? (
@@ -1229,7 +1352,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                     </div>
                 </div>
                 <p className="settings-footnote">
-                    网盘 <code>/apps/{readonlyAppName}/</code> 是数据真源，音乐、书籍、笔记按需下载到本地同步盘（<code>{syncInfo.rootPath || '文档/<产品名称>'}</code>）并保留，不再自动淘汰；清理界面/更新缓存不会删除本地同步盘文件。
+                    网盘 <code>/apps/{readonlyAppName}/</code> 是唯一数据源；Windows 上同步文件夹（<code>{syncInfo.folderPath || syncInfo.rootPath || '文档/<产品名称>'}</code>）是唯一本机文件存储，应用播放/阅读和资源管理器打开都按需下载到该目录，写入只通过百度网盘或应用内操作；释放空间只会让本地文件恢复为云端占位符。
                 </p>
             </section>
 

@@ -14,6 +14,7 @@ mod task_service;
 mod tts_service;
 mod update;
 mod update_service;
+mod vfs;
 mod zsxq;
 mod zsxq_login;
 mod audio_engine;
@@ -106,6 +107,8 @@ pub fn run() {
             tasks::init(app.handle());
             // Windows 端恢复托盘模式偏好并创建系统托盘图标；开机自启动且开启静默启动时隐藏主窗口。
             desktop::setup(app.handle());
+            // Windows 端常驻启用只读同步文件夹（cfapi）。
+            vfs::setup(app.handle());
             // 高 DPI / 小屏幕下限制初始窗口不超过屏幕工作区，避免窗口底部超出可见范围。
             #[cfg(desktop)]
             {
@@ -145,6 +148,11 @@ pub fn run() {
             store::sync_disk_info,
             store::sync_disk_read_text,
             store::sync_disk_write_text,
+            vfs::vfs_status,
+            vfs::vfs_set_folder,
+            vfs::vfs_open_folder,
+            vfs::vfs_refresh,
+            vfs::vfs_free_space,
             cache::app_cache_stats,
             cache::app_cache_clear,
             stock::stock_quotes,

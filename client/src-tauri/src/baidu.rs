@@ -190,7 +190,11 @@ pub fn save_config(app: AppHandle, payload: ConfigInput) -> Result<Value, String
     if old_effective.app_key.trim() != new_effective.app_key.trim() {
         let _ = store::clear_token(&app);
     }
+    let app_name_changed = old_effective.app_name.trim() != new_effective.app_name.trim();
     store::save_config(&app, &cfg)?;
+    if app_name_changed {
+        crate::vfs::on_config_changed(&app);
+    }
     status_value(&app)
 }
 
@@ -326,7 +330,11 @@ pub async fn server_config_sync(
     if old_effective.app_key.trim() != new_effective.app_key.trim() {
         let _ = store::clear_token(&app);
     }
+    let app_name_changed = old_effective.app_name.trim() != new_effective.app_name.trim();
     store::save_config(&app, &cfg)?;
+    if app_name_changed {
+        crate::vfs::on_config_changed(&app);
+    }
     let mut result = status_value(&app)?;
     result["status"] = json!("ok");
     Ok(result)
@@ -348,7 +356,11 @@ pub fn set_config_source(app: AppHandle, mode: String) -> Result<Value, String> 
     if old_effective.app_key.trim() != new_effective.app_key.trim() {
         let _ = store::clear_token(&app);
     }
+    let app_name_changed = old_effective.app_name.trim() != new_effective.app_name.trim();
     store::save_config(&app, &cfg)?;
+    if app_name_changed {
+        crate::vfs::on_config_changed(&app);
+    }
     status_value(&app)
 }
 
@@ -823,6 +835,31 @@ pub async fn baidu_list_dir(app: AppHandle, dir: String) -> Result<Value, String
         da.cmp(&db).then(na.cmp(&nb))
     });
     Ok(Value::Array(items))
+}
+
+/// 同步文件夹占位符创建时按名称查询网盘条目（可在同步/阻塞线程调用）。
+#[cfg(target_os = "windows")]
+pub(crate) fn baidu_list_dir_entry_blocking(
+    app: &AppHandle,
+    dir: &str,
+    name: &str,
+) -> Result<Option<Value>, String> {
+    let app = app.clone();
+    let dir = dir.to_string();
+    let name = name.to_string();
+    std::thread::spawn(move || {
+        let listed = tauri::async_runtime::block_on(baidu_list_dir(app, dir))?;
+        Ok(listed
+            .as_array()
+            .and_then(|items| {
+                items
+                    .iter()
+                    .find(|item| item.get("name").and_then(Value::as_str) == Some(name.as_str()))
+                    .cloned()
+            }))
+    })
+    .join()
+    .map_err(|_| "查询网盘目录线程异常".to_string())?
 }
 
 async fn create_remote_dir(app: &AppHandle, remote: &str) -> Result<(), String> {

@@ -209,6 +209,12 @@ fn write_local_cover(app: &AppHandle, id: &str, version: &str, bytes: &[u8]) -> 
     if normalized.is_empty() {
         return Err("书籍版本无效".into());
     }
+    if crate::vfs::unified_storage_on_windows() {
+        let rel = cover_remote_rel(id, normalized);
+        let _ = crate::vfs::ensure_placeholder(app, &rel);
+        crate::vfs::notify_remote_change(app, &[rel]);
+        return Ok(());
+    }
     write_atomic(&cover_file(app, id, normalized)?, bytes)
 }
 
@@ -737,6 +743,12 @@ async fn ensure_book_cache_file(
     if normalized_version.is_empty() {
         return Err("书籍版本无效".into());
     }
+    if crate::vfs::unified_storage_on_windows() {
+        let file = crate::vfs::ensure_placeholder(app, &rel)?;
+        let size = fs::metadata(&file).map(|meta| meta.len()).unwrap_or(0);
+        write_cache_meta(app, &id, &format, &rel, &normalized_version, size)?;
+        return Ok((file, format, false));
+    }
     let file = store::sync_path(app, &rel)?;
     let meta = read_meta(app, &id);
     let cache_current = meta
@@ -901,7 +913,12 @@ pub async fn book_get_file(
                 return Err("已取消下载".into());
             }
         }
-        let bytes = fs::read(&file_path).map_err(|e| format!("读取书籍文件失败：{e}"))?;
+        let read_path = file_path.clone();
+        let bytes = tauri::async_runtime::spawn_blocking(move || {
+            fs::read(&read_path).map_err(|e| format!("读取书籍文件失败：{e}"))
+        })
+        .await
+        .map_err(|e| format!("读取书籍文件失败：{e}"))??;
         if temp {
             let _ = fs::remove_file(&file_path);
         }
@@ -955,6 +972,15 @@ pub async fn book_cache_file(
             Some(&task),
         )
         .await?;
+        if crate::vfs::unified_storage_on_windows() {
+            let rel = validate_book_path(&path)?.0;
+            let app_for_hydrate = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                crate::vfs::hydrate_rel(&app_for_hydrate, &rel)
+            })
+            .await
+            .map_err(|e| format!("下载书籍到同步文件夹失败：{e}"))??;
+        }
         let size = fs::metadata(&file_path)
             .map(|meta| meta.len())
             .map_err(|e| format!("读取书籍缓存失败：{e}"))?;
@@ -1055,7 +1081,11 @@ fn remove_cache_files(app: &AppHandle, id: &str, rel: Option<&str>) -> Result<()
         .or_else(|| read_meta(app, &id).map(|meta| meta.path.trim().to_string()))
         .filter(|value| !value.is_empty());
     if let Some(rel) = target_rel {
-        store::sync_remove_path(app, &rel)?;
+        if crate::vfs::unified_storage_on_windows() {
+            crate::vfs::dehydrate_rel(app, &rel)?;
+        } else {
+            store::sync_remove_path(app, &rel)?;
+        }
     }
     let meta = meta_file(app, &id)?;
     if meta.is_file() {
@@ -1065,6 +1095,9 @@ fn remove_cache_files(app: &AppHandle, id: &str, rel: Option<&str>) -> Result<()
 }
 
 fn remove_local_cover_files(app: &AppHandle, id: &str) {
+    if crate::vfs::unified_storage_on_windows() {
+        return;
+    }
     let Ok(covers) = store::sync_path(app, COVERS_DIR) else {
         return;
     };

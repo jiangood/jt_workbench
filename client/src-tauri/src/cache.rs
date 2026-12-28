@@ -26,8 +26,15 @@ fn dir_stats(path: &Path) -> (u64, u64) {
             bytes += child_bytes;
             files += child_files;
         } else if meta.is_file() {
-            bytes += meta.len();
-            files += 1;
+            let size = if crate::vfs::unified_storage_on_windows() {
+                crate::vfs::placeholder_on_disk_size(&entry_path).unwrap_or(0)
+            } else {
+                meta.len()
+            };
+            if size > 0 {
+                bytes += size;
+                files += 1;
+            }
         }
     }
     (bytes, files)
