@@ -20,6 +20,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import PdfWorker from '../pdfWorker.js?worker';
 import {api, errorText} from '../api.js';
 import {ReaderSpeechMiniBar} from './SpeechPlayerUi.jsx';
+import {createPdfStage} from '../pdfStage.js';
 import {useAndroidBack} from '../useAndroidBack.js';
 import {domRangeForTextOffsets, speechChunksForDom, speechSupported} from '../speech.js';
 import {startBookSpeech, toggleSpeechPlayback, useSpeechPlayer} from '../speechPlayer.js';
@@ -112,14 +113,6 @@ function themeStyle(theme) {
         '--reader-accent-soft': theme.accentSoft || 'rgba(31, 111, 84, 0.16)',
     };
 }
-function pdfStageWidthFor(width) {
-    const available = Math.max(240, Number(width) || 800);
-    const desktop = typeof window !== 'undefined' && (window.innerWidth || 0) > 760;
-    const gutter = desktop ? 48 : 16;
-    const maxWidth = desktop ? 980 : 1200;
-    return Math.max(240, Math.min(maxWidth, available - gutter));
-}
-
 function ReaderLoading({text}) {
     return (
         <div className="reader-state">
@@ -142,8 +135,60 @@ function ReaderError({error, onRetry, onClose}) {
     );
 }
 
-function AppearancePanel({prefs, onChange, onClose}) {
+function AppearancePanel({prefs, onChange, onClose, isPdf, pdfZoom, onPdfZoomChange}) {
     const set = (patch) => onChange({...prefs, ...patch});
+    if (isPdf) {
+        const zoom = clamp(Number(pdfZoom) || 1, 1, 3);
+        const zoomPct = Math.round(zoom * 100);
+        const fit = prefs.pdfFit === 'page' ? 'page' : 'width';
+        return (
+            <div className="reader-appearance">
+                <div className="reader-appearance-header">
+                    <div className="reader-appearance-title">PDF 排版</div>
+                    <Button size="small" color="inherit" onClick={onClose}>完成</Button>
+                </div>
+
+                <div className="reader-setting-group">
+                    <div className="reader-setting-label">页面适配</div>
+                    <div className="reader-choice-row">
+                        <button type="button" className={`reader-choice ${fit === 'width' ? 'active' : ''}`}
+                            onClick={() => set({pdfFit: 'width'})}>适应宽度</button>
+                        <button type="button" className={`reader-choice ${fit === 'page' ? 'active' : ''}`}
+                            onClick={() => set({pdfFit: 'page'})}>适应整页</button>
+                    </div>
+                </div>
+
+                <div className="reader-setting-group">
+                    <div className="reader-setting-label">缩放 <span className="reader-setting-value">{zoomPct}%</span></div>
+                    <div className="reader-font-size-row">
+                        <IconButton size="small" onClick={() => onPdfZoomChange(clamp(zoom - 0.1, 1, 3))} aria-label="缩小">
+                            <span style={{fontSize: 20, fontWeight: 700}}>−</span>
+                        </IconButton>
+                        <Slider
+                            size="small"
+                            min={1}
+                            max={3}
+                            step={0.05}
+                            value={zoom}
+                            onChange={(_, v) => onPdfZoomChange(v)}
+                            aria-label="PDF 缩放"
+                        />
+                        <IconButton size="small" onClick={() => onPdfZoomChange(clamp(zoom + 0.1, 1, 3))} aria-label="放大">
+                            <span style={{fontSize: 20, fontWeight: 700}}>+</span>
+                        </IconButton>
+                    </div>
+                    <div className="reader-setting-hint">页面内双指捏合缩放，双击快速放大 / 还原。</div>
+                </div>
+
+                <div className="reader-setting-actions">
+                    <Button size="small" color="inherit" onClick={() => {
+                        onChange({...prefs, pdfFit: 'width'});
+                        onPdfZoomChange(1);
+                    }}>恢复默认</Button>
+                </div>
+            </div>
+        );
+    }
     return (
         <div className="reader-appearance">
             <div className="reader-appearance-header">
@@ -240,7 +285,11 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
     const prefsRef = useRef(prefs);
     useEffect(() => { prefsRef.current = prefs; }, [prefs]);
     const persistPrefs = useCallback((next) => {
-        const normalized = {...normalizeReaderPrefs(next), flow: next?.flow === 'scrolled' ? 'scrolled' : 'paginated'};
+        const normalized = {
+            ...normalizeReaderPrefs(next),
+            flow: next?.flow === 'scrolled' ? 'scrolled' : 'paginated',
+            pdfFit: next?.pdfFit === 'page' ? 'page' : 'width',
+        };
         setPrefs(normalized);
         try { localStorage.setItem(READER_PREFS_CACHE, JSON.stringify(normalized)); } catch { /* ignore */ }
     }, []);
@@ -518,13 +567,90 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
         try { viewRef.current?.goToFraction?.(clamp(frac, 0, 1)); } catch {}
     }, []);
 
-    // --- PDF (pdf.js kernel, same as Readest uses) ---
+    // --- PDF (pdf.js + stable slot stage) ---
     const [pdfNumPages, setPdfNumPages] = useState(0);
     const [pdfPage, setPdfPage] = useState(1);
-    const pdfPagesRef = useRef([]); // {page, canvas}
+    const [pdfZoom, setPdfZoom] = useState(1);
+    const [pdfCompact, setPdfCompact] = useState(() => (
+        typeof window !== 'undefined'
+        && !!window.matchMedia?.('(max-width: 760px), (pointer: coarse)').matches
+    ));
+    const [pdfChromeHidden, setPdfChromeHidden] = useState(false);
+    const [pdfPinchPreview, setPdfPinchPreview] = useState(0);
+
+    const pdfStageRef = useRef(null);
+    const pdfPageRef = useRef(1);
+    const pdfZoomRef = useRef(1);
+    const pdfFitRef = useRef(prefs.pdfFit === 'page' ? 'page' : 'width');
+    const pdfCompactRef = useRef(pdfCompact);
+    const pdfPendingOpenRef = useRef(null);
+    const reportProgressRef = useRef(reportProgress);
+    const applyPdfZoomRef = useRef(null);
+
+    useEffect(() => { reportProgressRef.current = reportProgress; }, [reportProgress]);
+    useEffect(() => { pdfPageRef.current = pdfPage; }, [pdfPage]);
 
     useEffect(() => {
-        if (!isPdf) return;
+        if (typeof window === 'undefined' || !window.matchMedia) return undefined;
+        const query = window.matchMedia('(max-width: 760px), (pointer: coarse)');
+        const update = () => setPdfCompact(!!query.matches);
+        update();
+        query.addEventListener?.('change', update);
+        return () => query.removeEventListener?.('change', update);
+    }, []);
+
+    useEffect(() => {
+        pdfCompactRef.current = pdfCompact;
+        pdfStageRef.current?.setCompact(pdfCompact);
+    }, [pdfCompact]);
+
+    useEffect(() => {
+        const fit = prefs.pdfFit === 'page' ? 'page' : 'width';
+        pdfFitRef.current = fit;
+        pdfStageRef.current?.setFit(fit);
+    }, [prefs.pdfFit]);
+
+    // 稳定渲染舞台：一次创建并常驻，打开/关闭文档只切换内容，不随页面/缩放重建
+    useEffect(() => {
+        if (!isPdf || error) return undefined;
+        const host = pdfCanvasHostRef.current;
+        if (!host) return undefined;
+        const stage = createPdfStage(host, {
+            fit: pdfFitRef.current,
+            zoom: pdfZoomRef.current,
+            compact: pdfCompactRef.current,
+            onPageChange: (page, pct) => {
+                pdfPageRef.current = page;
+                setPdfPage(page);
+                const clean = safeProgress(pct);
+                progressRef.current = clean;
+                setProgress(clean);
+                reportProgressRef.current?.({
+                    progress: clean,
+                    readCfi: `#page=${page}`,
+                    readChapter: `第 ${page} 页`,
+                });
+            },
+        });
+        pdfStageRef.current = stage;
+        return () => {
+            pdfPendingOpenRef.current = null;
+            try { stage.dispose(); } catch { /* ignore */ }
+            if (pdfStageRef.current === stage) pdfStageRef.current = null;
+        };
+    }, [isPdf, error]);
+
+    const applyPdfZoom = useCallback((value, clientX, clientY) => {
+        const next = clamp(Number(value) || 1, 1, 3);
+        const stage = pdfStageRef.current;
+        const applied = stage ? stage.setZoom(next, clientX, clientY) : Math.round(next * 100) / 100;
+        pdfZoomRef.current = applied;
+        setPdfZoom(applied);
+    }, []);
+    useEffect(() => { applyPdfZoomRef.current = applyPdfZoom; }, [applyPdfZoom]);
+
+    useEffect(() => {
+        if (!isPdf) return undefined;
         let cancelled = false;
         let loadingTask = null;
         async function openPdf() {
@@ -532,7 +658,14 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
             setError('');
             setPdfNumPages(0);
             setPdfPage(1);
+            pdfPageRef.current = 1;
+            setPdfZoom(1);
+            pdfZoomRef.current = 1;
+            setPdfChromeHidden(false);
+            setPdfPinchPreview(0);
+            pdfPendingOpenRef.current = null;
             try {
+                try { pdfStageRef.current?.clear?.(); } catch { /* ignore */ }
                 const bytes = await api.bookGetFile(book.id, book.path, book.version, book.format);
                 if (cancelled) return;
                 loadingTask = pdfjsLib.getDocument({data: bytes.slice ? bytes.slice(0) : bytes});
@@ -569,10 +702,13 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
                 const initial = cfiPageMatch
                     ? clamp(Number(cfiPageMatch[1]), 1, doc.numPages)
                     : Math.max(1, Math.min(doc.numPages, Math.round(((Number(book?.progress) || 0) / 100) * doc.numPages) || 1));
+                const initialPct = safeProgress((initial / Math.max(1, doc.numPages)) * 100);
+                progressRef.current = initialPct;
+                setProgress(initialPct);
+                pdfPageRef.current = initial;
                 setPdfPage(initial);
+                pdfPendingOpenRef.current = {doc, page: initial};
                 if (!cancelled) setLoading(false);
-                // render after state settles
-                requestAnimationFrame(() => { if (!cancelled) renderPdfPagesRef.current?.(doc, initial); });
             } catch (err) {
                 if (!cancelled) { setError(errorText(err)); setLoading(false); }
             }
@@ -580,113 +716,165 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
         openPdf();
         return () => {
             cancelled = true;
+            pdfPendingOpenRef.current = null;
             try { loadingTask?.destroy?.(); } catch {}
+            try { pdfStageRef.current?.clear?.(); } catch {}
             try { pdfDocRef.current?.destroy?.(); } catch {}
             pdfDocRef.current = null;
         };
     }, [isPdf, book?.id, book?.version, reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-    const renderPdfPagesRef = useRef(null);
-    const renderPdfPages = useCallback(async (doc, aroundPage) => {
-        const host = pdfCanvasHostRef.current;
-        if (!host || !doc) return;
-        host.innerHTML = '';
-        pdfPagesRef.current = [];
-        const width = pdfStageWidthFor(host.clientWidth || 800);
-        // Render pages in a window for performance (around current page) but also allow scroll
-        const total = doc.numPages;
-        const start = Math.max(1, (aroundPage || 1) - 2);
-        const end = Math.min(total, (aroundPage || 1) + 8);
-        for (let i = start; i <= end; i++) {
-            if (!mountedRef.current || pdfDocRef.current !== doc) return;
-            try {
-                const page = await doc.getPage(i);
-                const base = page.getViewport({scale: 1});
-                const scale = width / base.width;
-                const viewport = page.getViewport({scale});
-                const wrap = document.createElement('div');
-                wrap.className = 'pdf-page-wrap';
-                wrap.dataset.page = String(i);
-                wrap.style.width = `${viewport.width}px`;
-                wrap.style.height = `${viewport.height}px`;
-                const canvas = document.createElement('canvas');
-                canvas.width = Math.floor(viewport.width * (window.devicePixelRatio || 1));
-                canvas.height = Math.floor(viewport.height * (window.devicePixelRatio || 1));
-                canvas.style.width = `${viewport.width}px`;
-                canvas.style.height = `${viewport.height}px`;
-                const ctx = canvas.getContext('2d');
-                ctx.scale(window.devicePixelRatio || 1, window.devicePixelRatio || 1);
-                wrap.appendChild(canvas);
-                host.appendChild(wrap);
-                pdfPagesRef.current.push({page: i, el: wrap});
-                await page.render({canvasContext: ctx, viewport}).promise;
-            } catch {
-                /* skip broken page */
-            }
-        }
-        // scroll to target page
-        const target = host.querySelector(`[data-page="${aroundPage}"]`);
-        if (target) target.scrollIntoView({block: 'start'});
-    }, []);
-    renderPdfPagesRef.current = renderPdfPages;
+    // 等视图真正显示后再建立页面占位，避免隐藏状态下量到 0 宽度
+    useEffect(() => {
+        if (!isPdf || loading || error) return;
+        const pending = pdfPendingOpenRef.current;
+        if (!pending || pending.doc !== pdfDocRef.current) return;
+        pdfPendingOpenRef.current = null;
+        const stage = pdfStageRef.current;
+        if (!stage) return;
+        stage.configure({
+            fit: pdfFitRef.current,
+            zoom: pdfZoomRef.current,
+            compact: pdfCompactRef.current,
+        });
+        stage.open(pending.doc, pending.page).catch((err) => {
+            console.warn('PDF 渲染初始化失败', err);
+        });
+    }, [isPdf, loading, error, pdfCompact]);
 
     const pdfGoToPage = useCallback((pageNum) => {
-        const doc = pdfDocRef.current;
-        if (!doc) return;
-        const p = clamp(Math.round(pageNum), 1, doc.numPages || 1);
-        setPdfPage(p);
-        const host = pdfCanvasHostRef.current;
-        const existing = host?.querySelector(`[data-page="${p}"]`);
-        if (existing) { existing.scrollIntoView({behavior: 'smooth', block: 'start'}); return; }
-        renderPdfPages(doc, p);
-    }, [renderPdfPages]);
+        const stage = pdfStageRef.current;
+        if (!stage) return;
+        stage.goToPage(pageNum);
+    }, []);
 
-    // Update PDF progress on scroll
+    // 手机端手势：双指缩放预览、双指松开后统一应用；双击快速放大/还原；单击显隐工具栏
     useEffect(() => {
-        if (!isPdf) return;
+        if (!isPdf) return undefined;
         const host = pdfCanvasHostRef.current;
-        if (!host) return;
-        let raf = 0;
-        const onScroll = () => {
-            if (raf) return;
-            raf = requestAnimationFrame(() => {
-                raf = 0;
-                const wraps = Array.from(host.querySelectorAll('[data-page]'));
-                if (!wraps.length) return;
-                const hostRect = host.getBoundingClientRect();
-                const mid = hostRect.top + hostRect.height * 0.3;
-                let current = Number(wraps[0].dataset.page) || 1;
-                for (const w of wraps) {
-                    const r = w.getBoundingClientRect();
-                    if (r.top <= mid && r.bottom >= mid) { current = Number(w.dataset.page) || current; break; }
-                    if (r.top < mid) current = Number(w.dataset.page) || current;
-                }
-                const total = pdfDocRef.current?.numPages || pdfNumPages || 1;
-                setPdfPage(current);
-                const pct = safeProgress((current / Math.max(1, total)) * 100);
-                progressRef.current = pct;
-                setProgress(pct);
-                reportProgress({progress: pct, readCfi: `#page=${current}`, readChapter: `第 ${current} 页`});
+        if (!host) return undefined;
+        let pinching = false;
+        let pinchStartDistance = 1;
+        let pinchStartZoom = 1;
+        let pinchZoom = 1;
+        let lastCx = 0;
+        let lastCy = 0;
+        let singleStart = null;
+        let lastTap = null;
+        let tapTimer = 0;
+        let previewRaf = 0;
+        let previewValue = 0;
+        const distance = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+        const publishPreview = (value) => {
+            previewValue = value;
+            if (previewRaf) return;
+            previewRaf = requestAnimationFrame(() => {
+                previewRaf = 0;
+                setPdfPinchPreview(previewValue);
             });
         };
-        host.addEventListener('scroll', onScroll, {passive: true});
-        return () => { host.removeEventListener('scroll', onScroll); if (raf) cancelAnimationFrame(raf); };
-    }, [isPdf, pdfNumPages, loading, reportProgress]);
-
-    // When settings open on PDF, re-render to apply width? width is responsive; no-op.
-    useEffect(() => {
-        if (!isPdf || !pdfDocRef.current || loading) return;
-        // rerender on resize
-        const host = pdfCanvasHostRef.current;
-        if (!host) return;
-        let t = 0;
-        const ro = new ResizeObserver(() => {
-            clearTimeout(t);
-            t = setTimeout(() => { if (pdfDocRef.current) renderPdfPages(pdfDocRef.current, pdfPage); }, 250);
-        });
-        ro.observe(host);
-        return () => { clearTimeout(t); ro.disconnect(); };
-    }, [isPdf, loading, pdfPage, renderPdfPages]);
+        const clearTapTimer = () => {
+            if (tapTimer) {
+                window.clearTimeout(tapTimer);
+                tapTimer = 0;
+            }
+        };
+        const onTouchStart = (event) => {
+            if (!pdfStageRef.current?.hasDocument?.()) return;
+            if (event.touches.length === 2) {
+                clearTapTimer();
+                singleStart = null;
+                lastTap = null;
+                pinching = true;
+                pinchStartDistance = Math.max(1, distance(event.touches[0], event.touches[1]));
+                pinchStartZoom = pdfZoomRef.current;
+                pinchZoom = pinchStartZoom;
+                lastCx = (event.touches[0].clientX + event.touches[1].clientX) / 2;
+                lastCy = (event.touches[0].clientY + event.touches[1].clientY) / 2;
+                publishPreview(pinchZoom);
+                if (event.cancelable) event.preventDefault();
+                return;
+            }
+            if (event.touches.length === 1 && !pinching) {
+                clearTapTimer();
+                const touch = event.touches[0];
+                singleStart = {x: touch.clientX, y: touch.clientY, time: Date.now()};
+            }
+        };
+        const onTouchMove = (event) => {
+            if (pinching && event.touches.length >= 2) {
+                if (event.cancelable) event.preventDefault();
+                const ratio = distance(event.touches[0], event.touches[1]) / pinchStartDistance;
+                pinchZoom = clamp(pinchStartZoom * ratio, 1, 3);
+                lastCx = (event.touches[0].clientX + event.touches[1].clientX) / 2;
+                lastCy = (event.touches[0].clientY + event.touches[1].clientY) / 2;
+                publishPreview(pinchZoom);
+                return;
+            }
+            if (singleStart && event.touches.length === 1) {
+                const touch = event.touches[0];
+                if (Math.hypot(touch.clientX - singleStart.x, touch.clientY - singleStart.y) > 10) {
+                    singleStart = null;
+                    clearTapTimer();
+                    lastTap = null;
+                }
+            }
+        };
+        const finishPinch = () => {
+            const nextZoom = pinchZoom;
+            pinching = false;
+            publishPreview(0);
+            const current = pdfStageRef.current?.getZoom?.() ?? pdfZoomRef.current;
+            if (Math.abs(nextZoom - current) > 0.02) {
+                applyPdfZoomRef.current?.(nextZoom, lastCx, lastCy);
+            }
+        };
+        const onTouchEnd = (event) => {
+            if (pinching) {
+                if (event.touches.length < 2) finishPinch();
+                return;
+            }
+            if (event.touches.length > 0 || !singleStart || !event.changedTouches?.[0]) return;
+            const touch = event.changedTouches[0];
+            const moved = Math.hypot(touch.clientX - singleStart.x, touch.clientY - singleStart.y);
+            const elapsed = Date.now() - singleStart.time;
+            singleStart = null;
+            if (moved > 12 || elapsed > 450) return;
+            if (!pdfCompactRef.current) return;
+            const now = Date.now();
+            if (lastTap && now - lastTap.time < 320
+                && Math.hypot(touch.clientX - lastTap.x, touch.clientY - lastTap.y) < 44) {
+                clearTapTimer();
+                lastTap = null;
+                const current = pdfStageRef.current?.getZoom?.() ?? pdfZoomRef.current;
+                applyPdfZoomRef.current?.(current > 1.05 ? 1 : 2, touch.clientX, touch.clientY);
+                return;
+            }
+            lastTap = {x: touch.clientX, y: touch.clientY, time: now};
+            clearTapTimer();
+            tapTimer = window.setTimeout(() => {
+                tapTimer = 0;
+                lastTap = null;
+                setPdfChromeHidden((value) => !value);
+            }, 280);
+        };
+        const onTouchCancel = () => {
+            singleStart = null;
+            if (pinching) finishPinch();
+        };
+        host.addEventListener('touchstart', onTouchStart, {passive: false});
+        host.addEventListener('touchmove', onTouchMove, {passive: false});
+        host.addEventListener('touchend', onTouchEnd, {passive: false});
+        host.addEventListener('touchcancel', onTouchCancel, {passive: false});
+        return () => {
+            clearTapTimer();
+            if (previewRaf) cancelAnimationFrame(previewRaf);
+            host.removeEventListener('touchstart', onTouchStart);
+            host.removeEventListener('touchmove', onTouchMove);
+            host.removeEventListener('touchend', onTouchEnd);
+            host.removeEventListener('touchcancel', onTouchCancel);
+        };
+    }, [isPdf]);
 
     // --- TTS (system TTS per project rule) ---
     const ttsActive = !!speech.book && speech.status !== 'idle';
@@ -838,6 +1026,7 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
     useAndroidBack(() => {
         if (settingsOpen) { setSettingsOpen(false); return true; }
         if (tocOpen) { setTocOpen(false); return true; }
+        if (isPdf && pdfCompact && pdfChromeHidden) { setPdfChromeHidden(false); return true; }
         onCloseReader();
         return true;
     }, true);
@@ -888,7 +1077,11 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
     const flow = prefs.flow || 'paginated';
 
     const content = (
-        <div className="reader-shell reader-shell-readest" style={themeStyle(theme)} data-flow={isEpub ? flow : 'scrolled'}>
+        <div
+            className={`reader-shell reader-shell-readest ${isPdf ? 'is-pdf' : ''} ${isPdf && pdfCompact ? 'is-pdf-compact' : ''} ${isPdf && pdfCompact && pdfChromeHidden ? 'is-pdf-chrome-hidden' : ''}`}
+            style={themeStyle(theme)}
+            data-flow={isEpub ? flow : 'scrolled'}
+        >
             {/* Top bar - Readest-like */}
             <header className="reader-topbar rd-topbar">
                 <div className="rd-topbar-left">
@@ -988,6 +1181,12 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
                             {isPdf ? (
                                 <div className="rd-pdf-scroll" ref={pdfCanvasHostRef} style={{display: loading ? 'none' : 'block'}} />
                             ) : null}
+                            {isPdf && pdfCompact && pdfChromeHidden && pdfNumPages ? (
+                                <div className="rd-pdf-page-badge">{pdfPage} / {pdfNumPages}</div>
+                            ) : null}
+                            {isPdf && pdfPinchPreview ? (
+                                <div className="rd-pdf-zoom-preview">{Math.round(pdfPinchPreview * 100)}%</div>
+                            ) : null}
                             {!isEpub && !isPdf && !loading ? (
                                 <div className="reader-state reader-error"><div>不支持的格式：{String(book?.format || '')}</div></div>
                             ) : null}
@@ -1003,7 +1202,14 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
                     PaperProps={{className: 'rd-drawer-paper rd-settings-paper', style: themeStyle(theme)}}
                     ModalProps={{keepMounted: true}}
                 >
-                    <AppearancePanel prefs={prefs} onChange={persistPrefs} onClose={() => setSettingsOpen(false)} />
+                    <AppearancePanel
+                        prefs={prefs}
+                        onChange={persistPrefs}
+                        onClose={() => setSettingsOpen(false)}
+                        isPdf={isPdf}
+                        pdfZoom={pdfZoom}
+                        onPdfZoomChange={(value) => applyPdfZoom(value)}
+                    />
                 </Drawer>
             </div>
 
@@ -1034,8 +1240,8 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
                     />
                 </div>
                 <div className="rd-progress-label">
-                    <span className="rd-progress-pct">{progress}%</span>
-                    <span className="rd-progress-loc">{isPdf ? progressLabel : (locationLabel || (isEpub ? '' : progressLabel))}</span>
+                    <span className="rd-progress-pct">{isPdf && pdfNumPages ? `${pdfPage} / ${pdfNumPages}` : `${progress}%`}</span>
+                    <span className="rd-progress-loc">{isPdf ? `${progress}%` : (locationLabel || (isEpub ? '' : progressLabel))}</span>
                 </div>
             </footer>
         </div>

@@ -88,6 +88,7 @@ export const DEFAULT_READER_PREFS = {
     family: 'default',
     lineHeight: 1.75,
     margin: 'standard',
+    pdfFit: 'width',
 };
 
 export function themeByKey() {
@@ -108,7 +109,8 @@ export function normalizeReaderPrefs(value) {
         : DEFAULT_READER_PREFS.lineHeight;
     const margin = READER_MARGINS.some((item) => item.key === data.margin) ? data.margin : DEFAULT_READER_PREFS.margin;
     const fontSize = Math.max(14, Math.min(30, Math.round(Number(data.fontSize) || DEFAULT_READER_PREFS.fontSize)));
-    return {theme: READER_THEME.key, fontSize, family, lineHeight, margin};
+    const pdfFit = data.pdfFit === 'page' ? 'page' : 'width';
+    return {theme: READER_THEME.key, fontSize, family, lineHeight, margin, pdfFit};
 }
 
 export function emptyProgressFile() {
