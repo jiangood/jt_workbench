@@ -105,6 +105,7 @@ export default function NetdiskPage({status}) {
     const [rowMenuAnchor, setRowMenuAnchor] = useState(null);
     const [sort, setSort] = useState(readStoredSort);
     const inputRef = useRef(null);
+    const loadSeqRef = useRef(0);
 
     useEffect(() => {
         try {
@@ -118,10 +119,12 @@ export default function NetdiskPage({status}) {
 
     const load = useCallback(async (targetDir = '', forceRemote = false) => {
         if (!status?.authorized) return;
+        const seq = ++loadSeqRef.current;
         setError('');
         const cacheKey = `netdisk_list_${targetDir || '__root__'}`;
         let hadCache = false;
         const cached = await api.cacheGet(cacheKey).catch(() => null);
+        if (seq !== loadSeqRef.current) return;
         if (cached) {
             try {
                 const parsed = JSON.parse(cached);
@@ -133,6 +136,7 @@ export default function NetdiskPage({status}) {
                 /* 忽略损坏的目录缓存 */
             }
         }
+        if (seq !== loadSeqRef.current) return;
         if (!forceRemote && hadCache) {
             setOffline(false);
             return;
@@ -140,12 +144,14 @@ export default function NetdiskPage({status}) {
         setLoading(true);
         try {
             const list = await api.listDir(targetDir);
+            if (seq !== loadSeqRef.current) return;
             const normalized = Array.isArray(list) ? list : [];
             setItems(normalized);
             setOffline(false);
             setError('');
             api.cacheSet(cacheKey, JSON.stringify(normalized)).catch(() => {});
         } catch (err) {
+            if (seq !== loadSeqRef.current) return;
             if (hadCache) {
                 setOffline(true);
                 setError(`无法访问百度网盘，已加载本机缓存目录：${errorText(err)}`);
@@ -154,7 +160,7 @@ export default function NetdiskPage({status}) {
                 setError(errorText(err));
             }
         } finally {
-            setLoading(false);
+            if (seq === loadSeqRef.current) setLoading(false);
         }
     }, [status?.authorized]);
 
@@ -171,7 +177,9 @@ export default function NetdiskPage({status}) {
     const segments = dir ? dir.split('/') : [];
 
     const go = (nextDir) => {
+        loadSeqRef.current += 1;
         setItems([]);
+        setLoading(false);
         setDir(nextDir);
         setError('');
     };

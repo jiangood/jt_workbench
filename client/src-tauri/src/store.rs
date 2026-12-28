@@ -1,3 +1,4 @@
+use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -419,8 +420,18 @@ pub fn clear_token(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-fn cache_file(app: &AppHandle, key: &str) -> Result<PathBuf, String> {
-    let safe: String = key
+/// 将缓存 key 映射为唯一且安全的文件名：纯 ASCII 安全 key 沿用原名以兼容现有缓存；
+/// 含中文/符号或过长的 key 追加原始 key 的哈希，避免不同路径（如「书籍」「音乐」）映射到同一文件。
+pub(crate) fn cache_file_name(key: &str) -> String {
+    let is_plain = !key.is_empty()
+        && key.len() <= 120
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if is_plain {
+        return key.to_string();
+    }
+    let prefix: String = key
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
@@ -429,13 +440,20 @@ fn cache_file(app: &AppHandle, key: &str) -> Result<PathBuf, String> {
                 '_'
             }
         })
+        .take(60)
         .collect();
-    let safe = if safe.is_empty() {
+    let prefix = if prefix.is_empty() {
         "default".to_string()
     } else {
-        safe
+        prefix
     };
-    Ok(cache_dir(app)?.join(format!("{safe}.json")))
+    let digest = Md5::digest(key.as_bytes());
+    let hash = hex::encode(digest);
+    format!("{prefix}_{hash}")
+}
+
+fn cache_file(app: &AppHandle, key: &str) -> Result<PathBuf, String> {
+    Ok(cache_dir(app)?.join(format!("{}.json", cache_file_name(key))))
 }
 
 #[tauri::command]
@@ -520,6 +538,20 @@ mod tests {
         assert_eq!(effective_server_url(&cfg), "https://example.com");
         let empty = AppConfig::default();
         assert_eq!(effective_server_url(&empty), DEFAULT_SERVER_URL);
+    }
+
+    #[test]
+    fn cache_file_names_do_not_collide_for_chinese_paths() {
+        assert_eq!(cache_file_name("music_player_prefs"), "music_player_prefs");
+        let a = cache_file_name("netdisk_list_书籍");
+        let b = cache_file_name("netdisk_list_音乐");
+        let c = cache_file_name("netdisk_list_笔记");
+        assert_ne!(a, b);
+        assert_ne!(b, c);
+        assert_ne!(a, cache_file_name("netdisk_list_网盘"));
+        assert!(a.starts_with("netdisk_list___"));
+        assert!(cache_file_name("netdisk_text_书籍/a.md") != cache_file_name("netdisk_text_音乐/a.md"));
+        assert!(cache_file_name(&"x".repeat(200)).len() <= 120);
     }
 
     #[test]
