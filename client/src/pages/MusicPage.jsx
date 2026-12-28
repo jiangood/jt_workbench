@@ -182,7 +182,6 @@ export default function MusicPage({status}) {
     const playMode = useMusicSelector((value) => resolvePlayMode(value));
     const isPlaying = useMusicSelector((value) => value.isPlaying);
     const isPreparing = useMusicSelector((value) => value.isPreparing);
-    const isStreaming = useMusicSelector((value) => value.isStreaming);
     const isBuffering = useMusicSelector((value) => value.isBuffering);
     const playerError = useMusicSelector((value) => value.playerError);
     const downloadProgress = useMusicSelector((value) => value.downloadProgress);
@@ -753,7 +752,6 @@ export default function MusicPage({status}) {
         );
     }
 
-    const rootPath = status?.rootPath || '/apps/个人工作台';
     const menuTrack = menuTrackId ? (mergedTracks.find((track) => track.id === menuTrackId) || null) : null;
     const menuTrackInfo = menuTrack ? trackCacheInfo(menuTrack, cacheInfo) : null;
     const menuCached = Number(menuTrackInfo?.cachedSize || 0) > 0;
@@ -774,12 +772,8 @@ export default function MusicPage({status}) {
     let summaryText = '';
     if (searching) {
         summaryText = `找到 ${searchTracks?.length || 0} 首`;
-    } else if (viewTab === 'songs') {
-        summaryText = `共 ${sortedAllTracks.length} 首歌曲`;
-    } else {
-        summaryText = folderPath
-            ? `${folderView.folders.length} 个文件夹 · ${folderView.songs.length} 首`
-            : `${folderView.folders.length} 个文件夹 · ${mergedTracks.length} 首`;
+    } else if (viewTab === 'folders' && folderPath) {
+        summaryText = `${folderView.folders.length} 个文件夹 · ${folderView.songs.length} 首`;
     }
 
     const renderTrackRow = (track) => {
@@ -788,12 +782,14 @@ export default function MusicPage({status}) {
         const stale = cached && !!info.cacheStale;
         const current = currentTrack?.id === track.id;
         const preparing = current && isPreparing;
-        const streaming = current && isStreaming && !isPreparing;
         const playing = current && isPlaying && !isPreparing;
         const formatInfo = formatSupportInfo(track.format || track.filename);
         const quality = trackAudioQuality(track, info);
         const qualityTitle = qualitySummary(track, info);
-        const qualityKnown = quality.tier !== 'unknown';
+        const qualityTier = String(quality.tier || '').toLowerCase();
+        const showQuality = ['hires', 'lossless', 'low'].includes(qualityTier);
+        const subtitle = trackSubtitle(track);
+        const showSubtitle = subtitle && subtitle !== '未知歌手';
         const menuOpen = menuTrackId === track.id;
         const progressPercent = current && isPreparing
             ? (downloadProgress?.percent ?? 0)
@@ -802,11 +798,9 @@ export default function MusicPage({status}) {
             ? `保存中${progressPercent != null ? ` ${progressPercent}%` : ''}`
             : current && playerError
                 ? '无法播放'
-                : isBuffering
-                    ? (streaming ? '在线缓冲中' : '缓冲中')
-                    : streaming
-                        ? (playing ? '在线播放' : '在线播放已暂停')
-                        : playing ? '播放中' : '已暂停';
+                : current && isBuffering
+                    ? '缓冲中'
+                    : '';
         return (
             <div
                 key={track.id}
@@ -830,7 +824,7 @@ export default function MusicPage({status}) {
                             <span className="music-row-title" title={track.title || '未命名音乐'}>
                                 {track.title || '未命名音乐'}
                             </span>
-                            {current ? (
+                            {statusText ? (
                                 <span
                                     className={`music-row-state${playerError ? ' is-error' : ''}`}
                                     title={playerError || statusText}
@@ -849,28 +843,35 @@ export default function MusicPage({status}) {
                                 />
                             ) : null}
                         </div>
-                        <div className="music-row-sub">
-                            <span className="music-row-sub-text">{trackSubtitle(track)}</span>
-                            {qualityKnown ? (
-                                <span
-                                    className={`music-quality-tag is-${String(quality.tier || '').toLowerCase()}`}
-                                    title={qualityTitle}
-                                >
-                                    {qualityTierLabel(quality.tier)}
-                                </span>
-                            ) : null}
-                            {cached ? (
-                                <span className="music-row-cache" title={stale ? '本地文件有新版本' : '已保存到本地同步盘，可离线播放'}>
-                                    <MusicIcon name="cache" size={13}/>
-                                    <span>{stale ? '待更新' : '本地'}</span>
-                                </span>
-                            ) : null}
-                            {track.folder ? (
-                                <span className="music-row-folder" title={`${MUSIC_DIR}/${track.folder}`}>
-                                    {track.folder}
-                                </span>
-                            ) : null}
-                        </div>
+                        {(showSubtitle || showQuality || cached || (searching && track.folder)) ? (
+                            <div className="music-row-sub">
+                                {showSubtitle ? (
+                                    <span className="music-row-sub-text">{subtitle}</span>
+                                ) : null}
+                                {showQuality ? (
+                                    <span
+                                        className={`music-quality-tag is-${qualityTier}`}
+                                        title={qualityTitle}
+                                    >
+                                        {qualityTierLabel(quality.tier)}
+                                    </span>
+                                ) : null}
+                                {cached ? (
+                                    <span
+                                        className={`music-row-cache${stale ? ' is-stale' : ''}`}
+                                        title={stale ? '本地文件有新版本' : '已保存到本地同步盘，可离线播放'}
+                                        aria-label={stale ? '本地文件有新版本' : '已保存到本地'}
+                                    >
+                                        <MusicIcon name="cache" size={14}/>
+                                    </span>
+                                ) : null}
+                                {searching && track.folder ? (
+                                    <span className="music-row-folder" title={`${MUSIC_DIR}/${track.folder}`}>
+                                        {track.folder}
+                                    </span>
+                                ) : null}
+                            </div>
+                        ) : null}
                     </div>
                     {Number(track.duration) > 0 ? (
                         <span className="music-duration">{formatDurationSeconds(track.duration)}</span>
@@ -907,7 +908,7 @@ export default function MusicPage({status}) {
                     <div className="list-state list-state-card">
                         <SearchIcon className="list-state-icon" style={{fontSize: 30}} aria-hidden="true"/>
                         <div className="list-state-title">没有找到匹配的音乐</div>
-                        <div className="muted small">换个关键词试试，或清空搜索条件</div>
+                        <div className="muted small">换个关键词试试</div>
                         <Button size="small" variant="contained" onClick={clearSearch}>清空搜索</Button>
                     </div>
                 );
@@ -972,7 +973,7 @@ export default function MusicPage({status}) {
                         <div className="list-state list-state-card">
                             <FolderOpenIcon className="list-state-icon" style={{fontSize: 30}} aria-hidden="true"/>
                             <div className="list-state-title">当前文件夹为空</div>
-                            <div className="muted small">返回上级文件夹，或刷新曲库后重试</div>
+                            <div className="muted small">返回上一级或刷新重试</div>
                             <Button size="small" variant="contained" onClick={() => load(true)} disabled={loading}>刷新</Button>
                         </div>
                     ) : (
@@ -1013,16 +1014,7 @@ export default function MusicPage({status}) {
         <div className="page-pad music-page">
             <section className="music-hero" aria-labelledby="music-hero-title">
                 <div className="music-hero-top">
-                    <div className="music-hero-copy">
-                        <span className="music-hero-eyebrow">
-                            <MusicIcon name="songs" size={14}/>
-                            <span>音乐库</span>
-                        </span>
-                        <h2 id="music-hero-title">音乐</h2>
-                        <p className="music-hero-desc">
-                            读取百度网盘 <code>{rootPath}/{MUSIC_DIR}</code>，按需保存到本地同步盘，支持歌词同步与睡眠定时。
-                        </p>
-                    </div>
+                    <h2 id="music-hero-title">音乐</h2>
                     <div className="music-hero-actions">
                         <Button
                             className="music-online-btn"
@@ -1043,24 +1035,18 @@ export default function MusicPage({status}) {
                                 ? <CircularProgress size={18} color="inherit" aria-hidden="true"/>
                                 : <MusicIcon name="refresh" size={20}/>}
                         </IconButton>
-                        <Button
+                        <IconButton
                             ref={headerMenuBtnRef}
-                            className="music-hero-more"
-                            variant="outlined"
+                            className="music-hero-icon-btn"
                             onClick={() => setHeaderMenuOpen((value) => !value)}
                             aria-label="更多操作"
+                            title="更多操作"
                             aria-haspopup="menu"
                             aria-expanded={headerMenuOpen}
-                            endIcon={<MoreHorizIcon/>}
                         >
-                            更多
-                        </Button>
+                            <MoreHorizIcon/>
+                        </IconButton>
                     </div>
-                </div>
-
-                <div className="music-hero-stats">
-                    <span><strong>{mergedTracks.length}</strong> 首歌曲</span>
-                    <span><strong>{cachedCount}</strong> 首在本地</span>
                 </div>
 
                 <div className="music-search-row">
@@ -1073,9 +1059,9 @@ export default function MusicPage({status}) {
                             if (event.key !== 'Escape') return;
                             if (keyword) setKeyword('');
                         }}
-                        placeholder="搜索歌名、歌手、专辑或文件夹"
+                        placeholder="搜索歌曲或文件夹"
                         slotProps={{
-                            htmlInput: {'aria-label': '搜索歌名、歌手、专辑或文件夹'},
+                            htmlInput: {'aria-label': '搜索歌曲或文件夹'},
                             input: {
                                 startAdornment: (
                                     <InputAdornment position="start">
@@ -1152,7 +1138,7 @@ export default function MusicPage({status}) {
                         <span>{playModeLabel(playMode)}</span>
                     </Button>
                 </div>
-                <div className="music-summary">{summaryText}</div>
+                {summaryText ? <div className="music-summary">{summaryText}</div> : null}
             </div>
 
             {offline ? (
@@ -1167,8 +1153,8 @@ export default function MusicPage({status}) {
             ) : mergedTracks.length === 0 ? (
                 <div className="list-state list-state-card">
                     <MusicNoteOutlinedIcon className="list-state-icon" style={{fontSize: 30}} aria-hidden="true"/>
-                    <div className="list-state-title">音乐库为空</div>
-                    <div className="muted small">请在「网盘」中上传音频文件到「音乐」目录，或使用在线下载添加歌曲</div>
+                    <div className="list-state-title">暂无音乐</div>
+                    <div className="muted small">在「网盘」的「音乐」目录上传，或直接在线下载</div>
                     <div className="music-empty-actions">
                         <Button size="small" variant="contained" onClick={() => load(true)} disabled={loading}>刷新</Button>
                         <Button size="small" variant="outlined" onClick={() => openOnlineSearch(null)}>在线下载</Button>
