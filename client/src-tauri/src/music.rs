@@ -1642,17 +1642,6 @@ async fn run_auto_cache_task(app: AppHandle, item: Value, generation: u64) {
     } else {
         title.clone()
     };
-    let task = BackgroundTask::start(
-        "music-auto-cache",
-        &format!("后台缓存音乐（{label}）"),
-        "准备开始缓存…",
-        Some(0),
-    )
-    .await;
-    if auto_cache_superseded(generation) {
-        task.finish(false, "已取消缓存").await;
-        return;
-    }
     let result = music_cache_file_core(
         app.clone(),
         id.clone(),
@@ -1660,63 +1649,50 @@ async fn run_auto_cache_task(app: AppHandle, item: Value, generation: u64) {
         version,
         format,
         Some(vec![id.clone()]),
-        Some(&task),
+        None,
         Some(label),
         None,
         Some(generation),
     )
     .await;
     if auto_cache_superseded(generation) {
-        task.finish(false, "已取消缓存").await;
         return;
     }
-    match result {
-        Ok(value) => {
-            let cached_size = value.get("cachedSize").and_then(Value::as_u64).unwrap_or(0);
-            if cached_size == 0 {
-                task.finish(false, "音乐缓存失败").await;
-                return;
-            }
-            let mut lyric_cached = false;
-            let mut lyric_cached_version: Option<String> = None;
-            if has_lrc {
-                if let (Some(lrc_path), Some(lrc_version)) = (lrc_path, lrc_version) {
-                    if music_get_lrc_inner(&app, id.clone(), lrc_path, lrc_version.clone())
-                        .await
-                        .is_ok()
-                    {
-                        lyric_cached = true;
-                        lyric_cached_version = Some(lrc_version);
-                    }
-                }
-            }
-            if auto_cache_superseded(generation) {
-                task.finish(false, "已取消缓存").await;
-                return;
-            }
-            let _ = app.emit(
-                "music-auto-cache-item",
-                json!({
-                    "id": id,
-                    "result": value,
-                    "lyricCached": lyric_cached,
-                    "lyricCachedVersion": lyric_cached_version,
-                    "done": 1,
-                    "total": 1,
-                    "title": title,
-                }),
-            );
-            task.finish(true, &format!("音乐已缓存（{}）", format_bytes(cached_size)))
-                .await;
-        }
-        Err(err) => {
-            if auto_cache_superseded(generation) || task.is_cancelled() {
-                task.finish(false, "已取消缓存").await;
-            } else {
-                task.finish(false, &err).await;
+    let Ok(value) = result else {
+        return;
+    };
+    let cached_size = value.get("cachedSize").and_then(Value::as_u64).unwrap_or(0);
+    if cached_size == 0 {
+        return;
+    }
+    let mut lyric_cached = false;
+    let mut lyric_cached_version: Option<String> = None;
+    if has_lrc {
+        if let (Some(lrc_path), Some(lrc_version)) = (lrc_path, lrc_version) {
+            if music_get_lrc_inner(&app, id.clone(), lrc_path, lrc_version.clone())
+                .await
+                .is_ok()
+            {
+                lyric_cached = true;
+                lyric_cached_version = Some(lrc_version);
             }
         }
     }
+    if auto_cache_superseded(generation) {
+        return;
+    }
+    let _ = app.emit(
+        "music-auto-cache-item",
+        json!({
+            "id": id,
+            "result": value,
+            "lyricCached": lyric_cached,
+            "lyricCachedVersion": lyric_cached_version,
+            "done": 1,
+            "total": 1,
+            "title": title,
+        }),
+    );
 }
 
 fn remove_cached_track_files(app: &AppHandle, id: &str) {
@@ -1949,7 +1925,7 @@ async fn music_get_lrc_inner(
     }
 }
 
-/// 解析本机已缓存的音乐音频文件路径，供 libmpv 统一音频引擎直接播放。
+/// 解析本机已缓存的音乐音频文件路径，供原生音乐播放引擎直接播放。
 pub(crate) fn resolve_cached_audio_path(
     app: &AppHandle,
     id: &str,
