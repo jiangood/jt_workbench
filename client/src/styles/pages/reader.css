@@ -7,6 +7,7 @@
   flex-direction: column;
   background: var(--reader-bg, #faf8f3);
   color: var(--reader-fg, #222);
+  padding: var(--jt-safe-top) var(--jt-safe-right) var(--jt-safe-bottom) var(--jt-safe-left);
   --rd-accent: var(--reader-accent, #4a8f6a);
   --rd-border: color-mix(in srgb, var(--reader-fg, #222) 12%, transparent);
   --rd-muted: color-mix(in srgb, var(--reader-fg, #222) 62%, transparent);
@@ -121,7 +122,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 6px 14px calc(6px + env(safe-area-inset-bottom, 0px));
+  padding: 6px 14px;
   border-top: 1px solid var(--rd-border);
   background: color-mix(in srgb, var(--reader-bg, #faf8f3) 96%, transparent);
 }
@@ -172,11 +173,13 @@
   background: var(--reader-bg, #faf8f3) !important;
   color: var(--reader-fg, #222) !important;
   border-right: 1px solid var(--rd-border);
+  padding: var(--jt-safe-top) 0 var(--jt-safe-bottom) var(--jt-safe-left);
 }
 .rd-settings-paper {
   width: min(360px, 92vw) !important;
   border-right: none;
   border-left: 1px solid var(--rd-border);
+  padding: var(--jt-safe-top) var(--jt-safe-right) var(--jt-safe-bottom) 0;
 }
 .rd-drawer-header {
   padding: 18px 18px 12px;
@@ -291,7 +294,7 @@
 @media (max-width: 700px) {
   .rd-topbar { padding: 0 6px; }
   .rd-book-title { font-size: 14px; }
-  .rd-bottombar { gap: 6px; padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px)); }
+  .rd-bottombar { gap: 6px; padding: 6px 8px; }
   .rd-progress-label { min-width: 52px; }
   .rd-progress-loc { display: none; }
   .rd-pdf-scroll { padding: 10px 6px 20px; }
@@ -314,8 +317,3 @@
 /* foliate-view host */
 .rd-foliate-view::part(filter) { /* no-op, reserved */ }
 
-/* 点击正文中间隐藏顶栏/底栏，进入沉浸阅读 */
-.reader-shell-readest.controls-hidden .rd-topbar,
-.reader-shell-readest.controls-hidden .rd-bottombar {
-  display: none;
-}

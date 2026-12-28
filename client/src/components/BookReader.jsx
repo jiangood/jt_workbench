@@ -252,7 +252,6 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
     const [toc, setToc] = useState([]);
     const [tocOpen, setTocOpen] = useState(false);
     const [settingsOpen, setSettingsOpen] = useState(false);
-    const [controlsVisible, setControlsVisible] = useState(true);
     const [progress, setProgress] = useState(safeProgress(book?.progress));
     const [locationLabel, setLocationLabel] = useState('');
     const [busySpeech, setBusySpeech] = useState(false);
@@ -854,10 +853,7 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
     }, [isEpub, isPdf, epubNext, pdfGoToPage, pdfPage]);
 
     zoneHandlerRef.current = (zone) => {
-        if (zone === 'center') {
-            setControlsVisible((visible) => !visible);
-            return;
-        }
+        // 不提供全屏沉浸模式：中间区域不做处理，保留顶栏/底栏
         if (zone === 'left') goPrev();
         else if (zone === 'right') goNext();
     };
@@ -892,7 +888,7 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
     const flow = prefs.flow || 'paginated';
 
     const content = (
-        <div className={`reader-shell reader-shell-readest ${controlsVisible ? '' : 'controls-hidden'}`} style={themeStyle(theme)} data-flow={isEpub ? flow : 'scrolled'}>
+        <div className="reader-shell reader-shell-readest" style={themeStyle(theme)} data-flow={isEpub ? flow : 'scrolled'}>
             {/* Top bar - Readest-like */}
             <header className="reader-topbar rd-topbar">
                 <div className="rd-topbar-left">
