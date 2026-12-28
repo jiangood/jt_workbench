@@ -1,4 +1,4 @@
-import React, {useEffect, useMemo, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Checkbox from '@mui/material/Checkbox';
@@ -17,6 +17,7 @@ import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import AddIcon from '@mui/icons-material/Add';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
+import CloseIcon from '@mui/icons-material/Close';
 import CreateNewFolderOutlinedIcon from '@mui/icons-material/CreateNewFolderOutlined';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
@@ -105,6 +106,11 @@ export default function NotesPage({status}) {
     const [noteMenuAnchor, setNoteMenuAnchor] = useState(null);
     const [alert, setAlert] = useState(null);
     const [folderManagerOpen, setFolderManagerOpen] = useState(false);
+    const titleInputRef = useRef(null);
+    const bodyInputRef = useRef(null);
+    const saveDraftRef = useRef(null);
+    const focusTitleOnCreateRef = useRef(false);
+    const editorActiveRef = useRef(false);
 
     const flash = (text) => setMessage(text);
 
@@ -329,6 +335,7 @@ export default function NotesPage({status}) {
         if (view === VIEW_TRASH) setView(VIEW_ALL);
         setUnlock(null);
         setError('');
+        focusTitleOnCreateRef.current = true;
         setDraft({
             id: null,
             title: '',
@@ -357,6 +364,7 @@ export default function NotesPage({status}) {
 
     const saveDraft = async () => {
         if (!draft || draft.deletedAt || saving) return;
+        if (draft.id && !draft.dirty) return;
         setError('');
         setMessage('');
         if (draft.encrypted && (draft.innerPassword || '').trim().length < 4) {
@@ -443,6 +451,31 @@ export default function NotesPage({status}) {
             setSaving(false);
         }
     };
+
+    saveDraftRef.current = saveDraft;
+    editorActiveRef.current = !!draft && !folderManagerOpen;
+
+    useEffect(() => {
+        if (!draft || !focusTitleOnCreateRef.current) return;
+        focusTitleOnCreateRef.current = false;
+        const el = titleInputRef.current;
+        if (!el) return;
+        el.focus();
+        el.select();
+    }, [draft]);
+
+    useEffect(() => {
+        const onKeyDown = (event) => {
+            if (!editorActiveRef.current) return;
+            if (document.querySelector('.MuiDialog-root')) return;
+            if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+            if (String(event.key || '').toLowerCase() !== 's') return;
+            event.preventDefault();
+            void saveDraftRef.current?.();
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, []);
 
     const toggleStar = async (noteId) => {
         if (!noteId) {
@@ -797,6 +830,12 @@ export default function NotesPage({status}) {
                         value={keyword}
                         onChange={(event) => setKeyword(event.target.value || '')}
                         placeholder="搜索标题或内容"
+                        onKeyDown={(event) => {
+                            if (event.key === 'Escape' && keyword) {
+                                event.preventDefault();
+                                setKeyword('');
+                            }
+                        }}
                         slotProps={{
                             htmlInput: {'aria-label': '搜索标题或内容'},
                             input: {
@@ -805,6 +844,19 @@ export default function NotesPage({status}) {
                                         <SearchOutlinedIcon fontSize="small"/>
                                     </InputAdornment>
                                 ),
+                                endAdornment: keyword ? (
+                                    <InputAdornment position="end">
+                                        <IconButton
+                                            size="small"
+                                            className="notes-search-clear"
+                                            aria-label="清除搜索"
+                                            title="清除搜索"
+                                            onClick={() => setKeyword('')}
+                                        >
+                                            <CloseIcon fontSize="inherit" aria-hidden="true"/>
+                                        </IconButton>
+                                    </InputAdornment>
+                                ) : null,
                             },
                         }}
                     />
@@ -831,9 +883,9 @@ export default function NotesPage({status}) {
                         新建
                     </Button>
                 </div>
-                {offline ? <div className="banner warn small" role="status">离线模式</div> : null}
-                {error ? <div className="banner error small" role="alert">{error}</div> : null}
-                {message ? <div className="banner info small" role="status">{message}</div> : null}
+                {!draft && offline ? <div className="banner warn small" role="status">离线模式</div> : null}
+                {!draft && error ? <div className="banner error small" role="alert">{error}</div> : null}
+                {!draft && message ? <div className="banner info small" role="status">{message}</div> : null}
                 <List className="note-items">
                     {loading && notes.length === 0 ? (
                         <div className="list-empty">
@@ -910,9 +962,9 @@ export default function NotesPage({status}) {
                     </div>
                 ) : (
                     <>
-                        {offline ? <div className="banner warn small mobile-editor-banner" role="status">离线模式</div> : null}
-                        {error ? <div className="banner error small mobile-editor-banner" role="alert">{error}</div> : null}
-                        {message ? <div className="banner info small mobile-editor-banner" role="status">{message}</div> : null}
+                        {offline ? <div className="banner warn small editor-banner" role="status">离线模式</div> : null}
+                        {error ? <div className="banner error small editor-banner" role="alert">{error}</div> : null}
+                        {message ? <div className="banner info small editor-banner" role="status">{message}</div> : null}
                         <div className="editor-head">
                             <Button
                                 variant="text"
@@ -926,22 +978,34 @@ export default function NotesPage({status}) {
                             </Button>
                             <div className="editor-title-block">
                                 <input
+                                    ref={titleInputRef}
                                     className="note-title-input"
                                     value={draft.title}
                                     onChange={(event) => patchDraft({title: event.target.value || ''})}
+                                    onKeyDown={(event) => {
+                                        if (event.key !== 'Enter' || event.nativeEvent?.isComposing) return;
+                                        event.preventDefault();
+                                        const body = bodyInputRef.current;
+                                        if (!body) return;
+                                        body.focus();
+                                        const end = body.value.length;
+                                        body.setSelectionRange(end, end);
+                                    }}
                                     placeholder="笔记标题"
                                     disabled={readOnly}
                                     aria-label="笔记标题"
                                 />
                                 <div className="editor-statusline">
-                                    <span className={`editor-save-state ${draft.dirty ? 'is-dirty' : ''}`}>
+                                    <span className={`editor-save-state ${saving ? 'is-saving' : draft.deletedAt ? 'is-deleted' : draft.dirty ? 'is-dirty' : ''}`}>
                                         {saving
                                             ? '保存中…'
-                                            : draft.dirty
-                                                ? '有未保存修改'
-                                                : draft.id
-                                                    ? '已保存'
-                                                    : '新建笔记'}
+                                            : draft.deletedAt
+                                                ? '回收站中'
+                                                : draft.dirty
+                                                    ? '有未保存修改'
+                                                    : draft.id
+                                                        ? '已保存'
+                                                        : '新建笔记'}
                                     </span>
                                     {draft.updateTime ? (
                                         <span className="editor-status-meta">{formatTime(draft.updateTime)}</span>
@@ -988,6 +1052,7 @@ export default function NotesPage({status}) {
                                         size="small"
                                         onClick={saveDraft}
                                         disabled={saving || !draft.dirty && !!draft.id}
+                                        title="保存（Ctrl+S）"
                                     >
                                         {saving ? '保存中…' : '保存'}
                                     </Button>
@@ -1001,6 +1066,7 @@ export default function NotesPage({status}) {
 
                         <div className="editor-paper">
                             <textarea
+                                ref={bodyInputRef}
                                 className="note-body-input"
                                 value={draft.content}
                                 onChange={(e) => patchDraft({content: e.target.value || ''})}
