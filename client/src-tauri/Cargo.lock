@@ -2110,7 +2110,7 @@ dependencies = [
 
 [[package]]
 name = "jt-baidu"
-version = "2.65.0"
+version = "2.66.0"
 dependencies = [
  "reqwest",
  "serde_json",
@@ -2119,7 +2119,7 @@ dependencies = [
 
 [[package]]
 name = "jt-workbench-client"
-version = "2.65.0"
+version = "2.66.0"
 dependencies = [
  "aes",
  "aes-gcm",
