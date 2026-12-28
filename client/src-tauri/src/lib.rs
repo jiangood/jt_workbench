@@ -175,6 +175,7 @@ pub fn run() {
             music::music_auto_cache_start,
             music::music_auto_cache_cancel,
             music::music_cache_stats,
+            music::music_cache_status,
             music::music_cache_clear,
             music::music_remove_cache,
             music::music_stream_open,

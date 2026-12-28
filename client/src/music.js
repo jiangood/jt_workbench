@@ -327,6 +327,34 @@ export function trackCacheInfo(track, cacheOverrides) {
     return {...base, ...override};
 }
 
+export function applyLocalCacheStatus(tracks, statusMap) {
+    if (!Array.isArray(tracks) || !statusMap || typeof statusMap !== 'object') return tracks;
+    return tracks.map((track) => {
+        const info = track?.id ? statusMap[track.id] : null;
+        if (!info || Number(info.cachedSize || 0) <= 0) {
+            return {
+                ...track,
+                cachedSize: 0,
+                cachedVersion: null,
+                cachedAt: null,
+                cacheStale: false,
+                cachedFilename: null,
+                cachedFormat: track?.format || null,
+                lyricCached: false,
+                lyricCachedVersion: null,
+            };
+        }
+        const stale = !!(info.cachedVersion && track?.version
+            && String(info.cachedVersion) !== String(track.version));
+        return {
+            ...track,
+            ...info,
+            cacheStale: stale,
+            cachedFormat: info.cachedFormat || track?.cachedFormat || track?.format || null,
+        };
+    });
+}
+
 export function normalizePlayerPrefs(value) {
     let data = value;
     if (typeof value === 'string') {

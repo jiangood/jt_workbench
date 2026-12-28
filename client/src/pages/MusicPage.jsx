@@ -23,6 +23,7 @@ import {formatBytes} from '../notes.js';
 import {
     MUSIC_DIR,
     MUSIC_LIST_CACHE,
+    applyLocalCacheStatus,
     artworkVariant,
     compareNames,
     folderViewData,
@@ -239,9 +240,14 @@ export default function MusicPage({status}) {
             try {
                 const parsed = JSON.parse(cachedList);
                 if (Array.isArray(parsed)) {
-                    cachedTracks = parsed;
+                    const statusMap = await api.musicCacheStatus().catch(() => null);
+                    const synced = statusMap ? applyLocalCacheStatus(parsed, statusMap) : parsed;
+                    cachedTracks = synced;
                     hasCachedList = true;
-                    setTracks(parsed);
+                    setTracks(synced);
+                    if (statusMap) {
+                        api.cacheSet(MUSIC_LIST_CACHE, JSON.stringify(synced)).catch(() => {});
+                    }
                 }
             } catch {
                 /* 忽略损坏的曲库缓存 */

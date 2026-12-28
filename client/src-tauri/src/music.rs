@@ -442,6 +442,10 @@ fn find_audio_cache(dir: &Path, id: &str) -> Option<(PathBuf, String, u64)> {
 }
 
 fn prune_audio_cache(dir: &Path, keep_ids: &[String]) -> Vec<String> {
+    prune_audio_cache_with_limit(dir, keep_ids, CACHE_MAX_BYTES)
+}
+
+fn prune_audio_cache_with_limit(dir: &Path, keep_ids: &[String], max_bytes: u64) -> Vec<String> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -475,13 +479,13 @@ fn prune_audio_cache(dir: &Path, keep_ids: &[String]) -> Vec<String> {
         files.push((id.to_string(), entry.path(), meta.len(), cached_at));
     }
     let mut remaining: u64 = files.iter().map(|(_, _, size, _)| *size).sum();
-    if remaining <= CACHE_MAX_BYTES {
+    if remaining <= max_bytes {
         return Vec::new();
     }
     files.sort_by_key(|(_, _, _, cached_at)| *cached_at);
     let mut evicted = Vec::new();
     for (id, path, size, _) in files {
-        if remaining <= CACHE_MAX_BYTES {
+        if remaining <= max_bytes {
             break;
         }
         if keep_ids.iter().any(|keep| keep == &id) {
@@ -499,6 +503,30 @@ fn prune_audio_cache(dir: &Path, keep_ids: &[String]) -> Vec<String> {
         }
     }
     evicted
+}
+
+const CACHE_TOUCH_INTERVAL_MS: i64 = 60 * 1000;
+
+/// 更新已缓存音频的最近使用时间，供 2GB 上限按 LRU 淘汰。
+fn touch_audio_cache_in_dir(dir: &Path, id: &str) {
+    let Ok(id) = safe_id(id) else {
+        return;
+    };
+    if find_audio_cache(dir, &id).is_none() {
+        return;
+    }
+    let meta_path = dir.join(format!("{id}.audio.json"));
+    let Some(mut meta) = read_json_file::<AudioCacheMeta>(&meta_path) else {
+        return;
+    };
+    let now = now_millis();
+    if meta.cached_at > 0 && now.saturating_sub(meta.cached_at) < CACHE_TOUCH_INTERVAL_MS {
+        return;
+    }
+    meta.cached_at = now;
+    if let Ok(raw) = serde_json::to_vec(&meta) {
+        let _ = write_atomic(&meta_path, &raw);
+    }
 }
 
 fn cache_snapshot(
@@ -1729,6 +1757,41 @@ pub fn music_remove_cache(app: AppHandle, id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn music_cache_status(app: AppHandle) -> Result<Value, String> {
+    let dir = cache_dir(&app)?;
+    let mut ids = std::collections::BTreeSet::new();
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || !is_audio_ext(&extension_of(&name)) {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            if !meta.is_file() || meta.len() == 0 {
+                continue;
+            }
+            let Some(id) = name.split('.').next().filter(|value| safe_id(value).is_ok()) else {
+                continue;
+            };
+            ids.insert(id.to_string());
+        }
+    }
+    let mut map = serde_json::Map::new();
+    for id in ids {
+        let snapshot = cache_snapshot(&app, &id, None, None);
+        if snapshot
+            .get("cachedSize")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            > 0
+        {
+            map.insert(id, snapshot);
+        }
+    }
+    Ok(Value::Object(map))
+}
+
+#[tauri::command]
 pub fn music_cache_stats(app: AppHandle) -> Result<Value, String> {
     let dir = cache_dir(&app)?;
     let mut audio_bytes = 0u64;
@@ -1956,6 +2019,7 @@ pub(crate) fn resolve_cached_audio_path(
     if !meta.is_file() || meta.len() == 0 {
         return Err("本地音乐缓存不存在".into());
     }
+    touch_audio_cache_in_dir(&dir, &id);
     Ok(path)
 }
 
@@ -1990,6 +2054,7 @@ pub fn music_cached_bytes(
     if bytes.is_empty() {
         return Err("本地音乐缓存为空".into());
     }
+    touch_audio_cache_in_dir(&dir, &id);
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -2217,6 +2282,9 @@ fn handle_local_audio_protocol(
     };
     if !meta.is_file() || meta.len() == 0 {
         return not_found_response();
+    }
+    if let Some(id) = raw_name.split('.').next() {
+        touch_audio_cache_in_dir(&dir, id);
     }
     let total = meta.len();
     let mime = mime_for_filename(raw_name);
@@ -3886,6 +3954,44 @@ mod tests {
         assert_eq!(quality_tier(false, Some(128), Some(44100), None), "standard");
         assert_eq!(quality_tier(false, Some(64), Some(44100), None), "low");
         assert_eq!(quality_tier(false, None, None, None), "unknown");
+    }
+
+    fn write_test_cache_entry(dir: &Path, id: &str, bytes: &[u8], cached_at: i64) {
+        fs::write(dir.join(format!("{id}.mp3")), bytes).unwrap();
+        let meta = AudioCacheMeta {
+            version: "v1".to_string(),
+            size: bytes.len() as u64,
+            format: "mp3".to_string(),
+            path: format!("音乐/{id}.mp3"),
+            cached_at,
+        };
+        let raw = serde_json::to_vec(&meta).unwrap();
+        fs::write(dir.join(format!("{id}.audio.json")), raw).unwrap();
+    }
+
+    #[test]
+    fn prune_audio_cache_evicts_least_recently_used() {
+        let dir = std::env::temp_dir().join(format!("jt-music-cache-prune-{}", now_nanos()));
+        fs::create_dir_all(&dir).unwrap();
+        write_test_cache_entry(&dir, "ma", &[1u8; 10], 100);
+        write_test_cache_entry(&dir, "mb", &[2u8; 10], 200);
+        write_test_cache_entry(&dir, "mc", &[3u8; 10], 300);
+        let evicted = prune_audio_cache_with_limit(&dir, &[], 20);
+        assert_eq!(evicted, vec!["ma".to_string()]);
+        assert!(!dir.join("ma.mp3").exists());
+        assert!(!dir.join("ma.audio.json").exists());
+        assert!(dir.join("mb.mp3").exists());
+        assert!(dir.join("mc.mp3").exists());
+
+        touch_audio_cache_in_dir(&dir, "mb");
+        let touched = read_json_file::<AudioCacheMeta>(&dir.join("mb.audio.json")).unwrap();
+        assert!(touched.cached_at > 200);
+        write_test_cache_entry(&dir, "md", &[4u8; 10], 400);
+        let evicted = prune_audio_cache_with_limit(&dir, &["md".to_string()], 20);
+        assert_eq!(evicted, vec!["mc".to_string()]);
+        assert!(dir.join("mb.mp3").exists());
+        assert!(dir.join("md.mp3").exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -69,6 +69,7 @@ export const api = {
     backgroundTaskFinish: (id, success = true, message = '') =>
         invoke('background_task_finish', {id, success, message}),
     musicCacheStats: () => invoke('music_cache_stats'),
+    musicCacheStatus: () => invoke('music_cache_status'),
     musicCacheClear: (keepId = null) =>
         invoke('music_cache_clear', {keepId: keepId || null}),
     musicRemoveCache: (id) => invoke('music_remove_cache', {id}),
