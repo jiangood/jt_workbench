@@ -77,6 +77,39 @@ class MusicPlaybackService : Service() {
         runCatching { context.stopService(Intent(context, MusicPlaybackService::class.java)) }
       }
     }
+
+    /**
+     * 原生 ExoPlayer 自动切到下一首时更新通知栏/锁屏元数据，不依赖 WebView 轮询。
+     */
+    fun updateTrackMetadata(
+      context: Context,
+      titleText: String,
+      artistText: String,
+      albumText: String,
+      playingNow: Boolean,
+    ) {
+      title = titleText.ifBlank { "未命名音乐" }
+      artist = artistText
+      album = albumText
+      playing = playingNow
+      positionMs = 0
+      val existing = instance
+      if (existing != null && existing.foreground) {
+        mainHandler.post { existing.refreshNotification() }
+      } else if (playingNow) {
+        val intent = Intent(context, MusicPlaybackService::class.java).setAction(ACTION_UPDATE)
+        runCatching { context.startForegroundService(intent) }
+      }
+    }
+
+    fun setPlayingState(context: Context, playingNow: Boolean) {
+      if (playing == playingNow) return
+      playing = playingNow
+      val existing = instance
+      if (existing != null && existing.foreground) {
+        mainHandler.post { existing.refreshNotification() }
+      }
+    }
   }
 
   private var foreground = false

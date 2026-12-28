@@ -85,6 +85,7 @@ export const api = {
     musicServiceStop: () => invoke('music_service_stop'),
     audioEngineStatus: () => invoke('audio_engine_status'),
     audioEnginePlayCached: (payload) => invoke('audio_engine_play_cached', payload),
+    audioEngineQueueSync: (payload) => invoke('audio_engine_queue_sync', payload),
     audioEngineSetNext: (id, filename) =>
         invoke('audio_engine_set_next', {id: id || null, filename: filename || null}),
     audioEngineSetLoop: (loopFile) => invoke('audio_engine_set_loop', {loopFile}),

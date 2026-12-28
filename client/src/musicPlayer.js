@@ -119,6 +119,7 @@ let mpvQueuedNext = null;
 let mpvNextApplied = undefined;
 let mpvLoopApplied = undefined;
 let mpvPlaybackStarted = false;
+let nativeQueueSignature = '';
 let mpvFxSubscribed = false;
 
 function buildProtocolUrl(filename) {
@@ -657,12 +658,81 @@ function nextTrackForGapless(current, tracks) {
     return null;
 }
 
+function nativeQueueTrack(track) {
+    if (!track?.id || !track.path || !track.version) return null;
+    const duration = Number(track.duration);
+    return {
+        id: track.id,
+        path: track.path,
+        version: track.version,
+        format: track.format || null,
+        title: track.title || '',
+        artist: track.artist || '',
+        album: track.album || '',
+        durationMs: Number.isFinite(duration) && duration > 0 ? Math.round(duration * 1000) : null,
+    };
+}
+
+function buildAndroidQueueSequence(current, tracks = state.queue) {
+    const queue = (Array.isArray(tracks) ? tracks : []).filter((track) => track?.id);
+    if (!current?.id || !queue.length || state.repeatMode === 'one') {
+        return {loopAll: false, tracks: []};
+    }
+    const loopAll = state.repeatMode === 'all';
+    let ordered = [];
+    if (state.shuffleEnabled) {
+        syncShuffleOrder(queue, current.id);
+        const ids = shuffleOrder;
+        const index = ids.indexOf(current.id);
+        const after = index >= 0 ? ids.slice(index + 1) : [...ids];
+        const orderedIds = loopAll
+            ? [...after, ...(index >= 0 ? ids.slice(0, index) : []), current.id]
+            : after;
+        ordered = orderedIds
+            .map((id) => queue.find((track) => track.id === id))
+            .filter(Boolean);
+    } else {
+        const index = queue.findIndex((track) => track.id === current.id);
+        if (index < 0) return {loopAll: false, tracks: []};
+        const after = queue.slice(index + 1);
+        ordered = loopAll
+            ? [...after, ...queue.slice(0, index), queue[index] || current]
+            : after;
+    }
+    return {
+        loopAll,
+        tracks: ordered.map(nativeQueueTrack).filter(Boolean),
+    };
+}
+
+function syncAndroidQueue(current, tracks = state.queue) {
+    if (mpvStatus?.backend !== 'exoplayer' || !current?.id) return;
+    const sequence = buildAndroidQueueSequence(current, tracks);
+    const signature = [
+        current.id,
+        state.repeatMode,
+        sequence.loopAll ? '1' : '0',
+        ...sequence.tracks.map((track) => `${track.id}|${track.version}|${track.path}`),
+    ].join('>');
+    if (signature === nativeQueueSignature) return;
+    nativeQueueSignature = signature;
+    api.audioEngineQueueSync({
+        currentId: current.id,
+        sequence: sequence.tracks,
+        loopAll: sequence.loopAll,
+    }).catch(() => {});
+}
+
 function queueMpvNext(current, tracks = state.queue) {
     if (!mpvAvailable || !current) return;
     const loopFile = state.repeatMode === 'one';
     if (loopFile !== mpvLoopApplied) {
         mpvLoopApplied = loopFile;
         api.audioEngineSetLoop(loopFile).catch(() => {});
+    }
+    if (mpvStatus?.backend === 'exoplayer') {
+        syncAndroidQueue(current, tracks);
+        return;
     }
     let nextInfo = null;
     if (state.repeatMode !== 'one') {
@@ -698,6 +768,7 @@ function adoptMpvNext(track) {
     mpvNextApplied = undefined;
     mpvLoopApplied = undefined;
     mpvPlaybackStarted = true;
+    nativeQueueSignature = '';
     setState({
         currentTrack: track,
         isPlaying: true,
@@ -726,6 +797,14 @@ async function pollMpvState() {
     try {
         const st = await api.audioEngineState();
         if (!st || seq !== playSeq || !mpvAvailable || !state.currentTrack) return;
+        const engineId = String(st.id || '').trim();
+        if (!st.eof && engineId && engineId !== state.currentTrack.id) {
+            const playingTrack = (state.queue || []).find((track) => track.id === engineId);
+            if (playingTrack) {
+                adoptMpvNext(playingTrack);
+                return;
+            }
+        }
         if (mpvQueuedNext && pathMatchesFilename(st.path, mpvQueuedNext.filename)) {
             const queued = mpvQueuedNext;
             if (queued.id !== state.currentTrack.id) {
@@ -955,6 +1034,8 @@ async function playMpvSource(track, info, seq) {
     mpvQueuedNext = null;
     mpvNextApplied = undefined;
     mpvPlaybackStarted = false;
+    nativeQueueSignature = '';
+    const duration = Number(track.duration);
     setState({isPreparing: true, isBuffering: true, playerError: null, notice: null});
     try {
         await api.audioEnginePlayCached({
@@ -962,6 +1043,10 @@ async function playMpvSource(track, info, seq) {
             filename,
             speed: state.playbackSpeed,
             volume: 100,
+            title: track.title || '',
+            artist: track.artist || '',
+            album: track.album || '',
+            durationMs: Number.isFinite(duration) && duration > 0 ? Math.round(duration * 1000) : null,
         });
         if (seq !== playSeq || state.currentTrack?.id !== track.id) return;
         setState({
@@ -1222,6 +1307,7 @@ async function startTrack(track, {tracks: nextTracks, restartShuffle = false} = 
         mpvNextApplied = undefined;
         mpvLoopApplied = undefined;
         mpvPlaybackStarted = false;
+        nativeQueueSignature = '';
         await api.audioEngineStop().catch(() => {});
         if (seq !== playSeq) return;
     }
@@ -1474,6 +1560,7 @@ function stopInternal(clearQueue) {
         mpvNextApplied = undefined;
         mpvLoopApplied = undefined;
         mpvPlaybackStarted = false;
+        nativeQueueSignature = '';
         api.audioEngineStop().catch(() => {});
     }
     if (audio) {

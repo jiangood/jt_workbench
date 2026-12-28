@@ -14,8 +14,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::http::{Request, Response};
 use tauri::{AppHandle, Emitter};
@@ -1359,6 +1359,7 @@ async fn music_cache_file_core(
     message_prefix: Option<String>,
     batch_progress: Option<(usize, usize)>,
     cancel_generation: Option<u64>,
+    cancel_flag: Option<Arc<AtomicBool>>,
 ) -> Result<Value, String> {
     let (id, ext) = validate_track_request(&id, &path, &version, format.as_deref())?;
     let rel = validate_music_path(&path)?.0;
@@ -1423,7 +1424,11 @@ async fn music_cache_file_core(
         &temp,
         false,
         |received, total| {
-            if cancel_generation.is_some_and(auto_cache_superseded) {
+            if cancel_generation.is_some_and(auto_cache_superseded)
+                || cancel_flag
+                    .as_ref()
+                    .is_some_and(|flag| flag.load(Ordering::Relaxed))
+            {
                 return false;
             }
             if total.is_some() {
@@ -1568,6 +1573,7 @@ pub async fn music_cache_file(
         None,
         None,
         None,
+        None,
     )
     .await;
     match result {
@@ -1671,6 +1677,7 @@ async fn run_auto_cache_task(app: AppHandle, item: Value, generation: u64) {
         Some(label),
         None,
         Some(generation),
+        None,
     )
     .await;
     if auto_cache_superseded(generation) {
@@ -2068,6 +2075,54 @@ pub(crate) fn resolve_cached_audio_path(
         return Err("本地音乐文件不存在".into());
     }
     Ok(path)
+}
+
+/// 检查指定曲目是否已有匹配版本的本地缓存文件，并返回可直接播放的路径。
+pub(crate) fn cached_audio_path_for_track(
+    app: &AppHandle,
+    id: &str,
+    path: &str,
+    version: &str,
+    format: Option<&str>,
+) -> Option<PathBuf> {
+    let (id, ext) = validate_track_request(id, path, version, format).ok()?;
+    let rel = validate_music_path(path).ok()?.0;
+    if !cached_current(app, &id, &rel, &ext, version.trim()) {
+        return None;
+    }
+    let file = store::sync_path(app, &rel).ok()?;
+    let info = fs::metadata(&file).ok()?;
+    if info.is_file() && info.len() > 0 {
+        Some(file)
+    } else {
+        None
+    }
+}
+
+/// 播放期间由原生后台队列预取下一首时复用缓存下载流程（不写入当前自动缓存状态）。
+pub(crate) async fn prefetch_music_cache(
+    app: AppHandle,
+    id: String,
+    path: String,
+    version: String,
+    format: Option<String>,
+    keep_ids: Vec<String>,
+    cancel_flag: Arc<AtomicBool>,
+) -> Result<Value, String> {
+    music_cache_file_core(
+        app,
+        id,
+        path,
+        version,
+        format,
+        Some(keep_ids),
+        None,
+        None,
+        None,
+        None,
+        Some(cancel_flag),
+    )
+    .await
 }
 
 #[tauri::command]

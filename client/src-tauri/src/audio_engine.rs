@@ -14,7 +14,17 @@ use std::sync::{Mutex, OnceLock};
 #[cfg(target_os = "windows")]
 use tauri::Manager;
 #[cfg(target_os = "android")]
+use serde::Deserialize;
+#[cfg(target_os = "android")]
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(target_os = "android")]
+use std::sync::Arc;
+#[cfg(target_os = "android")]
+use std::time::Duration;
+#[cfg(target_os = "android")]
 use tauri::plugin::PluginHandle;
+#[cfg(target_os = "android")]
+use tauri::Emitter;
 use tauri::AppHandle;
 
 #[cfg(target_os = "android")]
@@ -49,6 +59,347 @@ async fn android_engine_value(command: &str, payload: Value) -> Result<Value, St
 #[cfg(target_os = "android")]
 async fn android_engine_call(command: &str, payload: Value) -> Result<(), String> {
     android_engine_value(command, payload).await.map(|_| ())
+}
+
+#[cfg(target_os = "android")]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeQueueTrack {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    format: Option<String>,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    artist: String,
+    #[serde(default)]
+    album: String,
+    #[serde(default)]
+    duration_ms: Option<i64>,
+}
+
+#[cfg(target_os = "android")]
+struct NativeQueueState {
+    generation: u64,
+    sequence: Vec<NativeQueueTrack>,
+    loop_all: bool,
+    cancel: Arc<AtomicBool>,
+}
+
+#[cfg(target_os = "android")]
+static NATIVE_QUEUE: OnceLock<Mutex<Option<NativeQueueState>>> = OnceLock::new();
+#[cfg(target_os = "android")]
+static NATIVE_QUEUE_GEN: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(target_os = "android")]
+fn native_queue_slot() -> &'static Mutex<Option<NativeQueueState>> {
+    NATIVE_QUEUE.get_or_init(|| Mutex::new(None))
+}
+
+#[cfg(target_os = "android")]
+fn cancel_native_queue() {
+    NATIVE_QUEUE_GEN.fetch_add(1, Ordering::SeqCst);
+    if let Ok(mut guard) = native_queue_slot().lock() {
+        if let Some(old) = guard.take() {
+            old.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+fn peek_native_queue(generation: u64) -> Option<(Vec<NativeQueueTrack>, bool)> {
+    let guard = native_queue_slot().lock().ok()?;
+    let state = guard.as_ref()?;
+    if state.generation != generation || state.cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    Some((state.sequence.clone(), state.loop_all))
+}
+
+#[cfg(target_os = "android")]
+fn pick_next_native_track(
+    current_id: &str,
+    sequence: &[NativeQueueTrack],
+    loop_all: bool,
+) -> Option<NativeQueueTrack> {
+    if sequence.is_empty() {
+        return None;
+    }
+    if let Some(position) = sequence.iter().position(|track| track.id == current_id) {
+        if position + 1 < sequence.len() {
+            return sequence.get(position + 1).cloned();
+        }
+        if loop_all {
+            return sequence.first().cloned();
+        }
+        return None;
+    }
+    sequence.first().cloned()
+}
+
+#[cfg(target_os = "android")]
+async fn run_native_queue_worker(
+    app: AppHandle,
+    generation: u64,
+    cancel: Arc<AtomicBool>,
+) {
+    let mut last_applied_key: Option<String> = None;
+    let mut retry_after: Option<(String, tokio::time::Instant)> = None;
+    loop {
+        if cancel.load(Ordering::Relaxed)
+            || NATIVE_QUEUE_GEN.load(Ordering::SeqCst) != generation
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(450)).await;
+        if cancel.load(Ordering::Relaxed)
+            || NATIVE_QUEUE_GEN.load(Ordering::SeqCst) != generation
+        {
+            return;
+        }
+        let state = match android_engine_value("state", json!({})).await {
+            Ok(value) => value,
+            Err(_) => continue,
+        };
+        let current_id = state
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if current_id.is_empty() {
+            continue;
+        }
+        let eof = state.get("eof").and_then(Value::as_bool).unwrap_or(false);
+        let playlist_pos = state
+            .get("playlistPos")
+            .and_then(Value::as_i64)
+            .unwrap_or(-1);
+        let Some((sequence, loop_all)) = peek_native_queue(generation) else {
+            return;
+        };
+        let Some(next) = pick_next_native_track(&current_id, &sequence, loop_all) else {
+            return;
+        };
+        let current_key = format!("{current_id}|{playlist_pos}");
+        if let Some(path) = crate::music::cached_audio_path_for_track(
+            &app,
+            &next.id,
+            &next.path,
+            &next.version,
+            next.format.as_deref(),
+        ) {
+            let path_text = match path.to_str() {
+                Some(text) => text.to_string(),
+                None => continue,
+            };
+            let applied_key = format!("{current_key}|{}|{path_text}", next.id);
+            if last_applied_key.as_deref() != Some(applied_key.as_str()) {
+                let payload = json!({
+                    "path": path_text,
+                    "id": next.id.clone(),
+                    "title": next.title.clone(),
+                    "artist": next.artist.clone(),
+                    "album": next.album.clone(),
+                    "durationMs": next.duration_ms.unwrap_or(0),
+                    "autoPlay": eof,
+                });
+                match android_engine_call("setNext", payload).await {
+                    Ok(()) => {
+                        last_applied_key = Some(applied_key);
+                        retry_after = None;
+                    }
+                    Err(_) => {
+                        retry_after = Some((
+                            next.id.clone(),
+                            tokio::time::Instant::now() + Duration::from_secs(2),
+                        ));
+                    }
+                }
+            } else if let Some(after_next) =
+                pick_next_native_track(&next.id, &sequence, loop_all)
+            {
+                if after_next.id != next.id
+                    && crate::music::cached_audio_path_for_track(
+                        &app,
+                        &after_next.id,
+                        &after_next.path,
+                        &after_next.version,
+                        after_next.format.as_deref(),
+                    )
+                    .is_none()
+                    && !retry_after
+                        .as_ref()
+                        .is_some_and(|(id, at)| id == &after_next.id && tokio::time::Instant::now() < *at)
+                {
+                    let keep_ids = if current_id.is_empty() {
+                        vec![after_next.id.clone()]
+                    } else {
+                        vec![current_id.clone()]
+                    };
+                    let result = crate::music::prefetch_music_cache(
+                        app.clone(),
+                        after_next.id.clone(),
+                        after_next.path.clone(),
+                        after_next.version.clone(),
+                        after_next.format.clone(),
+                        keep_ids,
+                        cancel.clone(),
+                    )
+                    .await;
+                    if cancel.load(Ordering::Relaxed)
+                        || NATIVE_QUEUE_GEN.load(Ordering::SeqCst) != generation
+                    {
+                        return;
+                    }
+                    match result {
+                        Ok(value)
+                            if value
+                                .get("cachedSize")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0)
+                                > 0 =>
+                        {
+                            let _ = app.emit(
+                                "music-auto-cache-item",
+                                json!({
+                                    "id": after_next.id,
+                                    "result": value,
+                                    "lyricCached": false,
+                                    "lyricCachedVersion": Value::Null,
+                                    "done": 1,
+                                    "total": 1,
+                                    "title": after_next.title,
+                                }),
+                            );
+                            retry_after = None;
+                        }
+                        _ => {
+                            retry_after = Some((
+                                after_next.id,
+                                tokio::time::Instant::now() + Duration::from_secs(5),
+                            ));
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if retry_after
+            .as_ref()
+            .is_some_and(|(id, at)| id == &next.id && tokio::time::Instant::now() < *at)
+        {
+            continue;
+        }
+        let keep_ids = if current_id.is_empty() {
+            vec![next.id.clone()]
+        } else {
+            vec![current_id.clone()]
+        };
+        let result = crate::music::prefetch_music_cache(
+            app.clone(),
+            next.id.clone(),
+            next.path.clone(),
+            next.version.clone(),
+            next.format.clone(),
+            keep_ids,
+            cancel.clone(),
+        )
+        .await;
+        if cancel.load(Ordering::Relaxed)
+            || NATIVE_QUEUE_GEN.load(Ordering::SeqCst) != generation
+        {
+            return;
+        }
+        match result {
+            Ok(value)
+                if value
+                    .get("cachedSize")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    > 0 =>
+            {
+                let _ = app.emit(
+                    "music-auto-cache-item",
+                    json!({
+                        "id": next.id.clone(),
+                        "result": value,
+                        "lyricCached": false,
+                        "lyricCachedVersion": Value::Null,
+                        "done": 1,
+                        "total": 1,
+                        "title": next.title.clone(),
+                    }),
+                );
+                retry_after = None;
+                last_applied_key = None;
+            }
+            _ => {
+                retry_after = Some((
+                    next.id.clone(),
+                    tokio::time::Instant::now() + Duration::from_secs(3),
+                ));
+            }
+        }
+    }
+}
+
+/// 同步 Android 原生队列的后续播放顺序；后台由 Rust 持续预取下一首并通知 ExoPlayer，
+/// 即使 WebView 暂停轮询也能自动续播。
+#[tauri::command]
+pub async fn audio_engine_queue_sync(
+    app: AppHandle,
+    current_id: String,
+    sequence: Vec<Value>,
+    loop_all: Option<bool>,
+) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = current_id;
+        let tracks: Vec<NativeQueueTrack> = sequence
+            .into_iter()
+            .filter_map(|value| serde_json::from_value::<NativeQueueTrack>(value).ok())
+            .filter(|track| {
+                !track.id.trim().is_empty()
+                    && !track.path.trim().is_empty()
+                    && !track.version.trim().is_empty()
+            })
+            .collect();
+        let has_tracks = !tracks.is_empty();
+        let generation = NATIVE_QUEUE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let mut guard = native_queue_slot()
+                .lock()
+                .map_err(|_| "原生播放队列状态锁失败".to_string())?;
+            if let Some(old) = guard.take() {
+                old.cancel.store(true, Ordering::Relaxed);
+            }
+            if has_tracks {
+                *guard = Some(NativeQueueState {
+                    generation,
+                    sequence: tracks,
+                    loop_all: loop_all.unwrap_or(false),
+                    cancel: cancel.clone(),
+                });
+            }
+        }
+        if !has_tracks {
+            return Ok(());
+        }
+        tauri::async_runtime::spawn(run_native_queue_worker(app, generation, cancel));
+        Ok(())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, current_id, sequence, loop_all);
+        Ok(())
+    }
 }
 
 const MPV_FORMAT_FLAG: c_int = 3;
@@ -538,7 +889,13 @@ pub async fn audio_engine_play_cached(
     next_filename: Option<String>,
     speed: Option<f64>,
     volume: Option<f64>,
+    title: Option<String>,
+    artist: Option<String>,
+    album: Option<String>,
+    duration_ms: Option<i64>,
 ) -> Result<(), String> {
+    #[cfg(not(target_os = "android"))]
+    let _ = (&title, &artist, &album, duration_ms);
     let path = cached_path(&app, &id, filename.as_deref())?;
     let next_path = match (next_id.as_deref(), next_filename.as_deref()) {
         (Some(next_id), Some(next_filename)) if !next_id.trim().is_empty() => {
@@ -561,6 +918,7 @@ pub async fn audio_engine_play_cached(
     };
     #[cfg(target_os = "android")]
     {
+        cancel_native_queue();
         return android_engine_call(
             "play",
             json!({
@@ -568,6 +926,11 @@ pub async fn audio_engine_play_cached(
                 "nextPath": next_text.unwrap_or_default(),
                 "speed": speed.unwrap_or(1.0),
                 "volume": volume.unwrap_or(100.0),
+                "id": id,
+                "title": title.unwrap_or_default(),
+                "artist": artist.unwrap_or_default(),
+                "album": album.unwrap_or_default(),
+                "durationMs": duration_ms.unwrap_or(0),
             }),
         )
         .await;
@@ -701,6 +1064,7 @@ pub async fn audio_engine_stop(app: AppHandle) -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
         let _ = app;
+        cancel_native_queue();
         return android_engine_call("stop", json!({})).await;
     }
     #[cfg(not(target_os = "android"))]
@@ -865,6 +1229,7 @@ pub async fn audio_engine_state(app: AppHandle) -> Result<Value, String> {
 pub async fn audio_engine_shutdown() -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
+        cancel_native_queue();
         return android_engine_call("shutdown", json!({})).await;
     }
     #[cfg(not(target_os = "android"))]

@@ -196,6 +196,7 @@ pub fn run() {
             music::music_cached_bytes,
             audio_engine::audio_engine_status,
             audio_engine::audio_engine_play_cached,
+            audio_engine::audio_engine_queue_sync,
             audio_engine::audio_engine_set_next,
             audio_engine::audio_engine_set_loop,
             audio_engine::audio_engine_pause,

@@ -18,11 +18,22 @@ class AudioPlayArgs {
   var nextPath: String = ""
   var speed: Double = 1.0
   var volume: Double = 100.0
+  var id: String = ""
+  var title: String = ""
+  var artist: String = ""
+  var album: String = ""
+  var durationMs: Long = 0
 }
 
 @InvokeArg
 class AudioNextArgs {
   var path: String = ""
+  var id: String = ""
+  var title: String = ""
+  var artist: String = ""
+  var album: String = ""
+  var durationMs: Long = 0
+  var autoPlay: Boolean = false
 }
 
 @InvokeArg
@@ -80,7 +91,17 @@ class AudioEnginePlugin(private val activity: Activity) : Plugin(activity) {
     try {
       val args = invoke.parseArgs(AudioPlayArgs::class.java)
       onMain(invoke, "启动播放失败") {
-        ExoPlayerEngine.play(context, args.path, args.nextPath, args.speed, args.volume)
+        ExoPlayerEngine.play(
+          context,
+          args.path,
+          args.nextPath,
+          args.speed,
+          args.volume,
+          args.id,
+          args.title,
+          args.artist,
+          args.album,
+        )
       }
     } catch (ex: Exception) {
       val message = ex.message ?: "解析播放参数失败"
@@ -94,7 +115,14 @@ class AudioEnginePlugin(private val activity: Activity) : Plugin(activity) {
     try {
       val args = invoke.parseArgs(AudioNextArgs::class.java)
       onMain(invoke, "预加载下一首失败") {
-        ExoPlayerEngine.setNext(args.path)
+        ExoPlayerEngine.setNext(
+          args.path,
+          args.id,
+          args.title,
+          args.artist,
+          args.album,
+          args.autoPlay,
+        )
       }
     } catch (ex: Exception) {
       val message = ex.message ?: "解析下一首参数失败"
