@@ -24,8 +24,6 @@ import {
     MUSIC_DIR,
     MUSIC_LIST_CACHE,
     applyLocalCacheStatus,
-    artworkVariant,
-    compareNames,
     folderViewData,
     extensionOf,
     formatDurationSeconds,
@@ -57,26 +55,8 @@ import {useAndroidBack} from '../useAndroidBack.js';
 
 const MUSIC_TABS = [
     {key: 'songs', label: '歌曲', icon: 'songs'},
-    {key: 'albums', label: '专辑', icon: 'album'},
-    {key: 'artists', label: '艺术家', icon: 'artist'},
     {key: 'folders', label: '文件夹', icon: 'folder'},
 ];
-
-function trackArtistName(track) {
-    return String(track?.artist || '').trim() || '未知歌手';
-}
-
-function trackAlbumName(track) {
-    return String(track?.album || '').trim() || '未知专辑';
-}
-
-function groupKey(value) {
-    return String(value || '').trim().toLowerCase();
-}
-
-function groupInitial(name) {
-    return Array.from(String(name || '').trim())[0]?.toUpperCase() || '乐';
-}
 
 function TagEditorModal({editor, onClose, onChange, onSave}) {
     const loading = !!editor?.loading;
@@ -172,7 +152,6 @@ export default function MusicPage({status}) {
     const [messageKind, setMessageKind] = useState('info');
     const [keyword, setKeyword] = useState('');
     const [viewTab, setViewTab] = useState('songs');
-    const [collection, setCollection] = useState(null);
     const searchInputRef = useRef(null);
     const headerMenuBtnRef = useRef(null);
     const rowMenuAnchorRef = useRef(null);
@@ -288,7 +267,6 @@ export default function MusicPage({status}) {
             setOffline(false);
             setFolderPath('');
             setViewTab('songs');
-            setCollection(null);
             setKeyword('');
             setMenuTrackId('');
             setHeaderMenuOpen(false);
@@ -322,76 +300,6 @@ export default function MusicPage({status}) {
         }));
     }, [mergedTracks, keyword]);
 
-    const albumGroups = useMemo(() => {
-        const groups = new Map();
-        for (const track of mergedTracks) {
-            const name = trackAlbumName(track);
-            const key = groupKey(name);
-            let group = groups.get(key);
-            if (!group) {
-                group = {key, name, tracks: [], artists: new Map()};
-                groups.set(key, group);
-            }
-            group.tracks.push(track);
-            const artist = trackArtistName(track);
-            group.artists.set(artist, (group.artists.get(artist) || 0) + 1);
-        }
-        return [...groups.values()].map((group) => {
-            const tracks = sortTracksByName(group.tracks);
-            const rankedArtists = [...group.artists.entries()].sort((a, b) => b[1] - a[1]);
-            return {
-                key: group.key,
-                name: group.name,
-                artist: rankedArtists[0]?.[0] || '未知歌手',
-                tracks,
-                count: tracks.length,
-                artworkTrack: tracks[0],
-            };
-        }).sort((a, b) => compareNames(a.name, b.name));
-    }, [mergedTracks]);
-
-    const artistGroups = useMemo(() => {
-        const groups = new Map();
-        for (const track of mergedTracks) {
-            const name = trackArtistName(track);
-            const key = groupKey(name);
-            let group = groups.get(key);
-            if (!group) {
-                group = {key, name, tracks: [], albums: new Set()};
-                groups.set(key, group);
-            }
-            group.tracks.push(track);
-            group.albums.add(groupKey(trackAlbumName(track)));
-        }
-        return [...groups.values()].map((group) => {
-            const tracks = sortTracksByName(group.tracks);
-            return {
-                key: group.key,
-                name: group.name,
-                tracks,
-                count: tracks.length,
-                albumCount: group.albums.size,
-                artworkTrack: tracks[0],
-            };
-        }).sort((a, b) => compareNames(a.name, b.name));
-    }, [mergedTracks]);
-
-    const collectionGroup = useMemo(() => {
-        if (!collection) return null;
-        if (collection.type === 'album') {
-            return albumGroups.find((group) => group.key === collection.key) || null;
-        }
-        return artistGroups.find((group) => group.key === collection.key) || null;
-    }, [collection, albumGroups, artistGroups]);
-
-    const collectionTracks = collectionGroup?.tracks || null;
-
-    useEffect(() => {
-        if (collection && !collectionGroup && mergedTracks.length > 0) {
-            setCollection(null);
-        }
-    }, [collection, collectionGroup, mergedTracks.length]);
-
     const folderView = useMemo(
         () => folderViewData(mergedTracks, folderPath),
         [mergedTracks, folderPath],
@@ -404,10 +312,9 @@ export default function MusicPage({status}) {
 
     const playableTracks = useMemo(() => {
         if (searchTracks) return searchTracks;
-        if (collectionTracks) return collectionTracks;
         if (viewTab === 'folders') return folderView.songs;
         return sortedAllTracks;
-    }, [searchTracks, collectionTracks, viewTab, folderView, sortedAllTracks]);
+    }, [searchTracks, viewTab, folderView, sortedAllTracks]);
 
     useEffect(() => {
         if (!folderPath) return;
@@ -471,16 +378,8 @@ export default function MusicPage({status}) {
     const switchTab = (nextTab) => {
         setMenuTrackId('');
         setKeyword('');
-        setCollection(null);
         setViewTab(nextTab);
         if (nextTab === 'folders') setFolderPath('');
-    };
-
-    const openCollection = (type, key) => {
-        setMenuTrackId('');
-        setKeyword('');
-        setCollection({type, key});
-        setViewTab(type === 'album' ? 'albums' : 'artists');
     };
 
     const openFolder = (path) => {
@@ -814,16 +713,12 @@ export default function MusicPage({status}) {
             clearSearch();
             return true;
         }
-        if (collection) {
-            setCollection(null);
-            return true;
-        }
         if (folderPath) {
             goParentFolder();
             return true;
         }
         return false;
-    }, {enabled: headerMenuOpen || !!menuTrackId || !!keyword || !!collection || !!folderPath});
+    }, {enabled: headerMenuOpen || !!menuTrackId || !!keyword || !!folderPath});
 
     if (!status?.authorized) {
         return (
@@ -852,21 +747,13 @@ export default function MusicPage({status}) {
 
     const tabCounts = {
         songs: sortedAllTracks.length,
-        albums: albumGroups.length,
-        artists: artistGroups.length,
         folders: rootFolderCount,
     };
     let summaryText = '';
     if (searching) {
         summaryText = `找到 ${searchTracks?.length || 0} 首`;
-    } else if (collection && collectionGroup) {
-        summaryText = `${collectionGroup.name} · ${collectionTracks?.length || 0} 首`;
     } else if (viewTab === 'songs') {
         summaryText = `共 ${sortedAllTracks.length} 首歌曲`;
-    } else if (viewTab === 'albums') {
-        summaryText = `共 ${albumGroups.length} 张专辑`;
-    } else if (viewTab === 'artists') {
-        summaryText = `共 ${artistGroups.length} 位艺术家`;
     } else {
         summaryText = folderPath
             ? `${folderView.folders.length} 个文件夹 · ${folderView.songs.length} 首`
@@ -1004,122 +891,6 @@ export default function MusicPage({status}) {
                 );
             }
             return renderTrackList(searchTracks);
-        }
-
-        if (viewTab === 'albums') {
-            if (collection && collectionGroup) {
-                return (
-                    <>
-                        <div className="music-collection-head">
-                            <div className="music-collection-cover">
-                                <MusicArtwork track={collectionGroup.artworkTrack} size="card"/>
-                            </div>
-                            <div className="music-collection-copy">
-                                <span className="music-collection-kind">专辑</span>
-                                <h3>{collectionGroup.name}</h3>
-                                <p>{collectionGroup.artist} · {collectionGroup.count} 首歌曲</p>
-                            </div>
-                            <Button
-                                size="small"
-                                variant="outlined"
-                                className="music-collection-back"
-                                startIcon={<ChevronLeftIcon/>}
-                                onClick={() => setCollection(null)}
-                            >
-                                返回专辑
-                            </Button>
-                        </div>
-                        {renderTrackList(collectionTracks)}
-                    </>
-                );
-            }
-            if (!albumGroups.length) {
-                return (
-                    <div className="list-state list-state-card">
-                        <MusicIcon name="album" size={30} className="list-state-icon"/>
-                        <div className="list-state-title">暂无专辑信息</div>
-                        <div className="muted small">为音频文件补充专辑标签后，会在这里自动归类</div>
-                    </div>
-                );
-            }
-            return (
-                <div className="music-collection-grid music-album-grid">
-                    {albumGroups.map((group) => (
-                        <button
-                            key={group.key}
-                            type="button"
-                            className="music-album-card"
-                            onClick={() => openCollection('album', group.key)}
-                        >
-                            <div className="music-album-art">
-                                <MusicArtwork track={group.artworkTrack} size="card"/>
-                            </div>
-                            <div className="music-album-name" title={group.name}>{group.name}</div>
-                            <div className="music-album-sub">{group.artist} · {group.count} 首</div>
-                        </button>
-                    ))}
-                </div>
-            );
-        }
-
-        if (viewTab === 'artists') {
-            if (collection && collectionGroup) {
-                return (
-                    <>
-                        <div className="music-collection-head">
-                            <div className="music-collection-cover">
-                                <span className={`music-collection-avatar music-art-${artworkVariant(collectionGroup.artworkTrack)}`}>
-                                    {groupInitial(collectionGroup.name)}
-                                </span>
-                            </div>
-                            <div className="music-collection-copy">
-                                <span className="music-collection-kind">艺术家</span>
-                                <h3>{collectionGroup.name}</h3>
-                                <p>{collectionGroup.count} 首歌曲 · {collectionGroup.albumCount} 张专辑</p>
-                            </div>
-                            <Button
-                                size="small"
-                                variant="outlined"
-                                className="music-collection-back"
-                                startIcon={<ChevronLeftIcon/>}
-                                onClick={() => setCollection(null)}
-                            >
-                                返回艺术家
-                            </Button>
-                        </div>
-                        {renderTrackList(collectionTracks)}
-                    </>
-                );
-            }
-            if (!artistGroups.length) {
-                return (
-                    <div className="list-state list-state-card">
-                        <MusicIcon name="artist" size={30} className="list-state-icon"/>
-                        <div className="list-state-title">暂无艺术家信息</div>
-                        <div className="muted small">为音频文件补充歌手标签后，会在这里自动归类</div>
-                    </div>
-                );
-            }
-            return (
-                <div className="music-artist-grid">
-                    {artistGroups.map((group) => (
-                        <button
-                            key={group.key}
-                            type="button"
-                            className="music-artist-card"
-                            onClick={() => openCollection('artist', group.key)}
-                        >
-                            <span className={`music-artist-avatar music-art-${artworkVariant(group.artworkTrack)}`}>
-                                {groupInitial(group.name)}
-                            </span>
-                            <span className="music-artist-main">
-                                <span className="music-artist-name" title={group.name}>{group.name}</span>
-                                <span className="music-artist-sub">{group.count} 首 · {group.albumCount} 张专辑</span>
-                            </span>
-                        </button>
-                    ))}
-                </div>
-            );
         }
 
         if (viewTab === 'folders') {
@@ -1267,8 +1038,6 @@ export default function MusicPage({status}) {
 
                 <div className="music-hero-stats">
                     <span><strong>{mergedTracks.length}</strong> 首歌曲</span>
-                    <span><strong>{albumGroups.length}</strong> 张专辑</span>
-                    <span><strong>{artistGroups.length}</strong> 位艺术家</span>
                     <span><strong>{cachedCount}</strong> 首在本地</span>
                 </div>
 

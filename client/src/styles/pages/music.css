@@ -271,73 +271,6 @@
 .music-pill.MuiChip-root { flex-shrink: 0; height: 20px; font-size: 11px; font-weight: 600; border-radius: 6px; }
 .music-pill .MuiChip-label { padding: 0 6px; }
 
-/* ---------- 专辑 / 艺术家 / 详情 ---------- */
-.music-collection-grid { display: grid; gap: 14px; }
-.music-album-grid { grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); }
-.music-album-card,
-.music-artist-card {
-    appearance: none;
-    min-width: 0;
-    margin: 0;
-    border: 1px solid var(--border);
-    background: var(--panel);
-    color: inherit;
-    font: inherit;
-    text-align: left;
-    cursor: pointer;
-    box-shadow: var(--shadow-sm);
-    transition: transform 0.18s var(--ease), box-shadow 0.18s var(--ease), border-color 0.18s var(--ease);
-}
-.music-album-card:hover,
-.music-artist-card:hover { transform: translateY(-2px); border-color: var(--border-strong); box-shadow: var(--shadow-md); }
-.music-album-card:focus-visible,
-.music-artist-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.music-album-card { display: flex; flex-direction: column; gap: 4px; padding: 10px; border-radius: 20px; }
-.music-album-art { width: 100%; margin-bottom: 4px; }
-.music-album-art .music-art-card { width: 100%; aspect-ratio: 1 / 1; height: auto; font-size: 40px; border-radius: 15px; }
-.music-album-name { font-size: 14px; font-weight: 700; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.music-album-sub { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-.music-artist-grid { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
-.music-artist-card { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 18px; }
-.music-artist-avatar {
-    width: 48px;
-    height: 48px;
-    flex-shrink: 0;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    border-radius: 50%;
-    color: #fff;
-    font-size: 18px;
-    font-weight: 700;
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
-}
-.music-artist-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.music-artist-name { font-size: 14px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.music-artist-sub { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-.music-collection-head {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    flex-wrap: wrap;
-    margin-bottom: 12px;
-    padding: 14px;
-    border: 1px solid var(--border);
-    border-radius: 20px;
-    background: linear-gradient(135deg, var(--accent-soft) 0%, var(--panel) 72%);
-    box-shadow: var(--shadow-sm);
-}
-.music-collection-cover { flex-shrink: 0; width: 84px; height: 84px; }
-.music-collection-cover .music-art-card { width: 84px; height: 84px; aspect-ratio: auto; font-size: 28px; border-radius: 18px; }
-.music-collection-avatar { width: 84px; height: 84px; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; color: #fff; font-size: 30px; font-weight: 800; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2); }
-.music-collection-copy { flex: 1 1 180px; min-width: 0; }
-.music-collection-kind { display: block; margin-bottom: 2px; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; color: var(--accent-strong); }
-.music-collection-copy h3 { margin: 0; font-size: 19px; font-weight: 800; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.music-collection-copy p { margin: 4px 0 0; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.music-collection-back.MuiButton-root { flex-shrink: 0; border-radius: 999px; }
-
 /* ---------- 封面图 ---------- */
 .music-art {
     position: relative;
@@ -917,15 +850,6 @@
     .music-hero-stats > span { padding: 3px 9px; font-size: 11px; }
     .music-tab-btn { flex: 1 0 auto; padding: 8px 11px; font-size: 12.5px; }
     .music-play-all.MuiButton-root { padding: 0 15px; }
-    .music-album-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-    .music-album-card { padding: 8px; border-radius: 17px; }
-    .music-artist-grid { grid-template-columns: 1fr; }
-    .music-collection-head { padding: 12px; gap: 12px; }
-    .music-collection-cover, .music-collection-cover .music-art-card, .music-collection-avatar { width: 68px; height: 68px; }
-    .music-collection-cover .music-art-card { font-size: 24px; border-radius: 15px; }
-    .music-collection-avatar { font-size: 25px; }
-    .music-collection-copy h3 { font-size: 17px; }
-    .music-collection-back.MuiButton-root { margin-left: auto; }
     .music-row-folder { display: none; }
     .music-mini-player .music-mini-time,
     .music-mini-player .music-mini-shuffle { display: none; }
@@ -956,7 +880,6 @@
     .music-hero .music-hero-icon-btn.MuiIconButton-root { width: 44px; height: 44px; }
     .music-search-clear.MuiIconButton-root { position: relative; }
     .music-search-clear.MuiIconButton-root::after { content: ''; position: absolute; inset: -8px; }
-    .music-collection-back.MuiButton-root { min-height: 44px; }
     .music-page .list-state .MuiButton-root { min-height: 44px; }
     .now-playing-notice .MuiButton-root { min-height: 44px; }
     .music-lyric-line.MuiButton-root { min-height: 44px; padding: 8px 14px; }
@@ -1051,7 +974,7 @@
 @media (prefers-reduced-motion: reduce) {
     .now-playing-glow { animation: none; }
     .music-row-playing.is-playing i { animation: none; }
-    .music-album-card, .music-artist-card, .np-cover-btn, .np-stage-toggle { transition: none; }
+    .np-cover-btn, .np-stage-toggle { transition: none; }
     .music-row-playing.is-playing i:nth-child(1) { height: 7px; }
     .music-row-playing.is-playing i:nth-child(2) { height: 11px; }
     .music-row-playing.is-playing i:nth-child(3) { height: 8px; }
