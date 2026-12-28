@@ -1,7 +1,10 @@
-//! 统一音乐播放引擎（Windows / Android 共用 libmpv）。
+//! 音乐播放引擎：Windows 使用 libmpv，Android 使用 Media3 ExoPlayer。
 //!
-//! 通过动态加载 `libmpv`（Windows `libmpv-2.dll`，Android `libmpv.so`）避免编译期
-//! 链接依赖；在 Linux 等不支持平台返回不可用，前端自动回退到 WebView HTMLAudio。
+//! Windows 侧通过动态加载 `libmpv-2.dll` 避免编译期链接依赖；Android 侧的命令转发给
+//! Kotlin `AudioEnginePlugin`（Media3 ExoPlayer）；其他平台返回不可用，前端自动回退到
+//! WebView HTMLAudio。
+
+#![cfg_attr(target_os = "android", allow(dead_code))]
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -10,7 +13,43 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 #[cfg(target_os = "windows")]
 use tauri::Manager;
+#[cfg(target_os = "android")]
+use tauri::plugin::PluginHandle;
 use tauri::AppHandle;
+
+#[cfg(target_os = "android")]
+static ANDROID_ENGINE_HANDLE: OnceLock<PluginHandle<tauri::Wry>> = OnceLock::new();
+
+/// Android 原生音频引擎插件（Media3 ExoPlayer）。
+pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("audio-engine")
+        .setup(|_app, _api| {
+            #[cfg(target_os = "android")]
+            {
+                let handle =
+                    _api.register_android_plugin("com.jt.workbench", "AudioEnginePlugin")?;
+                let _ = ANDROID_ENGINE_HANDLE.set(handle);
+            }
+            Ok(())
+        })
+        .build()
+}
+
+#[cfg(target_os = "android")]
+async fn android_engine_value(command: &str, payload: Value) -> Result<Value, String> {
+    let handle = ANDROID_ENGINE_HANDLE
+        .get()
+        .ok_or_else(|| "Android 音频引擎尚未初始化".to_string())?;
+    handle
+        .run_mobile_plugin_async::<Value>(command, payload)
+        .await
+        .map_err(|e| format!("Android 音频引擎调用失败：{e}"))
+}
+
+#[cfg(target_os = "android")]
+async fn android_engine_call(command: &str, payload: Value) -> Result<(), String> {
+    android_engine_value(command, payload).await.map(|_| ())
+}
 
 const MPV_FORMAT_FLAG: c_int = 3;
 const MPV_FORMAT_INT64: c_int = 4;
@@ -69,7 +108,7 @@ fn engine_slot() -> &'static Mutex<EngineSlot> {
 }
 
 fn is_supported_platform() -> bool {
-    cfg!(any(target_os = "windows", target_os = "android"))
+    cfg!(target_os = "windows")
 }
 
 fn library_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -99,12 +138,7 @@ fn library_path(app: &AppHandle) -> Result<PathBuf, String> {
         }
         return Ok(PathBuf::from("libmpv-2.dll"));
     }
-    #[cfg(target_os = "android")]
-    {
-        let _ = app;
-        Ok(PathBuf::from("libmpv.so"))
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "android")))]
+    #[cfg(not(target_os = "windows"))]
     {
         let _ = app;
         Err("当前平台不使用 libmpv 播放引擎".into())
@@ -369,14 +403,7 @@ fn init_engine(app: &AppHandle) -> Result<MpvInner, String> {
             ("prefetch-playlist", "yes"),
             ("ytdl", "no"),
             ("cache", "yes"),
-            (
-                "ao",
-                if cfg!(target_os = "windows") {
-                    "wasapi"
-                } else {
-                    "aaudio,opensles,audiotrack"
-                },
-            ),
+            ("ao", "wasapi"),
         ];
         for (name, value) in options {
             if let Err(err) = inner.set_option(name, value) {
@@ -445,44 +472,65 @@ pub struct AudioEngineStatus {
 }
 
 #[tauri::command]
-pub fn audio_engine_status(app: AppHandle) -> AudioEngineStatus {
-    let platform = if cfg!(target_os = "windows") {
-        "windows"
-    } else if cfg!(target_os = "android") {
-        "android"
-    } else {
-        "other"
-    };
-    let exclusive_supported = cfg!(target_os = "windows");
-    if !is_supported_platform() {
-        return AudioEngineStatus {
-            available: false,
-            backend: "html",
-            platform,
-            exclusive_supported,
-            error: Some("当前平台使用 WebView 音频引擎".into()),
+pub async fn audio_engine_status(app: AppHandle) -> AudioEngineStatus {
+    #[cfg(target_os = "android")]
+    {
+        let _ = app;
+        return match android_engine_value("status", json!({})).await {
+            Ok(_) => AudioEngineStatus {
+                available: true,
+                backend: "exoplayer",
+                platform: "android",
+                exclusive_supported: false,
+                error: None,
+            },
+            Err(err) => AudioEngineStatus {
+                available: false,
+                backend: "html",
+                platform: "android",
+                exclusive_supported: false,
+                error: Some(err),
+            },
         };
     }
-    match with_engine(&app, |_| Ok(())) {
-        Ok(()) => AudioEngineStatus {
-            available: true,
-            backend: "libmpv",
-            platform,
-            exclusive_supported,
-            error: None,
-        },
-        Err(err) => AudioEngineStatus {
-            available: false,
-            backend: "html",
-            platform,
-            exclusive_supported,
-            error: Some(err),
-        },
+    #[cfg(not(target_os = "android"))]
+    {
+        let platform = if cfg!(target_os = "windows") {
+            "windows"
+        } else {
+            "other"
+        };
+        let exclusive_supported = cfg!(target_os = "windows");
+        if !is_supported_platform() {
+            return AudioEngineStatus {
+                available: false,
+                backend: "html",
+                platform,
+                exclusive_supported,
+                error: Some("当前平台使用 WebView 音频引擎".into()),
+            };
+        }
+        match with_engine(&app, |_| Ok(())) {
+            Ok(()) => AudioEngineStatus {
+                available: true,
+                backend: "libmpv",
+                platform,
+                exclusive_supported,
+                error: None,
+            },
+            Err(err) => AudioEngineStatus {
+                available: false,
+                backend: "html",
+                platform,
+                exclusive_supported,
+                error: Some(err),
+            },
+        }
     }
 }
 
 #[tauri::command]
-pub fn audio_engine_play_cached(
+pub async fn audio_engine_play_cached(
     app: AppHandle,
     id: String,
     filename: Option<String>,
@@ -502,29 +550,51 @@ pub fn audio_engine_play_cached(
         .to_str()
         .ok_or_else(|| "缓存文件路径不是有效 UTF-8".to_string())?
         .to_string();
-    with_engine(&app, |inner| {
-        apply_play_settings(inner, speed.unwrap_or(1.0), volume.unwrap_or(100.0))?;
-        unsafe {
-            let _ = inner.command(&["stop".into()]);
-            let _ = inner.command(&["playlist-clear".into()]);
-            inner.command(&["loadfile".into(), path_text.clone(), "append-play".into()])?;
-            if let Some(next_path) = &next_path {
-                let next_text = next_path
-                    .to_str()
-                    .ok_or_else(|| "预加载路径不是有效 UTF-8".to_string())?;
-                inner.command(&[
-                    "loadfile".into(),
-                    next_text.to_string(),
-                    "append".into(),
-                ])?;
+    let next_text = match &next_path {
+        Some(next_path) => Some(
+            next_path
+                .to_str()
+                .ok_or_else(|| "预加载路径不是有效 UTF-8".to_string())?
+                .to_string(),
+        ),
+        None => None,
+    };
+    #[cfg(target_os = "android")]
+    {
+        return android_engine_call(
+            "play",
+            json!({
+                "path": path_text,
+                "nextPath": next_text.unwrap_or_default(),
+                "speed": speed.unwrap_or(1.0),
+                "volume": volume.unwrap_or(100.0),
+            }),
+        )
+        .await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        with_engine(&app, |inner| {
+            apply_play_settings(inner, speed.unwrap_or(1.0), volume.unwrap_or(100.0))?;
+            unsafe {
+                let _ = inner.command(&["stop".into()]);
+                let _ = inner.command(&["playlist-clear".into()]);
+                inner.command(&["loadfile".into(), path_text.clone(), "append-play".into()])?;
+                if let Some(next_text) = &next_text {
+                    inner.command(&[
+                        "loadfile".into(),
+                        next_text.clone(),
+                        "append".into(),
+                    ])?;
+                }
             }
-        }
-        Ok(())
-    })
+            Ok(())
+        })
+    }
 }
 
 #[tauri::command]
-pub fn audio_engine_set_next(
+pub async fn audio_engine_set_next(
     app: AppHandle,
     id: Option<String>,
     filename: Option<String>,
@@ -535,159 +605,273 @@ pub fn audio_engine_set_next(
         }
         _ => None,
     };
-    with_engine(&app, |inner| unsafe {
-        let count = inner.get_int64("playlist-count").unwrap_or(0);
-        let pos = inner.get_int64("playlist-pos").unwrap_or(-1);
-        if pos >= 0 && count > pos + 1 {
-            for index in (pos + 1..count).rev() {
-                let _ = inner.command(&["playlist-remove".into(), index.to_string()]);
-            }
-        }
-        // 清理已经播放过的历史条目，避免长队列循环时 playlist 无限增长。
-        if pos > 0 {
-            for _ in 0..pos {
-                if inner
-                    .command(&["playlist-remove".into(), "0".into()])
-                    .is_err()
-                {
-                    break;
+    let next_text = match &next_path {
+        Some(next_path) => Some(
+            next_path
+                .to_str()
+                .ok_or_else(|| "预加载路径不是有效 UTF-8".to_string())?
+                .to_string(),
+        ),
+        None => None,
+    };
+    #[cfg(target_os = "android")]
+    {
+        return android_engine_call(
+            "setNext",
+            json!({ "path": next_text.unwrap_or_default() }),
+        )
+        .await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        with_engine(&app, |inner| unsafe {
+            let count = inner.get_int64("playlist-count").unwrap_or(0);
+            let pos = inner.get_int64("playlist-pos").unwrap_or(-1);
+            if pos >= 0 && count > pos + 1 {
+                for index in (pos + 1..count).rev() {
+                    let _ = inner.command(&["playlist-remove".into(), index.to_string()]);
                 }
             }
-        }
-        if let Some(next_path) = next_path {
-            let next_text = next_path
-                .to_str()
-                .ok_or_else(|| "预加载路径不是有效 UTF-8".to_string())?;
+            // 清理已经播放过的历史条目，避免长队列循环时 playlist 无限增长。
+            if pos > 0 {
+                for _ in 0..pos {
+                    if inner
+                        .command(&["playlist-remove".into(), "0".into()])
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+            if let Some(next_text) = &next_text {
+                inner.command(&[
+                    "loadfile".into(),
+                    next_text.clone(),
+                    "append".into(),
+                ])?;
+            }
+            Ok(())
+        })
+    }
+}
+
+#[tauri::command]
+pub async fn audio_engine_set_loop(app: AppHandle, loop_file: bool) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = app;
+        return android_engine_call("setLoop", json!({ "loopFile": loop_file })).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        with_engine(&app, |inner| unsafe {
+            inner.set_property_str("loop-file", if loop_file { "inf" } else { "no" })
+        })
+    }
+}
+
+#[tauri::command]
+pub async fn audio_engine_pause(app: AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = app;
+        return android_engine_call("pause", json!({})).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        with_engine(&app, |inner| unsafe { inner.set_property_str("pause", "yes") })
+    }
+}
+
+#[tauri::command]
+pub async fn audio_engine_resume(app: AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = app;
+        return android_engine_call("resume", json!({})).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        with_engine(&app, |inner| unsafe { inner.set_property_str("pause", "no") })
+    }
+}
+
+#[tauri::command]
+pub async fn audio_engine_stop(app: AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = app;
+        return android_engine_call("stop", json!({})).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        with_engine(&app, |inner| unsafe {
+            let _ = inner.command(&["stop".into()]);
+            Ok(())
+        })
+    }
+}
+
+#[tauri::command]
+pub async fn audio_engine_seek(app: AppHandle, position_ms: f64) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = app;
+        return android_engine_call("seek", json!({ "positionMs": position_ms })).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let seconds = (position_ms.max(0.0)) / 1000.0;
+        with_engine(&app, |inner| unsafe {
             inner.command(&[
-                "loadfile".into(),
-                next_text.to_string(),
-                "append".into(),
-            ])?;
+                "seek".into(),
+                format!("{seconds:.3}"),
+                "absolute".into(),
+                "exact".into(),
+            ])
+        })
+    }
+}
+
+#[tauri::command]
+pub async fn audio_engine_set_speed(app: AppHandle, speed: f64) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = app;
+        return android_engine_call("setSpeed", json!({ "speed": speed })).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        with_engine(&app, |inner| unsafe {
+            inner.set_property_str("speed", &format!("{:.4}", speed.clamp(0.25, 4.0)))
+        })
+    }
+}
+
+#[tauri::command]
+pub async fn audio_engine_set_volume(app: AppHandle, volume: f64) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = app;
+        return android_engine_call("setVolume", json!({ "volume": volume })).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        with_engine(&app, |inner| unsafe {
+            inner.set_property_str("volume", &format!("{:.2}", volume.clamp(0.0, 100.0)))
+        })
+    }
+}
+
+#[tauri::command]
+pub async fn audio_engine_set_output(app: AppHandle, exclusive: bool) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = (app, exclusive);
+        return Ok(());
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        with_engine(&app, |inner| {
+            inner.exclusive = exclusive;
+            inner.apply_exclusive()?;
+            inner.apply_fx()?;
+            Ok(())
+        })
+    }
+}
+
+#[tauri::command]
+pub async fn audio_engine_set_fx(app: AppHandle, fx: Value) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = (app, fx);
+        return Ok(());
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        with_engine(&app, |inner| {
+            let enabled = has_gui_audio_fx(&fx);
+            let normalized = if enabled { fx } else { json!({}) };
+            inner.fx = normalized;
+            inner.apply_fx()
+        })
+    }
+}
+
+#[tauri::command]
+pub async fn audio_engine_set_replaygain(app: AppHandle, mode: String) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = (app, mode);
+        return Ok(());
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let value = match mode.trim().to_ascii_lowercase().as_str() {
+            "track" => "track",
+            "album" => "album",
+            _ => "no",
+        };
+        with_engine(&app, |inner| {
+            inner.replaygain = value.to_string();
+            inner.apply_exclusive()
+        })
+    }
+}
+
+#[tauri::command]
+pub async fn audio_engine_state(app: AppHandle) -> Result<Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = app;
+        return android_engine_value("state", json!({})).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        with_engine(&app, |inner| unsafe {
+            let position = inner.get_double("time-pos");
+            let duration = inner.get_double("duration");
+            let paused = inner.get_flag("pause").unwrap_or(false);
+            let idle = inner.get_flag("idle-active").unwrap_or(true);
+            let eof = inner.get_flag("eof-reached").unwrap_or(false);
+            let buffering = inner.get_flag("paused-for-cache").unwrap_or(false);
+            let seeking = inner.get_flag("seeking").unwrap_or(false);
+            let path = inner.get_string("path").unwrap_or_default();
+            let playlist_pos = inner.get_int64("playlist-pos").unwrap_or(-1);
+            let volume = inner.get_double("volume");
+            let speed = inner.get_double("speed");
+            Ok(json!({
+                "available": true,
+                "positionMs": position.map(|v| (v.max(0.0) * 1000.0).round()).unwrap_or(0.0),
+                "durationMs": duration.map(|v| (v.max(0.0) * 1000.0).round()).unwrap_or(0.0),
+                "paused": paused,
+                "idle": idle,
+                "eof": eof,
+                "buffering": buffering,
+                "seeking": seeking,
+                "path": path,
+                "playlistPos": playlist_pos,
+                "volume": volume,
+                "speed": speed,
+                "exclusive": inner.exclusive,
+                "error": "",
+            }))
+        })
+    }
+}
+
+#[tauri::command]
+pub async fn audio_engine_shutdown() -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        return android_engine_call("shutdown", json!({})).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        if let Ok(mut guard) = engine_slot().lock() {
+            *guard = EngineSlot::Uninitialized;
         }
         Ok(())
-    })
-}
-
-#[tauri::command]
-pub fn audio_engine_set_loop(app: AppHandle, loop_file: bool) -> Result<(), String> {
-    with_engine(&app, |inner| unsafe {
-        inner.set_property_str("loop-file", if loop_file { "inf" } else { "no" })
-    })
-}
-
-#[tauri::command]
-pub fn audio_engine_pause(app: AppHandle) -> Result<(), String> {
-    with_engine(&app, |inner| unsafe { inner.set_property_str("pause", "yes") })
-}
-
-#[tauri::command]
-pub fn audio_engine_resume(app: AppHandle) -> Result<(), String> {
-    with_engine(&app, |inner| unsafe { inner.set_property_str("pause", "no") })
-}
-
-#[tauri::command]
-pub fn audio_engine_stop(app: AppHandle) -> Result<(), String> {
-    with_engine(&app, |inner| unsafe {
-        let _ = inner.command(&["stop".into()]);
-        Ok(())
-    })
-}
-
-#[tauri::command]
-pub fn audio_engine_seek(app: AppHandle, position_ms: f64) -> Result<(), String> {
-    let seconds = (position_ms.max(0.0)) / 1000.0;
-    with_engine(&app, |inner| unsafe {
-        inner.command(&[
-            "seek".into(),
-            format!("{seconds:.3}"),
-            "absolute".into(),
-            "exact".into(),
-        ])
-    })
-}
-
-#[tauri::command]
-pub fn audio_engine_set_speed(app: AppHandle, speed: f64) -> Result<(), String> {
-    with_engine(&app, |inner| unsafe {
-        inner.set_property_str("speed", &format!("{:.4}", speed.clamp(0.25, 4.0)))
-    })
-}
-
-#[tauri::command]
-pub fn audio_engine_set_volume(app: AppHandle, volume: f64) -> Result<(), String> {
-    with_engine(&app, |inner| unsafe {
-        inner.set_property_str("volume", &format!("{:.2}", volume.clamp(0.0, 100.0)))
-    })
-}
-
-#[tauri::command]
-pub fn audio_engine_set_output(app: AppHandle, exclusive: bool) -> Result<(), String> {
-    with_engine(&app, |inner| {
-        inner.exclusive = exclusive;
-        inner.apply_exclusive()?;
-        inner.apply_fx()?;
-        Ok(())
-    })
-}
-
-#[tauri::command]
-pub fn audio_engine_set_fx(app: AppHandle, fx: Value) -> Result<(), String> {
-    with_engine(&app, |inner| {
-        let enabled = has_gui_audio_fx(&fx);
-        let normalized = if enabled { fx } else { json!({}) };
-        inner.fx = normalized;
-        inner.apply_fx()
-    })
-}
-
-#[tauri::command]
-pub fn audio_engine_set_replaygain(app: AppHandle, mode: String) -> Result<(), String> {
-    let value = match mode.trim().to_ascii_lowercase().as_str() {
-        "track" => "track",
-        "album" => "album",
-        _ => "no",
-    };
-    with_engine(&app, |inner| {
-        inner.replaygain = value.to_string();
-        inner.apply_exclusive()
-    })
-}
-
-#[tauri::command]
-pub fn audio_engine_state(app: AppHandle) -> Result<Value, String> {
-    with_engine(&app, |inner| unsafe {
-        let position = inner.get_double("time-pos");
-        let duration = inner.get_double("duration");
-        let paused = inner.get_flag("pause").unwrap_or(false);
-        let idle = inner.get_flag("idle-active").unwrap_or(true);
-        let eof = inner.get_flag("eof-reached").unwrap_or(false);
-        let buffering = inner.get_flag("paused-for-cache").unwrap_or(false);
-        let seeking = inner.get_flag("seeking").unwrap_or(false);
-        let path = inner.get_string("path").unwrap_or_default();
-        let playlist_pos = inner.get_int64("playlist-pos").unwrap_or(-1);
-        let volume = inner.get_double("volume");
-        let speed = inner.get_double("speed");
-        Ok(json!({
-            "available": true,
-            "positionMs": position.map(|v| (v.max(0.0) * 1000.0).round()).unwrap_or(0.0),
-            "durationMs": duration.map(|v| (v.max(0.0) * 1000.0).round()).unwrap_or(0.0),
-            "paused": paused,
-            "idle": idle,
-            "eof": eof,
-            "buffering": buffering,
-            "seeking": seeking,
-            "path": path,
-            "playlistPos": playlist_pos,
-            "volume": volume,
-            "speed": speed,
-            "exclusive": inner.exclusive,
-        }))
-    })
-}
-
-#[tauri::command]
-pub fn audio_engine_shutdown() {
-    if let Ok(mut guard) = engine_slot().lock() {
-        *guard = EngineSlot::Uninitialized;
     }
 }

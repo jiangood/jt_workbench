@@ -230,18 +230,6 @@ jobs:
           EOF2
           chmod 600 "client/src-tauri/gen/android/keystore.properties"
 
-      - name: Download libmpv runtime for Android
-        run: |
-          set -euo pipefail
-          MPV_APK="$RUNNER_TEMP/mpv-android-arm64.apk"
-          curl -L --retry 3 --fail -o "$MPV_APK" \
-            "https://github.com/mpv-android/mpv-android/releases/download/2026-09-17/app-default-arm64-v8a-release.apk"
-          echo "0b0e0a534dd6b8d2b117f06952e0600064ad97702e48bff02543e3e32107803d  $MPV_APK" | sha256sum -c -
-          JNI_DIR="client/src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a"
-          mkdir -p "$JNI_DIR"
-          unzip -j -o "$MPV_APK" 'lib/arm64-v8a/*.so' -d "$JNI_DIR"
-          rm -f "$JNI_DIR/libplayer.so"
-
       - name: Build Android APK
         working-directory: client
         run: |

@@ -22,3 +22,7 @@
 
 # 听书已改用系统 TextToSpeech，不再需要保留 ONNX Runtime / sherpa-onnx 原生类；
 # 后续新增 JNI/native 依赖时，仍须为按固定类名、字段名、方法名访问的类补充 -keep 规则。
+# 音乐播放引擎由 Tauri 通过反射按类名注册/调用，需保留类名与命令方法。
+-keep class com.jt.workbench.AudioEnginePlugin { *; }
+-keep class com.jt.workbench.ExoPlayerEngine { *; }
+-keep class com.jt.workbench.Audio*Args { *; }

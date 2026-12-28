@@ -61,6 +61,7 @@ export default function NowPlayingPlayer({onClose}) {
     const [showOutput, setShowOutput] = React.useState(false);
     const [fxError, setFxError] = React.useState('');
     const fx = useAudioFx();
+    const exoBackend = state.audioBackend === 'exoplayer';
     const [seekValue, setSeekValue] = React.useState(null);
     const seekRef = React.useRef(null);
     const lyricsRef = React.useRef(null);
@@ -725,7 +726,9 @@ export default function NowPlayingPlayer({onClose}) {
                     {state.exclusiveMode ? (
                         <div className="banner warn">独占模式已旁路全部音效与 DSP，切换为共享模式后生效</div>
                     ) : null}
-                    {(state.audioBackend !== 'libmpv' && audioFxGraphFailed()) || fxError ? (
+                    {exoBackend ? (
+                        <div className="banner warn">Android 原生 ExoPlayer 播放器暂不支持均衡器与 ReplayGain，已保持直通播放</div>
+                    ) : ((state.audioBackend !== 'libmpv' && audioFxGraphFailed()) || fxError) ? (
                         <div className="banner warn">当前环境不支持网页音频音效，已保持直通播放</div>
                     ) : null}
                     <List className="music-fx-switch-list" disablePadding>
@@ -734,8 +737,10 @@ export default function NowPlayingPlayer({onClose}) {
                             secondaryAction={(
                                 <Switch
                                     edge="end"
-                                    checked={!!fx.enabled}
+                                    checked={!exoBackend && !!fx.enabled}
+                                    disabled={exoBackend}
                                     onChange={() => {
+                                        if (exoBackend) return;
                                         setFxError('');
                                         const ok = setAudioFxEnabled(!fx.enabled);
                                         if (!ok) setFxError('unsupported');
@@ -770,6 +775,7 @@ export default function NowPlayingPlayer({onClose}) {
                                 key={key}
                                 variant={fx.preset === key ? 'contained' : 'outlined'}
                                 size="small"
+                                disabled={exoBackend}
                                 className="music-fx-preset"
                                 onClick={() => setAudioFxPreset(key)}
                             >
@@ -783,23 +789,25 @@ export default function NowPlayingPlayer({onClose}) {
                             min={-6}
                             max={6}
                             step={0.5}
-                            value={fx.preamp}
+                            value={exoBackend ? 0 : fx.preamp}
+                            disabled={exoBackend}
                             onChange={(event, value) => setAudioFxPreamp(Number(value))}
                             aria-label="前级增益"
                         />
-                        <span className="music-fx-band-value">{fx.preamp > 0 ? `+${fx.preamp}` : fx.preamp}dB</span>
+                        <span className="music-fx-band-value">{exoBackend ? 0 : (fx.preamp > 0 ? `+${fx.preamp}` : fx.preamp)}dB</span>
                     </div>
                     <div className="music-fx-bands">
                         {EQ_BANDS.map((frequency, index) => (
                             <label className="music-fx-band" key={frequency}>
                                 <span className="music-fx-band-value">
-                                    {fx.bands[index] > 0 ? `+${fx.bands[index]}` : fx.bands[index]}
+                                    {exoBackend ? 0 : (fx.bands[index] > 0 ? `+${fx.bands[index]}` : fx.bands[index])}
                                 </span>
                                 <Slider
                                     min={EQ_GAIN_MIN}
                                     max={EQ_GAIN_MAX}
                                     step={0.5}
-                                    value={fx.bands[index]}
+                                    value={exoBackend ? 0 : fx.bands[index]}
+                                    disabled={exoBackend}
                                     onChange={(event, value) => setAudioFxBand(index, Number(value))}
                                     aria-label={`${frequency}Hz 增益`}
                                     orientation="vertical"
@@ -810,7 +818,7 @@ export default function NowPlayingPlayer({onClose}) {
                             </label>
                         ))}
                     </div>
-                    <Button variant="outlined" fullWidth onClick={() => resetAudioFx()}>
+                    <Button variant="outlined" fullWidth disabled={exoBackend} onClick={() => resetAudioFx()}>
                         重置为原声
                     </Button>
                 </div>

@@ -109,7 +109,7 @@ let shuffleOrder = [];
 let sleepDeadline = null;
 let sleepInterval = null;
 
-// libmpv 统一音频引擎状态（Windows / Android）
+// 原生音频引擎状态（Windows 为 libmpv，Android 为 Media3 ExoPlayer）
 let mpvDetectPromise = null;
 let mpvStatus = null;
 let mpvAvailable = false;
@@ -403,22 +403,28 @@ function detectAudioEngine() {
     mpvDetectPromise = api.audioEngineStatus()
         .then((status) => {
             mpvStatus = status || null;
-            mpvAvailable = !!(status?.available && status?.backend === 'libmpv');
+            const backend = String(status?.backend || 'html');
+            const nativeBackend = backend === 'libmpv' || backend === 'exoplayer';
+            mpvAvailable = !!(status?.available && nativeBackend);
             const exclusiveSupported = !!status?.exclusiveSupported && mpvAvailable;
             setState({
-                audioBackend: mpvAvailable ? 'libmpv' : 'html',
+                audioBackend: mpvAvailable ? backend : 'html',
                 exclusiveSupported,
             });
             if (mpvAvailable) {
                 applyOutputSettings();
                 applyReplayGainSettings();
                 api.audioEngineSetSpeed(state.playbackSpeed).catch(() => {});
-                api.audioEngineSetFx(getAudioFxState()).catch(() => {});
-                if (!mpvFxSubscribed) {
-                    mpvFxSubscribed = true;
-                    subscribeAudioFx((fx) => {
-                        if (mpvAvailable) api.audioEngineSetFx(fx).catch(() => {});
-                    });
+                if (backend === 'libmpv') {
+                    api.audioEngineSetFx(getAudioFxState()).catch(() => {});
+                    if (!mpvFxSubscribed) {
+                        mpvFxSubscribed = true;
+                        subscribeAudioFx((fx) => {
+                            if (mpvAvailable && mpvStatus?.backend === 'libmpv') {
+                                api.audioEngineSetFx(fx).catch(() => {});
+                            }
+                        });
+                    }
                 }
             }
             return mpvAvailable;
@@ -730,17 +736,28 @@ async function pollMpvState() {
         const pos = Math.max(0, Math.round(Number(st.positionMs) || 0));
         const dur = Math.max(0, Math.round(Number(st.durationMs) || 0));
         const patch = {};
+        const engineError = String(st.error || '').trim();
+        if (engineError) {
+            const errorText = `播放失败：${engineError}`;
+            if (state.isPlaying) patch.isPlaying = false;
+            if (state.isBuffering) patch.isBuffering = false;
+            if (state.isPreparing) patch.isPreparing = false;
+            if (state.playerError !== errorText) patch.playerError = errorText;
+        } else if (state.playerError && state.playerError.startsWith('播放失败：')) {
+            patch.playerError = null;
+        }
         if (Math.abs(pos - state.positionMs) > 40) patch.positionMs = pos;
         if (dur > 0 && Math.abs(dur - state.durationMs) > 50) patch.durationMs = dur;
-        const buffering = !!st.buffering || !!st.seeking;
+        const buffering = !engineError && (!!st.buffering || !!st.seeking);
         if (buffering !== state.isBuffering) patch.isBuffering = buffering;
         const hasMedia = !!st.path && !st.idle;
         if (hasMedia) mpvPlaybackStarted = true;
-        if (!state.isPreparing && hasMedia) {
+        if (!state.isPreparing && hasMedia && !engineError) {
             const playing = !st.paused && !st.eof;
             if (playing !== state.isPlaying) patch.isPlaying = playing;
         }
         if (Object.keys(patch).length) setState(patch);
+        if (engineError) return;
         const ended = st.eof || (!hasMedia && mpvPlaybackStarted);
         if (ended && !mpvEndedHandled && !state.isPreparing) {
             mpvEndedHandled = true;

@@ -77,6 +77,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_android_installer::init())
+        .plugin(audio_engine::init())
         .plugin(music_service::init())
         .plugin(tts_service::init())
         .plugin(update_service::init())

@@ -9,7 +9,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
-import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
@@ -21,7 +20,8 @@ import android.os.PowerManager
 
 /**
  * 音乐播放前台服务：通知栏 / 锁屏 / 耳机控制与后台保活。
- * 音频解码由 WebView HTMLAudio 持有（音频焦点由 WebView 自身处理），服务只负责保活与媒体控件。
+ * 音频解码由原生播放引擎持有（Android 为 Media3 ExoPlayer，回退为 WebView HTMLAudio），
+ * 音频焦点与耳机拔出等由播放引擎处理，服务只负责保活与媒体控件。
  */
 class MusicPlaybackService : Service() {
   companion object {
@@ -82,35 +82,10 @@ class MusicPlaybackService : Service() {
   private var foreground = false
   private var mediaSession: MediaSession? = null
   private var wakeLock: PowerManager.WakeLock? = null
-  private var audioManager: AudioManager? = null
-  private var audioFocusHeld = false
-  private var resumeOnFocusGain = false
-  private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
-    when (change) {
-      AudioManager.AUDIOFOCUS_LOSS -> {
-        resumeOnFocusGain = false
-        if (playing) MusicServicePlugin.emitControl("pause")
-      }
-      AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-      AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-        if (playing) {
-          resumeOnFocusGain = true
-          MusicServicePlugin.emitControl("pause")
-        }
-      }
-      AudioManager.AUDIOFOCUS_GAIN -> {
-        if (resumeOnFocusGain) {
-          resumeOnFocusGain = false
-          MusicServicePlugin.emitControl("play")
-        }
-      }
-    }
-  }
 
   override fun onCreate() {
     super.onCreate()
     instance = this
-    audioManager = getSystemService(AudioManager::class.java)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       createChannel()
     }
@@ -137,7 +112,6 @@ class MusicPlaybackService : Service() {
 
   override fun onDestroy() {
     releaseWakeLock()
-    releaseAudioFocus()
     mediaSession?.isActive = false
     mediaSession?.release()
     mediaSession = null
@@ -184,7 +158,6 @@ class MusicPlaybackService : Service() {
     }
     getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
     releaseWakeLock()
-    releaseAudioFocus()
     mediaSession?.isActive = false
     stopSelf()
   }
@@ -317,11 +290,6 @@ class MusicPlaybackService : Service() {
         .build(),
     )
     val state = if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
-    if (playing) {
-      requestAudioFocus()
-    } else if (!resumeOnFocusGain) {
-      releaseAudioFocus()
-    }
     session.setPlaybackState(
       PlaybackState.Builder()
         .setActions(
@@ -341,23 +309,6 @@ class MusicPlaybackService : Service() {
         .build(),
     )
     session.isActive = true
-  }
-
-  @Suppress("DEPRECATION")
-  private fun requestAudioFocus() {
-    if (audioFocusHeld) return
-    val manager = audioManager ?: return
-    val result = runCatching {
-      manager.requestAudioFocus(audioFocusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
-    }.getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
-    audioFocusHeld = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-  }
-
-  @Suppress("DEPRECATION")
-  private fun releaseAudioFocus() {
-    if (!audioFocusHeld) return
-    audioFocusHeld = false
-    runCatching { audioManager?.abandonAudioFocus(audioFocusListener) }
   }
 
   private fun updateWakeLock() {
