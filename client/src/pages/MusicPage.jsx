@@ -372,7 +372,7 @@ export default function MusicPage({status}) {
     const currentInView = !!currentTrack && playableTracks.some((track) => track.id === currentTrack.id);
     const playAllLabel = currentInView
         ? (isPlaying ? '暂停播放' : '继续播放')
-        : (playMode === 'shuffle' ? '随机播放' : '播放全部');
+        : '播放全部';
 
     const handlePlayAll = () => {
         setMenuTrackId('');
@@ -1137,7 +1137,7 @@ export default function MusicPage({status}) {
                         {currentInView && isPreparing
                             ? <CircularProgress size={18} color="inherit" aria-hidden="true"/>
                             : <MusicIcon
-                                name={currentInView ? (isPlaying ? 'pause' : 'play') : (playMode === 'shuffle' ? 'shuffle' : 'play')}
+                                name={currentInView ? (isPlaying ? 'pause' : 'play') : 'play'}
                                 size={22}
                             />}
                     </IconButton>
