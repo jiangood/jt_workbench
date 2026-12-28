@@ -138,7 +138,7 @@
 .music-list-actions { display: flex; align-items: center; gap: 8px; }
 .music-play-all.MuiButton-root { min-height: 42px; padding: 0 18px; border-radius: 999px; box-shadow: 0 6px 16px rgba(31, 111, 84, 0.2); }
 .music-play-all .MuiButton-startIcon { margin-left: 0; margin-right: 4px; }
-.music-shuffle-play.MuiButton-root {
+.music-play-mode.MuiButton-root {
     min-height: 42px;
     padding: 0 16px;
     border-radius: 999px;
@@ -147,13 +147,15 @@
     color: var(--text-soft);
     font-weight: 600;
 }
-.music-shuffle-play.MuiButton-root .MuiButton-startIcon { margin-left: 0; margin-right: 4px; }
-.music-shuffle-play.MuiButton-root:hover { background: var(--panel-hover); color: var(--accent); border-color: var(--accent-border); }
-.music-shuffle-play.MuiButton-root.is-active {
+.music-play-mode.MuiButton-root .MuiButton-startIcon { margin-left: 0; margin-right: 4px; }
+.music-play-mode.MuiButton-root:hover { background: var(--panel-hover); color: var(--accent); border-color: var(--accent-border); }
+.music-play-mode.MuiButton-root.is-active {
     color: var(--accent-strong);
     background: var(--accent-soft);
     border-color: var(--accent-border);
 }
+.music-mode-menu-item.MuiMenuItem-root { display: flex; align-items: center; gap: 10px; }
+.music-mode-menu-item .music-mode-check { margin-left: auto; color: var(--accent); }
 .music-summary { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
 
 /* ---------- 歌曲 / 文件夹列表 ---------- */
@@ -347,6 +349,8 @@
 .music-mini-btn.MuiIconButton-root { width: 30px; height: 30px; min-width: 30px; min-height: 30px; margin: 0; padding: 0; color: var(--text); border-radius: 50%; }
 .music-mini-btn.MuiIconButton-root.Mui-disabled { color: var(--muted); }
 .music-mini-btn.is-active.MuiIconButton-root { color: var(--accent-strong); background: var(--accent-soft); }
+.music-mini-btn.music-mini-mode { position: relative; }
+.music-mini-mode-badge { position: absolute; right: 2px; bottom: 1px; font-size: 9px; font-weight: 800; line-height: 1; }
 
 /* 音乐迷你播放器：椒盐式底部悬浮卡片 */
 .music-mini.music-mini-player {
@@ -760,7 +764,7 @@
 
 .now-playing-actions {
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     gap: 4px;
     margin-top: 10px;
     padding: 6px;
@@ -770,7 +774,7 @@
     backdrop-filter: blur(18px);
     -webkit-backdrop-filter: blur(18px);
 }
-.now-playing-actions.has-output { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.now-playing-actions.has-output { grid-template-columns: repeat(7, minmax(0, 1fr)); }
 .now-playing-actions .player-tool-btn.MuiButton-root { min-width: 0; min-height: 50px; margin: 0; padding: 5px 2px; border-radius: 12px; background: transparent; color: var(--np-muted); font-size: 11px; }
 .now-playing-actions .player-tool-btn.MuiButton-root:hover { background: var(--np-surface-strong); color: var(--np-ink); }
 .now-playing-actions .player-tool-btn.is-active { color: var(--np-accent-strong); background: var(--np-surface-strong); }
@@ -854,7 +858,7 @@
     .music-hero-stats > span { padding: 3px 9px; font-size: 11px; }
     .music-tab-btn { flex: 1 0 auto; padding: 8px 11px; font-size: 12.5px; }
     .music-play-all.MuiButton-root { padding: 0 15px; }
-    .music-shuffle-play.MuiButton-root { padding: 0 12px; }
+    .music-play-mode.MuiButton-root { padding: 0 12px; }
     .music-row-folder { display: none; }
     .music-mini-player .music-mini-time { display: none; }
     .music-mini.music-mini-player .music-mini-body { min-height: 58px; padding: 6px 6px 7px 8px; gap: 4px; }
@@ -878,7 +882,7 @@
 }
 @media (pointer: coarse), (max-width: 760px) {
     .music-tab-btn { min-height: 44px; }
-    .music-shuffle-play.MuiButton-root { min-height: 44px; }
+    .music-play-mode.MuiButton-root { min-height: 44px; }
     .music-play-all.MuiButton-root { min-height: 44px; }
     .music-hero-actions .MuiButton-root { min-height: 44px; }
     .music-hero .music-hero-icon-btn.MuiIconButton-root { width: 44px; height: 44px; }

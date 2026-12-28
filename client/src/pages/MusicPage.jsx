@@ -38,11 +38,15 @@ import {
     trackSubtitle,
 } from '../music.js';
 import {
+    PLAY_MODES,
     clearAutoCacheQueue,
     markCachesRemoved,
+    playModeLabel,
     playShuffled,
     playTrack,
     removeTrackCache,
+    resolvePlayMode,
+    setPlayMode,
     togglePlayPause,
     updateTrackInfo,
     useMusicSelector,
@@ -57,6 +61,12 @@ const MUSIC_TABS = [
     {key: 'songs', label: '歌曲', icon: 'songs'},
     {key: 'folders', label: '文件夹', icon: 'folder'},
 ];
+
+function playModeIcon(mode) {
+    if (mode === 'shuffle') return 'shuffle';
+    if (mode === 'order') return 'order';
+    return 'repeat';
+}
 
 function TagEditorModal({editor, onClose, onChange, onSave}) {
     const loading = !!editor?.loading;
@@ -154,10 +164,12 @@ export default function MusicPage({status}) {
     const [viewTab, setViewTab] = useState('songs');
     const searchInputRef = useRef(null);
     const headerMenuBtnRef = useRef(null);
+    const modeBtnRef = useRef(null);
     const rowMenuAnchorRef = useRef(null);
     const [folderPath, setFolderPath] = useState('');
     const [menuTrackId, setMenuTrackId] = useState('');
     const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
+    const [modeMenuOpen, setModeMenuOpen] = useState(false);
     const [cacheStats, setCacheStats] = useState({audioBytes: 0, audioCount: 0, lyricCount: 0});
     const [confirm, setConfirm] = useState(null);
     const [tagEditor, setTagEditor] = useState(null);
@@ -167,7 +179,7 @@ export default function MusicPage({status}) {
     const messageTimerRef = useRef(null);
 
     const currentTrack = useMusicSelector((value) => value.currentTrack);
-    const shuffleEnabled = useMusicSelector((value) => value.shuffleEnabled);
+    const playMode = useMusicSelector((value) => resolvePlayMode(value));
     const isPlaying = useMusicSelector((value) => value.isPlaying);
     const isPreparing = useMusicSelector((value) => value.isPreparing);
     const isStreaming = useMusicSelector((value) => value.isStreaming);
@@ -271,6 +283,7 @@ export default function MusicPage({status}) {
             setKeyword('');
             setMenuTrackId('');
             setHeaderMenuOpen(false);
+            setModeMenuOpen(false);
             setOnlineModal(null);
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -356,10 +369,9 @@ export default function MusicPage({status}) {
     };
 
     const currentInView = !!currentTrack && playableTracks.some((track) => track.id === currentTrack.id);
-    const shuffleActive = shuffleEnabled && currentInView;
     const playAllLabel = currentInView
         ? (isPlaying ? '暂停播放' : '继续播放')
-        : '播放全部';
+        : (playMode === 'shuffle' ? '随机播放' : '播放全部');
 
     const handlePlayAll = () => {
         setMenuTrackId('');
@@ -368,13 +380,17 @@ export default function MusicPage({status}) {
             togglePlayPause();
             return;
         }
+        if (playMode === 'shuffle') {
+            playShuffled(playableTracks);
+            return;
+        }
         playTrack(playableTracks[0], playableTracks);
     };
 
-    const handleShufflePlay = () => {
+    const handleSelectPlayMode = (mode) => {
+        setModeMenuOpen(false);
         setMenuTrackId('');
-        if (!playableTracks.length) return;
-        playShuffled(playableTracks);
+        setPlayMode(mode);
     };
 
     const switchTab = (nextTab) => {
@@ -703,6 +719,10 @@ export default function MusicPage({status}) {
     };
 
     useAndroidBack(() => {
+        if (modeMenuOpen) {
+            setModeMenuOpen(false);
+            return true;
+        }
         if (headerMenuOpen) {
             setHeaderMenuOpen(false);
             return true;
@@ -720,7 +740,7 @@ export default function MusicPage({status}) {
             return true;
         }
         return false;
-    }, {enabled: headerMenuOpen || !!menuTrackId || !!keyword || !!folderPath});
+    }, {enabled: modeMenuOpen || headerMenuOpen || !!menuTrackId || !!keyword || !!folderPath});
 
     if (!status?.authorized) {
         return (
@@ -1111,25 +1131,25 @@ export default function MusicPage({status}) {
                         aria-label={playAllLabel}
                         startIcon={currentInView && isPreparing
                             ? <CircularProgress size={16} color="inherit" aria-hidden="true"/>
-                            : <MusicIcon name={currentInView && isPlaying ? 'pause' : 'play'} size={20}/>}
+                            : <MusicIcon
+                                name={currentInView ? (isPlaying ? 'pause' : 'play') : (playMode === 'shuffle' ? 'shuffle' : 'play')}
+                                size={20}
+                            />}
                     >
                         {playAllLabel}
                     </Button>
                     <Button
-                        className={`music-shuffle-play${shuffleActive ? ' is-active' : ''}`}
+                        ref={modeBtnRef}
+                        className={`music-play-mode${playMode !== 'order' ? ' is-active' : ''}`}
                         variant="outlined"
-                        onClick={handleShufflePlay}
-                        disabled={!playableTracks.length || (currentInView && isPreparing)}
-                        aria-pressed={shuffleActive}
-                        startIcon={<MusicIcon name="shuffle" size={18}/>}
-                        title={shuffleActive
-                            ? `随机播放中（${playableTracks.length} 首），点击重新随机播放`
-                            : (shuffleEnabled
-                                ? `随机模式已开启，点击随机播放当前列表（${playableTracks.length} 首）`
-                                : `随机播放当前列表（${playableTracks.length} 首）`)}
-                        aria-label={shuffleActive ? '重新随机播放当前列表' : '随机播放当前列表'}
+                        onClick={() => setModeMenuOpen((open) => !open)}
+                        aria-haspopup="menu"
+                        aria-expanded={modeMenuOpen}
+                        aria-label={`播放模式：${playModeLabel(playMode)}`}
+                        title={`播放模式：${playModeLabel(playMode)}，点击切换`}
+                        startIcon={<MusicIcon name={playModeIcon(playMode)} size={18}/>}
                     >
-                        <span>{shuffleActive ? '随机播放中' : '随机播放'}</span>
+                        <span>{playModeLabel(playMode)}</span>
                     </Button>
                 </div>
                 <div className="music-summary">{summaryText}</div>
@@ -1155,6 +1175,31 @@ export default function MusicPage({status}) {
                     </div>
                 </div>
             ) : renderCurrentTab()}
+
+            <Menu
+                open={modeMenuOpen}
+                anchorEl={modeBtnRef.current}
+                onClose={() => setModeMenuOpen(false)}
+                className="music-more-menu music-mode-menu"
+                anchorOrigin={{vertical: 'bottom', horizontal: 'left'}}
+                transformOrigin={{vertical: 'top', horizontal: 'left'}}
+            >
+                <Typography className="music-menu-header" variant="subtitle2" component="div">
+                    播放模式
+                </Typography>
+                {PLAY_MODES.map((mode) => (
+                    <MenuItem
+                        key={mode}
+                        selected={mode === playMode}
+                        onClick={() => handleSelectPlayMode(mode)}
+                        className="music-mode-menu-item"
+                    >
+                        <MusicIcon name={playModeIcon(mode)} size={18}/>
+                        <span>{playModeLabel(mode)}</span>
+                        {mode === playMode ? <MusicIcon name="check" size={16} className="music-mode-check"/> : null}
+                    </MenuItem>
+                ))}
+            </Menu>
 
             <Menu
                 open={headerMenuOpen}

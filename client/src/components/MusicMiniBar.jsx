@@ -2,7 +2,7 @@ import React from 'react';
 import CircularProgress from '@mui/material/CircularProgress';
 import IconButton from '@mui/material/IconButton';
 import CloseIcon from '@mui/icons-material/Close';
-import {playSibling, stopAndClear, togglePlayPause, toggleShuffle, useMusicPlayer} from '../musicPlayer.js';
+import {cyclePlayMode, playModeLabel, playSibling, resolvePlayMode, stopAndClear, togglePlayPause, useMusicPlayer} from '../musicPlayer.js';
 import {artworkVariant, currentLyricIndex, formatClock, trackSubtitle} from '../music.js';
 import MusicArtwork from './MusicArtwork.jsx';
 import MusicIcon from './MusicIcons.jsx';
@@ -11,6 +11,7 @@ export default function MusicMiniBar({onOpen, hidden = false, className = ''}) {
     const state = useMusicPlayer();
     const track = state.currentTrack;
     if (!track) return null;
+    const playMode = resolvePlayMode(state);
     const lines = state.lyricLines || [];
     const index = lines.length ? currentLyricIndex(lines, state.positionMs) : -1;
     const subtitle = lines.length && index >= 0 ? lines[index].text : trackSubtitle(track);
@@ -62,20 +63,20 @@ export default function MusicMiniBar({onOpen, hidden = false, className = ''}) {
                         </div>
                     </div>
                 </button>
-                {state.shuffleEnabled ? (
+                {playMode !== 'order' ? (
                     <IconButton
                         color="primary"
                         size="small"
-                        className="music-mini-btn music-mini-shuffle is-active"
+                        className="music-mini-btn music-mini-mode is-active"
                         onClick={(event) => {
                             event.stopPropagation();
-                            toggleShuffle();
+                            cyclePlayMode();
                         }}
-                        aria-label="关闭随机播放"
-                        aria-pressed="true"
-                        title="随机播放已开启，点击关闭"
+                        aria-label={`播放模式：${playModeLabel(playMode)}，点击切换`}
+                        title={`播放模式：${playModeLabel(playMode)}，点击切换`}
                     >
-                        <MusicIcon name="shuffle" size={16}/>
+                        <MusicIcon name={playMode === 'shuffle' ? 'shuffle' : 'repeat'} size={16}/>
+                        {playMode === 'one' ? <span className="music-mini-mode-badge">1</span> : null}
                     </IconButton>
                 ) : null}
                 <IconButton

@@ -10,25 +10,29 @@ import List from '@mui/material/List';
 import ListItem from '@mui/material/ListItem';
 import ListItemButton from '@mui/material/ListItemButton';
 import ListItemText from '@mui/material/ListItemText';
+import Menu from '@mui/material/Menu';
+import MenuItem from '@mui/material/MenuItem';
 import Slider from '@mui/material/Slider';
 import Switch from '@mui/material/Switch';
 import CheckIcon from '@mui/icons-material/Check';
 import CloseIcon from '@mui/icons-material/Close';
 import QueueMusicIcon from '@mui/icons-material/QueueMusic';
 import {
+    PLAY_MODES,
     clearNotice,
     clearSleepTimer,
-    cycleRepeatMode,
     getPlaybackQueue,
+    playModeLabel,
     playQueueTrack,
     playSibling,
+    resolvePlayMode,
     seekTo,
+    setPlayMode,
     setSleepTimer,
     setExclusiveMode,
     setReplayGainMode,
     stopAfterCurrentTrack,
     togglePlayPause,
-    toggleShuffle,
     updatePlaybackSpeed,
     useMusicPlayer,
 } from '../musicPlayer.js';
@@ -50,10 +54,17 @@ import MusicArtwork from './MusicArtwork.jsx';
 import MusicIcon from './MusicIcons.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
 
+function playModeIcon(mode) {
+    if (mode === 'shuffle') return 'shuffle';
+    if (mode === 'order') return 'order';
+    return 'repeat';
+}
+
 export default function NowPlayingPlayer({onClose}) {
     const state = useMusicPlayer();
     const track = state.currentTrack;
     const playbackQueue = getPlaybackQueue();
+    const playMode = resolvePlayMode(state);
     const [followLyrics, setFollowLyrics] = React.useState(true);
     const [viewMode, setViewMode] = React.useState('cover');
     const [showQueue, setShowQueue] = React.useState(false);
@@ -61,6 +72,7 @@ export default function NowPlayingPlayer({onClose}) {
     const [showSleep, setShowSleep] = React.useState(false);
     const [showFx, setShowFx] = React.useState(false);
     const [showOutput, setShowOutput] = React.useState(false);
+    const [modeMenuAnchor, setModeMenuAnchor] = React.useState(null);
     const [fxError, setFxError] = React.useState('');
     const fx = useAudioFx();
     const exoBackend = state.audioBackend === 'exoplayer';
@@ -101,7 +113,7 @@ export default function NowPlayingPlayer({onClose}) {
 
     React.useEffect(() => {
         const handleKeyDown = (event) => {
-            const sheetOpen = showQueue || showSpeed || showSleep || showFx || showOutput;
+            const sheetOpen = showQueue || showSpeed || showSleep || showFx || showOutput || !!modeMenuAnchor;
             if (event.key === 'Tab' && !sheetOpen) {
                 const overlay = overlayRef.current;
                 if (!overlay) return;
@@ -131,6 +143,11 @@ export default function NowPlayingPlayer({onClose}) {
                 return;
             }
             if (event.key !== 'Escape' || event.defaultPrevented) return;
+            if (modeMenuAnchor) {
+                event.preventDefault();
+                setModeMenuAnchor(null);
+                return;
+            }
             if (showQueue) {
                 event.preventDefault();
                 setShowQueue(false);
@@ -160,7 +177,7 @@ export default function NowPlayingPlayer({onClose}) {
         };
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [showQueue, showSpeed, showSleep, showFx, showOutput, onClose]);
+    }, [showQueue, showSpeed, showSleep, showFx, showOutput, modeMenuAnchor, onClose]);
 
     React.useEffect(() => {
         if (!track) onClose();
@@ -174,6 +191,7 @@ export default function NowPlayingPlayer({onClose}) {
         setShowSleep(false);
         setShowFx(false);
         setShowOutput(false);
+        setModeMenuAnchor(null);
         setFxError('');
         seekRef.current = null;
         setSeekValue(null);
@@ -333,7 +351,7 @@ export default function NowPlayingPlayer({onClose}) {
                     <div className="now-playing-head-copy">
                         <span className="now-playing-head-title">正在播放</span>
                         <span className="now-playing-head-sub">
-                            {playbackQueue.length} 首队列{state.shuffleEnabled ? ' · 随机播放' : ''}{state.isStreaming ? ' · 在线播放' : ''}
+                            {playbackQueue.length} 首队列{playMode !== 'order' ? ` · ${playModeLabel(playMode)}` : ''}{state.isStreaming ? ' · 在线播放' : ''}
                         </span>
                     </div>
                     <IconButton className="np-icon-btn" onClick={openQueue} aria-label="播放队列" title="播放队列">
@@ -453,7 +471,7 @@ export default function NowPlayingPlayer({onClose}) {
                         <div className="now-playing-meta">
                             <span className={`np-meta-chip${isPlaying ? ' is-playing' : ''}`}>
                                 <span className="np-status-dot" aria-hidden="true"/>
-                                <span>{statusText}{state.shuffleEnabled ? ' · 随机播放' : ''}</span>
+                                <span>{statusText}{playMode !== 'order' ? ` · ${playModeLabel(playMode)}` : ''}</span>
                             </span>
                             {qualityText && audioQuality.tier !== 'unknown' ? (
                                 <span className="np-meta-quality">
@@ -486,15 +504,6 @@ export default function NowPlayingPlayer({onClose}) {
                     </div>
 
                     <div className="now-playing-controls">
-                        <IconButton
-                            className={`player-mode-btn ${state.shuffleEnabled ? 'is-active' : ''}`}
-                            onClick={toggleShuffle}
-                            aria-label={state.shuffleEnabled ? '随机播放已开启' : '随机播放已关闭'}
-                            aria-pressed={state.shuffleEnabled}
-                            title={state.shuffleEnabled ? '随机播放已开启' : '随机播放'}
-                        >
-                            <MusicIcon name="shuffle" size={21}/>
-                        </IconButton>
                         <IconButton className="player-skip-btn" onClick={() => playSibling(-1)} aria-label="上一首" title="上一首">
                             <MusicIcon name="prev" size={28}/>
                         </IconButton>
@@ -513,18 +522,21 @@ export default function NowPlayingPlayer({onClose}) {
                         <IconButton className="player-skip-btn" onClick={() => playSibling(1)} aria-label="下一首" title="下一首">
                             <MusicIcon name="next" size={28}/>
                         </IconButton>
-                        <IconButton
-                            className={`player-mode-btn ${state.repeatMode !== 'off' ? 'is-active' : ''}`}
-                            onClick={cycleRepeatMode}
-                            aria-label={`循环模式：${repeatLabel(state.repeatMode)}`}
-                            title={`循环模式：${repeatLabel(state.repeatMode)}`}
-                        >
-                            <MusicIcon name="repeat" size={21}/>
-                            {state.repeatMode === 'one' ? <span className="repeat-badge">1</span> : null}
-                        </IconButton>
                     </div>
 
                     <div className={`now-playing-actions ${state.exclusiveSupported ? 'has-output' : ''}`.trim()}>
+                        <Button
+                            className={`player-tool-btn player-mode-tool${playMode !== 'order' ? ' is-active' : ''}`}
+                            onClick={(event) => setModeMenuAnchor(event.currentTarget)}
+                            aria-haspopup="menu"
+                            aria-expanded={!!modeMenuAnchor}
+                            title={`播放模式：${playModeLabel(playMode)}`}
+                        >
+                            <span className="player-tool-inner">
+                                <MusicIcon name={playModeIcon(playMode)} size={17}/>
+                                <span>{playModeLabel(playMode)}</span>
+                            </span>
+                        </Button>
                         <Button className="player-tool-btn" onClick={openQueue} title="播放队列">
                             <span className="player-tool-inner">
                                 <MusicIcon name="queue" size={17}/>
@@ -589,6 +601,31 @@ export default function NowPlayingPlayer({onClose}) {
                     </div>
                 </div>
             </div>
+
+            <Menu
+                open={!!modeMenuAnchor}
+                anchorEl={modeMenuAnchor}
+                onClose={() => setModeMenuAnchor(null)}
+                className="music-more-menu music-mode-menu"
+                anchorOrigin={{vertical: 'top', horizontal: 'center'}}
+                transformOrigin={{vertical: 'bottom', horizontal: 'center'}}
+            >
+                {PLAY_MODES.map((mode) => (
+                    <MenuItem
+                        key={mode}
+                        selected={mode === playMode}
+                        className="music-mode-menu-item"
+                        onClick={() => {
+                            setPlayMode(mode);
+                            setModeMenuAnchor(null);
+                        }}
+                    >
+                        <MusicIcon name={playModeIcon(mode)} size={18}/>
+                        <span>{playModeLabel(mode)}</span>
+                        {mode === playMode ? <MusicIcon name="check" size={16} className="music-mode-check"/> : null}
+                    </MenuItem>
+                ))}
+            </Menu>
 
             <SheetDialog
                 open={showQueue}
@@ -941,10 +978,4 @@ function formatSleepClock(ms) {
     const m = Math.floor(total / 60);
     const s = total % 60;
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-}
-
-function repeatLabel(mode) {
-    if (mode === 'all') return '列表循环';
-    if (mode === 'one') return '单曲循环';
-    return '顺序播放';
 }

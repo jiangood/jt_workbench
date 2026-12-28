@@ -1,10 +1,12 @@
 import React from 'react';
 import AlbumIcon from '@mui/icons-material/AlbumOutlined';
+import CheckRoundedIcon from '@mui/icons-material/CheckRounded';
 import ChevronDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import CloudDoneIcon from '@mui/icons-material/CloudDoneOutlined';
 import CloudDownloadIcon from '@mui/icons-material/CloudDownloadOutlined';
 import CloseIcon from '@mui/icons-material/Close';
 import FolderOpenIcon from '@mui/icons-material/FolderOpen';
+import FormatListNumberedRoundedIcon from '@mui/icons-material/FormatListNumberedRounded';
 import HeadphonesIcon from '@mui/icons-material/HeadphonesOutlined';
 import LibraryMusicIcon from '@mui/icons-material/LibraryMusicOutlined';
 import LyricsIcon from '@mui/icons-material/LyricsOutlined';
@@ -25,6 +27,8 @@ import TuneIcon from '@mui/icons-material/Tune';
 
 const ICONS = {
     shuffle: ShuffleIcon,
+    order: FormatListNumberedRoundedIcon,
+    check: CheckRoundedIcon,
     repeat: RepeatIcon,
     queue: QueueMusicIcon,
     speed: SpeedIcon,

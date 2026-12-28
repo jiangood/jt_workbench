@@ -47,6 +47,22 @@ const initialState = {
     replayGain: 'off',
 };
 
+export const PLAY_MODES = ['order', 'all', 'one', 'shuffle'];
+
+export function playModeLabel(mode) {
+    if (mode === 'all') return '列表循环';
+    if (mode === 'one') return '单曲循环';
+    if (mode === 'shuffle') return '随机播放';
+    return '顺序播放';
+}
+
+export function resolvePlayMode(value = state) {
+    if (value?.shuffleEnabled) return value.repeatMode === 'one' ? 'one' : 'shuffle';
+    if (value?.repeatMode === 'one') return 'one';
+    if (value?.repeatMode === 'all') return 'all';
+    return 'order';
+}
+
 let state = initialState;
 const listeners = new Set();
 
@@ -181,8 +197,14 @@ function ensurePrefs() {
         if (!raw) return;
         const prefs = normalizePlayerPrefs(raw);
         const patch = {};
-        if (!dirtyPrefKeys.has('repeatMode')) patch.repeatMode = prefs.repeatMode;
-        if (!dirtyPrefKeys.has('shuffle')) patch.shuffleEnabled = prefs.shuffle;
+        if (!dirtyPrefKeys.has('repeatMode') || !dirtyPrefKeys.has('shuffle')) {
+            let repeatMode = prefs.repeatMode;
+            let shuffle = prefs.shuffle;
+            if (shuffle && repeatMode === 'one') shuffle = false;
+            else if (shuffle) repeatMode = 'all';
+            if (!dirtyPrefKeys.has('repeatMode')) patch.repeatMode = repeatMode;
+            if (!dirtyPrefKeys.has('shuffle')) patch.shuffleEnabled = shuffle;
+        }
         if (!dirtyPrefKeys.has('playbackSpeed')) patch.playbackSpeed = prefs.playbackSpeed;
         if (!dirtyPrefKeys.has('exclusiveMode')) patch.exclusiveMode = prefs.exclusiveMode;
         if (!dirtyPrefKeys.has('replayGain')) patch.replayGain = prefs.replayGain;
@@ -191,6 +213,10 @@ function ensurePrefs() {
         if ('playbackSpeed' in patch) applySpeed();
         if ('exclusiveMode' in patch) applyOutputSettings();
         if ('replayGain' in patch && mpvAvailable) applyReplayGainSettings();
+        if ('shuffleEnabled' in patch && patch.shuffleEnabled) {
+            const currentId = state.currentTrack?.id;
+            if (currentId) resetShuffleOrder(currentId, state.queue);
+        }
     }).catch(() => {});
 }
 
@@ -1403,8 +1429,9 @@ export function playShuffled(tracks) {
     const queue = (Array.isArray(tracks) ? tracks : state.queue).filter((track) => track?.id);
     if (!queue.length) return false;
     const startTrackItem = queue[Math.floor(Math.random() * queue.length)];
-    setState({shuffleEnabled: true});
+    setState({shuffleEnabled: true, repeatMode: 'all'});
     persistPrefs('shuffle');
+    persistPrefs('repeatMode');
     playTrack(startTrackItem, queue);
     return true;
 }
@@ -1532,9 +1559,11 @@ export function seekTo(ms) {
     syncSystemPlayback(true);
 }
 
-export function toggleShuffle() {
-    const shuffleEnabled = !state.shuffleEnabled;
-    setState({shuffleEnabled});
+export function setPlayMode(mode) {
+    const next = PLAY_MODES.includes(mode) ? mode : 'order';
+    const shuffleEnabled = next === 'shuffle';
+    const repeatMode = next === 'one' ? 'one' : (next === 'order' ? 'off' : 'all');
+    setState({shuffleEnabled, repeatMode});
     if (shuffleEnabled) {
         const currentId = state.currentTrack?.id;
         if (currentId) resetShuffleOrder(currentId, state.queue);
@@ -1542,16 +1571,25 @@ export function toggleShuffle() {
         shuffleOrder = [];
     }
     persistPrefs('shuffle');
+    persistPrefs('repeatMode');
     if (mpvAvailable && state.currentTrack) queueMpvNext(state.currentTrack, state.queue);
 }
 
+export function cyclePlayMode() {
+    const current = resolvePlayMode(state);
+    const index = PLAY_MODES.indexOf(current);
+    setPlayMode(PLAY_MODES[(index + 1) % PLAY_MODES.length]);
+}
+
+export function toggleShuffle() {
+    setPlayMode(resolvePlayMode(state) === 'shuffle' ? 'order' : 'shuffle');
+}
+
 export function cycleRepeatMode() {
-    const order = ['off', 'all', 'one'];
-    const index = order.indexOf(state.repeatMode);
-    const repeatMode = order[(index + 1) % order.length];
-    setState({repeatMode});
-    persistPrefs('repeatMode');
-    if (mpvAvailable && state.currentTrack) queueMpvNext(state.currentTrack, state.queue);
+    const current = resolvePlayMode(state);
+    const order = ['order', 'all', 'one', 'order'];
+    const index = order.indexOf(current === 'shuffle' ? 'order' : current);
+    setPlayMode(order[(index + 1) % order.length]);
 }
 
 export function updatePlaybackSpeed(speed) {
