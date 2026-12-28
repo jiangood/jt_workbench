@@ -1,5 +1,4 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import Button from '@mui/material/Button';
 import CircularProgress from '@mui/material/CircularProgress';
 import IconButton from '@mui/material/IconButton';
 import LinearProgress from '@mui/material/LinearProgress';
@@ -302,7 +301,15 @@ export default function OnlineMusicModal({
                 <span className="online-bg-text">
                     {busy ? busyText : (error || notice || '在线音乐操作已完成')}
                 </span>
-                <Button size="small" variant="outlined" onClick={() => setMinimized(false)}>查看</Button>
+                <IconButton
+                    size="small"
+                    className="online-bg-open"
+                    onClick={() => setMinimized(false)}
+                    aria-label="查看"
+                    title="查看"
+                >
+                    <MusicIcon name="down" size={18}/>
+                </IconButton>
                 {!busy ? (
                     <IconButton
                         size="small"
@@ -326,9 +333,14 @@ export default function OnlineMusicModal({
             width={720}
             onClose={busy ? () => setMinimized(true) : onClose}
             footer={(
-                <Button color="inherit" onClick={busy ? () => setMinimized(true) : onClose}>
-                    {busy ? '后台运行' : '关闭'}
-                </Button>
+                <IconButton
+                    color="inherit"
+                    onClick={busy ? () => setMinimized(true) : onClose}
+                    aria-label={busy ? '后台运行' : '关闭'}
+                    title={busy ? '后台运行' : '关闭'}
+                >
+                    <MusicIcon name={busy ? 'down' : 'close'} size={20}/>
+                </IconButton>
             )}
         >
             <div className="online-music-modal">
@@ -371,15 +383,15 @@ export default function OnlineMusicModal({
                         slotProps={{htmlInput: {'aria-label': '在线搜索歌曲关键词'}}}
                         disabled={!!busy}
                     />
-                    <Button
+                    <IconButton
                         className="online-search-btn"
-                        variant="contained"
                         onClick={() => runSearch(keyword, source)}
                         disabled={loading || !!busy || !keyword.trim()}
+                        aria-label={loading ? '搜索中…' : '搜索'}
+                        title={loading ? '搜索中…' : '搜索'}
                     >
-                        {loading ? <CircularProgress size={14} color="inherit" aria-hidden="true"/> : <MusicIcon name="search" size={15}/>}
-                        <span>{loading ? '搜索中…' : '搜索'}</span>
-                    </Button>
+                        {loading ? <CircularProgress size={16} color="inherit" aria-hidden="true"/> : <MusicIcon name="search" size={18}/>}
+                    </IconButton>
                 </div>
 
                 <div className="online-filters">
@@ -456,17 +468,26 @@ export default function OnlineMusicModal({
                             《{replaceTrack?.title || '未命名音乐'}》，替换后旧音频文件会被删除。
                         </div>
                         <div className="online-confirm-actions">
-                            <Button variant="outlined" size="small" onClick={() => setPending(null)} disabled={!!busy}>
-                                取消
-                            </Button>
-                            <Button
-                                variant="contained"
+                            <IconButton
+                                className="online-confirm-btn"
+                                size="small"
+                                onClick={() => setPending(null)}
+                                disabled={!!busy}
+                                aria-label="取消替换"
+                                title="取消替换"
+                            >
+                                <MusicIcon name="close" size={18}/>
+                            </IconButton>
+                            <IconButton
+                                className="online-confirm-btn is-primary"
                                 size="small"
                                 onClick={() => performReplace(pending.song, pending.key)}
                                 disabled={!!busy}
+                                aria-label="确认替换"
+                                title="确认替换"
                             >
-                                确认替换
-                            </Button>
+                                <MusicIcon name="check" size={18}/>
+                            </IconButton>
                         </div>
                     </div>
                 ) : null}
@@ -514,22 +535,22 @@ export default function OnlineMusicModal({
                                         {subParts.join(' · ')}
                                     </div>
                                 </div>
-                                <Button
+                                <IconButton
                                     size="small"
-                                    variant="contained"
                                     className="online-result-btn"
                                     onClick={() => handleAction(song, key)}
                                     disabled={!!busy || loading}
+                                    aria-label={isBusy
+                                        ? (busy.action === 'replace' ? '替换中' : '下载中')
+                                        : (replaceTrack ? '替换' : '下载')}
+                                    title={isBusy
+                                        ? (busy.action === 'replace' ? '替换中' : '下载中')
+                                        : (replaceTrack ? '替换' : '下载')}
                                 >
-                                    {isBusy ? (
-                                        <>
-                                            <CircularProgress size={14} color="inherit" aria-hidden="true"/>
-                                            <span>{busy.action === 'replace' ? '替换中' : '下载中'}</span>
-                                        </>
-                                    ) : (
-                                        <span>{replaceTrack ? '替换' : '下载'}</span>
-                                    )}
-                                </Button>
+                                    {isBusy
+                                        ? <CircularProgress size={16} color="inherit" aria-hidden="true"/>
+                                        : <MusicIcon name={replaceTrack ? 'refresh' : 'online'} size={18}/>}
+                                </IconButton>
                             </div>
                         );
                     })}

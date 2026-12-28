@@ -362,7 +362,15 @@ export default function NowPlayingPlayer({onClose}) {
                 {notice ? (
                     <div className={`now-playing-notice ${state.playerError ? 'error' : 'warn'}`} role={state.playerError ? 'alert' : 'status'}>
                         <span>{notice}</span>
-                        <Button size="small" className="notice-action" onClick={clearNotice}>知道了</Button>
+                        <IconButton
+                            size="small"
+                            className="notice-action"
+                            onClick={clearNotice}
+                            aria-label="关闭提示"
+                            title="关闭提示"
+                        >
+                            <MusicIcon name="close" size={16}/>
+                        </IconButton>
                     </div>
                 ) : null}
 
@@ -372,9 +380,9 @@ export default function NowPlayingPlayer({onClose}) {
                         className="np-stage-toggle"
                         onClick={toggleViewMode}
                         aria-label={viewMode === 'lyrics' ? '切换到封面' : '切换到歌词'}
+                        title={viewMode === 'lyrics' ? '切换到封面' : '切换到歌词'}
                     >
-                        <MusicIcon name={viewMode === 'lyrics' ? 'album' : 'lyrics'} size={16}/>
-                        <span>{viewMode === 'lyrics' ? '封面' : '歌词'}</span>
+                        <MusicIcon name={viewMode === 'lyrics' ? 'album' : 'lyrics'} size={18}/>
                     </button>
 
                     {viewMode === 'cover' ? (
@@ -435,13 +443,15 @@ export default function NowPlayingPlayer({onClose}) {
                                 })}
                             </div>
                             {!followLyrics && lyricIndex >= 0 ? (
-                                <Button
+                                <IconButton
                                     size="small"
                                     className="music-lyrics-resume"
                                     onClick={() => setFollowLyrics(true)}
+                                    aria-label="回到当前歌词"
+                                    title="回到当前歌词"
                                 >
-                                    回到当前歌词
-                                </Button>
+                                    <MusicIcon name="lyrics" size={18}/>
+                                </IconButton>
                             ) : null}
                         </>
                     ) : (
@@ -525,78 +535,68 @@ export default function NowPlayingPlayer({onClose}) {
                     </div>
 
                     <div className={`now-playing-actions ${state.exclusiveSupported ? 'has-output' : ''}`.trim()}>
-                        <Button
+                        <IconButton
                             className={`player-tool-btn player-mode-tool${playMode !== 'order' ? ' is-active' : ''}`}
                             onClick={(event) => setModeMenuAnchor(event.currentTarget)}
                             aria-haspopup="menu"
                             aria-expanded={!!modeMenuAnchor}
+                            aria-label={`播放模式：${playModeLabel(playMode)}`}
                             title={`播放模式：${playModeLabel(playMode)}`}
                         >
-                            <span className="player-tool-inner">
-                                <MusicIcon name={playModeIcon(playMode)} size={17}/>
-                                <span>{playModeLabel(playMode)}</span>
-                            </span>
-                        </Button>
-                        <Button className="player-tool-btn" onClick={openQueue} title="播放队列">
-                            <span className="player-tool-inner">
-                                <MusicIcon name="queue" size={17}/>
-                                <span>播放队列</span>
-                            </span>
-                        </Button>
-                        <Button
+                            <MusicIcon name={playModeIcon(playMode)} size={20}/>
+                        </IconButton>
+                        <IconButton
+                            className="player-tool-btn"
+                            onClick={openQueue}
+                            aria-label="播放队列"
+                            title="播放队列"
+                        >
+                            <MusicIcon name="queue" size={20}/>
+                        </IconButton>
+                        <IconButton
                             className={`player-tool-btn ${viewMode === 'lyrics' ? 'is-active' : ''}`}
                             onClick={toggleViewMode}
+                            aria-label={viewMode === 'lyrics' ? '切换到封面' : '切换到歌词'}
                             title={viewMode === 'lyrics' ? '切换到封面' : '切换到歌词'}
                         >
-                            <span className="player-tool-inner">
-                                <MusicIcon name={viewMode === 'lyrics' ? 'album' : 'lyrics'} size={17}/>
-                                <span>{viewMode === 'lyrics' ? '封面' : '歌词'}</span>
-                            </span>
-                        </Button>
-                        <Button
+                            <MusicIcon name={viewMode === 'lyrics' ? 'album' : 'lyrics'} size={20}/>
+                        </IconButton>
+                        <IconButton
                             className={`player-tool-btn ${state.playbackSpeed !== 1 ? 'is-active' : ''}`}
                             onClick={() => setShowSpeed(true)}
-                            title="播放速度"
+                            aria-label={`播放速度 ${formatSpeedLabel(state.playbackSpeed)}x`}
+                            title={`播放速度 ${formatSpeedLabel(state.playbackSpeed)}x`}
                         >
-                            <span className="player-tool-inner">
-                                <MusicIcon name="speed" size={17}/>
-                                <span>倍速 {formatSpeedLabel(state.playbackSpeed)}x</span>
-                            </span>
-                        </Button>
-                        <Button
+                            <MusicIcon name="speed" size={20}/>
+                        </IconButton>
+                        <IconButton
                             className={`player-tool-btn ${state.sleepTimerRemainingMs != null || state.sleepTimerAfterCurrent ? 'is-active' : ''}`}
                             onClick={() => setShowSleep(true)}
-                            title="睡眠定时"
+                            aria-label={`睡眠定时：${sleepLabel}`}
+                            title={`睡眠定时：${sleepLabel}`}
                         >
-                            <span className="player-tool-inner">
-                                <MusicIcon name="timer" size={17}/>
-                                <span>{sleepLabel}</span>
-                            </span>
-                        </Button>
-                        <Button
+                            <MusicIcon name="timer" size={20}/>
+                        </IconButton>
+                        <IconButton
                             className={`player-tool-btn ${fx.enabled ? 'is-active' : ''}`}
                             onClick={() => {
                                 setFxError('');
                                 setShowFx(true);
                             }}
+                            aria-label="均衡器与音效"
                             title="均衡器与音效"
                         >
-                            <span className="player-tool-inner">
-                                <MusicIcon name="fx" size={17}/>
-                                <span>音效</span>
-                            </span>
-                        </Button>
+                            <MusicIcon name="fx" size={20}/>
+                        </IconButton>
                         {state.exclusiveSupported ? (
-                            <Button
+                            <IconButton
                                 className={`player-tool-btn ${state.exclusiveMode ? 'is-active' : ''}`}
                                 onClick={() => setShowOutput(true)}
-                                title="音频输出"
+                                aria-label={state.exclusiveMode ? '独占输出' : '共享输出'}
+                                title={`音频输出：${state.exclusiveMode ? '独占输出' : '共享输出'}`}
                             >
-                                <span className="player-tool-inner">
-                                    <MusicIcon name="output" size={17}/>
-                                    <span>{state.exclusiveMode ? '独占输出' : '共享输出'}</span>
-                                </span>
-                            </Button>
+                                <MusicIcon name="output" size={20}/>
+                            </IconButton>
                         ) : null}
                     </div>
                 </div>
@@ -858,9 +858,15 @@ export default function NowPlayingPlayer({onClose}) {
                             </label>
                         ))}
                     </div>
-                    <Button variant="outlined" fullWidth disabled={exoBackend} onClick={() => resetAudioFx()}>
-                        重置为原声
-                    </Button>
+                    <IconButton
+                        className="music-fx-reset"
+                        disabled={exoBackend}
+                        onClick={() => resetAudioFx()}
+                        aria-label="重置为原声"
+                        title="重置为原声"
+                    >
+                        <MusicIcon name="refresh" size={18}/>
+                    </IconButton>
                 </div>
             </SheetDialog>
 
@@ -922,12 +928,15 @@ function SheetDialog({open, onClose, title, closeLabel, className = '', maxHeigh
                 sx: {
                     width: '100%',
                     maxWidth: 560,
-                    maxHeight,
+                    maxHeight: {xs: maxHeight, sm: `min(${maxHeight}, calc(100vh - 32px))`},
                     m: 0,
-                    borderRadius: '18px 18px 0 0',
+                    mb: {xs: 0, sm: 2},
+                    borderRadius: {xs: '22px 22px 0 0', sm: '22px'},
                     display: 'flex',
                     flexDirection: 'column',
+                    overflow: 'hidden',
                     background: 'var(--panel)',
+                    boxShadow: '0 18px 48px rgba(12, 24, 19, 0.22)',
                 },
             }}
             sx={{'& .MuiDialog-container': {alignItems: 'flex-end'}}}
@@ -940,10 +949,13 @@ function SheetDialog({open, onClose, title, closeLabel, className = '', maxHeigh
                     alignItems: 'center',
                     justifyContent: 'space-between',
                     gap: 1,
-                    px: 2,
-                    py: 1,
+                    px: 2.25,
+                    pt: 0.5,
+                    pb: 1,
                     fontSize: 16,
                     fontWeight: 700,
+                    borderBottom: '1px solid',
+                    borderColor: 'divider',
                 }}
             >
                 <span>{title}</span>

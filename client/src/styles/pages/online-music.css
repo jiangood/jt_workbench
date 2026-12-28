@@ -2,7 +2,9 @@
 .online-music-modal { display: flex; flex-direction: column; gap: 10px; }
 .online-search-row { display: flex; align-items: center; gap: 8px; }
 .online-search-row .jt-input, .online-search-row .MuiTextField-root { flex: 1; min-width: 0; width: auto; }
-.online-search-btn.MuiButton-root { gap: 6px; flex-shrink: 0; }
+.online-search-btn.MuiIconButton-root { flex-shrink: 0; width: 40px; height: 40px; background: var(--accent); color: var(--on-accent); border-radius: 12px; }
+.online-search-btn.MuiIconButton-root:hover { background: var(--accent-hover); color: var(--on-accent); }
+.online-search-btn.MuiIconButton-root.Mui-disabled { background: var(--badge-bg); color: var(--muted); }
 .online-filters { display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
 .online-sources.MuiToggleButtonGroup-root { display: flex; width: 100%; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 .online-sources.MuiToggleButtonGroup-root::-webkit-scrollbar { display: none; }
@@ -16,7 +18,9 @@
 .online-result-title-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .online-result-title { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .online-result-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.online-result-btn.MuiButton-root { flex-shrink: 0; gap: 6px; }
+.online-result-btn.MuiIconButton-root { flex-shrink: 0; width: 38px; height: 38px; border-radius: 50%; background: var(--accent); color: var(--on-accent); }
+.online-result-btn.MuiIconButton-root:hover { background: var(--accent-hover); color: var(--on-accent); }
+.online-result-btn.MuiIconButton-root.Mui-disabled { background: var(--badge-bg); color: var(--muted); }
 .online-source-badge, .online-paid-badge { font-size: 10px; padding: 1px 6px; border-radius: 4px; background: var(--panel-soft); border: 1px solid var(--border); color: var(--muted); }
 .online-paid-badge { background: var(--warn-soft); color: var(--warn); }
 .online-empty { padding: 24px; text-align: center; color: var(--muted); font-size: 13px; display: flex; align-items: center; justify-content: center; gap: 8px; }
@@ -25,7 +29,11 @@
 .online-progress { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .online-progress-track.MuiLinearProgress-root { flex: 1 0 100%; height: 5px; border-radius: 3px; }
 .online-confirm { padding: 10px 12px; background: var(--warn-soft); border: 1px solid var(--warn-border); border-radius: 10px; font-size: 12px; display: flex; flex-direction: column; gap: 8px; }
-.online-confirm-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.online-confirm-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.online-confirm-btn.MuiIconButton-root { width: 34px; height: 34px; border: 1px solid var(--border); background: var(--panel); color: var(--text-soft); border-radius: 50%; }
+.online-confirm-btn.MuiIconButton-root:hover { background: var(--panel-hover); color: var(--accent); border-color: var(--accent-border); }
+.online-confirm-btn.is-primary.MuiIconButton-root { background: var(--accent); border-color: transparent; color: var(--on-accent); }
+.online-confirm-btn.is-primary.MuiIconButton-root:hover { background: var(--accent-hover); color: var(--on-accent); }
 .online-bg-status {
     position: fixed;
     right: 16px;
@@ -44,17 +52,14 @@
     font-size: 13px;
 }
 .online-bg-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.online-bg-open.MuiIconButton-root { width: 32px; height: 32px; color: var(--text-soft); }
 .jt-shell.has-music-mini .online-bg-status { bottom: calc(92px + var(--jt-safe-bottom)); }
 @media (pointer: coarse), (max-width: 760px) {
     .online-bg-status { left: calc(12px + var(--jt-safe-left)); right: calc(12px + var(--jt-safe-right)); max-width: none; }
-    .online-bg-status .MuiButton-root,
-    .online-bg-status .MuiIconButton-root { min-height: 44px; }
-    .online-search-btn.MuiButton-root,
-    .online-result-btn.MuiButton-root,
-    .online-confirm-actions .MuiButton-root { min-height: 44px; }
+    .online-bg-status .MuiIconButton-root { min-width: 44px; min-height: 44px; }
+    .online-search-btn.MuiIconButton-root,
+    .online-result-btn.MuiIconButton-root { width: 44px; height: 44px; }
+    .online-confirm-btn.MuiIconButton-root { width: 44px; height: 44px; }
     .online-sources .MuiToggleButton-root { min-height: 44px; }
     .online-quality-select.MuiSelect-root { min-height: 44px; }
-}
-@media (pointer: coarse) {
-    .online-result-btn.MuiButton-root { min-width: 64px; }
 }

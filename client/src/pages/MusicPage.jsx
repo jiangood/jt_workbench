@@ -1,8 +1,8 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import Breadcrumbs from '@mui/material/Breadcrumbs';
-import Button from '@mui/material/Button';
 import Chip from '@mui/material/Chip';
 import CircularProgress from '@mui/material/CircularProgress';
+import Divider from '@mui/material/Divider';
 import IconButton from '@mui/material/IconButton';
 import InputAdornment from '@mui/material/InputAdornment';
 import Link from '@mui/material/Link';
@@ -83,10 +83,20 @@ function TagEditorModal({editor, onClose, onChange, onSave}) {
             onClose={saving ? undefined : onClose}
             footer={(
                 <>
-                    <Button color="inherit" onClick={onClose} disabled={saving}>取消</Button>
-                    <Button variant="contained" onClick={onSave} disabled={!canSave}>
-                        {loading ? '读取中…' : saving ? '保存中…' : '保存'}
-                    </Button>
+                    <IconButton color="inherit" onClick={onClose} disabled={saving} aria-label="取消" title="取消">
+                        <MusicIcon name="close" size={20}/>
+                    </IconButton>
+                    <IconButton
+                        className="music-icon-action is-primary"
+                        onClick={onSave}
+                        disabled={!canSave}
+                        aria-label={loading ? '读取中…' : saving ? '保存中…' : '保存'}
+                        title={loading ? '读取中…' : saving ? '保存中…' : '保存'}
+                    >
+                        {loading || saving
+                            ? <CircularProgress size={18} color="inherit" aria-hidden="true"/>
+                            : <MusicIcon name="check" size={20}/>}
+                    </IconButton>
                 </>
             )}
         >
@@ -901,7 +911,15 @@ export default function MusicPage({status}) {
                         <SearchIcon className="list-state-icon" style={{fontSize: 30}} aria-hidden="true"/>
                         <div className="list-state-title">没有找到匹配的音乐</div>
                         <div className="muted small">换个关键词试试</div>
-                        <Button size="small" variant="contained" onClick={clearSearch}>清空搜索</Button>
+                        <IconButton
+                            variant="contained"
+                            className="music-icon-action is-primary"
+                            onClick={clearSearch}
+                            aria-label="清空搜索"
+                            title="清空搜索"
+                        >
+                            <MusicIcon name="close" size={18}/>
+                        </IconButton>
                     </div>
                 );
             }
@@ -913,15 +931,15 @@ export default function MusicPage({status}) {
                 <>
                     {folderPath ? (
                         <div className="music-folder-nav">
-                            <Button
+                            <IconButton
                                 size="small"
                                 className="music-folder-back"
                                 onClick={goParentFolder}
                                 aria-label="返回上级文件夹"
-                                startIcon={<ChevronLeftIcon/>}
+                                title="返回上级文件夹"
                             >
-                                返回
-                            </Button>
+                                <ChevronLeftIcon/>
+                            </IconButton>
                             <Breadcrumbs className="music-breadcrumb" aria-label="当前文件夹">
                                 <Link
                                     component="button"
@@ -966,7 +984,15 @@ export default function MusicPage({status}) {
                             <FolderOpenIcon className="list-state-icon" style={{fontSize: 30}} aria-hidden="true"/>
                             <div className="list-state-title">当前文件夹为空</div>
                             <div className="muted small">返回上一级或刷新重试</div>
-                            <Button size="small" variant="contained" onClick={() => load(true)} disabled={loading}>刷新</Button>
+                            <IconButton
+                                className="music-icon-action is-primary"
+                                onClick={() => load(true)}
+                                disabled={loading}
+                                aria-label="刷新"
+                                title="刷新"
+                            >
+                                {loading ? <CircularProgress size={18} color="inherit" aria-hidden="true"/> : <MusicIcon name="refresh" size={18}/>}
+                            </IconButton>
                         </div>
                     ) : (
                         <List disablePadding className="music-list">
@@ -1008,14 +1034,14 @@ export default function MusicPage({status}) {
                 <div className="music-hero-top">
                     <h2 id="music-hero-title">音乐</h2>
                     <div className="music-hero-actions">
-                        <Button
+                        <IconButton
                             className="music-online-btn"
-                            variant="contained"
-                            startIcon={<MusicIcon name="online" size={18}/>}
                             onClick={() => openOnlineSearch(null)}
+                            aria-label="在线下载"
+                            title="在线下载"
                         >
-                            在线下载
-                        </Button>
+                            <MusicIcon name="online" size={20}/>
+                        </IconButton>
                         <IconButton
                             className="music-hero-icon-btn"
                             onClick={() => load(true)}
@@ -1100,35 +1126,31 @@ export default function MusicPage({status}) {
 
             <div className="music-list-bar">
                 <div className="music-list-actions">
-                    <Button
+                    <IconButton
                         className="music-play-all"
-                        variant="contained"
                         onClick={handlePlayAll}
                         disabled={!playableTracks.length || (currentInView && isPreparing)}
                         title={playAllLabel}
                         aria-label={playAllLabel}
-                        startIcon={currentInView && isPreparing
-                            ? <CircularProgress size={16} color="inherit" aria-hidden="true"/>
+                    >
+                        {currentInView && isPreparing
+                            ? <CircularProgress size={18} color="inherit" aria-hidden="true"/>
                             : <MusicIcon
                                 name={currentInView ? (isPlaying ? 'pause' : 'play') : (playMode === 'shuffle' ? 'shuffle' : 'play')}
-                                size={20}
+                                size={22}
                             />}
-                    >
-                        {playAllLabel}
-                    </Button>
-                    <Button
+                    </IconButton>
+                    <IconButton
                         ref={modeBtnRef}
                         className={`music-play-mode${playMode !== 'order' ? ' is-active' : ''}`}
-                        variant="outlined"
                         onClick={() => setModeMenuOpen((open) => !open)}
                         aria-haspopup="menu"
                         aria-expanded={modeMenuOpen}
                         aria-label={`播放模式：${playModeLabel(playMode)}`}
                         title={`播放模式：${playModeLabel(playMode)}，点击切换`}
-                        startIcon={<MusicIcon name={playModeIcon(playMode)} size={18}/>}
                     >
-                        <span>{playModeLabel(playMode)}</span>
-                    </Button>
+                        <MusicIcon name={playModeIcon(playMode)} size={20}/>
+                    </IconButton>
                 </div>
                 {summaryText ? <div className="music-summary">{summaryText}</div> : null}
             </div>
@@ -1148,8 +1170,23 @@ export default function MusicPage({status}) {
                     <div className="list-state-title">暂无音乐</div>
                     <div className="muted small">在「网盘」的「音乐」目录上传，或直接在线下载</div>
                     <div className="music-empty-actions">
-                        <Button size="small" variant="contained" onClick={() => load(true)} disabled={loading}>刷新</Button>
-                        <Button size="small" variant="outlined" onClick={() => openOnlineSearch(null)}>在线下载</Button>
+                        <IconButton
+                            className="music-icon-action is-primary"
+                            onClick={() => load(true)}
+                            disabled={loading}
+                            aria-label="刷新"
+                            title="刷新"
+                        >
+                            {loading ? <CircularProgress size={18} color="inherit" aria-hidden="true"/> : <MusicIcon name="refresh" size={18}/>}
+                        </IconButton>
+                        <IconButton
+                            className="music-icon-action"
+                            onClick={() => openOnlineSearch(null)}
+                            aria-label="在线下载"
+                            title="在线下载"
+                        >
+                            <MusicIcon name="online" size={18}/>
+                        </IconButton>
                     </div>
                 </div>
             ) : renderCurrentTab()}
@@ -1197,7 +1234,6 @@ export default function MusicPage({status}) {
                 >
                     {`清理本地音乐文件${cacheStats.audioBytes > 0 ? `（${formatBytes(cacheStats.audioBytes)}）` : ''}`}
                 </MenuItem>
-                <MenuItem onClick={() => setHeaderMenuOpen(false)}>取消</MenuItem>
             </Menu>
 
             <Menu
@@ -1236,6 +1272,7 @@ export default function MusicPage({status}) {
                         >
                             重新搜索
                         </MenuItem>
+                        <Divider/>
                         {menuCached ? (
                             <MenuItem
                                 sx={{color: 'error.main'}}
@@ -1250,7 +1287,6 @@ export default function MusicPage({status}) {
                         >
                             删除音乐
                         </MenuItem>
-                        <MenuItem onClick={() => setMenuTrackId('')}>取消</MenuItem>
                     </>
                 ) : null}
             </Menu>
