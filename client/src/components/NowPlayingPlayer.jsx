@@ -19,8 +19,9 @@ import {
     clearNotice,
     clearSleepTimer,
     cycleRepeatMode,
+    getPlaybackQueue,
+    playQueueTrack,
     playSibling,
-    playTrack,
     seekTo,
     setSleepTimer,
     setExclusiveMode,
@@ -52,6 +53,7 @@ import {useAndroidBack} from '../useAndroidBack.js';
 export default function NowPlayingPlayer({onClose}) {
     const state = useMusicPlayer();
     const track = state.currentTrack;
+    const playbackQueue = getPlaybackQueue();
     const [followLyrics, setFollowLyrics] = React.useState(true);
     const [viewMode, setViewMode] = React.useState('cover');
     const [showQueue, setShowQueue] = React.useState(false);
@@ -331,7 +333,7 @@ export default function NowPlayingPlayer({onClose}) {
                     <div className="now-playing-head-copy">
                         <span className="now-playing-head-title">正在播放</span>
                         <span className="now-playing-head-sub">
-                            {state.queue.length} 首队列{state.isStreaming ? ' · 在线播放' : ''}
+                            {playbackQueue.length} 首队列{state.shuffleEnabled ? ' · 随机播放' : ''}{state.isStreaming ? ' · 在线播放' : ''}
                         </span>
                     </div>
                     <IconButton className="np-icon-btn" onClick={openQueue} aria-label="播放队列" title="播放队列">
@@ -451,7 +453,7 @@ export default function NowPlayingPlayer({onClose}) {
                         <div className="now-playing-meta">
                             <span className={`np-meta-chip${isPlaying ? ' is-playing' : ''}`}>
                                 <span className="np-status-dot" aria-hidden="true"/>
-                                <span>{statusText}{state.shuffleEnabled ? ' · 随机' : ''}</span>
+                                <span>{statusText}{state.shuffleEnabled ? ' · 随机播放' : ''}</span>
                             </span>
                             {qualityText && audioQuality.tier !== 'unknown' ? (
                                 <span className="np-meta-quality">
@@ -596,16 +598,16 @@ export default function NowPlayingPlayer({onClose}) {
                 maxHeight="82vh"
             >
                 <div className="jt-sheet-hint muted small">
-                    {state.queue.length} 首 · 本地歌曲离线播放，其余歌曲按需保存
+                    {playbackQueue.length} 首{state.shuffleEnabled ? ' · 随机播放顺序' : ''} · 本地歌曲离线播放，其余歌曲按需保存
                 </div>
-                {state.queue.length === 0 ? (
+                {playbackQueue.length === 0 ? (
                     <div className="list-state">
                         <QueueMusicIcon className="list-state-icon" style={{fontSize: 30}} aria-hidden="true"/>
                         <span>播放队列为空</span>
                     </div>
                 ) : (
                     <List className="music-sheet-list" disablePadding>
-                        {state.queue.map((item) => {
+                        {playbackQueue.map((item) => {
                             const current = item.id === track.id;
                             const info = trackCacheInfo(item, state.cacheInfo);
                             const cached = Number(info.cachedSize || 0) > 0;
@@ -617,7 +619,7 @@ export default function NowPlayingPlayer({onClose}) {
                                         if (current) {
                                             setShowQueue(false);
                                         } else {
-                                            playTrack(item, state.queue);
+                                            playQueueTrack(item, state.queue);
                                             setShowQueue(false);
                                         }
                                     }}

@@ -578,11 +578,48 @@ function ensureAudio() {
     return audio;
 }
 
-function shuffleIds(ids) {
+function trackGroupKey(track) {
+    const artist = String(track?.artist || '').trim().toLowerCase();
+    if (artist) return `artist:${artist}`;
+    const folder = String(track?.folder || '').trim().toLowerCase();
+    return folder ? `folder:${folder}` : '';
+}
+
+function trackGroupLookup(tracks) {
+    const map = new Map();
+    for (const track of tracks || []) {
+        if (track?.id && !map.has(track.id)) map.set(track.id, trackGroupKey(track));
+    }
+    return map;
+}
+
+function shuffleIds(ids, tracks = state.queue, avoidFirstGroup = '') {
     const shuffled = [...ids];
     for (let i = shuffled.length - 1; i > 0; i -= 1) {
         const j = Math.floor(Math.random() * (i + 1));
         [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+    if (shuffled.length < 2) return shuffled;
+    const lookup = trackGroupLookup(tracks);
+    const groups = shuffled.map((id) => lookup.get(id) || '');
+    if (avoidFirstGroup && groups[0] === avoidFirstGroup) {
+        const swapIndex = groups.findIndex((group, index) => index > 0 && group !== avoidFirstGroup);
+        if (swapIndex > 0) {
+            [shuffled[0], shuffled[swapIndex]] = [shuffled[swapIndex], shuffled[0]];
+            [groups[0], groups[swapIndex]] = [groups[swapIndex], groups[0]];
+        }
+    }
+    // 尽量避免相邻两首来自同一歌手 / 文件夹，减少随机后仍像顺序播放的感觉。
+    for (let i = 1; i < groups.length; i += 1) {
+        const prevGroup = groups[i - 1];
+        if (!prevGroup || groups[i] !== prevGroup) continue;
+        const swapIndex = groups.findIndex((group, index) => index > i && group !== prevGroup);
+        if (swapIndex > i) {
+            [shuffled[i], shuffled[swapIndex]] = [shuffled[swapIndex], shuffled[i]];
+            [groups[i], groups[swapIndex]] = [groups[swapIndex], groups[i]];
+        } else {
+            break;
+        }
     }
     return shuffled;
 }
@@ -599,25 +636,32 @@ function trackIds(tracks) {
 }
 
 function resetShuffleOrder(currentId, tracks) {
-    const ids = trackIds(tracks || state.queue);
+    const list = tracks || state.queue;
+    const ids = trackIds(list);
     if (!ids.length) {
         shuffleOrder = [];
         return;
     }
+    const currentGroup = currentId ? (trackGroupLookup(list).get(currentId) || '') : '';
     if (!ids.includes(currentId)) {
-        shuffleOrder = shuffleIds(ids);
+        shuffleOrder = shuffleIds(ids, list, currentGroup);
         return;
     }
-    shuffleOrder = [currentId, ...shuffleIds(ids.filter((id) => id !== currentId))];
+    shuffleOrder = [
+        currentId,
+        ...shuffleIds(ids.filter((id) => id !== currentId), list, currentGroup),
+    ];
 }
 
 function nextShuffleRound(currentId, tracks) {
-    const ids = trackIds(tracks || state.queue);
+    const list = tracks || state.queue;
+    const ids = trackIds(list);
     if (!ids.length) {
         shuffleOrder = [];
         return [];
     }
-    const next = shuffleIds(ids);
+    const currentGroup = currentId ? (trackGroupLookup(list).get(currentId) || '') : '';
+    const next = shuffleIds(ids, list, currentGroup);
     if (next.length > 1 && next[0] === currentId) {
         const j = 1 + Math.floor(Math.random() * (next.length - 1));
         [next[0], next[j]] = [next[j], next[0]];
@@ -627,7 +671,8 @@ function nextShuffleRound(currentId, tracks) {
 }
 
 function syncShuffleOrder(tracks, currentId) {
-    const ids = trackIds(tracks || state.queue);
+    const list = tracks || state.queue;
+    const ids = trackIds(list);
     if (!ids.length) {
         shuffleOrder = [];
         return;
@@ -635,10 +680,11 @@ function syncShuffleOrder(tracks, currentId) {
     const existing = [...new Set(shuffleOrder)].filter((id) => ids.includes(id));
     const missing = ids.filter((id) => !existing.includes(id));
     const current = currentId || state.currentTrack?.id;
+    const currentGroup = current ? (trackGroupLookup(list).get(current) || '') : '';
     if (current && ids.includes(current) && !existing.includes(current)) {
-        shuffleOrder = [current, ...existing, ...shuffleIds(missing)];
+        shuffleOrder = [current, ...existing, ...shuffleIds(missing, list, currentGroup)];
     } else {
-        shuffleOrder = [...existing, ...shuffleIds(missing)];
+        shuffleOrder = [...existing, ...shuffleIds(missing, list, currentGroup)];
     }
 }
 
@@ -1361,6 +1407,25 @@ export function playShuffled(tracks) {
     persistPrefs('shuffle');
     playTrack(startTrackItem, queue);
     return true;
+}
+
+export function playQueueTrack(track, tracks) {
+    const queue = Array.isArray(tracks) ? tracks : state.queue;
+    return startTrack(track, {tracks: queue, restartShuffle: false});
+}
+
+export function getPlaybackQueue() {
+    const tracks = (state.queue || []).filter((track) => track?.id);
+    const current = state.currentTrack;
+    if (!state.shuffleEnabled || !current?.id || !tracks.length) return tracks;
+    syncShuffleOrder(tracks, current.id);
+    const byId = new Map(tracks.map((track) => [track.id, track]));
+    const ids = shuffleOrder.filter((id) => byId.has(id));
+    const index = ids.indexOf(current.id);
+    if (index < 0) {
+        return [current, ...ids.map((id) => byId.get(id))];
+    }
+    return [...ids.slice(index), ...ids.slice(0, index)].map((id) => byId.get(id));
 }
 
 export function togglePlayPause() {

@@ -167,6 +167,7 @@ export default function MusicPage({status}) {
     const messageTimerRef = useRef(null);
 
     const currentTrack = useMusicSelector((value) => value.currentTrack);
+    const shuffleEnabled = useMusicSelector((value) => value.shuffleEnabled);
     const isPlaying = useMusicSelector((value) => value.isPlaying);
     const isPreparing = useMusicSelector((value) => value.isPreparing);
     const isStreaming = useMusicSelector((value) => value.isStreaming);
@@ -355,6 +356,7 @@ export default function MusicPage({status}) {
     };
 
     const currentInView = !!currentTrack && playableTracks.some((track) => track.id === currentTrack.id);
+    const shuffleActive = shuffleEnabled && currentInView;
     const playAllLabel = currentInView
         ? (isPlaying ? '暂停播放' : '继续播放')
         : '播放全部';
@@ -1113,15 +1115,22 @@ export default function MusicPage({status}) {
                     >
                         {playAllLabel}
                     </Button>
-                    <IconButton
-                        className="music-shuffle-play"
+                    <Button
+                        className={`music-shuffle-play${shuffleActive ? ' is-active' : ''}`}
+                        variant="outlined"
                         onClick={handleShufflePlay}
                         disabled={!playableTracks.length || (currentInView && isPreparing)}
-                        title={`随机播放当前列表（${playableTracks.length} 首）`}
-                        aria-label="随机播放当前列表"
+                        aria-pressed={shuffleActive}
+                        startIcon={<MusicIcon name="shuffle" size={18}/>}
+                        title={shuffleActive
+                            ? `随机播放中（${playableTracks.length} 首），点击重新随机播放`
+                            : (shuffleEnabled
+                                ? `随机模式已开启，点击随机播放当前列表（${playableTracks.length} 首）`
+                                : `随机播放当前列表（${playableTracks.length} 首）`)}
+                        aria-label={shuffleActive ? '重新随机播放当前列表' : '随机播放当前列表'}
                     >
-                        <MusicIcon name="shuffle" size={20}/>
-                    </IconButton>
+                        <span>{shuffleActive ? '随机播放中' : '随机播放'}</span>
+                    </Button>
                 </div>
                 <div className="music-summary">{summaryText}</div>
             </div>

@@ -138,17 +138,22 @@
 .music-list-actions { display: flex; align-items: center; gap: 8px; }
 .music-play-all.MuiButton-root { min-height: 42px; padding: 0 18px; border-radius: 999px; box-shadow: 0 6px 16px rgba(31, 111, 84, 0.2); }
 .music-play-all .MuiButton-startIcon { margin-left: 0; margin-right: 4px; }
-.music-shuffle-play.MuiIconButton-root {
-    width: 42px;
-    height: 42px;
-    min-width: 42px;
+.music-shuffle-play.MuiButton-root {
     min-height: 42px;
-    border: 1px solid var(--border);
-    border-radius: 50%;
+    padding: 0 16px;
+    border-radius: 999px;
+    border-color: var(--border);
     background: var(--panel);
     color: var(--text-soft);
+    font-weight: 600;
 }
-.music-shuffle-play.MuiIconButton-root:hover { background: var(--panel-hover); color: var(--accent); }
+.music-shuffle-play.MuiButton-root .MuiButton-startIcon { margin-left: 0; margin-right: 4px; }
+.music-shuffle-play.MuiButton-root:hover { background: var(--panel-hover); color: var(--accent); border-color: var(--accent-border); }
+.music-shuffle-play.MuiButton-root.is-active {
+    color: var(--accent-strong);
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+}
 .music-summary { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
 
 /* ---------- 歌曲 / 文件夹列表 ---------- */
@@ -828,7 +833,6 @@
     .jt-shell .music-mini-header .music-mini-body { gap: 4px; padding: 4px 4px 4px 6px; }
     .jt-shell .music-mini-header .music-mini-open { gap: 4px; }
     .jt-shell .music-mini-header.is-hidden { display: none; }
-    .jt-shell .music-mini-header .music-mini-shuffle { display: none; }
     .jt-shell .music-mini-header .music-mini-next,
     .jt-shell .music-mini-header .music-mini-time { display: none; }
     .music-mini.music-mini-player {
@@ -850,9 +854,9 @@
     .music-hero-stats > span { padding: 3px 9px; font-size: 11px; }
     .music-tab-btn { flex: 1 0 auto; padding: 8px 11px; font-size: 12.5px; }
     .music-play-all.MuiButton-root { padding: 0 15px; }
+    .music-shuffle-play.MuiButton-root { padding: 0 12px; }
     .music-row-folder { display: none; }
-    .music-mini-player .music-mini-time,
-    .music-mini-player .music-mini-shuffle { display: none; }
+    .music-mini-player .music-mini-time { display: none; }
     .music-mini.music-mini-player .music-mini-body { min-height: 58px; padding: 6px 6px 7px 8px; gap: 4px; }
     .music-mini-player .music-mini-btn.MuiIconButton-root { width: 42px; height: 42px; min-width: 42px; min-height: 42px; }
     .music-mini-player .music-mini-play.MuiIconButton-root { width: 42px; height: 42px; min-width: 42px; min-height: 42px; }
@@ -874,7 +878,7 @@
 }
 @media (pointer: coarse), (max-width: 760px) {
     .music-tab-btn { min-height: 44px; }
-    .music-shuffle-play.MuiIconButton-root { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
+    .music-shuffle-play.MuiButton-root { min-height: 44px; }
     .music-play-all.MuiButton-root { min-height: 44px; }
     .music-hero-actions .MuiButton-root { min-height: 44px; }
     .music-hero .music-hero-icon-btn.MuiIconButton-root { width: 44px; height: 44px; }
