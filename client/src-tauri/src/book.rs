@@ -30,15 +30,6 @@ struct CacheMeta {
     cached_at: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct CoverMeta {
-    #[serde(default)]
-    version: String,
-    #[serde(default)]
-    updated_at: i64,
-}
-
 fn short_sha1(input: &str, len: usize) -> String {
     let mut hasher = Sha1::new();
     hasher.update(input.as_bytes());
@@ -148,19 +139,9 @@ fn cache_dir(app: &AppHandle) -> Result<PathBuf, String> {
         .path()
         .app_data_dir()
         .map_err(|e| format!("获取应用数据目录失败：{e}"))?
-        .join("books");
-    fs::create_dir_all(&dir).map_err(|e| format!("创建书籍缓存目录失败：{e}"))?;
+        .join("books-state");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建书籍状态目录失败：{e}"))?;
     Ok(dir)
-}
-
-fn cache_file(app: &AppHandle, id: &str, format: &str) -> Result<PathBuf, String> {
-    let id = safe_id(id)?;
-    let ext = if format.eq_ignore_ascii_case("pdf") {
-        "pdf"
-    } else {
-        "epub"
-    };
-    Ok(cache_dir(app)?.join(format!("{id}.{ext}")))
 }
 
 fn meta_file(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
@@ -174,37 +155,17 @@ fn read_meta(app: &AppHandle, id: &str) -> Option<CacheMeta> {
     serde_json::from_str::<CacheMeta>(&raw).ok()
 }
 
-fn covers_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = cache_dir(app)?.join("covers");
-    fs::create_dir_all(&dir).map_err(|e| format!("创建封面缓存目录失败：{e}"))?;
-    Ok(dir)
-}
-
-fn cover_file(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
+fn cover_file(app: &AppHandle, id: &str, version: &str) -> Result<PathBuf, String> {
     let id = safe_id(id)?;
-    Ok(covers_dir(app)?.join(format!("{id}.jpg")))
-}
-
-fn cover_meta_file(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
-    let id = safe_id(id)?;
-    Ok(covers_dir(app)?.join(format!("{id}.json")))
-}
-
-fn read_cover_meta(app: &AppHandle, id: &str) -> Option<CoverMeta> {
-    let path = cover_meta_file(app, id).ok()?;
-    let raw = fs::read_to_string(path).ok()?;
-    serde_json::from_str::<CoverMeta>(&raw).ok()
+    store::sync_path(app, &cover_remote_rel(&id, version))
 }
 
 fn cover_available(app: &AppHandle, id: &str, version: &str) -> bool {
-    let Ok(file) = cover_file(app, id) else {
+    let Ok(file) = cover_file(app, id, version) else {
         return false;
     };
-    if !file.is_file() || fs::metadata(&file).map(|m| m.len()).unwrap_or(0) == 0 {
-        return false;
-    }
-    read_cover_meta(app, id)
-        .map(|meta| !meta.version.trim().is_empty() && meta.version.trim() == version.trim())
+    fs::metadata(&file)
+        .map(|meta| meta.is_file() && meta.len() > 0)
         .unwrap_or(false)
 }
 
@@ -212,13 +173,6 @@ fn is_cover_image(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0xff, 0xd8])
         || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
         || (bytes.len() > 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP")
-}
-
-fn now_millis() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 fn cover_remote_name(id: &str, version: &str) -> String {
@@ -243,7 +197,7 @@ fn read_local_cover(app: &AppHandle, id: &str, version: &str) -> Option<Vec<u8>>
     if normalized.is_empty() || !cover_available(app, id, normalized) {
         return None;
     }
-    let bytes = fs::read(cover_file(app, id).ok()?).ok()?;
+    let bytes = fs::read(cover_file(app, id, normalized).ok()?).ok()?;
     if bytes.is_empty() || !is_cover_image(&bytes) {
         return None;
     }
@@ -255,13 +209,7 @@ fn write_local_cover(app: &AppHandle, id: &str, version: &str, bytes: &[u8]) -> 
     if normalized.is_empty() {
         return Err("书籍版本无效".into());
     }
-    write_atomic(&cover_file(app, id)?, bytes)?;
-    let meta = CoverMeta {
-        version: normalized.to_string(),
-        updated_at: now_millis(),
-    };
-    let raw = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
-    write_atomic(&cover_meta_file(app, id)?, &raw)
+    write_atomic(&cover_file(app, id, normalized)?, bytes)
 }
 
 async fn upload_cover_remote(
@@ -371,16 +319,6 @@ fn write_cache_meta(
     };
     let raw = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
     write_atomic(&meta_file(app, id)?, &raw)?;
-    // 换格式（例如同名书籍由 epub 换成 pdf）时清理另一份旧缓存。
-    let other_ext = if format.eq_ignore_ascii_case("pdf") {
-        "epub"
-    } else {
-        "pdf"
-    };
-    let other = cache_dir(app)?.join(format!("{}.{}", safe_id(id)?, other_ext));
-    if other.is_file() {
-        let _ = fs::remove_file(other);
-    }
     Ok(())
 }
 
@@ -434,8 +372,8 @@ fn validate_file_format(path: &Path, format: &str) -> Result<(), String> {
     Err("下载的文件不是有效的 EPUB".into())
 }
 
-fn cache_info(app: &AppHandle, id: &str, format: &str, version: &str) -> Value {
-    let Ok(file) = cache_file(app, id, format) else {
+fn cache_info(app: &AppHandle, id: &str, rel: &str, format: &str, version: &str) -> Value {
+    let Ok(file) = store::sync_path(app, rel) else {
         return json!({
             "cachedSize": 0,
             "cachedVersion": Value::Null,
@@ -443,15 +381,11 @@ fn cache_info(app: &AppHandle, id: &str, format: &str, version: &str) -> Value {
             "cacheStale": false,
         });
     };
-    if !file.is_file() {
-        return json!({
-            "cachedSize": 0,
-            "cachedVersion": Value::Null,
-            "cachedAt": Value::Null,
-            "cacheStale": false,
-        });
-    }
-    let size = fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
+    let size = fs::metadata(&file)
+        .ok()
+        .filter(|meta| meta.is_file() && meta.len() > 0)
+        .map(|meta| meta.len())
+        .unwrap_or(0);
     if size == 0 {
         return json!({
             "cachedSize": 0,
@@ -460,7 +394,23 @@ fn cache_info(app: &AppHandle, id: &str, format: &str, version: &str) -> Value {
             "cacheStale": false,
         });
     }
-    let meta = read_meta(app, id);
+    let meta = read_meta(app, id)
+        .filter(|meta| meta.path.trim() == rel.trim())
+        .or_else(|| {
+            let meta = CacheMeta {
+                version: version.to_string(),
+                size,
+                format: format.to_string(),
+                path: rel.to_string(),
+                cached_at: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0),
+            };
+            let raw = serde_json::to_vec(&meta).ok()?;
+            write_atomic(&meta_file(app, id).ok()?, &raw).ok()?;
+            Some(meta)
+        });
     let cached_version = meta
         .as_ref()
         .map(|m| m.version.trim().to_string())
@@ -468,7 +418,7 @@ fn cache_info(app: &AppHandle, id: &str, format: &str, version: &str) -> Value {
     let stale = cached_version
         .as_deref()
         .map(|v| v != version)
-        .unwrap_or(false);
+        .unwrap_or(true);
     json!({
         "cachedSize": size,
         "cachedVersion": cached_version,
@@ -496,7 +446,7 @@ fn build_book_item(
     let key = book_key_for_rel(rel);
     let id = book_id_for_key(&key);
     let version = version_for(&key, size, update_time.as_deref());
-    let info = cache_info(app, &id, format, &version);
+    let info = cache_info(app, &id, rel, format, &version);
     let has_cover = cover_available(app, &id, &version);
     json!({
         "id": id,
@@ -619,66 +569,50 @@ fn migrate_cache_after_move(
     app: &AppHandle,
     old_id: &str,
     new_id: &str,
-    rel: &str,
+    old_rel: &str,
+    new_rel: &str,
     version: &str,
+    old_cover_version: Option<&str>,
 ) {
-    if old_id == new_id {
+    if old_id == new_id && old_rel == new_rel {
         return;
     }
-    let Ok(dir) = cache_dir(app) else {
-        return;
-    };
-    for ext in ["epub", "pdf"] {
-        let old_file = dir.join(format!("{old_id}.{ext}"));
-        if !old_file.is_file() {
-            continue;
-        }
-        let new_file = dir.join(format!("{new_id}.{ext}"));
-        if new_file.exists() {
-            let _ = fs::remove_file(&new_file);
-        }
-        let _ = fs::rename(&old_file, &new_file);
+    if old_rel != new_rel {
+        let _ = store::sync_move_path(app, old_rel, new_rel);
     }
-    let old_meta = dir.join(format!("{old_id}.meta.json"));
-    if old_meta.is_file() {
-        if let Ok(raw) = fs::read_to_string(&old_meta) {
-            if let Ok(mut meta) = serde_json::from_str::<CacheMeta>(&raw) {
-                meta.version = version.to_string();
-                meta.path = rel.to_string();
-                if let Ok(bytes) = serde_json::to_vec(&meta) {
-                    let _ = write_atomic(&dir.join(format!("{new_id}.meta.json")), &bytes);
+    let old_meta = meta_file(app, old_id).ok();
+    if let Some(old_meta) = old_meta {
+        if old_meta.is_file() {
+            if let Ok(raw) = fs::read_to_string(&old_meta) {
+                if let Ok(mut meta) = serde_json::from_str::<CacheMeta>(&raw) {
+                    meta.version = version.to_string();
+                    meta.path = new_rel.to_string();
+                    if let Ok(bytes) = serde_json::to_vec(&meta) {
+                        if let Ok(path) = meta_file(app, new_id) {
+                            let _ = write_atomic(&path, &bytes);
+                        }
+                    }
+                }
+            }
+            let _ = fs::remove_file(&old_meta);
+        }
+    }
+    if old_id != new_id {
+        if let Some(old_version) = old_cover_version {
+            if let Ok(old_cover) = store::sync_path(app, &cover_remote_rel(old_id, old_version)) {
+                if old_cover.is_file() {
+                    if let Ok(new_cover) = store::sync_path(app, &cover_remote_rel(new_id, version)) {
+                        if let Some(parent) = new_cover.parent() {
+                            let _ = fs::create_dir_all(parent);
+                        }
+                        if new_cover.exists() {
+                            let _ = fs::remove_file(&new_cover);
+                        }
+                        let _ = fs::rename(&old_cover, &new_cover);
+                    }
                 }
             }
         }
-        let _ = fs::remove_file(&old_meta);
-    }
-    let covers = dir.join("covers");
-    let old_cover = covers.join(format!("{old_id}.jpg"));
-    if old_cover.is_file() {
-        let new_cover = covers.join(format!("{new_id}.jpg"));
-        if new_cover.exists() {
-            let _ = fs::remove_file(&new_cover);
-        }
-        let _ = fs::rename(&old_cover, &new_cover);
-    }
-    let old_cover_meta = covers.join(format!("{old_id}.json"));
-    if old_cover_meta.is_file() {
-        let meta = read_cover_meta(app, old_id).unwrap_or_default();
-        let next = CoverMeta {
-            version: version.to_string(),
-            updated_at: if meta.updated_at > 0 {
-                meta.updated_at
-            } else {
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis() as i64)
-                    .unwrap_or(0)
-            },
-        };
-        if let Ok(raw) = serde_json::to_vec(&next) {
-            let _ = write_atomic(&covers.join(format!("{new_id}.json")), &raw);
-        }
-        let _ = fs::remove_file(&old_cover_meta);
     }
 }
 
@@ -727,7 +661,15 @@ pub async fn book_set_finished(
         .map(|s| s.to_string());
     let version = version_for(&new_key, size, update_time.as_deref());
     if rel != target_rel {
-        migrate_cache_after_move(&app, &old_id, &new_id, &target_rel, &version);
+        migrate_cache_after_move(
+            &app,
+            &old_id,
+            &new_id,
+            &rel,
+            &target_rel,
+            &version,
+            old_cover_version.as_deref(),
+        );
         if let Some(old_version) = old_cover_version {
             if old_id != new_id || old_version != version {
                 let old_cover_rel = cover_remote_rel(&old_id, &old_version);
@@ -795,11 +737,15 @@ async fn ensure_book_cache_file(
     if normalized_version.is_empty() {
         return Err("书籍版本无效".into());
     }
-    let file = cache_file(app, &id, &format)?;
+    let file = store::sync_path(app, &rel)?;
     let meta = read_meta(app, &id);
     let cache_current = meta
         .as_ref()
-        .map(|m| m.version == normalized_version && m.format == format)
+        .map(|m| {
+            m.version == normalized_version
+                && m.format == format
+                && m.path.trim() == rel.trim()
+        })
         .unwrap_or(false);
     if cache_current && validate_file_format(&file, &format).is_ok() {
         return Ok((file, format, false));
@@ -814,12 +760,19 @@ async fn ensure_book_cache_file(
             return Err(err);
         }
     };
-    let dir = cache_dir(app)?;
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let temp = dir.join(format!(".{}.{}.tmp-{}", id, format, nanos));
+    let temp = if store_cache {
+        let parent = file
+            .parent()
+            .ok_or_else(|| "本地同步盘路径无效".to_string())?;
+        fs::create_dir_all(parent).map_err(|e| format!("创建本地同步盘目录失败：{e}"))?;
+        parent.join(format!(".{}.{}.tmp-{}", id, format, nanos))
+    } else {
+        cache_dir(app)?.join(format!(".{}.{}.tmp-{}", id, format, nanos))
+    };
     if let Some(task) = task {
         if task.progress(Some(0), "正在下载书籍…").await {
             return Err("已取消下载".into());
@@ -874,7 +827,7 @@ async fn ensure_book_cache_file(
                 }
                 fs::rename(&temp, &file).map_err(|e| {
                     let _ = fs::remove_file(&temp);
-                    format!("保存书籍缓存失败：{e}")
+                    format!("保存本地书籍文件失败：{e}")
                 })?;
                 write_cache_meta(app, &id, &format, &rel, &normalized_version, size)?;
                 Ok((file, format, false))
@@ -986,7 +939,7 @@ pub async fn book_cache_file(
         .to_string();
     let task = BackgroundTask::start(
         "book-cache",
-        &format!("离线缓存 {}", label),
+        &format!("下载书籍 {} 到本地同步盘", label),
         "正在准备下载…",
         Some(0),
     )
@@ -1010,7 +963,7 @@ pub async fn book_cache_file(
     .await;
     match result {
         Ok((size, fmt)) => {
-            task.finish(true, "书籍已缓存到本机").await;
+            task.finish(true, "书籍已保存到本地同步盘").await;
             let meta = read_meta(&app, &id);
             let cached_version = meta
                 .as_ref()
@@ -1094,37 +1047,95 @@ pub fn book_save_cover(
     Ok(json!({"hasCover": true}))
 }
 
-fn remove_cache_files(app: &AppHandle, id: &str) -> Result<(), String> {
+fn remove_cache_files(app: &AppHandle, id: &str, rel: Option<&str>) -> Result<(), String> {
     let id = safe_id(id)?;
-    let dir = cache_dir(app)?;
-    for ext in ["epub", "pdf"] {
-        let path = dir.join(format!("{id}.{ext}"));
-        if path.is_file() {
-            fs::remove_file(&path).map_err(|e| format!("删除书籍缓存失败：{e}"))?;
-        }
+    let target_rel = rel
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .or_else(|| read_meta(app, &id).map(|meta| meta.path.trim().to_string()))
+        .filter(|value| !value.is_empty());
+    if let Some(rel) = target_rel {
+        store::sync_remove_path(app, &rel)?;
     }
-    let meta = dir.join(format!("{id}.meta.json"));
+    let meta = meta_file(app, &id)?;
     if meta.is_file() {
-        fs::remove_file(&meta).map_err(|e| format!("删除书籍缓存信息失败：{e}"))?;
+        fs::remove_file(&meta).map_err(|e| format!("删除书籍本地状态失败：{e}"))?;
     }
     Ok(())
 }
 
 fn remove_local_cover_files(app: &AppHandle, id: &str) {
-    let Ok(covers) = covers_dir(app) else {
+    let Ok(covers) = store::sync_path(app, COVERS_DIR) else {
         return;
     };
-    for name in [format!("{id}.jpg"), format!("{id}.json")] {
-        let path = covers.join(name);
-        if path.is_file() {
-            let _ = fs::remove_file(path);
+    let prefix = format!("{id}__");
+    if let Ok(entries) = fs::read_dir(&covers) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with(&prefix) {
+                let _ = fs::remove_file(entry.path());
+            }
         }
     }
 }
 
 #[tauri::command]
-pub fn book_remove_cache(app: AppHandle, id: String) -> Result<(), String> {
-    remove_cache_files(&app, &id)
+pub fn book_remove_cache(
+    app: AppHandle,
+    id: String,
+    path: Option<String>,
+) -> Result<(), String> {
+    let rel = match path.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) => Some(validate_book_path(value)?.0),
+        None => None,
+    };
+    remove_cache_files(&app, &id, rel.as_deref())
+}
+
+#[tauri::command]
+pub fn book_cache_status(app: AppHandle) -> Result<Value, String> {
+    let dir = cache_dir(&app)?;
+    let mut map = serde_json::Map::new();
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Some(id) = name.strip_suffix(".meta.json") else {
+                continue;
+            };
+            if safe_id(id).is_err() {
+                continue;
+            }
+            let Some(meta) = read_json_file::<CacheMeta>(&entry.path()) else {
+                continue;
+            };
+            let Ok(file) = store::sync_path(&app, &meta.path) else {
+                continue;
+            };
+            let size = fs::metadata(&file)
+                .ok()
+                .filter(|info| info.is_file() && info.len() > 0)
+                .map(|info| info.len())
+                .unwrap_or(0);
+            if size == 0 {
+                continue;
+            }
+            map.insert(
+                id.to_string(),
+                json!({
+                    "cachedSize": size,
+                    "cachedVersion": meta.version,
+                    "cachedAt": meta.cached_at,
+                    "cacheStale": false,
+                }),
+            );
+        }
+    }
+    Ok(Value::Object(map))
+}
+
+fn read_json_file<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str::<T>(&raw).ok()
 }
 
 #[tauri::command]
@@ -1141,7 +1152,7 @@ pub async fn book_delete(
         return Err("书籍 ID 不匹配".into());
     }
     let version = version.trim().to_string();
-    let mut rels = vec![rel];
+    let mut rels = vec![rel.clone()];
     if !version.is_empty() {
         rels.push(cover_remote_rel(&id, &version));
     }
@@ -1156,8 +1167,8 @@ pub async fn book_delete(
         }
     }
     baidu::baidu_delete(app.clone(), rels).await?;
-    if let Err(err) = remove_cache_files(&app, &id) {
-        eprintln!("删除书籍本地缓存失败（{id}）：{err}");
+    if let Err(err) = remove_cache_files(&app, &id, Some(&rel)) {
+        eprintln!("删除书籍本地文件失败（{id}）：{err}");
     }
     remove_local_cover_files(&app, &id);
     Ok(json!({"deleted": true, "id": id}))

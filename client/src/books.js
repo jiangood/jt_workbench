@@ -1,5 +1,25 @@
 import {CLOUD_PATHS, LEGACY_CLOUD_PATHS} from './cloudData.js';
 
+
+export function applyLocalBookCacheStatus(books, statusMap) {
+    if (!Array.isArray(books) || !statusMap || typeof statusMap !== 'object') return books;
+    return books.map((book) => {
+        const info = book?.id ? statusMap[book.id] : null;
+        if (!info || Number(info.cachedSize || 0) <= 0) {
+            return {
+                ...book,
+                cachedSize: 0,
+                cachedVersion: null,
+                cachedAt: null,
+                cacheStale: false,
+            };
+        }
+        const stale = !!(info.cachedVersion && book?.version
+            && String(info.cachedVersion) !== String(book.version));
+        return {...book, ...info, cacheStale: stale};
+    });
+}
+
 export const BOOKS_DIR = '书籍';
 export const BOOKS_SIDECAR = CLOUD_PATHS.bookProgress;
 export const BOOKS_SIDECAR_LEGACY = LEGACY_CLOUD_PATHS.bookProgress;

@@ -147,26 +147,18 @@ export default function NotesPage({status}) {
         return () => window.clearTimeout(timer);
     }, [message]);
 
-    const cacheWrite = async (key, value) => {
-        try {
-            await api.cacheSet(key, value);
-        } catch {
-            /* 本机缓存失败不影响主流程 */
-        }
-    };
-
     const loadIndex = async (forceRemote = false) => {
         if (!status?.authorized) return;
         setError('');
         let cached = null;
         try {
-            const rawCache = await api.cacheGet('notes_index');
+            const rawCache = await api.syncReadText(CLOUD_PATHS.notesIndex);
             if (rawCache) {
                 cached = rawCache;
                 setIndex(normalizeIndex(JSON.parse(rawCache)));
             }
         } catch {
-            /* 忽略本机缓存读取失败或损坏 */
+            /* 忽略本地同步盘读取失败或损坏 */
             cached = null;
         }
         if (!forceRemote && cached) {
@@ -187,11 +179,10 @@ export default function NotesPage({status}) {
             setIndex(next);
             setOffline(false);
             setError('');
-            await cacheWrite('notes_index', JSON.stringify(next));
         } catch (err) {
             if (cached) {
                 setOffline(true);
-                setError(`无法访问百度网盘，已加载本机缓存列表：${errorText(err)}`);
+                setError(`无法访问百度网盘，已加载本地同步文件列表：${errorText(err)}`);
             } else {
                 setError(errorText(err));
             }
@@ -217,7 +208,6 @@ export default function NotesPage({status}) {
         await api.writeText(CLOUD_PATHS.notesIndex, JSON.stringify(normalized));
         setIndex(normalized);
         setOffline(false);
-        await cacheWrite('notes_index', JSON.stringify(normalized));
         return normalized;
     };
 
@@ -235,13 +225,12 @@ export default function NotesPage({status}) {
                 text = await api.readText(noteFilePath(note.file));
                 if (text == null) throw new Error('笔记文件不存在');
                 setOffline(false);
-                await cacheWrite(`note_content_${note.id}`, text);
             } catch (netErr) {
-                const cached = await api.cacheGet(`note_content_${note.id}`);
+                const cached = await api.syncReadText(noteFilePath(note.file)).catch(() => null);
                 if (cached != null) {
                     text = cached;
                     setOffline(true);
-                    setError(`无法访问百度网盘，已打开本机缓存：${errorText(netErr)}`);
+                    setError(`无法访问百度网盘，已打开本地同步文件：${errorText(netErr)}`);
                 } else {
                     throw netErr;
                 }
@@ -431,7 +420,6 @@ export default function NotesPage({status}) {
             }
             currentIndex.notes[id] = meta;
             const savedIndex = await saveIndex(currentIndex);
-            await cacheWrite(`note_content_${id}`, fileText);
             setIndex(savedIndex);
             setDraft((prev) => ({
                 ...(prev || {}),
@@ -818,7 +806,7 @@ export default function NotesPage({status}) {
                         新建
                     </Button>
                 </div>
-                {offline ? <div className="banner warn small" role="status">离线缓存模式</div> : null}
+                {offline ? <div className="banner warn small" role="status">离线模式</div> : null}
                 {error ? <div className="banner error small" role="alert">{error}</div> : null}
                 {message ? <div className="banner info small" role="status">{message}</div> : null}
                 <List className="note-items">
@@ -870,11 +858,11 @@ export default function NotesPage({status}) {
                 {!draft ? (
                     <div className="editor-empty">
                         <h3>选择一篇笔记开始编辑</h3>
-                        <p className="muted">笔记正文与索引直接存储在百度网盘「笔记」目录，本机保留缓存。</p>
+                        <p className="muted">笔记正文与索引直接存储在百度网盘「笔记」目录，并镜像保存到本地同步盘。</p>
                     </div>
                 ) : (
                     <>
-                        {offline ? <div className="banner warn small mobile-editor-banner" role="status">离线缓存模式</div> : null}
+                        {offline ? <div className="banner warn small mobile-editor-banner" role="status">离线模式</div> : null}
                         {error ? <div className="banner error small mobile-editor-banner" role="alert">{error}</div> : null}
                         {message ? <div className="banner info small mobile-editor-banner" role="status">{message}</div> : null}
                         <div className="editor-head">

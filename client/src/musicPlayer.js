@@ -1120,7 +1120,7 @@ async function startDownloadAndPlay(track, seq) {
         applyEvictedIds(result);
         if (result.offline) {
             setState({
-                notice: `无法从百度网盘更新，正在播放本地缓存${result.error ? `（${result.error}）` : ''}`,
+                notice: `无法从百度网盘更新，正在播放本地同步文件${result.error ? `（${result.error}）` : ''}`,
             });
         }
         setState({isPreparing: false, isStreaming: false, downloadProgress: null});
@@ -1159,7 +1159,7 @@ async function startStreamAndPlay(track, seq) {
         }
         const url = stream?.filename ? buildProtocolUrl(stream.filename) : null;
         if (!url) {
-            // 非 Tauri 自定义协议环境：回退整文件缓存播放
+            // 非 Tauri 自定义协议环境：回退整文件保存后播放
             void startDownloadAndPlay(track, seq);
             return;
         }

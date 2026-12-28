@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
 pub const DEFAULT_APP_NAME: &str = "个人工作台";
@@ -75,6 +75,179 @@ pub fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|e| format!("获取应用数据目录失败：{e}"))?;
     fs::create_dir_all(&dir).map_err(|e| format!("创建应用数据目录失败：{e}"))?;
     Ok(dir)
+}
+
+fn sanitize_dir_name(value: &str) -> String {
+    let cleaned: String = value
+        .trim()
+        .trim_matches('/')
+        .chars()
+        .map(|ch| match ch {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            ch if ch.is_control() => '_',
+            ch => ch,
+        })
+        .collect();
+    let cleaned = cleaned.trim_matches(|ch: char| ch == '.' || ch == ' ');
+    if cleaned.is_empty() {
+        DEFAULT_APP_NAME.to_string()
+    } else {
+        cleaned.to_string()
+    }
+}
+
+fn sync_base_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    if let Ok(dir) = app.path().document_dir() {
+        return Ok(dir);
+    }
+    if let Ok(home) = app.path().home_dir() {
+        return Ok(home.join("Documents"));
+    }
+    app.path()
+        .app_data_dir()
+        .map_err(|e| format!("获取本地同步盘目录失败：{e}"))
+}
+
+fn sync_project_name(app: &AppHandle) -> Result<String, String> {
+    let raw = load_config(app)?;
+    let cfg = effective_config(&raw);
+    let name = sanitize_dir_name(&cfg.app_name);
+    Ok(name)
+}
+
+fn sync_root_from(base: &Path, app_name: &str) -> PathBuf {
+    base.join(sanitize_dir_name(app_name))
+}
+
+/// 用户可见的本地同步盘根目录：`文档/<appName>/`，对应网盘 `/apps/<appName>/`。
+pub fn sync_root(app: &AppHandle) -> Result<PathBuf, String> {
+    let base = sync_base_dir(app)?;
+    let app_name = sync_project_name(app)?;
+    let root = sync_root_from(&base, &app_name);
+    fs::create_dir_all(&root).map_err(|e| format!("创建本地同步盘目录失败：{e}"))?;
+    Ok(root)
+}
+
+pub(crate) fn sync_path(app: &AppHandle, rel: &str) -> Result<PathBuf, String> {
+    let rel = crate::baidu::normalize_rel(rel, false)?;
+    Ok(sync_root(app)?.join(rel))
+}
+
+pub(crate) fn sync_write_bytes(app: &AppHandle, rel: &str, bytes: &[u8]) -> Result<(), String> {
+    let path = sync_path(app, rel)?;
+    let parent = path.parent().ok_or_else(|| "本地同步盘路径无效".to_string())?;
+    fs::create_dir_all(parent).map_err(|e| format!("创建本地同步盘目录失败：{e}"))?;
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("sync");
+    let tmp = parent.join(format!(
+        ".{name}.tmp-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    fs::write(&tmp, bytes).map_err(|e| format!("写入本地同步盘失败：{e}"))?;
+    if path.exists() {
+        let _ = fs::remove_file(&path);
+    }
+    fs::rename(&tmp, &path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("保存本地同步盘文件失败：{e}")
+    })
+}
+
+pub(crate) fn sync_copy_local_file(app: &AppHandle, rel: &str, source: &Path) -> Result<(), String> {
+    let bytes = fs::read(source).map_err(|e| format!("读取本地文件失败：{e}"))?;
+    sync_write_bytes(app, rel, &bytes)
+}
+
+pub(crate) fn sync_read_text(app: &AppHandle, rel: &str) -> Result<Option<String>, String> {
+    let path = sync_path(app, rel)?;
+    if !path.is_file() {
+        return Ok(None);
+    }
+    fs::read_to_string(&path)
+        .map(Some)
+        .map_err(|e| format!("读取本地同步盘文件失败：{e}"))
+}
+
+pub(crate) fn sync_remove_path(app: &AppHandle, rel: &str) -> Result<(), String> {
+    let path = sync_path(app, rel)?;
+    if path.is_dir() {
+        fs::remove_dir_all(&path).map_err(|e| format!("删除本地同步盘目录失败：{e}"))?;
+    } else if path.is_file() {
+        fs::remove_file(&path).map_err(|e| format!("删除本地同步盘文件失败：{e}"))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn sync_move_path(app: &AppHandle, old_rel: &str, new_rel: &str) -> Result<(), String> {
+    let old_rel = crate::baidu::normalize_rel(old_rel, false)?;
+    let new_rel = crate::baidu::normalize_rel(new_rel, false)?;
+    if old_rel == new_rel {
+        return Ok(());
+    }
+    let old_path = sync_path(app, &old_rel)?;
+    if !old_path.exists() {
+        return Ok(());
+    }
+    let new_path = sync_path(app, &new_rel)?;
+    if let Some(parent) = new_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建本地同步盘目录失败：{e}"))?;
+    }
+    if new_path.exists() {
+        if new_path.is_dir() {
+            let _ = fs::remove_dir_all(&new_path);
+        } else {
+            let _ = fs::remove_file(&new_path);
+        }
+    }
+    if fs::rename(&old_path, &new_path).is_ok() {
+        return Ok(());
+    }
+    // 跨文件系统时退化为复制后删除。
+    if old_path.is_dir() {
+        copy_dir_recursive(&old_path, &new_path)?;
+        fs::remove_dir_all(&old_path).map_err(|e| format!("移动本地同步盘目录失败：{e}"))?;
+    } else {
+        fs::copy(&old_path, &new_path).map_err(|e| format!("移动本地同步盘文件失败：{e}"))?;
+        fs::remove_file(&old_path).map_err(|e| format!("移动本地同步盘文件失败：{e}"))?;
+    }
+    Ok(())
+}
+
+fn copy_dir_recursive(src: &PathBuf, dst: &PathBuf) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| format!("复制本地同步盘目录失败：{e}"))?;
+    let entries = fs::read_dir(src).map_err(|e| format!("读取本地同步盘目录失败：{e}"))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let target = dst.join(entry.file_name());
+        if path.is_dir() {
+            copy_dir_recursive(&path, &target)?;
+        } else {
+            fs::copy(&path, &target).map_err(|e| format!("复制本地同步盘文件失败：{e}"))?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn sync_disk_info(app: AppHandle) -> Result<serde_json::Value, String> {
+    let root = sync_root(&app)?;
+    let app_name = sync_project_name(&app)?;
+    Ok(serde_json::json!({
+        "rootPath": root.to_string_lossy().to_string(),
+        "appName": app_name,
+    }))
+}
+
+#[tauri::command]
+pub fn sync_disk_read_text(app: AppHandle, path: String) -> Result<Option<String>, String> {
+    sync_read_text(&app, &path)
+}
+
+#[tauri::command]
+pub fn sync_disk_write_text(app: AppHandle, path: String, content: String) -> Result<(), String> {
+    sync_write_bytes(&app, &path, content.as_bytes())
 }
 
 /// 旧版 AI 助手配置（可能含 API Key）在功能移除后不再使用，启动时尽力清理。
@@ -296,6 +469,17 @@ mod tests {
         assert_eq!(effective.secret_key, "server-s");
         assert_eq!(effective.app_name, "个人工作台");
         assert!(effective.device_token.is_empty());
+    }
+
+    #[test]
+    fn sync_root_maps_to_app_name_folder() {
+        let base = Path::new("/tmp/Documents");
+        assert_eq!(
+            sync_root_from(base, "个人工作台"),
+            base.join("个人工作台")
+        );
+        assert_eq!(sync_root_from(base, " a/b:c "), base.join("a_b_c"));
+        assert_eq!(sync_root_from(base, " .. "), base.join(DEFAULT_APP_NAME));
     }
 
     #[test]

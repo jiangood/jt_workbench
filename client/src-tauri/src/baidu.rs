@@ -1493,18 +1493,34 @@ pub(crate) async fn fetch_remote_range(
 #[tauri::command]
 pub async fn baidu_read_text(app: AppHandle, path: String) -> Result<Option<String>, String> {
     let cfg = ensure_config(&app, false)?;
-    let Some(bytes) = read_bytes_remote(&app, &cfg, &path).await? else {
-        return Ok(None);
-    };
-    let text = String::from_utf8(bytes)
-        .map_err(|_| format!("文件不是有效的 UTF-8 文本：{path}"))?;
-    Ok(Some(text))
+    let rel = normalize_rel(&path, false)?;
+    match read_bytes_remote(&app, &cfg, &rel).await {
+        Ok(Some(bytes)) => {
+            let text = String::from_utf8(bytes)
+                .map_err(|_| format!("文件不是有效的 UTF-8 文本：{path}"))?;
+            let _ = store::sync_write_bytes(&app, &rel, text.as_bytes());
+            Ok(Some(text))
+        }
+        Ok(None) => {
+            let _ = store::sync_remove_path(&app, &rel);
+            Ok(None)
+        }
+        Err(err) => {
+            if let Some(local) = store::sync_read_text(&app, &rel).ok().flatten() {
+                Ok(Some(local))
+            } else {
+                Err(err)
+            }
+        }
+    }
 }
 
 #[tauri::command]
 pub async fn baidu_write_text(app: AppHandle, path: String, content: String) -> Result<(), String> {
     let cfg = ensure_config(&app, false)?;
-    save_bytes_remote(&app, &cfg, &path, content.as_bytes()).await
+    let rel = normalize_rel(&path, false)?;
+    save_bytes_remote(&app, &cfg, &rel, content.as_bytes()).await?;
+    store::sync_write_bytes(&app, &rel, content.as_bytes())
 }
 
 #[tauri::command]
@@ -1683,6 +1699,7 @@ pub async fn baidu_rename(app: AppHandle, path: String, name: String) -> Result<
     } else {
         None
     };
+    let _ = store::sync_move_path(&app, &rel, &target);
     crate::music::music_sync_remote_rename(&app, &rel, &target, entry.as_ref());
     if let Some(entry) = entry {
         return Ok(entry);
@@ -1733,6 +1750,9 @@ pub async fn baidu_delete(app: AppHandle, paths: Vec<String>) -> Result<Value, S
                 return Err(api_error_message("删除文件", item));
             }
         }
+    }
+    for rel in &rels {
+        let _ = store::sync_remove_path(&app, rel);
     }
     crate::music::music_forget_remote_paths(&app, &rels);
     Ok(json!({ "deleted": remotes.len() }))

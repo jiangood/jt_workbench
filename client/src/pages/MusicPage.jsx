@@ -269,7 +269,7 @@ export default function MusicPage({status}) {
             if (hasCachedList) {
                 setTracks(cachedTracks);
                 setOffline(true);
-                setError(`无法访问百度网盘，已加载本机缓存曲库：${errorText(err)}`);
+                setError(`无法访问百度网盘，已加载本地同步盘曲库：${errorText(err)}`);
             } else {
                 setTracks([]);
                 setError(errorText(err));
@@ -622,13 +622,13 @@ export default function MusicPage({status}) {
             try {
                 await removeTrackCache(track);
             } catch {
-                /* 旧缓存清理失败不影响云端重命名 */
+                /* 旧本地文件清理失败不影响云端重命名 */
             }
         } else {
             try {
                 await api.musicRemoveCache(track.id);
             } catch {
-                /* 旧缓存清理失败不影响云端重命名 */
+                /* 旧本地文件清理失败不影响云端重命名 */
             }
         }
         return lrcWarning;
@@ -679,10 +679,12 @@ export default function MusicPage({status}) {
     };
 
     const handleOnlineReplaced = async (result, track) => {
-        try {
-            await removeTrackCache(track);
-        } catch {
-            /* 旧缓存清理失败不影响网盘替换结果 */
+        if (!result?.id || result.id !== track?.id) {
+            try {
+                await removeTrackCache(track);
+            } catch {
+                /* 旧本地文件清理失败不影响网盘替换结果 */
+            }
         }
         const detail = [
             result?.format ? String(result.format).toUpperCase() : '',
@@ -701,15 +703,15 @@ export default function MusicPage({status}) {
     const askRemoveCache = (track) => {
         setMenuTrackId('');
         setConfirm({
-            title: '删除本地缓存',
-            message: `确定删除《${track.title || '未命名音乐'}》的本地缓存吗？删除后仍可在线播放。`,
+            title: '删除本地文件',
+            message: `确定删除《${track.title || '未命名音乐'}》的本地同步文件吗？删除后仍可在线播放。`,
             confirmText: '删除',
             danger: true,
             action: async () => {
                 await removeTrackCache(track);
                 void refreshCacheStats();
                 setConfirm(null);
-                showMessage(`已删除《${track.title || '未命名音乐'}》的本地缓存`);
+                showMessage(`已删除《${track.title || '未命名音乐'}》的本地文件`);
             },
         });
     };
@@ -720,7 +722,7 @@ export default function MusicPage({status}) {
             .filter(Boolean);
         setConfirm({
             title: '删除音乐',
-            message: `确定删除《${track.title || '未命名音乐'}》吗？将同时删除百度网盘中的音频文件${track.hasLrc ? '、歌词' : ''}以及本机缓存，删除后不可恢复。`,
+            message: `确定删除《${track.title || '未命名音乐'}》吗？将同时删除百度网盘中的音频文件${track.hasLrc ? '、歌词' : ''}以及本地同步文件，删除后不可恢复。`,
             confirmText: '删除',
             danger: true,
             action: async () => {
@@ -728,7 +730,7 @@ export default function MusicPage({status}) {
                 try {
                     await removeTrackCache(track);
                 } catch {
-                    /* 本地缓存清理失败不影响云端删除 */
+                    /* 本地文件清理失败不影响云端删除 */
                 }
                 const remaining = tracks.filter((item) => item.id !== track.id);
                 setTracks(remaining);
@@ -746,8 +748,8 @@ export default function MusicPage({status}) {
         const keepId = currentTrack?.id || null;
         const keepLabel = currentTrack?.title ? `《${currentTrack.title}》` : '';
         setConfirm({
-            title: '清理本地缓存',
-            message: `将删除本机已缓存的音乐与歌词${formatBytes(cacheStats.audioBytes) !== '0 B' ? `（约 ${formatBytes(cacheStats.audioBytes)}）` : ''}${keepId ? `，保留正在播放的${keepLabel || '曲目'}` : ''}。删除后仍可在线播放。`,
+            title: '清理本地音乐文件',
+            message: `将删除本地同步盘中的音乐与歌词${formatBytes(cacheStats.audioBytes) !== '0 B' ? `（约 ${formatBytes(cacheStats.audioBytes)}）` : ''}${keepId ? `，保留正在播放的${keepLabel || '曲目'}` : ''}。删除后仍可在线播放。`,
             confirmText: '清理',
             danger: true,
             action: async () => {
@@ -774,7 +776,7 @@ export default function MusicPage({status}) {
                 )));
                 setConfirm(null);
                 await refreshCacheStats();
-                showMessage(`已清理本地缓存，释放 ${formatBytes(Number(result?.removedBytes) || 0)}`);
+                showMessage(`已清理本地音乐文件，释放 ${formatBytes(Number(result?.removedBytes) || 0)}`);
             },
         });
     };
@@ -822,10 +824,10 @@ export default function MusicPage({status}) {
     const menuQualityTitle = menuTrack ? qualitySummary(menuTrack, menuTrackInfo) : '';
     const menuSubHeader = menuTrack ? [
         menuCached
-            ? `${menuStale ? '已缓存（有新版本）' : '已缓存'} ${formatBytes(menuTrackInfo.cachedSize)}`
+            ? `${menuStale ? '本地已有新版本' : '已保存到本地同步盘'} ${formatBytes(menuTrackInfo.cachedSize)}`
             : '',
         menuQualityTitle,
-        menuTrack.hasLrc ? (menuTrackInfo?.lyricCached ? '歌词已缓存' : '歌词未缓存') : '',
+        menuTrack.hasLrc ? (menuTrackInfo?.lyricCached ? '歌词已在本地' : '歌词未保存') : '',
     ].filter(Boolean).join(' · ') : '';
 
     const tabCounts = {
@@ -868,7 +870,7 @@ export default function MusicPage({status}) {
             ? (downloadProgress?.percent ?? 0)
             : null;
         const statusText = preparing
-            ? `缓存中${progressPercent != null ? ` ${progressPercent}%` : ''}`
+            ? `保存中${progressPercent != null ? ` ${progressPercent}%` : ''}`
             : current && playerError
                 ? '无法播放'
                 : streaming
@@ -920,9 +922,9 @@ export default function MusicPage({status}) {
                             </span>
                         ) : null}
                         {cached ? (
-                            <span className="music-row-cache" title={stale ? '已缓存（有新版本）' : '已缓存，可离线播放'}>
+                            <span className="music-row-cache" title={stale ? '本地文件有新版本' : '已保存到本地同步盘，可离线播放'}>
                                 <MusicIcon name="cache" size={13}/>
-                                <span>{stale ? '待更新' : '已缓存'}</span>
+                                <span>{stale ? '待更新' : '本地'}</span>
                             </span>
                         ) : null}
                         {track.folder ? (
@@ -1195,7 +1197,7 @@ export default function MusicPage({status}) {
                         </span>
                         <h2 id="music-hero-title">音乐</h2>
                         <p className="music-hero-desc">
-                            读取百度网盘 <code>{rootPath}/{MUSIC_DIR}</code>，支持在线缓存、歌词同步与睡眠定时。
+                            读取百度网盘 <code>{rootPath}/{MUSIC_DIR}</code>，按需保存到本地同步盘，支持歌词同步与睡眠定时。
                         </p>
                     </div>
                     <div className="music-hero-actions">
@@ -1235,7 +1237,7 @@ export default function MusicPage({status}) {
                     <span><strong>{mergedTracks.length}</strong> 首歌曲</span>
                     <span><strong>{albumGroups.length}</strong> 张专辑</span>
                     <span><strong>{artistGroups.length}</strong> 位艺术家</span>
-                    <span><strong>{cachedCount}</strong> 首已缓存</span>
+                    <span><strong>{cachedCount}</strong> 首在本地</span>
                 </div>
 
                 <div className="music-search-row">
@@ -1321,7 +1323,7 @@ export default function MusicPage({status}) {
                 <div className="music-summary">{summaryText}</div>
             </div>
 
-            {offline ? <div className="banner warn" role="status">离线缓存模式：曲库列表与已缓存歌曲来自本机，联网后可刷新同步网盘。</div> : null}
+            {offline ? <div className="banner warn" role="status">离线模式：曲库列表与本地音乐文件来自本地同步盘，联网后可刷新同步网盘。</div> : null}
             {error ? <div className="banner error" role="alert">{error}</div> : null}
             {message ? <div className={`banner ${messageKind}`} role={messageKind === 'error' ? 'alert' : 'status'}>{message}</div> : null}
             {loading && mergedTracks.length === 0 ? (
@@ -1354,7 +1356,7 @@ export default function MusicPage({status}) {
                     disabled={!cacheStats.audioCount && !cacheStats.lyricCount && !cachedCount}
                     sx={{color: 'error.main'}}
                 >
-                    {`清理本地缓存（${cachedCount} 首${cacheStats.audioBytes > 0 ? ` · ${formatBytes(cacheStats.audioBytes)}` : ''}）`}
+                    {`清理本地音乐文件（${cachedCount} 首${cacheStats.audioBytes > 0 ? ` · ${formatBytes(cacheStats.audioBytes)}` : ''}）`}
                 </MenuItem>
                 <MenuItem onClick={() => setHeaderMenuOpen(false)}>取消</MenuItem>
             </Menu>
@@ -1400,7 +1402,7 @@ export default function MusicPage({status}) {
                                 sx={{color: 'error.main'}}
                                 onClick={() => askRemoveCache(menuTrack)}
                             >
-                                删除本地缓存
+                                删除本地文件
                             </MenuItem>
                         ) : null}
                         <MenuItem

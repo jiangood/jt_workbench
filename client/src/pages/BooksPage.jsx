@@ -28,6 +28,7 @@ import {
     BOOKS_LIST_CACHE,
     BOOKS_SIDECAR,
     BOOKS_SIDECAR_LEGACY,
+    applyLocalBookCacheStatus,
     bookWithProgress,
     formatRelativeTime,
     normalizeProgressFile,
@@ -401,9 +402,14 @@ export default function BooksPage({status}) {
             try {
                 const parsed = JSON.parse(cachedList);
                 if (Array.isArray(parsed)) {
-                    cachedBooks = parsed;
+                    const statusMap = await api.bookCacheStatus().catch(() => null);
+                    const synced = statusMap ? applyLocalBookCacheStatus(parsed, statusMap) : parsed;
+                    cachedBooks = synced;
                     hasCachedList = true;
-                    setBooks(parsed);
+                    setBooks(synced);
+                    if (statusMap) {
+                        api.cacheSet(BOOKS_LIST_CACHE, JSON.stringify(synced)).catch(() => {});
+                    }
                 }
             } catch {
                 /* 忽略损坏的书架缓存 */
@@ -430,13 +436,13 @@ export default function BooksPage({status}) {
                 await mergeRemoteBookProgress(remoteProgress);
                 setBookProgressSyncError('');
             } catch (err) {
-                setBookProgressSyncError(`读取网盘阅读进度失败，已使用本机缓存：${errorText(err)}`);
+                setBookProgressSyncError(`读取网盘阅读进度失败，已使用本地数据：${errorText(err)}`);
             }
         } catch (err) {
             if (hasCachedList) {
                 setBooks(cachedBooks || []);
                 setOffline(true);
-                setError(`无法访问百度网盘，已加载本机缓存书架：${errorText(err)}`);
+                setError(`无法访问百度网盘，已加载本地同步盘书架：${errorText(err)}`);
             } else {
                 setBooks([]);
                 setError(errorText(err));
@@ -688,9 +694,9 @@ export default function BooksPage({status}) {
                     }
                     : item
             )));
-            setMessage(`《${book.title}》已缓存到本机`);
+            setMessage(`《${book.title}》已保存到本地同步盘`);
         } catch (err) {
-            setError(`缓存失败：${errorText(err)}`);
+            setError(`保存失败：${errorText(err)}`);
         } finally {
             setBusyBookId('');
         }
@@ -699,19 +705,19 @@ export default function BooksPage({status}) {
     const removeCache = (book) => {
         setMenuBookId('');
         setConfirm({
-            title: '删除本地缓存',
-            message: `确定删除《${book.title}》的本地缓存吗？删除后需要联网才能阅读。`,
+            title: '删除本地文件',
+            message: `确定删除《${book.title}》的本地同步文件吗？删除后需要联网才能阅读。`,
             confirmText: '删除',
             danger: true,
             action: async () => {
-                await api.bookRemoveCache(book.id);
+                await api.bookRemoveCache(book.id, book.path);
                 setBooks((prev) => prev.map((item) => (
                     item.id === book.id
                         ? {...item, cachedSize: 0, cachedVersion: null, cachedAt: null, cacheStale: false}
                         : item
                 )));
                 setConfirm(null);
-                setMessage('已删除本地缓存');
+                setMessage('已删除本地文件');
             },
         });
     };
@@ -721,7 +727,7 @@ export default function BooksPage({status}) {
         const title = book.title || '未命名书籍';
         setConfirm({
             title: '删除书籍',
-            message: `确定删除《${title}》吗？将同时从百度网盘删除该文件，并清除本地缓存与阅读进度，删除后无法恢复。`,
+            message: `确定删除《${title}》吗？将同时从百度网盘删除该文件，并清除本地同步文件与阅读进度，删除后无法恢复。`,
             confirmText: '删除',
             danger: true,
             action: async () => {
@@ -906,12 +912,12 @@ export default function BooksPage({status}) {
                 </ToggleButtonGroup>
                 <div className="books-toolbar-end">
                     <div className="books-summary muted small">
-                        共 {books.length} 本 · 已缓存 {cachedCount} 本
+                        共 {books.length} 本 · 本地已有 {cachedCount} 本
                     </div>
                 </div>
             </div>
 
-            {offline ? <div className="banner warn" role="status">离线缓存模式：书架列表来自本机缓存，联网后可刷新同步网盘。</div> : null}
+            {offline ? <div className="banner warn" role="status">离线模式：书架列表来自本地同步盘，联网后可刷新同步网盘。</div> : null}
             {error ? <div className="banner error" role="alert">{error}</div> : null}
             {syncWarning ? <div className="banner warn" role="status">{syncWarning}</div> : null}
             {message ? <div className="banner info" role="status">{message}</div> : null}
@@ -954,7 +960,7 @@ export default function BooksPage({status}) {
                         <>
                             <ShelfIcon name="book" size={30}/>
                             <div className="list-state-title">书架还是空的</div>
-                            <div className="muted small">上传 EPUB 或 PDF 电子书，支持一次多选与整本离线缓存</div>
+                            <div className="muted small">上传 EPUB 或 PDF 电子书，支持一次多选与本地同步盘保存</div>
                             <Button variant="contained" size="small" onClick={pickFiles} disabled={uploading}>
                                 {uploading ? '上传中…' : '上传电子书'}
                             </Button>
@@ -1039,9 +1045,9 @@ export default function BooksPage({status}) {
                                             </span>
                                         ) : null}
                                         {downloading ? (
-                                            <div className="book-cover-caching" aria-label="正在缓存">
+                                            <div className="book-cover-caching" aria-label="正在下载">
                                                 <span className="spinner small light"/>
-                                                <span>缓存中</span>
+                                                <span>下载中</span>
                                             </div>
                                         ) : null}
                                     </div>
@@ -1067,7 +1073,7 @@ export default function BooksPage({status}) {
                                         {cached ? (
                                             <span
                                                 className={`book-cache-mark${stale ? ' is-stale' : ''}`}
-                                                title={stale ? `本地缓存有新版本（${formatBytes(book.cachedSize)}）` : `已缓存到本地 ${formatBytes(book.cachedSize)}`}
+                                                title={stale ? `本地同步文件有新版本（${formatBytes(book.cachedSize)}）` : `已保存到本地同步盘 ${formatBytes(book.cachedSize)}`}
                                             >
                                                 <ShelfIcon name={stale ? 'refresh' : 'checkCircle'} size={13}/>
                                             </span>
@@ -1084,7 +1090,7 @@ export default function BooksPage({status}) {
                                                     onClick={() => downloadCache(book)}
                                                     disabled={!!busyBookId}
                                                     title="下载到本地"
-                                                    aria-label={`缓存《${title}》到本地`}
+                                                    aria-label={`保存《${title}》到本地同步盘`}
                                                 >
                                                     <ShelfIcon name="download" size={15}/>
                                                 </IconButton>
@@ -1094,8 +1100,8 @@ export default function BooksPage({status}) {
                                                     className="book-tool-btn book-tool-download"
                                                     onClick={() => downloadCache(book)}
                                                     disabled={!!busyBookId}
-                                                    title="更新本地缓存"
-                                                    aria-label={`更新《${title}》本地缓存`}
+                                                    title="更新本地文件"
+                                                    aria-label={`更新《${title}》本地文件`}
                                                 >
                                                     <ShelfIcon name="refresh" size={15}/>
                                                 </IconButton>
@@ -1143,13 +1149,13 @@ export default function BooksPage({status}) {
                             const stale = cached && !!menuBook.cacheStale;
                             const items = [];
                             if (!cached) {
-                                items.push({key: 'cache', text: '下载到本地', handler: () => void downloadCache(menuBook)});
+                                items.push({key: 'cache', text: '保存到本地同步盘', handler: () => void downloadCache(menuBook)});
                             } else if (stale) {
-                                items.push({key: 'cache', text: '更新本地缓存', handler: () => void downloadCache(menuBook)});
+                                items.push({key: 'cache', text: '更新本地文件', handler: () => void downloadCache(menuBook)});
                             } else {
                                 items.push({
                                     key: 'cache',
-                                    text: '删除本地缓存',
+                                    text: '删除本地文件',
                                     danger: true,
                                     handler: () => removeCache(menuBook),
                                 });

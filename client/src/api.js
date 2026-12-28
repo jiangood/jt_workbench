@@ -47,7 +47,8 @@ export const api = {
         invoke('book_save_cover', {id, version, dataBase64}),
     bookCacheFile: (id, path, version, format) =>
         invoke('book_cache_file', {id, path, version, format}),
-    bookRemoveCache: (id) => invoke('book_remove_cache', {id}),
+    bookCacheStatus: () => invoke('book_cache_status'),
+    bookRemoveCache: (id, path) => invoke('book_remove_cache', {id, path: path || null}),
     bookDelete: (path, id, version) => invoke('book_delete', {path, id, version}),
     bookSetFinished: (path, finished) => invoke('book_set_finished', {path, finished}),
     taskManagerList: () => invoke('task_manager_list'),
@@ -179,6 +180,9 @@ export const api = {
         invoke('zsxq_download_file', {topicId, fileId, targetPath}),
     cacheGet: (key) => invoke('cache_get', {key}),
     cacheSet: (key, value) => invoke('cache_set', {key, value}),
+    syncDiskInfo: () => invoke('sync_disk_info'),
+    syncReadText: (path) => invoke('sync_disk_read_text', {path}),
+    syncWriteText: (path, content) => invoke('sync_disk_write_text', {path, content}),
     appCacheStats: () => invoke('app_cache_stats'),
     appCacheClear: (keepMusicId = null) =>
         invoke('app_cache_clear', {keepMusicId: keepMusicId || null}),

@@ -216,6 +216,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
         cacheBytes: 0,
         updateBytes: 0,
     });
+    const [syncInfo, setSyncInfo] = useState({rootPath: '', appName: ''});
     const [cacheClearOpen, setCacheClearOpen] = useState(false);
     const [cacheClearing, setCacheClearing] = useState(false);
     const [allCacheClearOpen, setAllCacheClearOpen] = useState(false);
@@ -251,9 +252,10 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
     };
 
     const refreshCacheStats = useCallback(async () => {
-        const [musicResult, appResult] = await Promise.allSettled([
+        const [musicResult, appResult, syncResult] = await Promise.allSettled([
             api.musicCacheStats(),
             api.appCacheStats(),
+            api.syncDiskInfo(),
         ]);
         if (musicResult.status === 'fulfilled') {
             const stats = musicResult.value;
@@ -271,6 +273,12 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                 booksBytes: Number(stats?.booksBytes) || 0,
                 cacheBytes: Number(stats?.cacheBytes) || 0,
                 updateBytes: Number(stats?.updateBytes) || 0,
+            });
+        }
+        if (syncResult.status === 'fulfilled') {
+            setSyncInfo({
+                rootPath: String(syncResult.value?.rootPath || ''),
+                appName: String(syncResult.value?.appName || ''),
             });
         }
     }, []);
@@ -825,11 +833,11 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
             const result = await api.musicCacheClear(activeTrackId || null);
             clearAutoCacheQueue();
             setCacheClearOpen(false);
-            setMessage(`已清理本机音乐缓存，释放 ${formatBytes(Number(result?.removedBytes) || 0)}`);
+            setMessage(`已清理本地音乐文件，释放 ${formatBytes(Number(result?.removedBytes) || 0)}`);
             await refreshCacheStats();
         } catch (err) {
             setCacheClearOpen(false);
-            setError(`清理缓存失败：${errorText(err)}`);
+            setError(`清理失败：${errorText(err)}`);
         } finally {
             setCacheClearing(false);
         }
@@ -843,11 +851,11 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
             const result = await api.appCacheClear(activeTrackId || null);
             clearAutoCacheQueue();
             setAllCacheClearOpen(false);
-            setMessage(`已清理本机缓存，释放 ${formatBytes(Number(result?.freedBytes) || 0)}`);
+            setMessage(`已清理界面/更新缓存，释放 ${formatBytes(Number(result?.freedBytes) || 0)}`);
             await refreshCacheStats();
         } catch (err) {
             setAllCacheClearOpen(false);
-            setError(`清理缓存失败：${errorText(err)}`);
+            setError(`清理失败：${errorText(err)}`);
         } finally {
             setAllCacheClearing(false);
         }
@@ -887,7 +895,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
             <div className="page-header settings-header">
                 <div>
                     <h2>设置</h2>
-                    <p className="muted">管理网盘授权、应用配置、缓存与版本更新。</p>
+                    <p className="muted">管理网盘授权、应用配置、本地同步盘、缓存与版本更新。</p>
                 </div>
             </div>
 
@@ -1160,27 +1168,35 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
             ) : null}
 
             <section className="settings-group" aria-labelledby="settings-storage-title">
-                <h3 className="settings-group-title" id="settings-storage-title">存储与缓存</h3>
+                <h3 className="settings-group-title" id="settings-storage-title">本地同步盘与缓存</h3>
                 <div className="settings-card">
                     <SettingRow
+                        icon={FolderOutlinedIcon}
+                        tone="info"
+                        title="本地同步盘"
+                        description={syncInfo.rootPath || '文档/<产品名称>'}
+                    >
+                        <span className="settings-value">对应网盘 /apps/{readonlyAppName}</span>
+                    </SettingRow>
+                    <SettingRow
                         icon={MusicNoteOutlinedIcon}
-                        title="音乐缓存"
-                        description={`${cacheStats.audioCount} 首`}
+                        title="本地音乐文件"
+                        description={`${cacheStats.audioCount} 首 · 按需保存，不自动清理`}
                     >
                         <span className="settings-value">{formatBytes(cacheStats.audioBytes)}</span>
                     </SettingRow>
                     <SettingRow
                         icon={SubtitlesOutlinedIcon}
-                        title="歌词缓存"
-                        description="离线时可随缓存歌曲显示"
+                        title="本地歌词文件"
+                        description="随音乐保存在本地同步盘"
                     >
                         <span className="settings-value">{cacheStats.lyricCount} 份</span>
                     </SettingRow>
                     <SettingRow
                         icon={StorageOutlinedIcon}
                         tone="info"
-                        title="全部可清理缓存"
-                        description={`音乐 ${formatBytes(appCache.musicBytes)} · 书籍 ${formatBytes(appCache.booksBytes)} · 界面/更新包 ${formatBytes(appCache.cacheBytes + appCache.updateBytes)}`}
+                        title="界面与更新缓存"
+                        description={`界面/列表 ${formatBytes(appCache.cacheBytes)} · 更新包 ${formatBytes(appCache.updateBytes)}`}
                     >
                         <span className="settings-value">{formatBytes(appCache.totalBytes)}</span>
                     </SettingRow>
@@ -1192,7 +1208,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                             onClick={() => setAllCacheClearOpen(true)}
                             disabled={allCacheClearing || cacheClearing || !hasAllCache}
                         >
-                            {allCacheClearing ? '清理中…' : '清理全部缓存'}
+                            {allCacheClearing ? '清理中…' : '清理界面/更新缓存'}
                         </Button>
                         <Button
                             variant="outlined"
@@ -1200,20 +1216,20 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                             onClick={() => setCacheClearOpen(true)}
                             disabled={cacheClearing || allCacheClearing || !hasCache}
                         >
-                            {cacheClearing ? '清理中…' : '清理音乐缓存'}
+                            {cacheClearing ? '清理中…' : '清理本地音乐文件'}
                         </Button>
                         {onNavigate ? (
                             <Button variant="text" size="small" onClick={() => onNavigate('books')}>
-                                管理书籍缓存
+                                管理本地书籍文件
                             </Button>
                         ) : null}
                         {activeTrackId ? (
-                            <span className="field-hint">清理时会保留正在播放的曲目</span>
+                            <span className="field-hint">清理音乐时会保留正在播放的曲目</span>
                         ) : null}
                     </div>
                 </div>
                 <p className="settings-footnote">
-                    百度网盘 <code>/apps/{readonlyAppName}/</code> 是数据真源，本机仅保存令牌、离线缓存与界面缓存。清理全部缓存不会影响授权、应用配置与播放/阅读偏好。
+                    网盘 <code>/apps/{readonlyAppName}/</code> 是数据真源，音乐、书籍、笔记按需下载到本地同步盘（<code>{syncInfo.rootPath || '文档/<产品名称>'}</code>）并保留，不再自动淘汰；清理界面/更新缓存不会删除本地同步盘文件。
                 </p>
             </section>
 
@@ -1475,9 +1491,9 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
 
             <ConfirmModal
                 open={cacheClearOpen}
-                title="清理音乐缓存"
-                message={`将删除本机已缓存的音乐与歌词${hasCache ? `（音频 ${cacheStats.audioCount} 首，约 ${formatBytes(cacheStats.audioBytes)}）` : ''}${activeTrackId ? '，并保留正在播放的曲目缓存' : ''}。删除后仍可在线播放，需要时客户端会自动重新缓存。`}
-                confirmText="清理缓存"
+                title="清理本地音乐文件"
+                message={`将删除本地同步盘中的音乐与歌词${hasCache ? `（音频 ${cacheStats.audioCount} 首，约 ${formatBytes(cacheStats.audioBytes)}）` : ''}${activeTrackId ? '，并保留正在播放的曲目' : ''}。删除后仍可在线播放，需要时会重新下载到本地同步盘。`}
+                confirmText="清理"
                 danger
                 busy={cacheClearing || allCacheClearing}
                 onCancel={() => {
@@ -1488,9 +1504,9 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
 
             <ConfirmModal
                 open={allCacheClearOpen}
-                title="清理全部缓存"
-                message={`将删除本机可重新获取的缓存（约 ${formatBytes(appCache.totalBytes)}：音乐 ${formatBytes(appCache.musicBytes)}、书籍离线缓存 ${formatBytes(appCache.booksBytes)}、界面/列表缓存 ${formatBytes(appCache.cacheBytes)}、更新包 ${formatBytes(appCache.updateBytes)}）${activeTrackId ? '，并保留正在播放的曲目缓存' : ''}。百度授权、应用配置与播放/阅读偏好会保留，网盘数据不受影响；清理后离线内容需要重新下载。`}
-                confirmText="清理全部缓存"
+                title="清理界面/更新缓存"
+                message={`将删除本机界面/列表缓存与更新包（约 ${formatBytes(appCache.totalBytes)}：界面/列表缓存 ${formatBytes(appCache.cacheBytes)}、更新包 ${formatBytes(appCache.updateBytes)}）。本地同步盘中的音乐、书籍、笔记不会删除；百度授权、应用配置与播放/阅读偏好会保留，网盘数据不受影响。`}
+                confirmText="清理"
                 danger
                 busy={allCacheClearing || cacheClearing}
                 onCancel={() => {

@@ -1,4 +1,5 @@
 use serde_json::{json, Value};
+use crate::store;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tauri::AppHandle;
@@ -58,13 +59,17 @@ fn app_data_subdir(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
 
 #[tauri::command]
 pub fn app_cache_stats(app: AppHandle) -> Result<Value, String> {
-    let (music_bytes, music_files) = dir_stats(&app_data_subdir(&app, "music")?);
-    let (books_bytes, books_files) = dir_stats(&app_data_subdir(&app, "books")?);
+    let (music_bytes, music_files) = store::sync_path(&app, "音乐")
+        .map(|dir| dir_stats(&dir))
+        .unwrap_or((0, 0));
+    let (books_bytes, books_files) = store::sync_path(&app, "书籍")
+        .map(|dir| dir_stats(&dir))
+        .unwrap_or((0, 0));
     let (cache_bytes, cache_files) = generic_cache_stats(&app_data_subdir(&app, "cache")?);
     let (update_bytes, update_files) = crate::update::update_cache_stats(&app);
-    let total_bytes = music_bytes + books_bytes + cache_bytes + update_bytes;
+    let clearable_bytes = cache_bytes + update_bytes;
     Ok(json!({
-        "totalBytes": total_bytes,
+        "totalBytes": clearable_bytes,
         "musicBytes": music_bytes,
         "musicCount": music_files,
         "booksBytes": books_bytes,
@@ -74,24 +79,6 @@ pub fn app_cache_stats(app: AppHandle) -> Result<Value, String> {
         "updateBytes": update_bytes,
         "updateCount": update_files,
     }))
-}
-
-fn clear_books_cache(app: &AppHandle) -> Result<u64, String> {
-    let dir = app_data_subdir(app, "books")?;
-    let (bytes, _) = dir_stats(&dir);
-    if !dir.is_dir() {
-        return Ok(0);
-    }
-    let entries = fs::read_dir(&dir).map_err(|e| format!("读取书籍缓存目录失败：{e}"))?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            let _ = fs::remove_dir_all(&path);
-        } else {
-            let _ = fs::remove_file(&path);
-        }
-    }
-    Ok(bytes)
 }
 
 fn clear_generic_cache(app: &AppHandle) -> Result<u64, String> {
@@ -115,27 +102,24 @@ fn clear_generic_cache(app: &AppHandle) -> Result<u64, String> {
     Ok(bytes)
 }
 
-/// 清理本机可重新获取的缓存：音乐缓存、书籍离线缓存、界面缓存与更新包。
+/// 清理可重新获取的本机界面缓存与更新包；本地同步盘中的音乐、书籍、笔记不删除。
 /// 保留百度授权、应用配置以及播放/阅读偏好，不清除网盘数据。
 #[tauri::command]
-pub async fn app_cache_clear(app: AppHandle, keep_music_id: Option<String>) -> Result<Value, String> {
-    let music = crate::music::music_cache_clear(app.clone(), keep_music_id)?;
-    let music_bytes = music
-        .get("removedBytes")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let books_bytes = clear_books_cache(&app)?;
+pub async fn app_cache_clear(
+    app: AppHandle,
+    _keep_music_id: Option<String>,
+) -> Result<Value, String> {
     let cache_bytes = clear_generic_cache(&app)?;
     let update = crate::update::clear_update_cache(app.clone()).await?;
     let update_bytes = update
         .get("freedBytes")
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
-    let freed_bytes = music_bytes + books_bytes + cache_bytes + update_bytes;
+    let freed_bytes = cache_bytes + update_bytes;
     Ok(json!({
         "freedBytes": freed_bytes,
-        "musicBytes": music_bytes,
-        "booksBytes": books_bytes,
+        "musicBytes": 0,
+        "booksBytes": 0,
         "cacheBytes": cache_bytes,
         "updateBytes": update_bytes,
     }))

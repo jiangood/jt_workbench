@@ -272,7 +272,7 @@ export default function NowPlayingPlayer({onClose}) {
     const audioQuality = trackAudioQuality(track, qualityInfo);
     const qualityText = qualitySummary(track, qualityInfo);
     const statusText = isPreparing
-        ? `正在缓存${state.downloadProgress?.percent != null ? ` ${state.downloadProgress.percent}%` : '…'}`
+        ? `正在保存到本地${state.downloadProgress?.percent != null ? ` ${state.downloadProgress.percent}%` : '…'}`
         : state.isStreaming
             ? (state.isBuffering ? '在线缓冲中…' : '在线播放')
             : state.isBuffering
@@ -595,7 +595,7 @@ export default function NowPlayingPlayer({onClose}) {
                 maxHeight="82vh"
             >
                 <div className="jt-sheet-hint muted small">
-                    {state.queue.length} 首 · 已缓存歌曲离线播放，其余歌曲在线缓存
+                    {state.queue.length} 首 · 本地歌曲离线播放，其余歌曲按需保存
                 </div>
                 {state.queue.length === 0 ? (
                     <div className="list-state">
@@ -626,7 +626,7 @@ export default function NowPlayingPlayer({onClose}) {
                                     </div>
                                     <ListItemText
                                         primary={<span className="music-queue-title">{item.title || '未命名音乐'}</span>}
-                                        secondary={<span className="music-queue-sub">{trackSubtitle(item)} · {cached ? '已缓存' : '未缓存'}</span>}
+                                        secondary={<span className="music-queue-sub">{trackSubtitle(item)} · {cached ? '本地' : '云端'}</span>}
                                         sx={{m: 0, minWidth: 0}}
                                     />
                                     {current ? <Chip size="small" color="primary" label="当前" className="music-pill"/> : null}

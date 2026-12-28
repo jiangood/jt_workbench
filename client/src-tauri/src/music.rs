@@ -33,7 +33,6 @@ const TAG_EDITABLE_EXTS: [&str; 10] = [
 ];
 const STREAM_CHUNK_SIZE: u64 = 1024 * 1024;
 const STREAM_SESSION_TTL_MS: i64 = 6 * 60 * 60 * 1000;
-const CACHE_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 static AUTO_CACHE_GEN: AtomicU64 = AtomicU64::new(0);
 
@@ -403,9 +402,9 @@ fn mime_for_filename(name: &str) -> &'static str {
     }
 }
 
-fn cache_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = store::app_data_dir(app)?.join("music");
-    fs::create_dir_all(&dir).map_err(|e| format!("创建音乐缓存目录失败：{e}"))?;
+fn state_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = store::app_data_dir(app)?.join("music-state");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建音乐状态目录失败：{e}"))?;
     Ok(dir)
 }
 
@@ -415,143 +414,94 @@ fn read_json_file<T: DeserializeOwned>(path: &Path) -> Option<T> {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let parent = path.parent().ok_or_else(|| "缓存路径无效".to_string())?;
-    fs::create_dir_all(parent).map_err(|e| format!("创建音乐缓存目录失败：{e}"))?;
-    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("cache");
+    let parent = path.parent().ok_or_else(|| "文件路径无效".to_string())?;
+    fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
     let tmp = parent.join(format!(".{name}.tmp-{}", now_nanos()));
-    fs::write(&tmp, bytes).map_err(|e| format!("保存音乐缓存失败：{e}"))?;
+    fs::write(&tmp, bytes).map_err(|e| format!("保存文件失败：{e}"))?;
     if path.exists() {
         let _ = fs::remove_file(path);
     }
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
-        format!("保存音乐缓存失败：{e}")
+        format!("保存文件失败：{e}")
     })
 }
 
-fn find_audio_cache(dir: &Path, id: &str) -> Option<(PathBuf, String, u64)> {
-    for ext in AUDIO_EXTS {
-        let path = dir.join(format!("{id}.{ext}"));
-        if let Ok(meta) = fs::metadata(&path) {
-            if meta.is_file() && meta.len() > 0 {
-                return Some((path, ext.to_string(), meta.len()));
-            }
-        }
-    }
-    None
+fn audio_meta_path(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
+    let id = safe_id(id)?;
+    Ok(state_dir(app)?.join(format!("{id}.audio.json")))
 }
 
-fn prune_audio_cache(dir: &Path, keep_ids: &[String]) -> Vec<String> {
-    prune_audio_cache_with_limit(dir, keep_ids, CACHE_MAX_BYTES)
+fn lrc_meta_path(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
+    let id = safe_id(id)?;
+    Ok(state_dir(app)?.join(format!("{id}.lrc.json")))
 }
 
-fn prune_audio_cache_with_limit(dir: &Path, keep_ids: &[String], max_bytes: u64) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut files: Vec<(String, PathBuf, u64, i64)> = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with('.') {
-            continue;
-        }
-        let ext = extension_of(&name);
-        if !is_audio_ext(&ext) {
-            continue;
-        }
-        let Some(id) = name.split('.').next().filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        let Ok(meta) = entry.metadata() else { continue };
-        if !meta.is_file() || meta.len() == 0 {
-            continue;
-        }
-        let cached_at = read_json_file::<AudioCacheMeta>(&dir.join(format!("{id}.audio.json")))
-            .map(|m| m.cached_at)
-            .filter(|value| *value > 0)
-            .unwrap_or_else(|| {
-                meta.modified()
-                    .ok()
-                    .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_millis() as i64)
-                    .unwrap_or(0)
-            });
-        files.push((id.to_string(), entry.path(), meta.len(), cached_at));
-    }
-    let mut remaining: u64 = files.iter().map(|(_, _, size, _)| *size).sum();
-    if remaining <= max_bytes {
-        return Vec::new();
-    }
-    files.sort_by_key(|(_, _, _, cached_at)| *cached_at);
-    let mut evicted = Vec::new();
-    for (id, path, size, _) in files {
-        if remaining <= max_bytes {
-            break;
-        }
-        if keep_ids.iter().any(|keep| keep == &id) {
-            continue;
-        }
-        if fs::remove_file(&path).is_ok() {
-            remaining = remaining.saturating_sub(size);
-            evicted.push(id.clone());
-        }
-        for suffix in ["audio.json", "lrc", "lrc.json"] {
-            let sidecar = dir.join(format!("{id}.{suffix}"));
-            if sidecar.is_file() {
-                let _ = fs::remove_file(sidecar);
-            }
-        }
-    }
-    evicted
+fn read_audio_meta(app: &AppHandle, id: &str) -> Option<AudioCacheMeta> {
+    let path = audio_meta_path(app, id).ok()?;
+    read_json_file::<AudioCacheMeta>(&path)
 }
 
-const CACHE_TOUCH_INTERVAL_MS: i64 = 60 * 1000;
+/// 本地同步盘已有对应文件但状态缺失时，补写状态以便直接识别为本地文件。
+fn ensure_local_audio_meta(
+    app: &AppHandle,
+    id: &str,
+    rel: &str,
+    ext: &str,
+    version: &str,
+) -> Option<AudioCacheMeta> {
+    if let Some(meta) = read_audio_meta(app, id) {
+        if meta.path.trim() == rel.trim() {
+            return Some(meta);
+        }
+    }
+    let path = store::sync_path(app, rel).ok()?;
+    let info = fs::metadata(&path).ok()?;
+    if !info.is_file() || info.len() == 0 {
+        return None;
+    }
+    let meta = AudioCacheMeta {
+        version: version.to_string(),
+        size: info.len(),
+        format: ext.to_string(),
+        path: rel.to_string(),
+        cached_at: now_millis(),
+    };
+    let raw = serde_json::to_vec(&meta).ok()?;
+    let meta_path = audio_meta_path(app, id).ok()?;
+    write_atomic(&meta_path, &raw).ok()?;
+    Some(meta)
+}
 
-/// 更新已缓存音频的最近使用时间，供 2GB 上限按 LRU 淘汰。
-fn touch_audio_cache_in_dir(dir: &Path, id: &str) {
-    let Ok(id) = safe_id(id) else {
-        return;
-    };
-    if find_audio_cache(dir, &id).is_none() {
-        return;
+fn local_audio_rel(app: &AppHandle, id: &str, rel_hint: Option<&str>) -> Option<String> {
+    if let Some(rel) = rel_hint.map(str::trim).filter(|value| !value.is_empty()) {
+        return Some(rel.to_string());
     }
-    let meta_path = dir.join(format!("{id}.audio.json"));
-    let Some(mut meta) = read_json_file::<AudioCacheMeta>(&meta_path) else {
-        return;
-    };
-    let now = now_millis();
-    if meta.cached_at > 0 && now.saturating_sub(meta.cached_at) < CACHE_TOUCH_INTERVAL_MS {
-        return;
+    read_audio_meta(app, id)
+        .map(|meta| meta.path.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn local_audio_path(app: &AppHandle, id: &str, rel_hint: Option<&str>) -> Option<(PathBuf, String, u64)> {
+    let rel = local_audio_rel(app, id, rel_hint)?;
+    let path = store::sync_path(app, &rel).ok()?;
+    let info = fs::metadata(&path).ok()?;
+    if !info.is_file() || info.len() == 0 {
+        return None;
     }
-    meta.cached_at = now;
-    if let Ok(raw) = serde_json::to_vec(&meta) {
-        let _ = write_atomic(&meta_path, &raw);
-    }
+    Some((path, extension_of(&rel), info.len()))
 }
 
 fn cache_snapshot(
     app: &AppHandle,
     id: &str,
+    remote_rel: Option<&str>,
     remote_version: Option<&str>,
     remote_format: Option<&str>,
 ) -> Value {
-    let dir = match cache_dir(app) {
-        Ok(dir) => dir,
-        Err(_) => {
-            return json!({
-                "cachedSize": 0,
-                "cachedVersion": Value::Null,
-                "cachedAt": Value::Null,
-                "cacheStale": false,
-                "cachedFilename": Value::Null,
-                "cachedFormat": remote_format,
-                "lyricCached": false,
-                "lyricCachedVersion": Value::Null,
-            })
-        }
-    };
-    let meta: Option<AudioCacheMeta> = read_json_file(&dir.join(format!("{id}.audio.json")));
-    let found = find_audio_cache(&dir, id);
+    let meta = read_audio_meta(app, id);
+    let found = local_audio_path(app, id, remote_rel);
     let mut cached_size = 0u64;
     let mut cached_filename: Option<String> = None;
     let mut cached_format = meta
@@ -559,14 +509,17 @@ fn cache_snapshot(
         .map(|m| m.format.trim().to_string())
         .filter(|s| !s.is_empty())
         .or_else(|| remote_format.map(|s| s.to_string()));
-    if let Some((path, ext, size)) = found {
+    if let Some((_path, ext, size)) = found {
         cached_size = size;
-        cached_filename = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .map(str::to_string);
-        if cached_format.is_none() {
-            cached_format = Some(ext);
+        if cached_format.is_none() && !ext.is_empty() {
+            cached_format = Some(ext.clone());
+        }
+        let ext_value = cached_format
+            .clone()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| ext);
+        if !ext_value.trim().is_empty() {
+            cached_filename = Some(format!("{id}.{}", ext_value.trim()));
         }
     }
     let cached_version = meta
@@ -588,11 +541,16 @@ fn cache_snapshot(
             cached_format = remote_format.map(str::to_string);
         }
     }
-    let lrc_file = dir.join(format!("{id}.lrc"));
-    let lyric_cached = fs::metadata(&lrc_file)
+    let lyric_rel = local_audio_rel(app, id, remote_rel).map(|rel| sidecar_rel(&rel, ".lrc"));
+    let lyric_cached = lyric_rel
+        .as_deref()
+        .and_then(|rel| store::sync_path(app, rel).ok())
+        .and_then(|path| fs::metadata(&path).ok())
         .map(|m| m.is_file() && m.len() > 0)
         .unwrap_or(false);
-    let lrc_meta: Option<LrcCacheMeta> = read_json_file(&dir.join(format!("{id}.lrc.json")));
+    let lrc_meta: Option<LrcCacheMeta> = lrc_meta_path(app, id)
+        .ok()
+        .and_then(|path| read_json_file(&path));
     let lyric_cached_version = lrc_meta
         .as_ref()
         .map(|m| m.version.trim().to_string())
@@ -612,12 +570,13 @@ fn cache_snapshot(
 fn cache_response(
     app: &AppHandle,
     id: &str,
+    rel: &str,
     version: &str,
     format: &str,
     offline: bool,
     error: Option<&str>,
 ) -> Value {
-    let mut value = cache_snapshot(app, id, Some(version), Some(format));
+    let mut value = cache_snapshot(app, id, Some(rel), Some(version), Some(format));
     if let Some(obj) = value.as_object_mut() {
         obj.insert("offline".into(), json!(offline));
         obj.insert("error".into(), json!(error));
@@ -625,27 +584,25 @@ fn cache_response(
             obj.insert("cacheStale".into(), json!(false));
         }
     }
-    if let Ok(dir) = cache_dir(app) {
-        if let Some((path, _, _)) = find_audio_cache(&dir, id) {
-            if let Some(tags) = meta_fields_from_audio(&path, version) {
-                if let Some(obj) = value.as_object_mut() {
-                    if let Some(title) = tags.title {
-                        obj.insert("title".into(), json!(title));
-                    }
-                    if let Some(artist) = tags.artist {
-                        obj.insert("artist".into(), json!(artist));
-                    }
-                    if let Some(album) = tags.album {
-                        obj.insert("album".into(), json!(album));
-                    }
-                    if let Some(duration) = tags.duration {
-                        obj.insert("duration".into(), json!(duration));
-                    }
-                    if let Some(quality) = tags.audio_quality {
-                        obj.insert("audioQuality".into(), json!(quality));
-                    }
-                    obj.insert("hasTags".into(), json!(tags.has_tags));
+    if let Some((path, _, _)) = local_audio_path(app, id, Some(rel)) {
+        if let Some(tags) = meta_fields_from_audio(&path, version) {
+            if let Some(obj) = value.as_object_mut() {
+                if let Some(title) = tags.title {
+                    obj.insert("title".into(), json!(title));
                 }
+                if let Some(artist) = tags.artist {
+                    obj.insert("artist".into(), json!(artist));
+                }
+                if let Some(album) = tags.album {
+                    obj.insert("album".into(), json!(album));
+                }
+                if let Some(duration) = tags.duration {
+                    obj.insert("duration".into(), json!(duration));
+                }
+                if let Some(quality) = tags.audio_quality {
+                    obj.insert("audioQuality".into(), json!(quality));
+                }
+                obj.insert("hasTags".into(), json!(tags.has_tags));
             }
         }
     }
@@ -704,7 +661,7 @@ fn decode_lrc_bytes(bytes: &[u8]) -> Result<String, String> {
 }
 
 fn index_path(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(cache_dir(app)?.join("index.json"))
+    Ok(state_dir(app)?.join("index.json"))
 }
 
 fn load_music_index(app: &AppHandle) -> MusicIndex {
@@ -940,12 +897,15 @@ async fn ensure_audio_cache_file(
     version: &str,
     ext: &str,
 ) -> Result<PathBuf, String> {
-    let dir = cache_dir(app)?;
-    let target = dir.join(format!("{id}.{ext}"));
-    if cached_current(app, id, ext, version) {
+    let target = store::sync_path(app, rel)?;
+    if cached_current(app, id, rel, ext, version) {
         return Ok(target);
     }
-    let temp = dir.join(format!(".{id}.{ext}.tmp-{}", now_nanos()));
+    let parent = target
+        .parent()
+        .ok_or_else(|| "本地同步盘路径无效".to_string())?;
+    fs::create_dir_all(parent).map_err(|e| format!("创建本地同步盘目录失败：{e}"))?;
+    let temp = parent.join(format!(".{id}.{ext}.tmp-{}", now_nanos()));
     let app_for_progress = app.clone();
     let id_for_progress = id.to_string();
     let mut last_emit = Instant::now() - std::time::Duration::from_secs(1);
@@ -980,15 +940,7 @@ async fn ensure_audio_cache_file(
             }
             if let Err(err) = fs::rename(&temp, &target) {
                 let _ = fs::remove_file(&temp);
-                return Err(format!("保存音乐缓存失败：{err}"));
-            }
-            for other in AUDIO_EXTS {
-                if other != ext {
-                    let path = dir.join(format!("{id}.{other}"));
-                    if path.is_file() {
-                        let _ = fs::remove_file(&path);
-                    }
-                }
+                return Err(format!("保存本地音乐文件失败：{err}"));
             }
             let meta = AudioCacheMeta {
                 version: version.to_string(),
@@ -998,8 +950,7 @@ async fn ensure_audio_cache_file(
                 cached_at: now_millis(),
             };
             let raw = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
-            write_atomic(&dir.join(format!("{id}.audio.json")), &raw)?;
-            prune_audio_cache(&dir, &[id.to_string()]);
+            write_atomic(&audio_meta_path(app, id)?, &raw)?;
             Ok(target)
         }
         Ok(None) => {
@@ -1021,17 +972,8 @@ fn write_audio_cache_after_edit(
     bytes: &[u8],
     version: &str,
 ) -> Result<Value, String> {
-    let dir = cache_dir(app)?;
-    let target = dir.join(format!("{id}.{ext}"));
+    let target = store::sync_path(app, rel)?;
     write_atomic(&target, bytes)?;
-    for other in AUDIO_EXTS {
-        if other != ext {
-            let path = dir.join(format!("{id}.{other}"));
-            if path.is_file() {
-                let _ = fs::remove_file(&path);
-            }
-        }
-    }
     let meta = AudioCacheMeta {
         version: version.to_string(),
         size: bytes.len() as u64,
@@ -1040,9 +982,8 @@ fn write_audio_cache_after_edit(
         cached_at: now_millis(),
     };
     let raw = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
-    write_atomic(&dir.join(format!("{id}.audio.json")), &raw)?;
-    prune_audio_cache(&dir, &[id.to_string()]);
-    Ok(cache_response(app, id, version, ext, false, None))
+    write_atomic(&audio_meta_path(app, id)?, &raw)?;
+    Ok(cache_response(app, id, rel, version, ext, false, None))
 }
 
 fn record_music_meta(app: &AppHandle, rel: &str, fields: MetaFields) {
@@ -1194,7 +1135,6 @@ async fn music_list_core(app: AppHandle) -> Result<Value, String> {
     }
     let mut next_metas: HashMap<String, MetaFields> = HashMap::new();
     let mut rows: Vec<Row> = Vec::new();
-    let cache_root = cache_dir(&app).ok();
     for draft in drafts.into_iter() {
         let rel_audio = draft.rel_in_music(&draft.name);
         let key = music_key_for_rel_in_music(&rel_audio);
@@ -1202,16 +1142,17 @@ async fn music_list_core(app: AppHandle) -> Result<Value, String> {
         let version = version_for("m", &key, draft.size, draft.mtime_secs);
         let folder = draft.rel_dir.clone();
         let remote_path = format!("{MUSIC_DIR}/{rel_audio}");
+        let _ = ensure_local_audio_meta(&app, &id, &remote_path, &draft.ext, &version);
         let meta_fields = index
             .metas
             .get(&remote_path)
             .filter(|meta| meta.version == version)
             .cloned()
             .or_else(|| {
-                if !cached_current(&app, &id, &draft.ext, &version) {
+                if !cached_current(&app, &id, &remote_path, &draft.ext, &version) {
                     return None;
                 }
-                let path = cache_root.as_ref()?.join(format!("{id}.{}", draft.ext));
+                let path = store::sync_path(&app, &remote_path).ok()?;
                 meta_fields_from_audio(&path, &version)
             });
         let mut title = draft.title.clone();
@@ -1240,7 +1181,13 @@ async fn music_list_core(app: AppHandle) -> Result<Value, String> {
         let lrc_version = lrc_rel_in_music
             .as_ref()
             .map(|rel| sidecar_version("lrc", rel, draft.lrc_size, draft.lrc_mtime_secs));
-        let snapshot = cache_snapshot(&app, &id, Some(&version), Some(&draft.ext));
+        let snapshot = cache_snapshot(
+            &app,
+            &id,
+            Some(&remote_path),
+            Some(&version),
+            Some(&draft.ext),
+        );
         let base = json!({
             "id": id,
             "title": if title.trim().is_empty() { "未命名音乐" } else { title.trim() },
@@ -1349,19 +1296,22 @@ fn validate_track_request(
     Ok((id, ext))
 }
 
-fn cached_current(app: &AppHandle, id: &str, ext: &str, version: &str) -> bool {
-    let Ok(dir) = cache_dir(app) else {
+fn cached_current(app: &AppHandle, id: &str, rel: &str, ext: &str, version: &str) -> bool {
+    let Ok(file) = store::sync_path(app, rel) else {
         return false;
     };
-    let file = dir.join(format!("{id}.{ext}"));
     let file_ok = fs::metadata(&file)
         .map(|m| m.is_file() && m.len() > 0)
         .unwrap_or(false);
     if !file_ok {
         return false;
     }
-    let meta: Option<AudioCacheMeta> = read_json_file(&dir.join(format!("{id}.audio.json")));
-    meta.map(|m| m.version.trim() == version.trim() && m.format.trim() == ext)
+    read_audio_meta(app, id)
+        .map(|m| {
+            m.version.trim() == version.trim()
+                && m.format.trim() == ext
+                && m.path.trim() == rel.trim()
+        })
         .unwrap_or(false)
 }
 
@@ -1380,13 +1330,14 @@ async fn music_cache_file_core(
     let (id, ext) = validate_track_request(&id, &path, &version, format.as_deref())?;
     let rel = validate_music_path(&path)?.0;
     let version = version.trim().to_string();
-    if cached_current(&app, &id, &ext, &version) {
-        return Ok(cache_response(&app, &id, &version, &ext, false, None));
+    let _ = keep_ids;
+    if cached_current(&app, &id, &rel, &ext, &version) {
+        return Ok(cache_response(&app, &id, &rel, &version, &ext, false, None));
     }
     let cfg = match baidu::ensure_config(&app, false) {
         Ok(cfg) => cfg,
         Err(err) => {
-            let snapshot = cache_response(&app, &id, &version, &ext, true, Some(&err));
+            let snapshot = cache_response(&app, &id, &rel, &version, &ext, true, Some(&err));
             if snapshot
                 .get("cachedSize")
                 .and_then(Value::as_u64)
@@ -1398,8 +1349,12 @@ async fn music_cache_file_core(
             return Err(err);
         }
     };
-    let dir = cache_dir(&app)?;
-    let temp = dir.join(format!(".{id}.{ext}.tmp-{}", now_nanos()));
+    let target = store::sync_path(&app, &rel)?;
+    let parent = target
+        .parent()
+        .ok_or_else(|| "本地同步盘路径无效".to_string())?;
+    fs::create_dir_all(parent).map_err(|e| format!("创建本地同步盘目录失败：{e}"))?;
+    let temp = parent.join(format!(".{id}.{ext}.tmp-{}", now_nanos()));
     let app_for_progress = app.clone();
     let id_for_progress = id.clone();
     let mut last_emit = Instant::now() - std::time::Duration::from_secs(1);
@@ -1447,7 +1402,7 @@ async fn music_cache_file_core(
                         }
                         _ => file_percent,
                     };
-                    let progress = transfer_progress_text("已缓存", received, known_total);
+                    let progress = transfer_progress_text("已保存", received, known_total);
                     let message = match message_prefix.as_deref() {
                         Some(prefix) => format!("{prefix} · {progress}"),
                         None => progress,
@@ -1463,21 +1418,12 @@ async fn music_cache_file_core(
     .await;
     match result {
         Ok(Some(size)) => {
-            let target = dir.join(format!("{id}.{ext}"));
             if target.exists() {
                 let _ = fs::remove_file(&target);
             }
             if let Err(err) = fs::rename(&temp, &target) {
                 let _ = fs::remove_file(&temp);
-                return Err(format!("保存音乐缓存失败：{err}"));
-            }
-            for other in AUDIO_EXTS {
-                if other != ext {
-                    let path = dir.join(format!("{id}.{other}"));
-                    if path.is_file() {
-                        let _ = fs::remove_file(path);
-                    }
-                }
+                return Err(format!("保存本地音乐文件失败：{err}"));
             }
             let meta = AudioCacheMeta {
                 version: version.clone(),
@@ -1487,7 +1433,7 @@ async fn music_cache_file_core(
                 cached_at: now_millis(),
             };
             let raw = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
-            if let Err(err) = write_atomic(&dir.join(format!("{id}.audio.json")), &raw) {
+            if let Err(err) = write_atomic(&audio_meta_path(&app, &id)?, &raw) {
                 return Err(err);
             }
             let _ = app.emit(
@@ -1500,25 +1446,12 @@ async fn music_cache_file_core(
                     "done": true,
                 }),
             );
-            let mut keep: Vec<String> = keep_ids
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|value| safe_id(&value).ok())
-                .collect();
-            keep.push(id.clone());
-            let evicted = prune_audio_cache(&dir, &keep);
-            let mut response = cache_response(&app, &id, &version, &ext, false, None);
-            if !evicted.is_empty() {
-                if let Some(obj) = response.as_object_mut() {
-                    obj.insert("evictedIds".into(), json!(evicted));
-                }
-            }
-            Ok(response)
+            Ok(cache_response(&app, &id, &rel, &version, &ext, false, None))
         }
         Ok(None) => {
             let _ = fs::remove_file(&temp);
             let message = format!("百度网盘音乐不存在：{rel}");
-            let snapshot = cache_response(&app, &id, &version, &ext, true, Some(&message));
+            let snapshot = cache_response(&app, &id, &rel, &version, &ext, true, Some(&message));
             if snapshot
                 .get("cachedSize")
                 .and_then(Value::as_u64)
@@ -1531,7 +1464,7 @@ async fn music_cache_file_core(
         }
         Err(err) => {
             let _ = fs::remove_file(&temp);
-            let snapshot = cache_response(&app, &id, &version, &ext, true, Some(&err));
+            let snapshot = cache_response(&app, &id, &rel, &version, &ext, true, Some(&err));
             if snapshot
                 .get("cachedSize")
                 .and_then(Value::as_u64)
@@ -1562,7 +1495,7 @@ pub async fn music_cache_file(
         .to_string();
     let task = BackgroundTask::start(
         "music-cache",
-        &format!("缓存音乐 {}", label),
+        &format!("同步音乐 {}", label),
         "准备下载…",
         Some(0),
     )
@@ -1592,12 +1525,12 @@ pub async fn music_cache_file(
                 value
                     .get("error")
                     .and_then(Value::as_str)
-                    .unwrap_or("已使用本机离线缓存")
+                    .unwrap_or("已使用本地同步盘文件")
                     .to_string()
             } else if cached_size > 0 {
-                format!("音乐已缓存（{}）", format_bytes(cached_size))
+                format!("音乐已保存到本地同步盘（{}）", format_bytes(cached_size))
             } else {
-                "音乐已缓存".to_string()
+                "音乐已保存到本地同步盘".to_string()
             };
             task.finish(cached, &message).await;
             Ok(value)
@@ -1724,26 +1657,33 @@ async fn run_auto_cache_task(app: AppHandle, item: Value, generation: u64) {
 }
 
 fn remove_cached_track_files(app: &AppHandle, id: &str) {
-    let Ok(dir) = cache_dir(app) else {
-        return;
-    };
-    for ext in AUDIO_EXTS {
-        let path = dir.join(format!("{id}.{ext}"));
-        if path.is_file() {
-            let _ = fs::remove_file(path);
+    let meta = read_audio_meta(app, id);
+    if let Some(meta) = meta.as_ref() {
+        if let Ok(path) = store::sync_path(app, &meta.path) {
+            if path.is_file() {
+                let _ = fs::remove_file(path);
+            }
+        }
+        let lrc_rel = sidecar_rel(&meta.path, ".lrc");
+        if let Ok(path) = store::sync_path(app, &lrc_rel) {
+            if path.is_file() {
+                let _ = fs::remove_file(path);
+            }
         }
     }
-    for suffix in ["audio.json", "lrc", "lrc.json"] {
-        let path = dir.join(format!("{id}.{suffix}"));
-        if path.is_file() {
-            let _ = fs::remove_file(path);
+    if let Ok(dir) = state_dir(app) {
+        for suffix in ["audio.json", "lrc.json"] {
+            let path = dir.join(format!("{id}.{suffix}"));
+            if path.is_file() {
+                let _ = fs::remove_file(path);
+            }
         }
-    }
-    if let Ok(entries) = fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with(&format!(".{id}.")) {
-                let _ = fs::remove_file(entry.path());
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.starts_with(&format!(".{id}.")) {
+                    let _ = fs::remove_file(entry.path());
+                }
             }
         }
     }
@@ -1758,27 +1698,22 @@ pub fn music_remove_cache(app: AppHandle, id: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn music_cache_status(app: AppHandle) -> Result<Value, String> {
-    let dir = cache_dir(&app)?;
+    let dir = state_dir(&app)?;
     let mut ids = std::collections::BTreeSet::new();
     if let Ok(entries) = fs::read_dir(&dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') || !is_audio_ext(&extension_of(&name)) {
-                continue;
-            }
-            let Ok(meta) = entry.metadata() else { continue };
-            if !meta.is_file() || meta.len() == 0 {
-                continue;
-            }
-            let Some(id) = name.split('.').next().filter(|value| safe_id(value).is_ok()) else {
+            let Some(id) = name.strip_suffix(".audio.json") else {
                 continue;
             };
-            ids.insert(id.to_string());
+            if safe_id(id).is_ok() {
+                ids.insert(id.to_string());
+            }
         }
     }
     let mut map = serde_json::Map::new();
     for id in ids {
-        let snapshot = cache_snapshot(&app, &id, None, None);
+        let snapshot = cache_snapshot(&app, &id, None, None, None);
         if snapshot
             .get("cachedSize")
             .and_then(Value::as_u64)
@@ -1791,28 +1726,45 @@ pub fn music_cache_status(app: AppHandle) -> Result<Value, String> {
     Ok(Value::Object(map))
 }
 
+fn collect_music_files(dir: &Path, files: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            collect_music_files(&path, files);
+        } else if path.is_file() {
+            files.push(path);
+        }
+    }
+}
+
 #[tauri::command]
 pub fn music_cache_stats(app: AppHandle) -> Result<Value, String> {
-    let dir = cache_dir(&app)?;
+    let dir = store::sync_path(&app, MUSIC_DIR)?;
+    let mut files = Vec::new();
+    collect_music_files(&dir, &mut files);
     let mut audio_bytes = 0u64;
     let mut audio_count = 0u64;
     let mut lyric_count = 0u64;
-    if let Ok(entries) = fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') {
-                continue;
-            }
-            let Ok(meta) = entry.metadata() else { continue };
-            if !meta.is_file() {
-                continue;
-            }
-            if name.to_lowercase().ends_with(".lrc") {
-                lyric_count += 1;
-            } else if is_audio_ext(&extension_of(&name)) && meta.len() > 0 {
-                audio_count += 1;
-                audio_bytes += meta.len();
-            }
+    for path in files {
+        let name = path
+            .file_name()
+            .map(|value| value.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if name.to_lowercase().ends_with(".lrc") {
+            lyric_count += 1;
+        } else if is_audio_ext(&extension_of(&name)) && meta.len() > 0 {
+            audio_count += 1;
+            audio_bytes += meta.len();
         }
     }
     Ok(json!({
@@ -1830,43 +1782,56 @@ pub fn music_cache_clear(app: AppHandle, keep_id: Option<String>) -> Result<Valu
         .filter(|value| !value.is_empty())
         .map(safe_id)
         .transpose()?;
-    let dir = cache_dir(&app)?;
-    let mut removed_ids = std::collections::HashSet::new();
+    let keep_meta = keep.as_deref().and_then(|id| read_audio_meta(&app, id));
+    let keep_audio = keep_meta
+        .as_ref()
+        .and_then(|meta| store::sync_path(&app, &meta.path).ok());
+    let keep_lrc = keep_meta.as_ref().and_then(|meta| {
+        store::sync_path(&app, &sidecar_rel(&meta.path, ".lrc")).ok()
+    });
+    let dir = store::sync_path(&app, MUSIC_DIR)?;
+    let mut files = Vec::new();
+    collect_music_files(&dir, &mut files);
+    let mut removed_files = 0u64;
     let mut removed_bytes = 0u64;
-    if let Ok(entries) = fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            let path = entry.path();
-            let Ok(meta) = entry.metadata() else { continue };
-            if !meta.is_file() {
-                continue;
-            }
-            if name.starts_with('.') {
-                // 清理中断下载遗留的临时文件
-                let _ = fs::remove_file(&path);
-                continue;
-            }
-            let track_id = name.split('.').next().unwrap_or("");
-            if keep.as_deref() == Some(track_id) {
-                continue;
-            }
-            let is_cache_entry = is_audio_ext(&extension_of(&name))
-                || name.ends_with(".lrc")
-                || name.ends_with(".audio.json")
-                || name.ends_with(".lrc.json");
-            if !is_cache_entry {
-                continue;
-            }
-            if fs::remove_file(&path).is_ok() {
-                removed_bytes += meta.len();
-                if !track_id.is_empty() {
-                    removed_ids.insert(track_id.to_string());
+    for path in files {
+        if keep_audio.as_deref() == Some(path.as_path())
+            || keep_lrc.as_deref() == Some(path.as_path())
+        {
+            continue;
+        }
+        let len = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+        if fs::remove_file(&path).is_ok() {
+            removed_files += 1;
+            removed_bytes += len;
+        }
+    }
+    if let Ok(state) = state_dir(&app) {
+        if let Ok(entries) = fs::read_dir(&state) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name == "index.json" || name.starts_with('.') {
+                    continue;
+                }
+                let is_meta = name.ends_with(".audio.json")
+                    || name.ends_with(".lrc.json")
+                    || name.ends_with(".lrc");
+                if !is_meta {
+                    continue;
+                }
+                if let Some(keep_id) = keep.as_deref() {
+                    if name.starts_with(&format!("{keep_id}.")) {
+                        continue;
+                    }
+                }
+                if entry.path().is_file() {
+                    let _ = fs::remove_file(entry.path());
                 }
             }
         }
     }
     Ok(json!({
-        "removedCount": removed_ids.len(),
+        "removedCount": removed_files,
         "removedBytes": removed_bytes,
         "keptId": keep,
     }))
@@ -1944,9 +1909,8 @@ async fn music_get_lrc_inner(
     let id = safe_id(&id)?;
     let rel = validate_lrc_path(&path)?;
     let version = version.trim().to_string();
-    let dir = cache_dir(&app)?;
-    let lrc_file = dir.join(format!("{id}.lrc"));
-    let lrc_meta_file = dir.join(format!("{id}.lrc.json"));
+    let lrc_file = store::sync_path(app, &rel)?;
+    let lrc_meta_file = lrc_meta_path(app, &id)?;
     let cached_text = fs::read_to_string(&lrc_file)
         .ok()
         .filter(|text| !text.trim().is_empty());
@@ -1988,15 +1952,15 @@ async fn music_get_lrc_inner(
     }
 }
 
-/// 解析本机已缓存的音乐音频文件路径，供原生音乐播放引擎直接播放。
+/// 解析本地同步盘中的音乐文件路径，供原生音乐播放引擎直接播放。
 pub(crate) fn resolve_cached_audio_path(
     app: &AppHandle,
     id: &str,
     filename: Option<&str>,
 ) -> Result<PathBuf, String> {
     let id = safe_id(id)?;
-    let dir = cache_dir(app)?;
-    let path = if let Some(name) = filename.filter(|s| !s.trim().is_empty()) {
+    let meta = read_audio_meta(app, &id).ok_or_else(|| "本地音乐文件不存在".to_string())?;
+    if let Some(name) = filename.filter(|s| !s.trim().is_empty()) {
         let name = name.trim();
         if name.len() > 160
             || !name.starts_with(&format!("{id}."))
@@ -2004,22 +1968,17 @@ pub(crate) fn resolve_cached_audio_path(
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
         {
-            return Err("缓存文件名无效".into());
+            return Err("本地音乐文件名无效".into());
         }
         if !is_audio_ext(&extension_of(name)) {
-            return Err("缓存文件不是音频".into());
+            return Err("本地文件不是音频".into());
         }
-        dir.join(name)
-    } else {
-        find_audio_cache(&dir, &id)
-            .map(|(path, _, _)| path)
-            .ok_or_else(|| "本地音乐缓存不存在".to_string())?
-    };
-    let meta = fs::metadata(&path).map_err(|_| "本地音乐缓存不存在".to_string())?;
-    if !meta.is_file() || meta.len() == 0 {
-        return Err("本地音乐缓存不存在".into());
     }
-    touch_audio_cache_in_dir(&dir, &id);
+    let path = store::sync_path(app, &meta.path)?;
+    let info = fs::metadata(&path).map_err(|_| "本地音乐文件不存在".to_string())?;
+    if !info.is_file() || info.len() == 0 {
+        return Err("本地音乐文件不存在".into());
+    }
     Ok(path)
 }
 
@@ -2030,8 +1989,8 @@ pub fn music_cached_bytes(
     filename: Option<String>,
 ) -> Result<tauri::ipc::Response, String> {
     let id = safe_id(&id)?;
-    let dir = cache_dir(&app)?;
-    let path = if let Some(name) = filename.filter(|s| !s.trim().is_empty()) {
+    let meta = read_audio_meta(&app, &id).ok_or_else(|| "本地音乐文件不存在".to_string())?;
+    if let Some(name) = filename.filter(|s| !s.trim().is_empty()) {
         let name = name.trim();
         if name.len() > 160
             || !name.starts_with(&format!("{id}."))
@@ -2039,22 +1998,17 @@ pub fn music_cached_bytes(
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
         {
-            return Err("缓存文件名无效".into());
+            return Err("本地音乐文件名无效".into());
         }
         if !is_audio_ext(&extension_of(name)) {
-            return Err("缓存文件不是音频".into());
+            return Err("本地文件不是音频".into());
         }
-        dir.join(name)
-    } else {
-        find_audio_cache(&dir, &id)
-            .map(|(path, _, _)| path)
-            .ok_or_else(|| "本地音乐缓存不存在".to_string())?
-    };
-    let bytes = fs::read(&path).map_err(|_| "本地音乐缓存不存在".to_string())?;
-    if bytes.is_empty() {
-        return Err("本地音乐缓存为空".into());
     }
-    touch_audio_cache_in_dir(&dir, &id);
+    let path = store::sync_path(&app, &meta.path)?;
+    let bytes = fs::read(&path).map_err(|_| "本地音乐文件不存在".to_string())?;
+    if bytes.is_empty() {
+        return Err("本地音乐文件为空".into());
+    }
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -2248,7 +2202,7 @@ async fn handle_stream_protocol(
     protocol_response(status, mime, extra, bytes)
 }
 
-/// 供 WebView 音频元素直接读取本地缓存或在线流式音频，支持单段 HTTP Range。
+/// 供 WebView 音频元素直接读取本地同步盘音乐或在线流式音频，支持单段 HTTP Range。
 pub async fn handle_audio_protocol(app: AppHandle, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
     let raw_name = request.uri().path().trim_start_matches('/');
     if raw_name.is_empty()
@@ -2273,21 +2227,23 @@ fn handle_local_audio_protocol(
     raw_name: &str,
     request: &Request<Vec<u8>>,
 ) -> Response<Vec<u8>> {
-    let Ok(dir) = cache_dir(app) else {
+    let Some(id) = raw_name.split('.').next() else {
         return not_found_response();
     };
-    let path = dir.join(raw_name);
+    let Some(audio_meta) = read_audio_meta(app, id) else {
+        return not_found_response();
+    };
+    let Ok(path) = store::sync_path(app, &audio_meta.path) else {
+        return not_found_response();
+    };
     let Ok(meta) = fs::metadata(&path) else {
         return not_found_response();
     };
     if !meta.is_file() || meta.len() == 0 {
         return not_found_response();
     }
-    if let Some(id) = raw_name.split('.').next() {
-        touch_audio_cache_in_dir(&dir, id);
-    }
     let total = meta.len();
-    let mime = mime_for_filename(raw_name);
+    let mime = mime_for_filename(&audio_meta.path);
     let range_header = request
         .headers()
         .get("range")
@@ -2563,7 +2519,7 @@ pub async fn music_auto_metadata(
             }
             targets
         };
-    let cache = cache_dir(&app)?;
+    let state = state_dir(&app)?;
     let total = targets.len();
     let task = BackgroundTask::start(
         "music-metadata",
@@ -2706,7 +2662,7 @@ pub async fn music_auto_metadata(
             now_nanos(),
             ext
         );
-        let temp = cache.join(temp_name);
+        let temp = state.join(temp_name);
         match baidu::download_remote_to_file(&app, &cfg, &audio_path, &temp, |_, _| {}).await {
             Ok(Some(_)) => {}
             Ok(None) => {
@@ -2773,16 +2729,7 @@ pub async fn music_auto_metadata(
             let key = music_key_for_rel(&audio_path);
             let version = version_for("m", &key, size, mtime_secs);
             if let Ok(track_id) = safe_id(&id_value) {
-                let target = cache.join(format!("{track_id}.{ext}"));
-                if write_atomic(&target, &bytes).is_ok() {
-                    for other in AUDIO_EXTS {
-                        if other != ext {
-                            let path = cache.join(format!("{track_id}.{other}"));
-                            if path.is_file() {
-                                let _ = fs::remove_file(&path);
-                            }
-                        }
-                    }
+                if store::sync_write_bytes(&app, &audio_path, &bytes).is_ok() {
                     let meta = AudioCacheMeta {
                         version: version.clone(),
                         size: bytes.len() as u64,
@@ -2791,15 +2738,10 @@ pub async fn music_auto_metadata(
                         cached_at: now_millis(),
                     };
                     if let Ok(raw) = serde_json::to_vec(&meta) {
-                        let _ = write_atomic(&cache.join(format!("{track_id}.audio.json")), &raw);
+                        if let Ok(path) = audio_meta_path(&app, &track_id) {
+                            let _ = write_atomic(&path, &raw);
+                        }
                     }
-                    let mut keep = vec![track_id.clone()];
-                    keep.extend(
-                        item.get("id")
-                            .and_then(Value::as_str)
-                            .and_then(|value| safe_id(value).ok()),
-                    );
-                    prune_audio_cache(&cache, &keep);
                 }
             }
             let audio_quality = meta_fields_from_audio(&temp, "")
@@ -2873,7 +2815,7 @@ pub async fn music_get_tags(
         Ok(value) => value,
         Err(err) => return Err(format!("读取音频标签失败：{err}")),
     };
-    let mut payload = cache_response(&app, &id, &version, &ext, false, None);
+    let mut payload = cache_response(&app, &id, &rel, &version, &ext, false, None);
     if let (Some(obj), Some(tags)) = (payload.as_object_mut(), tags.as_object()) {
         for (key, value) in tags {
             obj.insert(key.clone(), value.clone());
@@ -2917,7 +2859,7 @@ pub async fn music_update_tags(
             return Err("已取消操作".into());
         }
         let cache_path = ensure_audio_cache_file(&app, &cfg, &id, &rel, &version, &ext).await?;
-        let dir = cache_dir(&app)?;
+        let dir = state_dir(&app)?;
         let temp = dir.join(format!(".{id}.{ext}.edit-{}", now_nanos()));
         fs::copy(&cache_path, &temp).map_err(|e| format!("准备音频文件失败：{e}"))?;
         if let Err(err) = write_audio_tags(
@@ -3117,7 +3059,18 @@ fn music_version_from_entry(rel: &str, entry: &Value) -> Option<String> {
     ))
 }
 
-/// 网盘侧重命名/移动后同步曲库索引与本机缓存：迁移或清理旧路径元数据，清理旧缓存。
+fn remove_audio_state_files(app: &AppHandle, id: &str) {
+    for path in [audio_meta_path(app, id).ok(), lrc_meta_path(app, id).ok()]
+        .into_iter()
+        .flatten()
+    {
+        if path.is_file() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// 网盘侧重命名/移动后同步曲库索引与本地同步盘元数据。
 pub(crate) fn music_sync_remote_rename(
     app: &AppHandle,
     old_rel: &str,
@@ -3134,11 +3087,12 @@ pub(crate) fn music_sync_remote_rename(
     if !old_is_music && !new_is_music {
         return;
     }
-    let mut music_index = load_music_index(app);
+    let old_id = music_id_for_key(&music_key_for_rel(old_rel));
+    let new_id = music_id_for_key(&music_key_for_rel(new_rel));
     let mut changed = false;
-    let mut old_meta = None;
+    let mut music_index = load_music_index(app);
     if old_is_music {
-        remove_cached_track_files(app, &music_id_for_key(&music_key_for_rel(old_rel)));
+        let mut old_meta_fields = None;
         let existing: Vec<String> = music_index.metas.keys().cloned().collect();
         for key in existing {
             let is_exact = key == old_rel;
@@ -3149,34 +3103,43 @@ pub(crate) fn music_sync_remote_rename(
             if let Some(meta) = music_index.metas.remove(&key) {
                 changed = true;
                 if is_exact {
-                    old_meta = Some(meta);
-                } else {
-                    remove_cached_track_files(app, &music_id_for_key(&music_key_for_rel(&key)));
+                    old_meta_fields = Some(meta);
                 }
             }
         }
-    }
-    if new_is_music {
-        remove_cached_track_files(app, &music_id_for_key(&music_key_for_rel(new_rel)));
-        let existing: Vec<String> = music_index.metas.keys().cloned().collect();
-        for key in existing {
-            if key == new_rel || key.starts_with(&format!("{new_rel}/")) {
-                if music_index.metas.remove(&key).is_some() {
-                    changed = true;
-                    remove_cached_track_files(
-                        app,
-                        &music_id_for_key(&music_key_for_rel(&key)),
-                    );
+        if new_is_music {
+            if let Some(mut meta) = read_audio_meta(app, &old_id) {
+                meta.path = new_rel.to_string();
+                if let Some(version) = new_entry.and_then(|entry| music_version_from_entry(new_rel, entry)) {
+                    meta.version = version;
+                }
+                if let Ok(raw) = serde_json::to_vec(&meta) {
+                    if let Ok(path) = audio_meta_path(app, &new_id) {
+                        let _ = write_atomic(&path, &raw);
+                    }
                 }
             }
-        }
-        if let Some(mut meta) = old_meta {
-            if let Some(version) = new_entry.and_then(|entry| music_version_from_entry(new_rel, entry)) {
-                meta.version = version;
-                music_index.metas.insert(new_rel.to_string(), meta);
+            if let Ok(old_lrc_meta) = lrc_meta_path(app, &old_id) {
+                if old_lrc_meta.is_file() {
+                    if let Ok(raw) = fs::read(&old_lrc_meta) {
+                        if let Ok(new_path) = lrc_meta_path(app, &new_id) {
+                            let _ = write_atomic(&new_path, &raw);
+                        }
+                    }
+                    let _ = fs::remove_file(&old_lrc_meta);
+                }
+            }
+            if let Some(mut fields) = old_meta_fields {
+                if let Some(version) = new_entry.and_then(|entry| music_version_from_entry(new_rel, entry)) {
+                    fields.version = version;
+                }
+                music_index.metas.insert(new_rel.to_string(), fields);
                 changed = true;
             }
+        } else {
+            remove_audio_state_files(app, &old_id);
         }
+        remove_audio_state_files(app, &old_id);
     }
     if changed {
         music_index.updated_at = now_millis();
@@ -3184,7 +3147,7 @@ pub(crate) fn music_sync_remote_rename(
     }
 }
 
-/// 网盘侧删除（文件或目录）后清理曲库索引条目与对应本机缓存。
+/// 网盘侧删除（文件或目录）后清理曲库索引条目与本地同步盘元数据。
 pub(crate) fn music_forget_remote_paths(app: &AppHandle, paths: &[String]) {
     let targets: Vec<String> = paths
         .iter()
@@ -3194,6 +3157,36 @@ pub(crate) fn music_forget_remote_paths(app: &AppHandle, paths: &[String]) {
     if targets.is_empty() {
         return;
     }
+    for target in &targets {
+        let _ = store::sync_remove_path(app, target);
+        if is_audio_ext(&extension_of(target)) {
+            let _ = store::sync_remove_path(app, &sidecar_rel(target, ".lrc"));
+        }
+    }
+    let mut removed_ids: Vec<String> = Vec::new();
+    if let Ok(dir) = state_dir(app) {
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                let Some(id) = name.strip_suffix(".audio.json") else {
+                    continue;
+                };
+                let Some(meta) = read_json_file::<AudioCacheMeta>(&entry.path()) else {
+                    continue;
+                };
+                let path = meta.path.trim();
+                let matched = targets
+                    .iter()
+                    .any(|target| path == target || path.starts_with(&format!("{target}/")));
+                if matched {
+                    removed_ids.push(id.to_string());
+                }
+            }
+        }
+    }
+    for id in &removed_ids {
+        remove_audio_state_files(app, id);
+    }
     let mut music_index = load_music_index(app);
     let mut changed = false;
     let existing: Vec<String> = music_index.metas.keys().cloned().collect();
@@ -3201,14 +3194,9 @@ pub(crate) fn music_forget_remote_paths(app: &AppHandle, paths: &[String]) {
         let matched = targets
             .iter()
             .any(|target| key == *target || key.starts_with(&format!("{target}/")));
-        if matched {
-            music_index.metas.remove(&key);
+        if matched && music_index.metas.remove(&key).is_some() {
             changed = true;
-            remove_cached_track_files(app, &music_id_for_key(&music_key_for_rel(&key)));
         }
-    }
-    for target in &targets {
-        remove_cached_track_files(app, &music_id_for_key(&music_key_for_rel(target)));
     }
     if changed {
         music_index.updated_at = now_millis();
@@ -3269,7 +3257,7 @@ async fn prepare_online_audio(
             ext.to_uppercase()
         ));
     }
-    let dir = cache_dir(app)?;
+    let dir = state_dir(app)?;
     let temp = dir.join(format!(
         ".online-{}-{}.{}",
         now_millis(),
@@ -3466,6 +3454,22 @@ async fn save_online_audio(
         audio_quality: prepared.quality.clone(),
     };
     record_music_meta(app, rel, fields);
+    if let Err(err) = store::sync_copy_local_file(app, rel, &prepared.temp_path) {
+        eprintln!("同步在线音频到本地同步盘失败（{rel}）：{err}");
+    } else {
+        let meta = AudioCacheMeta {
+            version: next_version.clone(),
+            size,
+            format: prepared.ext.clone(),
+            path: rel.to_string(),
+            cached_at: now_millis(),
+        };
+        if let Ok(raw) = serde_json::to_vec(&meta) {
+            if let Ok(path) = audio_meta_path(app, &new_id) {
+                let _ = write_atomic(&path, &raw);
+            }
+        }
+    }
     let filename = rel.rsplit('/').next().unwrap_or(rel).to_string();
     Ok(json!({
         "id": new_id,
@@ -3728,7 +3732,14 @@ pub async fn music_online_replace(
             .await
             .map(|entry| entry.is_some())
             .unwrap_or(false);
-        remove_cached_track_files(&app, &old_id);
+        let new_id = saved
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if !new_id.is_empty() && new_id != old_id {
+            remove_cached_track_files(&app, &old_id);
+        }
         if let Some(obj) = saved.as_object_mut() {
             obj.insert("oldId".into(), json!(old_id));
             obj.insert("renamed".into(), json!(changed));
@@ -3954,44 +3965,6 @@ mod tests {
         assert_eq!(quality_tier(false, Some(128), Some(44100), None), "standard");
         assert_eq!(quality_tier(false, Some(64), Some(44100), None), "low");
         assert_eq!(quality_tier(false, None, None, None), "unknown");
-    }
-
-    fn write_test_cache_entry(dir: &Path, id: &str, bytes: &[u8], cached_at: i64) {
-        fs::write(dir.join(format!("{id}.mp3")), bytes).unwrap();
-        let meta = AudioCacheMeta {
-            version: "v1".to_string(),
-            size: bytes.len() as u64,
-            format: "mp3".to_string(),
-            path: format!("音乐/{id}.mp3"),
-            cached_at,
-        };
-        let raw = serde_json::to_vec(&meta).unwrap();
-        fs::write(dir.join(format!("{id}.audio.json")), raw).unwrap();
-    }
-
-    #[test]
-    fn prune_audio_cache_evicts_least_recently_used() {
-        let dir = std::env::temp_dir().join(format!("jt-music-cache-prune-{}", now_nanos()));
-        fs::create_dir_all(&dir).unwrap();
-        write_test_cache_entry(&dir, "ma", &[1u8; 10], 100);
-        write_test_cache_entry(&dir, "mb", &[2u8; 10], 200);
-        write_test_cache_entry(&dir, "mc", &[3u8; 10], 300);
-        let evicted = prune_audio_cache_with_limit(&dir, &[], 20);
-        assert_eq!(evicted, vec!["ma".to_string()]);
-        assert!(!dir.join("ma.mp3").exists());
-        assert!(!dir.join("ma.audio.json").exists());
-        assert!(dir.join("mb.mp3").exists());
-        assert!(dir.join("mc.mp3").exists());
-
-        touch_audio_cache_in_dir(&dir, "mb");
-        let touched = read_json_file::<AudioCacheMeta>(&dir.join("mb.audio.json")).unwrap();
-        assert!(touched.cached_at > 200);
-        write_test_cache_entry(&dir, "md", &[4u8; 10], 400);
-        let evicted = prune_audio_cache_with_limit(&dir, &["md".to_string()], 20);
-        assert_eq!(evicted, vec!["mc".to_string()]);
-        assert!(dir.join("mb.mp3").exists());
-        assert!(dir.join("md.mp3").exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
