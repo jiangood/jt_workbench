@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "jt-workbench",
-  "version": "2.63.6",
+  "version": "2.63.7",
   "identifier": "com.jt.workbench",
   "build": {
     "frontendDist": "../dist",
