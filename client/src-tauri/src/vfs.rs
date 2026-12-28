@@ -66,6 +66,76 @@ fn app_name_of(app: &AppHandle) -> Result<String, String> {
     }
 }
 
+/// 将 Windows 绝对路径规范化为“卷内路径”（去掉盘符、`\\?\` 前缀和 `\Device\HarddiskVolumeN` 前缀）。
+fn strip_volume_prefix(path: &str) -> String {
+    let mut s = path.replace('\\', "/");
+    for prefix in ["//?/", "//./"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            let rest = if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case("UNC/") {
+                format!("//{}", &rest[4..])
+            } else {
+                rest.to_string()
+            };
+            s = rest;
+            break;
+        }
+    }
+    // 折叠重复斜杠，但保留 UNC 开头的双斜杠。
+    if s.starts_with("//") {
+        let collapsed = s[2..].split('/').filter(|part| !part.is_empty()).collect::<Vec<_>>().join("/");
+        s = format!("//{collapsed}");
+    } else {
+        s = s.split('/').filter(|part| !part.is_empty()).collect::<Vec<_>>().join("/");
+    }
+    if !s.starts_with("//") {
+        if s.len() >= 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':' {
+            s = s[2..].to_string();
+        }
+        if !s.starts_with('/') {
+            s.insert(0, '/');
+        }
+        if s.len() >= 8 && s.as_bytes()[..8].eq_ignore_ascii_case(b"/device/") {
+            s = match s[8..].find('/') {
+                Some(index) => s[8 + index..].to_string(),
+                None => "/".to_string(),
+            };
+        }
+    }
+    while s.len() > 1 && s.ends_with('/') && !s.ends_with("//") {
+        s.pop();
+    }
+    if s.is_empty() {
+        s.push('/');
+    }
+    s
+}
+
+/// 根据同步根还原 cfapi 回调中的相对路径。
+/// `NormalizedPath` 可能是卷内绝对路径（`\Users\...`）、带盘符路径（`C:\Users\...`）
+/// 或设备路径（`\Device\HarddiskVolume1\Users\...`），不能直接裁掉开头斜杠当作相对路径。
+fn rel_from_paths(root: &Path, raw: &str) -> Result<String, String> {
+    let root_norm = strip_volume_prefix(&root.to_string_lossy());
+    let raw_norm = strip_volume_prefix(raw);
+    if raw_norm.eq_ignore_ascii_case(&root_norm) {
+        return Ok(String::new());
+    }
+    if root_norm == "/" {
+        return Ok(raw_norm.trim_start_matches('/').to_string());
+    }
+    if raw_norm.len() > root_norm.len()
+        && raw_norm
+            .get(..root_norm.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&root_norm))
+        && raw_norm.as_bytes()[root_norm.len()] == b'/'
+    {
+        return Ok(raw_norm[root_norm.len() + 1..].to_string());
+    }
+    Err(format!(
+        "回调路径不在同步文件夹内：{raw}（同步根：{}）",
+        root.display()
+    ))
+}
+
 /// Windows 上启用统一存储后，应用不再直接写入同步文件夹中的占位符。
 pub fn unified_storage_on_windows() -> bool {
     cfg!(target_os = "windows")
@@ -738,12 +808,9 @@ mod windows_impl {
         })
     }
 
-    fn rel_from_info(info: &CF_CALLBACK_INFO) -> String {
+    fn rel_from_info(info: &CF_CALLBACK_INFO, root: &Path) -> Result<String, String> {
         let raw = unsafe { info.NormalizedPath.to_string().unwrap_or_default() };
-        raw.trim_start_matches(['\\', '/'])
-            .replace('\\', "/")
-            .trim_end_matches('/')
-            .to_string()
+        rel_from_paths(root, &raw)
     }
 
     fn filetime_from_ms(mtime_ms: i64) -> i64 {
@@ -885,8 +952,15 @@ mod windows_impl {
         let Some(shared) = shared() else { return };
         let Some(runtime) = runtime() else { return };
         let info = unsafe { *info };
-        let rel = rel_from_info(&info);
         let ctx = TransferCtx::from_info(&info);
+        let rel = match rel_from_info(&info, &shared.root) {
+            Ok(rel) => rel,
+            Err(err) => {
+                set_error(format!("读取网盘目录失败：{err}"));
+                execute_transfer_placeholders(&ctx, &[], STATUS_CLOUD_FILE_NETWORK_UNAVAILABLE);
+                return;
+            }
+        };
         runtime.spawn(async move {
             let listed = match crate::baidu::baidu_list_dir(shared.app.clone(), rel.clone()).await
             {
@@ -976,10 +1050,17 @@ mod windows_impl {
         let Some(runtime) = runtime() else { return };
         let info = unsafe { *info };
         let fetch = unsafe { (*params).Anonymous.FetchData };
-        let rel = rel_from_info(&info);
         let ctx = TransferCtx::from_info(&info);
         let offset = fetch.RequiredFileOffset.max(0) as u64;
         let length = fetch.RequiredLength.max(0) as u64;
+        let rel = match rel_from_info(&info, &shared.root) {
+            Ok(rel) => rel,
+            Err(err) => {
+                eprintln!("同步文件夹：{err}");
+                respond_transfer_data(&ctx, offset, None, STATUS_UNSUCCESSFUL);
+                return;
+            }
+        };
         if length == 0 || rel.is_empty() {
             respond_transfer_data(&ctx, offset, None, STATUS_UNSUCCESSFUL);
             return;
@@ -1606,5 +1687,40 @@ mod tests {
     fn vfs_config_default_is_empty() {
         let cfg = VfsConfig::default();
         assert!(cfg.folder.is_none());
+    }
+
+    #[test]
+    fn rel_from_paths_strips_sync_root_for_volume_paths() {
+        let root = Path::new(r"C:\Users\41051\Documents\个人工作台");
+        assert_eq!(
+            rel_from_paths(root, r"\Users\41051\Documents\个人工作台").unwrap(),
+            ""
+        );
+        assert_eq!(
+            rel_from_paths(root, r"\Users\41051\Documents\个人工作台\笔记\index.json").unwrap(),
+            "笔记/index.json"
+        );
+        assert_eq!(
+            rel_from_paths(root, r"C:\Users\41051\Documents\个人工作台\音乐").unwrap(),
+            "音乐"
+        );
+        assert_eq!(
+            rel_from_paths(
+                root,
+                r"\Device\HarddiskVolume3\Users\41051\Documents\个人工作台\书籍"
+            )
+            .unwrap(),
+            "书籍"
+        );
+        assert!(rel_from_paths(root, r"\Users\41051\Documents\其他目录").is_err());
+    }
+
+    #[test]
+    fn rel_from_paths_handles_custom_root() {
+        let root = Path::new(r"D:\Sync\JT");
+        assert_eq!(rel_from_paths(root, r"\Sync\JT").unwrap(), "");
+        assert_eq!(rel_from_paths(root, r"\Sync\JT\.db\笔记\index.json").unwrap(), ".db/笔记/index.json");
+        assert_eq!(rel_from_paths(root, r"D:\Sync\JT\a").unwrap(), "a");
+        assert!(rel_from_paths(root, r"\Sync\Other\a").is_err());
     }
 }
