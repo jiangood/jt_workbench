@@ -346,7 +346,7 @@ export default function NowPlayingPlayer({onClose}) {
             <div className="now-playing-inner">
                 <div className="now-playing-head">
                     <IconButton className="np-icon-btn" onClick={onClose} aria-label="收起播放器" title="收起播放器">
-                        <MusicIcon name="down" size={25}/>
+                        <MusicIcon name="down" size={20}/>
                     </IconButton>
                     <div className="now-playing-head-copy">
                         <span className="now-playing-head-title">正在播放</span>
@@ -354,9 +354,71 @@ export default function NowPlayingPlayer({onClose}) {
                             {playbackQueue.length} 首队列{playMode !== 'order' ? ` · ${playModeLabel(playMode)}` : ''}{state.isStreaming ? ' · 在线播放' : ''}
                         </span>
                     </div>
-                    <IconButton className="np-icon-btn" onClick={openQueue} aria-label="播放队列" title="播放队列">
-                        <MusicIcon name="queue" size={22}/>
-                    </IconButton>
+                    <div className={`now-playing-actions ${state.exclusiveSupported ? 'has-output' : ''}`.trim()}>
+                        <IconButton
+                            className={`player-tool-btn player-mode-tool${playMode !== 'order' ? ' is-active' : ''}`}
+                            onClick={(event) => setModeMenuAnchor(event.currentTarget)}
+                            aria-haspopup="menu"
+                            aria-expanded={!!modeMenuAnchor}
+                            aria-label={`播放模式：${playModeLabel(playMode)}`}
+                            title={`播放模式：${playModeLabel(playMode)}`}
+                        >
+                            <MusicIcon name={playModeIcon(playMode)} size={17}/>
+                        </IconButton>
+                        <IconButton
+                            className="player-tool-btn"
+                            onClick={openQueue}
+                            aria-label="播放队列"
+                            title="播放队列"
+                        >
+                            <MusicIcon name="queue" size={17}/>
+                        </IconButton>
+                        <IconButton
+                            className={`player-tool-btn ${viewMode === 'lyrics' ? 'is-active' : ''}`}
+                            onClick={toggleViewMode}
+                            aria-label={viewMode === 'lyrics' ? '切换到封面' : '切换到歌词'}
+                            title={viewMode === 'lyrics' ? '切换到封面' : '切换到歌词'}
+                        >
+                            <MusicIcon name={viewMode === 'lyrics' ? 'album' : 'lyrics'} size={17}/>
+                        </IconButton>
+                        <IconButton
+                            className={`player-tool-btn ${state.playbackSpeed !== 1 ? 'is-active' : ''}`}
+                            onClick={() => setShowSpeed(true)}
+                            aria-label={`播放速度 ${formatSpeedLabel(state.playbackSpeed)}x`}
+                            title={`播放速度 ${formatSpeedLabel(state.playbackSpeed)}x`}
+                        >
+                            <MusicIcon name="speed" size={17}/>
+                        </IconButton>
+                        <IconButton
+                            className={`player-tool-btn ${state.sleepTimerRemainingMs != null || state.sleepTimerAfterCurrent ? 'is-active' : ''}`}
+                            onClick={() => setShowSleep(true)}
+                            aria-label={`睡眠定时：${sleepLabel}`}
+                            title={`睡眠定时：${sleepLabel}`}
+                        >
+                            <MusicIcon name="timer" size={17}/>
+                        </IconButton>
+                        <IconButton
+                            className={`player-tool-btn ${fx.enabled ? 'is-active' : ''}`}
+                            onClick={() => {
+                                setFxError('');
+                                setShowFx(true);
+                            }}
+                            aria-label="均衡器与音效"
+                            title="均衡器与音效"
+                        >
+                            <MusicIcon name="fx" size={17}/>
+                        </IconButton>
+                        {state.exclusiveSupported ? (
+                            <IconButton
+                                className={`player-tool-btn ${state.exclusiveMode ? 'is-active' : ''}`}
+                                onClick={() => setShowOutput(true)}
+                                aria-label={state.exclusiveMode ? '独占输出' : '共享输出'}
+                                title={`音频输出：${state.exclusiveMode ? '独占输出' : '共享输出'}`}
+                            >
+                                <MusicIcon name="output" size={17}/>
+                            </IconButton>
+                        ) : null}
+                    </div>
                 </div>
 
                 {notice ? (
@@ -375,16 +437,6 @@ export default function NowPlayingPlayer({onClose}) {
                 ) : null}
 
                 <div className={`now-playing-stage is-${viewMode}`}>
-                    <button
-                        type="button"
-                        className="np-stage-toggle"
-                        onClick={toggleViewMode}
-                        aria-label={viewMode === 'lyrics' ? '切换到封面' : '切换到歌词'}
-                        title={viewMode === 'lyrics' ? '切换到封面' : '切换到歌词'}
-                    >
-                        <MusicIcon name={viewMode === 'lyrics' ? 'album' : 'lyrics'} size={18}/>
-                    </button>
-
                     {viewMode === 'cover' ? (
                         <div className="np-cover-view">
                             <div className="np-cover-wrap">
@@ -515,7 +567,7 @@ export default function NowPlayingPlayer({onClose}) {
 
                     <div className="now-playing-controls">
                         <IconButton className="player-skip-btn" onClick={() => playSibling(-1)} aria-label="上一首" title="上一首">
-                            <MusicIcon name="prev" size={28}/>
+                            <MusicIcon name="prev" size={24}/>
                         </IconButton>
                         <Button
                             variant="contained"
@@ -526,78 +578,12 @@ export default function NowPlayingPlayer({onClose}) {
                             title={isPlaying ? '暂停' : '播放'}
                         >
                             {isPreparing
-                                ? <CircularProgress size={26} color="inherit" aria-hidden="true"/>
-                                : <MusicIcon name={isPlaying ? 'pause' : 'play'} size={32}/>}
+                                ? <CircularProgress size={22} color="inherit" aria-hidden="true"/>
+                                : <MusicIcon name={isPlaying ? 'pause' : 'play'} size={28}/>}
                         </Button>
                         <IconButton className="player-skip-btn" onClick={() => playSibling(1)} aria-label="下一首" title="下一首">
-                            <MusicIcon name="next" size={28}/>
+                            <MusicIcon name="next" size={24}/>
                         </IconButton>
-                    </div>
-
-                    <div className={`now-playing-actions ${state.exclusiveSupported ? 'has-output' : ''}`.trim()}>
-                        <IconButton
-                            className={`player-tool-btn player-mode-tool${playMode !== 'order' ? ' is-active' : ''}`}
-                            onClick={(event) => setModeMenuAnchor(event.currentTarget)}
-                            aria-haspopup="menu"
-                            aria-expanded={!!modeMenuAnchor}
-                            aria-label={`播放模式：${playModeLabel(playMode)}`}
-                            title={`播放模式：${playModeLabel(playMode)}`}
-                        >
-                            <MusicIcon name={playModeIcon(playMode)} size={20}/>
-                        </IconButton>
-                        <IconButton
-                            className="player-tool-btn"
-                            onClick={openQueue}
-                            aria-label="播放队列"
-                            title="播放队列"
-                        >
-                            <MusicIcon name="queue" size={20}/>
-                        </IconButton>
-                        <IconButton
-                            className={`player-tool-btn ${viewMode === 'lyrics' ? 'is-active' : ''}`}
-                            onClick={toggleViewMode}
-                            aria-label={viewMode === 'lyrics' ? '切换到封面' : '切换到歌词'}
-                            title={viewMode === 'lyrics' ? '切换到封面' : '切换到歌词'}
-                        >
-                            <MusicIcon name={viewMode === 'lyrics' ? 'album' : 'lyrics'} size={20}/>
-                        </IconButton>
-                        <IconButton
-                            className={`player-tool-btn ${state.playbackSpeed !== 1 ? 'is-active' : ''}`}
-                            onClick={() => setShowSpeed(true)}
-                            aria-label={`播放速度 ${formatSpeedLabel(state.playbackSpeed)}x`}
-                            title={`播放速度 ${formatSpeedLabel(state.playbackSpeed)}x`}
-                        >
-                            <MusicIcon name="speed" size={20}/>
-                        </IconButton>
-                        <IconButton
-                            className={`player-tool-btn ${state.sleepTimerRemainingMs != null || state.sleepTimerAfterCurrent ? 'is-active' : ''}`}
-                            onClick={() => setShowSleep(true)}
-                            aria-label={`睡眠定时：${sleepLabel}`}
-                            title={`睡眠定时：${sleepLabel}`}
-                        >
-                            <MusicIcon name="timer" size={20}/>
-                        </IconButton>
-                        <IconButton
-                            className={`player-tool-btn ${fx.enabled ? 'is-active' : ''}`}
-                            onClick={() => {
-                                setFxError('');
-                                setShowFx(true);
-                            }}
-                            aria-label="均衡器与音效"
-                            title="均衡器与音效"
-                        >
-                            <MusicIcon name="fx" size={20}/>
-                        </IconButton>
-                        {state.exclusiveSupported ? (
-                            <IconButton
-                                className={`player-tool-btn ${state.exclusiveMode ? 'is-active' : ''}`}
-                                onClick={() => setShowOutput(true)}
-                                aria-label={state.exclusiveMode ? '独占输出' : '共享输出'}
-                                title={`音频输出：${state.exclusiveMode ? '独占输出' : '共享输出'}`}
-                            >
-                                <MusicIcon name="output" size={20}/>
-                            </IconButton>
-                        ) : null}
                     </div>
                 </div>
             </div>
