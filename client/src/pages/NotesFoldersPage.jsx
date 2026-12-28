@@ -6,6 +6,8 @@ import ListItemButton from '@mui/material/ListItemButton';
 import ListItemIcon from '@mui/material/ListItemIcon';
 import ListItemText from '@mui/material/ListItemText';
 import AddIcon from '@mui/icons-material/Add';
+import ArrowDownwardOutlinedIcon from '@mui/icons-material/ArrowDownwardOutlined';
+import ArrowUpwardOutlinedIcon from '@mui/icons-material/ArrowUpwardOutlined';
 import CheckIcon from '@mui/icons-material/Check';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
 import CreateNewFolderOutlinedIcon from '@mui/icons-material/CreateNewFolderOutlined';
@@ -118,6 +120,7 @@ export default function NotesFoldersPage({
     onCreate,
     onRename,
     onMove,
+    onReorder,
     onDelete,
 }) {
     const folders = index?.folders || [];
@@ -125,6 +128,7 @@ export default function NotesFoldersPage({
     const [prompt, setPrompt] = useState(null);
     const [confirm, setConfirm] = useState(null);
     const [moveFolder, setMoveFolder] = useState(null);
+    const [reordering, setReordering] = useState('');
     const [message, setMessage] = useState('');
     const [error, setError] = useState('');
 
@@ -140,6 +144,21 @@ export default function NotesFoldersPage({
     }, [message]);
 
     const tree = useMemo(() => folderTree(folders), [folders]);
+    const siblingPositions = useMemo(() => {
+        const groups = new Map();
+        for (const item of tree) {
+            const key = item.folder.parentId || '';
+            if (!groups.has(key)) groups.set(key, []);
+            groups.get(key).push(item.folder.id);
+        }
+        const positions = new Map();
+        for (const ids of groups.values()) {
+            ids.forEach((id, index) => {
+                positions.set(id, {canUp: index > 0, canDown: index < ids.length - 1});
+            });
+        }
+        return positions;
+    }, [tree]);
     const noteCounts = useMemo(() => {
         const counts = new Map();
         let ungrouped = 0;
@@ -220,6 +239,20 @@ export default function NotesFoldersPage({
         flash(parentPath ? `已在「${parentPath}」下创建「${name}」` : `已创建文件夹「${name}」`);
     };
 
+    const moveOrder = async (folder, offset) => {
+        if (!onReorder || reordering) return;
+        setReordering(folder.id);
+        setError('');
+        try {
+            await onReorder(folder.id, offset);
+            flash(`已${offset < 0 ? '上移' : '下移'}文件夹「${folder.name || '未命名文件夹'}」`);
+        } catch (err) {
+            setError(errorText(err));
+        } finally {
+            setReordering('');
+        }
+    };
+
     const confirmDelete = async () => {
         if (!confirm) return;
         const folder = confirm.folder;
@@ -255,7 +288,7 @@ export default function NotesFoldersPage({
                     <div>
                         <h2>文件夹管理</h2>
                         <p className="muted">
-                            统一管理笔记文件夹，可新建子文件夹、重命名、调整上级或删除；文件夹变更会同步到百度网盘笔记索引。
+                            统一管理笔记文件夹，可新建子文件夹、重命名、调整上级、排序或删除；文件夹变更会同步到百度网盘笔记索引。
                         </p>
                     </div>
                 </div>
@@ -295,6 +328,7 @@ export default function NotesFoldersPage({
                         const name = folder.name || '未命名文件夹';
                         const noteCount = noteCounts.byFolder.get(folder.id) || 0;
                         const childCount = childCounts.get(folder.id) || 0;
+                        const position = siblingPositions.get(folder.id) || {canUp: false, canDown: false};
                         return (
                             <div className="folder-manage-row" key={folder.id}>
                                 <div
@@ -314,6 +348,24 @@ export default function NotesFoldersPage({
                                     </div>
                                 </div>
                                 <div className="folder-manage-actions">
+                                    <IconButton
+                                        size="small"
+                                        title="上移"
+                                        aria-label={`上移文件夹「${item.path || name}」`}
+                                        disabled={!position.canUp || !!reordering}
+                                        onClick={() => moveOrder(folder, -1)}
+                                    >
+                                        <ArrowUpwardOutlinedIcon fontSize="small"/>
+                                    </IconButton>
+                                    <IconButton
+                                        size="small"
+                                        title="下移"
+                                        aria-label={`下移文件夹「${item.path || name}」`}
+                                        disabled={!position.canDown || !!reordering}
+                                        onClick={() => moveOrder(folder, 1)}
+                                    >
+                                        <ArrowDownwardOutlinedIcon fontSize="small"/>
+                                    </IconButton>
                                     <IconButton
                                         size="small"
                                         title="新建子文件夹"

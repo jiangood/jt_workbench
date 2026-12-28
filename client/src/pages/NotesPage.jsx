@@ -27,9 +27,11 @@ import {CLOUD_PATHS, LEGACY_CLOUD_PATHS, readCloudText} from '../cloudData.js';
 import {
     buildPlainNoteFile,
     emptyIndex,
+    compareFolderOrder,
     folderDescendantIds,
     folderNameError,
     folderPathOf,
+    folderTree,
     formatTime,
     newId,
     normalizeIndex,
@@ -541,7 +543,8 @@ export default function NotesPage({status}) {
             }
             const conflict = folderNameError(currentIndex.folders, trimmed, parent);
             if (conflict) throw new Error(conflict);
-            const seq = currentIndex.folders.filter((folder) => (folder.parentId || null) === parent).length;
+            const siblings = currentIndex.folders.filter((folder) => (folder.parentId || null) === parent);
+            const seq = siblings.length;
             currentIndex.folders.push({id: newId(), name: trimmed, parentId: parent, seq});
         });
         return trimmed;
@@ -582,6 +585,25 @@ export default function NotesPage({status}) {
             );
             if (conflict) throw new Error(conflict);
             folder.parentId = targetParent;
+            folder.seq = currentIndex.folders.filter((item) => item.id !== folderId && (item.parentId || null) === targetParent).length;
+        });
+    };
+
+    const reorderFolderRecord = async (folderId, offset) => {
+        await mutateFolders((currentIndex) => {
+            const folder = currentIndex.folders.find((item) => item.id === folderId);
+            if (!folder) throw new Error('文件夹不存在');
+            const parentId = folder.parentId || null;
+            const siblings = currentIndex.folders
+                .filter((item) => (item.parentId || null) === parentId)
+                .sort(compareFolderOrder);
+            const index = siblings.findIndex((item) => item.id === folderId);
+            const targetIndex = index + (Number(offset) || 0);
+            if (index < 0 || targetIndex < 0 || targetIndex >= siblings.length) return;
+            const target = siblings[targetIndex];
+            const currentSeq = folder.seq;
+            folder.seq = target.seq;
+            target.seq = currentSeq;
         });
     };
 
@@ -592,8 +614,13 @@ export default function NotesPage({status}) {
             if (!removed) throw new Error('文件夹不存在');
             currentIndex.folders = currentIndex.folders.filter((folder) => folder.id !== folderId);
             const parentId = removed.parentId || null;
-            for (const folder of currentIndex.folders) {
-                if ((folder.parentId || null) === folderId) folder.parentId = parentId;
+            const promoted = currentIndex.folders
+                .filter((folder) => (folder.parentId || null) === folderId)
+                .sort(compareFolderOrder);
+            let nextSeq = currentIndex.folders.filter((folder) => (folder.parentId || null) === parentId).length;
+            for (const folder of promoted) {
+                folder.parentId = parentId;
+                folder.seq = nextSeq++;
             }
             for (const meta of Object.values(currentIndex.notes)) {
                 if (meta && meta.folderId === folderId) meta.folderId = null;
@@ -625,11 +652,10 @@ export default function NotesPage({status}) {
         return list;
     }, [index, view, keyword, draft?.id, draft?.content]);
 
-    const folders = useMemo(() => {
-        const list = [...(index.folders || [])].filter((f) => f && f.id);
-        list.sort((a, b) => folderPathOf(index.folders, a.id).localeCompare(folderPathOf(index.folders, b.id)));
-        return list;
-    }, [index.folders]);
+    const folders = useMemo(
+        () => folderTree(index.folders).map((item) => item.folder),
+        [index.folders],
+    );
 
     const countForFolder = (folderId) =>
         Object.values(index.notes || {}).filter((note) => note && !note.deletedAt && note.folderId === folderId).length;
@@ -658,6 +684,7 @@ export default function NotesPage({status}) {
                 onCreate={createFolderRecord}
                 onRename={renameFolderRecord}
                 onMove={moveFolderRecord}
+                onReorder={reorderFolderRecord}
                 onDelete={removeFolderRecord}
             />
         );

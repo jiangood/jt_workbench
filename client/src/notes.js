@@ -2,12 +2,48 @@ export function emptyIndex() {
     return {v: 1, updatedAt: null, folders: [], notes: {}};
 }
 
+function compareFolderNames(a, b) {
+    return String(a?.name || '').localeCompare(String(b?.name || ''), 'zh-CN', {numeric: true, sensitivity: 'base'});
+}
+
+function folderSeq(folder) {
+    const value = Number(folder?.seq);
+    return Number.isFinite(value) ? value : null;
+}
+
+export function compareFolderOrder(a, b) {
+    const left = folderSeq(a);
+    const right = folderSeq(b);
+    if (left != null && right != null && left !== right) return left - right;
+    if (left != null && right == null) return -1;
+    if (left == null && right != null) return 1;
+    return compareFolderNames(a, b);
+}
+
+export function normalizeFolderOrder(folders) {
+    const list = (folders || []).filter(Boolean).map((folder) => ({...folder}));
+    const siblingsByParent = new Map();
+    for (const folder of list) {
+        const key = folder.parentId || '';
+        if (!siblingsByParent.has(key)) siblingsByParent.set(key, []);
+        siblingsByParent.get(key).push(folder);
+    }
+    for (const siblings of siblingsByParent.values()) {
+        const allHaveSeq = siblings.every((folder) => folderSeq(folder) != null);
+        siblings.sort(allHaveSeq ? compareFolderOrder : compareFolderNames);
+        siblings.forEach((folder, index) => {
+            folder.seq = index;
+        });
+    }
+    return list;
+}
+
 export function normalizeIndex(value) {
     const data = value && typeof value === 'object' ? value : {};
     return {
         v: 1,
         updatedAt: data.updatedAt ?? null,
-        folders: Array.isArray(data.folders) ? data.folders.filter(Boolean) : [],
+        folders: normalizeFolderOrder(Array.isArray(data.folders) ? data.folders.filter(Boolean) : []),
         notes: data.notes && typeof data.notes === 'object' ? {...data.notes} : {},
     };
 }
@@ -130,8 +166,7 @@ export function folderTree(folders) {
         if (!byParent.has(key)) byParent.set(key, []);
         byParent.get(key).push(folder);
     }
-    const sortSiblings = (a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN');
-    for (const siblings of byParent.values()) siblings.sort(sortSiblings);
+    for (const siblings of byParent.values()) siblings.sort(compareFolderOrder);
     const out = [];
     const seen = new Set();
     const pathCache = new Map();
