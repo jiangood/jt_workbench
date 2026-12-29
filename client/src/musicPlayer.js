@@ -536,13 +536,9 @@ export function setBluetoothAutoPlayDevices(devices) {
 function isAutoPlayBluetoothDevice(payload) {
     if (!payload || typeof payload !== 'object') return false;
     const address = String(payload.address || '').trim().toUpperCase();
-    if (address) {
-        const configured = state.bluetoothAutoPlayDevices || [];
-        if (configured.some((item) => String(item?.address || '').trim().toUpperCase() === address)) {
-            return true;
-        }
-    }
-    return payload.carAudio === true;
+    if (!address) return false;
+    const configured = state.bluetoothAutoPlayDevices || [];
+    return configured.some((item) => String(item?.address || '').trim().toUpperCase() === address);
 }
 
 function rememberLastTrack(track) {

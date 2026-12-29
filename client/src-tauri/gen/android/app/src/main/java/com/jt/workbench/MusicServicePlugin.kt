@@ -2,7 +2,6 @@ package com.jt.workbench
 
 import android.Manifest
 import android.app.Activity
-import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
@@ -55,13 +54,12 @@ class MusicServicePlugin(private val activity: Activity) : Plugin(activity) {
       plugin.trigger("music-control", payload)
     }
 
-    fun emitBluetoothAudio(action: String, address: String, name: String, carAudio: Boolean) {
+    fun emitBluetoothAudio(action: String, address: String, name: String) {
       val plugin = instance ?: return
       val payload = JSObject()
       payload.put("action", action)
       payload.put("address", address)
       payload.put("name", name)
-      payload.put("carAudio", carAudio)
       plugin.trigger("music-control", payload)
     }
   }
@@ -160,13 +158,9 @@ class MusicServicePlugin(private val activity: Activity) : Plugin(activity) {
         val key = address.uppercase()
         if (!seen.add(key)) return
         val name = runCatching { device.name }.getOrNull()?.trim().orEmpty()
-        val carAudio = runCatching {
-          device.bluetoothClass?.deviceClass == BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO
-        }.getOrDefault(false)
         rows += BluetoothDeviceRow(
           address = address,
           name = name.ifEmpty { address },
-          carAudio = carAudio,
           connected = key in connectedAddresses,
         )
       }
@@ -177,7 +171,6 @@ class MusicServicePlugin(private val activity: Activity) : Plugin(activity) {
       }
       rows.sortWith(
         compareByDescending<BluetoothDeviceRow> { it.connected }
-          .thenByDescending { it.carAudio }
           .thenBy { it.name.lowercase() },
       )
       val array = JSONArray()
@@ -186,7 +179,6 @@ class MusicServicePlugin(private val activity: Activity) : Plugin(activity) {
           JSObject().apply {
             put("address", row.address)
             put("name", row.name)
-            put("carAudio", row.carAudio)
             put("connected", row.connected)
           },
         )
@@ -205,7 +197,6 @@ class MusicServicePlugin(private val activity: Activity) : Plugin(activity) {
   private data class BluetoothDeviceRow(
     val address: String,
     val name: String,
-    val carAudio: Boolean,
     val connected: Boolean,
   )
 

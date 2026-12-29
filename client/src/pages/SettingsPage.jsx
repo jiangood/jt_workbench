@@ -928,18 +928,18 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
             const permission = await api.musicServiceRequestBluetoothPermission();
             if (!permission?.granted) {
                 setBtDevices([]);
-                setBtDevicesError('未授予“附近设备”权限，无法读取和识别车机蓝牙。请在系统设置中允许后重试。');
+                setBtDevicesError('未授予“附近设备”权限，无法读取蓝牙设备。请在系统设置中允许后重试。');
                 return;
             }
             const result = await api.musicServiceBluetoothDevices();
             if (result?.granted === false) {
                 setBtDevices([]);
-                setBtDevicesError('未授予“附近设备”权限，无法读取和识别车机蓝牙。');
+                setBtDevicesError('未授予“附近设备”权限，无法读取蓝牙设备。');
                 return;
             }
             setBtDevices(Array.isArray(result?.devices) ? result.devices : []);
             if (result?.enabled === false) {
-                setBtDevicesError('系统蓝牙未开启，请先开启系统蓝牙并配对车机后再试。');
+                setBtDevicesError('系统蓝牙未开启，请先开启系统蓝牙并配对设备后再试。');
             }
         } catch (err) {
             setBtDevices([]);
@@ -1340,30 +1340,30 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                         <SettingRow
                             icon={BluetoothAudioOutlinedIcon}
                             tone="info"
-                            title="连接车机蓝牙自动播放"
-                            description="自动识别系统标记为“车载音频”的蓝牙设备并继续播放音乐；没有正在播放的歌曲时从曲库上次播放的曲目开始，需保持应用在后台运行。"
+                            title="连接蓝牙自动播放"
+                            description="连接下方配置的蓝牙设备时自动继续播放音乐；没有正在播放的歌曲时从曲库上次播放的曲目开始，需保持应用在后台运行。"
                         >
                             <Switch
                                 checked={autoPlayBluetooth}
                                 onChange={(event) => changeAutoPlayBluetooth(event.target.checked)}
                                 edge="end"
-                                slotProps={{input: {'aria-label': '连接车机蓝牙自动播放'}}}
+                                slotProps={{input: {'aria-label': '连接蓝牙自动播放'}}}
                             />
                         </SettingRow>
                         <SettingRow
                             icon={BluetoothAudioOutlinedIcon}
-                            title="指定蓝牙设备"
+                            title="自动播放蓝牙设备"
                             description={bluetoothTargets.length
-                                ? `已指定：${bluetoothTargets.map((item) => item.name || item.address).join('、')}`
-                                : '车机未被系统识别为车载音频时，可手动指定配对过的蓝牙设备。'}
+                                ? `已配置：${bluetoothTargets.map((item) => item.name || item.address).join('、')}`
+                                : '未配置设备；可添加多个已配对的蓝牙设备（车机、耳机、音箱等）。'}
                         >
                             <Button variant="outlined" size="small" onClick={openBluetoothDevicePicker}>
-                                选择设备
+                                配置设备
                             </Button>
                         </SettingRow>
                     </div>
                     <p className="settings-footnote">
-                        自动识别依据蓝牙设备类别（AUDIO_VIDEO_CAR_AUDIO）；手动指定后连接该设备（车机或耳机）也会触发。读取设备列表需要授予“附近设备”权限。
+                        仅连接已配置的蓝牙设备（可配置多个）时会触发自动播放。读取设备列表需要授予“附近设备”权限。
                     </p>
                 </section>
             ) : null}
@@ -1675,7 +1675,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
 
             <Modal
                 open={btDevicesOpen}
-                title="指定蓝牙设备"
+                title="自动播放蓝牙设备"
                 width={500}
                 onClose={btDevicesLoading ? undefined : () => setBtDevicesOpen(false)}
                 footer={(
@@ -1690,7 +1690,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                 )}
             >
                 <p className="field-hint" style={{marginBottom: 10}}>
-                    勾选后，连接该蓝牙设备时会自动播放音乐；系统已识别为车载音频的设备无需勾选也会触发。
+                    勾选需要自动播放音乐的蓝牙设备（可多选）；未勾选的设备连接时不会触发。
                 </p>
                 {btDevicesError ? <div className="banner error" role="alert">{btDevicesError}</div> : null}
                 {btDevicesLoading ? (
@@ -1708,7 +1708,6 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                             const meta = [
                                 device?.address || '',
                                 device?.connected ? '已连接' : '',
-                                device?.carAudio ? '系统识别为车机' : '',
                             ].filter(Boolean).join(' · ');
                             return (
                                 <label
@@ -1730,7 +1729,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                     </div>
                 ) : (
                     <div className="list-state">
-                        <span>未找到已配对的蓝牙设备，请先在系统蓝牙中配对车机后刷新。</span>
+                        <span>未找到已配对的蓝牙设备，请先在系统蓝牙中配对设备后刷新。</span>
                     </div>
                 )}
             </Modal>

@@ -1,7 +1,6 @@
 package com.jt.workbench
 
 import android.Manifest
-import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
@@ -18,8 +17,7 @@ import androidx.core.content.ContextCompat
 
 /**
  * 监听蓝牙音频输出设备连接。使用 AudioManager 音频设备回调检测新的 A2DP 输出，
- * 再通过 BluetoothClass 区分车机蓝牙（AUDIO_VIDEO_CAR_AUDIO）与普通蓝牙耳机；
- * 前端还会根据用户手动指定的蓝牙设备地址决定是否自动播放。
+ * 将设备地址与名称回传前端，由前端根据设置页配置的蓝牙设备列表决定是否自动播放。
  */
 object BluetoothAutoPlayMonitor {
   private const val DEBOUNCE_MS = 5000L
@@ -82,14 +80,10 @@ object BluetoothAutoPlayMonitor {
     val last = lastTriggeredAt[key] ?: 0L
     if (now - last < DEBOUNCE_MS) return
     lastTriggeredAt[key] = now
-    val carAudio = runCatching {
-      device.bluetoothClass?.deviceClass == BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO
-    }.getOrDefault(false)
     MusicServicePlugin.emitBluetoothAudio(
       action = "bluetooth-auto-play",
       address = address,
       name = name.ifEmpty { address },
-      carAudio = carAudio,
     )
   }
 
