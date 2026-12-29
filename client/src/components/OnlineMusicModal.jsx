@@ -2,39 +2,39 @@ import React, {useCallback, useEffect, useRef, useState} from 'react';
 import CircularProgress from '@mui/material/CircularProgress';
 import IconButton from '@mui/material/IconButton';
 import LinearProgress from '@mui/material/LinearProgress';
-import MenuItem from '@mui/material/MenuItem';
 import TextField from '@mui/material/TextField';
 import ToggleButton from '@mui/material/ToggleButton';
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import CloseIcon from '@mui/icons-material/Close';
 import {api, errorText} from '../api.js';
 import {formatBytes} from '../notes.js';
-import {MUSIC_ONLINE_QUALITY_CACHE, formatDurationSeconds} from '../music.js';
+import {formatDurationSeconds} from '../music.js';
 import {Modal} from './Modal.jsx';
-import {BackSelect} from './BackSelect.jsx';
 import MusicIcon from './MusicIcons.jsx';
 
 const SOURCE_LABELS = {
+    hk0: 'HK0 无损',
+    tunehub: 'TuneHub',
+    gdstudio: 'GD 音乐台',
+    xiaobai: '小白音乐',
+    jamendo: 'Jamendo',
+    ccmixter: 'ccMixter',
+    opengameart: 'OpenGameArt',
+    fma: 'FMA',
+    wikimedia: '维基共享',
+    server: '音乐服务',
     netease: '网易云',
     qq: 'QQ 音乐',
     kuwo: '酷我',
     kugou: '酷狗',
 };
 
-const SOURCE_OPTIONS = [
+const FALLBACK_SOURCE_OPTIONS = [
     {value: '', label: '全部来源'},
-    {value: 'netease', label: '网易云'},
-    {value: 'qq', label: 'QQ 音乐'},
-    {value: 'kuwo', label: '酷我'},
-    {value: 'kugou', label: '酷狗'},
+    {value: 'hk0', label: 'HK0 无损'},
+    {value: 'tunehub', label: 'TuneHub'},
+    {value: 'gdstudio', label: 'GD 音乐台'},
 ];
-
-const QUALITY_OPTIONS = [
-    {value: 'standard', label: '标准 128k MP3'},
-    {value: 'high', label: '高品质 320k MP3（推荐）'},
-];
-
-const DEFAULT_QUALITY = 'high';
 
 function sourceLabel(value) {
     return SOURCE_LABELS[value] || value || '在线';
@@ -50,7 +50,7 @@ export default function OnlineMusicModal({
 }) {
     const [keyword, setKeyword] = useState('');
     const [source, setSource] = useState('');
-    const [quality, setQuality] = useState(DEFAULT_QUALITY);
+    const [sourceOptions, setSourceOptions] = useState(FALLBACK_SOURCE_OPTIONS);
     const [results, setResults] = useState([]);
     const [sourceErrors, setSourceErrors] = useState([]);
     const [loading, setLoading] = useState(false);
@@ -112,13 +112,25 @@ export default function OnlineMusicModal({
             : '';
         setKeyword(initialKeyword);
         setSource('');
-        setQuality(DEFAULT_QUALITY);
-        api.cacheGet(MUSIC_ONLINE_QUALITY_CACHE).then((raw) => {
-            if (QUALITY_OPTIONS.some((option) => option.value === raw)) {
-                setQuality(raw);
-            }
-        }).catch(() => {});
         setResults([]);
+        api.musicOnlineSources().then((data) => {
+            const list = Array.isArray(data?.sources) ? data.sources : [];
+            const options = [{value: '', label: '全部来源'}].concat(
+                list
+                    .filter((item) => item && item.id)
+                    .map((item) => ({
+                        value: String(item.id),
+                        label: SOURCE_LABELS[String(item.id)] || item.name || String(item.id),
+                    })),
+            );
+            if (options.length > 1) {
+                setSourceOptions(options);
+            } else {
+                setSourceOptions(FALLBACK_SOURCE_OPTIONS);
+            }
+        }).catch(() => {
+            setSourceOptions(FALLBACK_SOURCE_OPTIONS);
+        });
         setSourceErrors([]);
         setSearched(false);
         setLoading(false);
@@ -185,10 +197,11 @@ export default function OnlineMusicModal({
             result = await api.musicOnlineDownload({
                 source: song.source,
                 onlineId: song.id,
+                ext: song.ext || '',
                 title: song.title,
                 artist: song.artist || '',
                 album: song.album || '',
-                quality,
+                quality: 'high',
                 folder: defaultFolder || '',
                 duration: song.duration || null,
             });
@@ -227,10 +240,11 @@ export default function OnlineMusicModal({
                 format: replaceTrack.format,
                 source: song.source,
                 onlineId: song.id,
+                ext: song.ext || '',
                 title: song.title || replaceTrack.title || '',
                 artist: song.artist || replaceTrack.artist || '',
                 album: song.album || replaceTrack.album || '',
-                quality,
+                quality: 'high',
                 duration: song.duration || replaceTrack.duration || null,
             });
             replaced = true;
@@ -365,7 +379,7 @@ export default function OnlineMusicModal({
                     </div>
                 ) : (
                     <p className="field-hint">
-                        聚合网易云音乐、QQ 音乐、酷我音乐在线搜索，下载为 MP3 格式保存到「{targetFolder}」并写入音频标签。
+                        通过音乐服务免费音源搜索，默认过滤翻唱/Live/伴奏等版本，优先下载 FLAC 无损保存到「{targetFolder}」并写入音频标签。
                     </p>
                 )}
 
@@ -405,7 +419,7 @@ export default function OnlineMusicModal({
                         }}
                         aria-label="音乐来源"
                     >
-                        {SOURCE_OPTIONS.map((option) => (
+                        {sourceOptions.map((option) => (
                             <ToggleButton
                                 key={option.value || 'all'}
                                 value={option.value || 'all'}
@@ -415,26 +429,9 @@ export default function OnlineMusicModal({
                             </ToggleButton>
                         ))}
                     </ToggleButtonGroup>
-                    <label className="online-quality">
-                        <span>下载音质（MP3）</span>
-                        <BackSelect
-                            className="jt-select online-quality-select"
-                            variant="outlined"
-                            size="small"
-                            value={quality}
-                            onChange={(event) => {
-                                const next = event.target.value;
-                                setQuality(next);
-                                api.cacheSet(MUSIC_ONLINE_QUALITY_CACHE, next).catch(() => {});
-                            }}
-                            disabled={!!busy}
-                            inputProps={{'aria-label': '下载音质'}}
-                        >
-                            {QUALITY_OPTIONS.map((option) => (
-                                <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>
-                            ))}
-                        </BackSelect>
-                    </label>
+                    <div className="online-quality">
+                        <span>下载音质：由音乐服务自动选择，优先无损 FLAC</span>
+                    </div>
                 </div>
 
                 {partialErrors ? (
@@ -511,6 +508,7 @@ export default function OnlineMusicModal({
                             song.artist || '未知歌手',
                             song.album,
                             Number(song.duration) > 0 ? formatDurationSeconds(song.duration) : '',
+                            song.quality,
                         ].filter(Boolean);
                         return (
                             <div

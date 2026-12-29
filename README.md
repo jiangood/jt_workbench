@@ -71,7 +71,7 @@ SYS_DATA_DIR=./data cargo run -p jt-server -- run-once reminderScan
   - 默认排除翻唱、Live、伴奏、钢琴版、串烧等版本（`includeCovers=true` 可关闭过滤）；`title`/`artist` 可选，用于精确匹配原唱。
   - 返回 `items[]`（含 `id` 下载令牌、`source`、`title`、`artist`、`album`、`duration`、`ext`、`lossless`、`bitrate`、`size`、`quality`）与 `errors[]`；无损结果排在前面。
 - `GET /api/v1/music/download?token=<items[].id>`：返回音频文件流（`Content-Disposition` 附带文件名），令牌有效期 30 分钟。
-- 无损来源说明：`hk0` 使用无需登录/Cookie 的免费公开音乐接口，直接返回 FLAC 直链（如晴天 24bit/44.1kHz FLAC）；`tunehub`、`gdstudio` 为 musicdl 免费聚合来源；`jamendo`、`ccmixter`、`opengameart`、`fma`、`wikimedia` 为完全免费 CC/开源音乐来源。可用 `JT_MUSIC_SOURCES` 指定默认来源别名，`JT_MUSICDL_PYTHON` 指定 Python 可执行文件。
+- 无损来源说明：`hk0` 使用无需登录/Cookie 的免费公开音乐接口，直接返回 FLAC 直链（如晴天 24bit/44.1kHz FLAC）；`tunehub`、`gdstudio` 为 musicdl 免费聚合来源；`jamendo`、`ccmixter`、`opengameart`、`fma`、`wikimedia` 为完全免费 CC/开源音乐来源。可用 `JT_MUSIC_SOURCES` 指定默认来源别名，`JT_MUSICDL_PYTHON` 指定 Python 可执行文件。客户端「在线音乐」搜索/下载已接入上述公开接口（使用客户端配置的服务端地址，默认 `https://jt.soulsoup.cn`），支持 FLAC 等无损格式并写入音频标签。
 
 ## 发布与运维
 

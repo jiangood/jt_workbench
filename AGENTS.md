@@ -37,7 +37,7 @@
 - **音乐播放引擎**：Windows 使用 libmpv（随安装包附带 LGPL `libmpv-2.dll`，支持 EQ/ReplayGain/WASAPI 独占），Android 使用 Media3 ExoPlayer 原生插件（不再打包 libmpv/FFmpeg，APK 更小；暂不支持均衡器与 ReplayGain，保持直通并在 UI 提示，冷门格式如 APE/WMA 可能不支持）；引擎不可用时回退 WebView HTMLAudio。
 - **听书朗读**：客户端听书统一使用系统 TTS（Android 原生 `TextToSpeech`，Windows 使用 WebView2 的 `window.speechSynthesis` 系统语音）。Android 由原生前台服务 `TtsService` 调系统语音引擎逐句队列朗读（保留通知栏/锁屏/定时关闭/暂停继续/后台播放，暂停后从当前句开头继续），并在启动时清理旧版离线模型目录；Windows 由前端 `SystemWebEngine` 调系统语音逐句朗读。音色列表来自系统语音设置，按句子切块高亮并支持切换音色与定时关闭，不提供独立播放页、语速调整与音量增强；不再下载或打包任何离线语音模型，也不再包含 MOSS 离线生成、云端预生成音频与预生成任务；历史 `moss-model-*` 与 `vits-model-*` GitHub Release 资产仍按约定保留不删除（`cleanup-releases.yml` 继续保留这两类 tag）。
 - **Android R8 混淆红线**：Release 启用了 R8，任何由 JNI/native 按固定类名、字段名、方法名访问的 Java/Kotlin 类必须在 `client/src-tauri/gen/android/app/proguard-rules.pro` 中显式 `-keep`，否则会正常编译但运行时在加载/推理瞬间闪退。当前听书已使用系统 `TextToSpeech`，不再依赖 sherpa-onnx/ONNX Runtime，保留此红线供后续新增原生依赖时检查并实测 Release APK。
-- 原生客户端依赖优先选择 star 多、维护活跃的组件；客户端业务数据请求不使用服务端 API（仅可选的配置中心同步经 Rust 侧调用 `/api/v1/config/baidu`、`/api/v1/status`，以及 Android 更新来源切换为国内服务器时的更新检查/APK 下载 `/downloads/android/*`）。设置页提供 Android 更新来源开关（GitHub / 国内服务器，持久化在客户端本机配置 `updateSource`，默认 GitHub）；`clients.yml` 发布 tag 时直接上传 APK 到服务端（可选 `vars.JT_SERVER_URL`，上传接口公开暂不鉴权）。
+- 原生客户端依赖优先选择 star 多、维护活跃的组件；客户端业务数据请求不使用服务端 API（在线音乐搜索/下载调用公开的 `/api/v1/music/*` 除外；另仅可选的配置中心同步经 Rust 侧调用 `/api/v1/config/baidu`、`/api/v1/status`，以及 Android 更新来源切换为国内服务器时的更新检查/APK 下载 `/downloads/android/*`）。设置页提供 Android 更新来源开关（GitHub / 国内服务器，持久化在客户端本机配置 `updateSource`，默认 GitHub）；`clients.yml` 发布 tag 时直接上传 APK 到服务端（可选 `vars.JT_SERVER_URL`，上传接口公开暂不鉴权）。
 - **编码红线**：改文件一律使用 UTF-8；避免使用会破坏编码的 PowerShell 重定向/读写方式，优先用编辑工具或 Node 脚本。
 
 ## 发布与运维

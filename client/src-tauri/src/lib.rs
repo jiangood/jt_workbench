@@ -218,6 +218,7 @@ pub fn run() {
             music::music_get_tags,
             music::music_update_tags,
             music::music_online_search,
+            music::music_online_sources,
             music::music_online_download,
             music::music_online_replace,
             music_service::music_service_sync,

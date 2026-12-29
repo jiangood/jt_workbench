@@ -3385,9 +3385,11 @@ impl Drop for PreparedOnlineAudio {
 async fn prepare_online_audio(
     app: &AppHandle,
     task: &BackgroundTask,
+    base_url: &str,
     source: &str,
     online_id: &str,
     quality: &str,
+    ext: Option<&str>,
     expected_duration: Option<i64>,
     title: &str,
     artist: Option<&str>,
@@ -3400,11 +3402,11 @@ async fn prepare_online_audio(
     if task.progress(Some(0), "正在解析在线音源…").await {
         return Err("已取消下载".into());
     }
-    let resolved = music_online::resolve_audio(source, online_id, quality).await?;
+    let resolved = music_online::resolve_audio(base_url, source, online_id, quality, ext).await?;
     let ext = resolved.format.trim().to_ascii_lowercase();
-    if !is_audio_ext(&ext) || ext != "mp3" {
+    if !is_audio_ext(&ext) {
         return Err(format!(
-            "仅支持下载 MP3 格式音频（当前音源返回 {}）",
+            "当前音源返回不支持的音频格式（{}）",
             ext.to_uppercase()
         ));
     }
@@ -3476,18 +3478,6 @@ async fn prepare_online_audio(
             return Err("下载的文件不是有效音频文件".into());
         }
     };
-    let codec = probe
-        .audio_quality
-        .as_ref()
-        .map(|quality| quality.codec.as_str())
-        .unwrap_or("");
-    if !codec.eq_ignore_ascii_case("MP3") {
-        let _ = fs::remove_file(&temp);
-        return Err(format!(
-            "下载的音频不是 MP3 格式（实际为 {}），已终止",
-            if codec.is_empty() { "未知格式" } else { codec }
-        ));
-    }
     if online_audio_looks_like_preview(probe.duration, expected_duration) {
         let actual = probe.duration.unwrap_or(0);
         let expected = expected_duration.unwrap_or(0);
@@ -3642,12 +3632,16 @@ async fn save_online_audio(
 
 #[tauri::command]
 pub async fn music_online_search(
+    app: AppHandle,
     keyword: String,
     source: Option<String>,
     title: Option<String>,
     artist: Option<String>,
 ) -> Result<Value, String> {
+    let cfg = store::load_config(&app).unwrap_or_default();
+    let base_url = store::effective_server_url(&cfg);
     let result = music_online::search_songs(
+        &base_url,
         &keyword,
         source.as_deref().unwrap_or(""),
         15,
@@ -3656,6 +3650,13 @@ pub async fn music_online_search(
     )
     .await?;
     serde_json::to_value(result).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn music_online_sources(app: AppHandle) -> Result<Value, String> {
+    let cfg = store::load_config(&app).unwrap_or_default();
+    let base_url = store::effective_server_url(&cfg);
+    music_online::fetch_sources(&base_url).await
 }
 
 #[tauri::command]
@@ -3670,6 +3671,7 @@ pub async fn music_online_download(
     quality: Option<String>,
     folder: Option<String>,
     duration: Option<i64>,
+    ext: Option<String>,
 ) -> Result<Value, String> {
     let cfg = baidu::ensure_config(&app, false)?;
     let source = source.trim().to_ascii_lowercase();
@@ -3683,7 +3685,13 @@ pub async fn music_online_download(
     let album_clean = album.as_deref().and_then(clean_meta_text_str);
     let quality = normalize_online_quality(quality.as_deref());
     let expected_duration = duration.filter(|value| *value > 0);
+    let ext_clean = ext
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
     let folder = normalize_online_folder(folder.as_deref())?;
+    let base_url = store::effective_server_url(&cfg);
     let task = BackgroundTask::start(
         "music-online",
         &format!("在线下载 {}", title_clean),
@@ -3695,9 +3703,11 @@ pub async fn music_online_download(
         let prepared = prepare_online_audio(
             &app,
             &task,
+            &base_url,
             &source,
             &online_id,
             quality,
+            ext_clean.as_deref(),
             expected_duration,
             &title_clean,
             artist_clean.as_deref(),
@@ -3760,6 +3770,7 @@ pub async fn music_online_replace(
     album: Option<String>,
     quality: Option<String>,
     duration: Option<i64>,
+    ext: Option<String>,
 ) -> Result<Value, String> {
     let (old_id, _old_ext) =
         validate_track_request(&track_id, &path, &version, format.as_deref())?;
@@ -3788,6 +3799,12 @@ pub async fn music_online_replace(
     let album_clean = album.as_deref().and_then(clean_meta_text_str);
     let quality = normalize_online_quality(quality.as_deref());
     let expected_duration = duration.filter(|value| *value > 0);
+    let ext_clean = ext
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let base_url = store::effective_server_url(&cfg);
     let task = BackgroundTask::start(
         "music-online",
         &format!("在线替换 {}", title_clean),
@@ -3799,9 +3816,11 @@ pub async fn music_online_replace(
         let prepared = prepare_online_audio(
             &app,
             &task,
+            &base_url,
             &source,
             &online_id,
             quality,
+            ext_clean.as_deref(),
             expected_duration,
             &title_clean,
             artist_clean.as_deref(),

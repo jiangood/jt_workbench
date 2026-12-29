@@ -117,6 +117,7 @@ export const api = {
         invoke('music_auto_lyrics', {id: id || null, overwrite: !!overwrite}),
     musicAutoMetadata: (id, overwrite = false, writeLyrics = true) =>
         invoke('music_auto_metadata', {id: id || null, overwrite: !!overwrite, writeLyrics: !!writeLyrics}),
+    musicOnlineSources: () => invoke('music_online_sources'),
     musicOnlineSearch: (keyword, source = '', title = '', artist = '') =>
         invoke('music_online_search', {
             keyword,
@@ -124,10 +125,11 @@ export const api = {
             title: title || null,
             artist: artist || null,
         }),
-    musicOnlineDownload: ({source, onlineId, title, artist, album, quality, folder, duration}) =>
+    musicOnlineDownload: ({source, onlineId, ext, title, artist, album, quality, folder, duration}) =>
         invoke('music_online_download', {
             source,
             onlineId,
+            ext: ext || null,
             title,
             artist: artist || null,
             album: album || null,
@@ -136,7 +138,7 @@ export const api = {
             duration: Number(duration) > 0 ? Number(duration) : null,
         }),
     musicOnlineReplace: ({
-        trackId, path, version, format, source, onlineId, title, artist, album, quality, duration,
+        trackId, path, version, format, source, onlineId, ext, title, artist, album, quality, duration,
     }) =>
         invoke('music_online_replace', {
             trackId,
@@ -145,6 +147,7 @@ export const api = {
             format: format || null,
             source,
             onlineId,
+            ext: ext || null,
             title: title || null,
             artist: artist || null,
             album: album || null,

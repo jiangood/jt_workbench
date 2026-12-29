@@ -819,6 +819,8 @@ pub struct OnlineSong {
     pub quality: Option<String>,
     pub cover: Option<String>,
     pub paid: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ext: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -860,7 +862,7 @@ fn download_client() -> &'static reqwest::Client {
     CLIENT.get_or_init(|| {
         crate::http::client_builder(ONLINE_USER_AGENT)
             .connect_timeout(Duration::from_secs(20))
-            .timeout(Duration::from_secs(300))
+            .timeout(Duration::from_secs(900))
             .build()
             .expect("build download client")
     })
@@ -1235,6 +1237,7 @@ async fn search_netease_songs(keyword: &str, limit: usize) -> Result<Vec<OnlineS
             quality,
             cover: None,
             paid,
+            ext: None,
         });
     }
     out.truncate(limit);
@@ -1388,6 +1391,7 @@ async fn search_qq_songs_direct(keyword: &str, limit: usize) -> Result<Vec<Onlin
             quality,
             cover,
             paid,
+            ext: None,
         });
     }
     out.truncate(limit);
@@ -1468,6 +1472,7 @@ async fn search_qq_songs(keyword: &str, limit: usize) -> Result<Vec<OnlineSong>,
             quality,
             cover,
             paid: false,
+            ext: None,
         });
     }
     out.truncate(limit);
@@ -1548,6 +1553,7 @@ async fn search_kuwo_songs(keyword: &str, limit: usize) -> Result<Vec<OnlineSong
             quality,
             cover: None,
             paid,
+            ext: None,
         });
     }
     out.truncate(limit);
@@ -1560,6 +1566,7 @@ fn source_label(source: &str) -> &'static str {
         "qq" => "QQ 音乐",
         "kuwo" => "酷我音乐",
         "kugou" => "酷狗音乐",
+        "server" => "音乐服务",
         _ => "音乐来源",
     }
 }
@@ -1618,6 +1625,7 @@ fn parse_kugou_song(song: &Value) -> Option<OnlineSong> {
         quality,
         cover: None,
         paid: kugou_song_is_paid(song),
+        ext: None,
     })
 }
 
@@ -1651,21 +1659,149 @@ async fn search_kugou_songs(keyword: &str, limit: usize) -> Result<Vec<OnlineSon
     Ok(out)
 }
 
-pub async fn search_songs(
+fn server_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        crate::http::client_builder(ONLINE_USER_AGENT)
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(135))
+            .build()
+            .expect("build server client")
+    })
+}
+
+fn server_base_url(base_url: &str) -> Result<&str, String> {
+    let base = base_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err("服务端地址未配置".into());
+    }
+    Ok(base)
+}
+
+fn parse_server_search_payload(payload: &Value, limit: usize) -> OnlineSearchResult {
+    let mut items = Vec::new();
+    if let Some(list) = payload.get("items").and_then(Value::as_array) {
+        for item in list {
+            if items.len() >= limit {
+                break;
+            }
+            let Some(id) = value_text(item.get("id")) else {
+                continue;
+            };
+            let Some(title) = value_text(item.get("title")) else {
+                continue;
+            };
+            if id.is_empty() || title.is_empty() {
+                continue;
+            }
+            let source = value_text(item.get("source")).unwrap_or_else(|| "server".into());
+            let ext = value_text(item.get("ext")).map(|value| value.to_ascii_lowercase());
+            let mut quality = value_text(item.get("quality"));
+            if quality.is_none() {
+                quality = match ext.as_deref() {
+                    Some("flac") => Some("FLAC 无损".into()),
+                    Some("wav") => Some("WAV 无损".into()),
+                    Some("mp3") => Some("MP3".into()),
+                    _ => None,
+                };
+            }
+            items.push(OnlineSong {
+                source,
+                id,
+                title,
+                artist: value_text(item.get("artist")),
+                album: value_text(item.get("album")),
+                duration: duration_seconds(item.get("duration")),
+                quality,
+                cover: value_text(item.get("cover")),
+                paid: false,
+                ext,
+            });
+        }
+    }
+    let errors = payload
+        .get("errors")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|item| {
+                    let source = value_text(item.get("source")).unwrap_or_else(|| "server".into());
+                    let message =
+                        value_text(item.get("message")).unwrap_or_else(|| "搜索失败".into());
+                    Some(OnlineSourceError { source, message })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    OnlineSearchResult { items, errors }
+}
+
+async fn server_search(
+    base_url: &str,
     keyword: &str,
     source: &str,
-    per_source_limit: usize,
+    limit: usize,
     focus_title: Option<&str>,
     focus_artist: Option<&str>,
 ) -> Result<OnlineSearchResult, String> {
-    let keyword = keyword.trim();
-    if keyword.is_empty() {
-        return Err("请输入搜索关键词".into());
+    let base = server_base_url(base_url)?;
+    let mut params: Vec<(&str, String)> = vec![
+        ("keyword", keyword.to_string()),
+        ("limit", limit.to_string()),
+    ];
+    if !source.trim().is_empty() {
+        params.push(("sources", source.trim().to_string()));
     }
-    let limit = per_source_limit.clamp(1, 30);
-    let source = source.trim().to_ascii_lowercase();
-    let providers: Vec<&str> = match source.as_str() {
-        "netease" | "qq" | "kuwo" | "kugou" => vec![source.as_str()],
+    if let Some(title) = focus_title.map(str::trim).filter(|value| !value.is_empty()) {
+        params.push(("title", title.to_string()));
+    }
+    if let Some(artist) = focus_artist.map(str::trim).filter(|value| !value.is_empty()) {
+        params.push(("artist", artist.to_string()));
+    }
+    let resp = server_client()
+        .get(format!("{base}/api/v1/music/search"))
+        .query(&params)
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|_| "在线搜索失败：无法连接音乐服务".to_string())?;
+    let status = resp.status().as_u16();
+    let payload: Value = resp.json().await.unwrap_or(Value::Null);
+    if status >= 400 {
+        let detail = value_text(payload.get("error"))
+            .unwrap_or_else(|| format!("HTTP {status}"));
+        return Err(format!("在线搜索失败：{detail}"));
+    }
+    Ok(parse_server_search_payload(&payload, limit))
+}
+
+pub async fn fetch_sources(base_url: &str) -> Result<Value, String> {
+    let base = server_base_url(base_url)?;
+    let resp = server_client()
+        .get(format!("{base}/api/v1/music/sources"))
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|_| "获取音乐来源失败：无法连接音乐服务".to_string())?;
+    let status = resp.status().as_u16();
+    let payload: Value = resp.json().await.unwrap_or(Value::Null);
+    if status >= 400 {
+        let detail = value_text(payload.get("error"))
+            .unwrap_or_else(|| format!("HTTP {status}"));
+        return Err(format!("获取音乐来源失败：{detail}"));
+    }
+    Ok(payload)
+}
+
+async fn legacy_search_songs(
+    keyword: &str,
+    source: &str,
+    limit: usize,
+    focus_title: Option<&str>,
+    focus_artist: Option<&str>,
+) -> Result<OnlineSearchResult, String> {
+    let providers: Vec<&str> = match source {
+        "netease" | "qq" | "kuwo" | "kugou" => vec![source],
         _ => vec!["netease", "qq", "kuwo", "kugou"],
     };
     let mut items: Vec<OnlineSong> = Vec::new();
@@ -1726,6 +1862,47 @@ pub async fn search_songs(
         return Err(format!("在线搜索失败：{detail}"));
     }
     Ok(OnlineSearchResult { items, errors })
+}
+
+pub async fn search_songs(
+    base_url: &str,
+    keyword: &str,
+    source: &str,
+    per_source_limit: usize,
+    focus_title: Option<&str>,
+    focus_artist: Option<&str>,
+) -> Result<OnlineSearchResult, String> {
+    let keyword = keyword.trim();
+    if keyword.is_empty() {
+        return Err("请输入搜索关键词".into());
+    }
+    let limit = per_source_limit.clamp(1, 30);
+    let source = source.trim().to_ascii_lowercase();
+    if matches!(source.as_str(), "netease" | "qq" | "kuwo" | "kugou") {
+        return legacy_search_songs(keyword, &source, limit, focus_title, focus_artist).await;
+    }
+    match server_search(base_url, keyword, &source, limit, focus_title, focus_artist).await {
+        Ok(result) => Ok(result),
+        Err(server_err) => {
+            if source.is_empty() {
+                match legacy_search_songs(keyword, "", limit, focus_title, focus_artist).await {
+                    Ok(mut result) => {
+                        result.errors.insert(
+                            0,
+                            OnlineSourceError {
+                                source: "server".into(),
+                                message: format!("{server_err}，已切换备用音源"),
+                            },
+                        );
+                        Ok(result)
+                    }
+                    Err(_) => Err(server_err),
+                }
+            } else {
+                Err(server_err)
+            }
+        }
+    }
 }
 
 fn extension_from_url(url: &str) -> Option<String> {
@@ -2328,10 +2505,45 @@ async fn resolve_kugou_audio(id: &str, _quality: &str) -> Result<ResolvedAudio, 
     })
 }
 
+fn server_audio_format(ext: Option<&str>) -> String {
+    let ext = ext
+        .map(|value| value.trim().trim_start_matches('.').to_ascii_lowercase())
+        .unwrap_or_default();
+    if matches!(
+        ext.as_str(),
+        "mp3" | "flac" | "wav" | "m4a" | "aac" | "ogg" | "opus" | "aiff" | "aif" | "ape"
+    ) {
+        ext
+    } else {
+        "flac".to_string()
+    }
+}
+
+fn server_audio_quality(ext: &str) -> Option<String> {
+    match ext {
+        "flac" => Some("FLAC 无损".into()),
+        "wav" => Some("WAV 无损".into()),
+        "ape" => Some("APE 无损".into()),
+        "aiff" | "aif" => Some("AIFF 无损".into()),
+        _ => None,
+    }
+}
+
+fn server_download_url(base_url: &str, token: &str) -> Result<String, String> {
+    let base = server_base_url(base_url)?;
+    let token = token.trim();
+    if token.is_empty() || !token.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("在线歌曲令牌无效".into());
+    }
+    Ok(format!("{base}/api/v1/music/download?token={token}"))
+}
+
 pub async fn resolve_audio(
+    base_url: &str,
     source: &str,
     id: &str,
     quality: &str,
+    ext: Option<&str>,
 ) -> Result<ResolvedAudio, String> {
     let id = id.trim();
     if id.is_empty() {
@@ -2342,7 +2554,16 @@ pub async fn resolve_audio(
         "qq" => resolve_qq_audio(id, quality).await,
         "kuwo" => resolve_kuwo_audio(id, quality).await,
         "kugou" => resolve_kugou_audio(id, quality).await,
-        _ => Err("不支持的在线音乐来源".into()),
+        _ => {
+            let format = server_audio_format(ext);
+            Ok(ResolvedAudio {
+                url: server_download_url(base_url, id)?,
+                quality: server_audio_quality(&format),
+                format,
+                bitrate: None,
+                size: None,
+            })
+        }
     }
 }
 
@@ -2630,5 +2851,47 @@ mod tests {
         );
         let json = serde_json::json!({"code": 0, "data": {}});
         assert_eq!(payload_error_text(&json), None);
+    }
+
+    #[test]
+    fn server_search_payload_is_parsed() {
+        let payload = serde_json::json!({
+            "items": [{
+                "id": "0123456789abcdef0123456789abcdef",
+                "source": "hk0",
+                "title": "晴天",
+                "artist": "周杰伦",
+                "album": "叶惠美",
+                "duration": 269,
+                "ext": "flac",
+                "quality": "FLAC 无损"
+            }],
+            "errors": [{"source": "tunehub", "message": "超时"}]
+        });
+        let result = parse_server_search_payload(&payload, 10);
+        assert_eq!(result.items.len(), 1);
+        let song = &result.items[0];
+        assert_eq!(song.source, "hk0");
+        assert_eq!(song.id, "0123456789abcdef0123456789abcdef");
+        assert_eq!(song.title, "晴天");
+        assert_eq!(song.artist.as_deref(), Some("周杰伦"));
+        assert_eq!(song.ext.as_deref(), Some("flac"));
+        assert_eq!(song.quality.as_deref(), Some("FLAC 无损"));
+        assert!(!song.paid);
+        assert_eq!(result.errors.len(), 1);
+        assert_eq!(result.errors[0].source, "tunehub");
+    }
+
+    #[test]
+    fn server_download_url_and_format_helpers_work() {
+        assert_eq!(
+            server_download_url("https://jt.soulsoup.cn/", "abc123").unwrap(),
+            "https://jt.soulsoup.cn/api/v1/music/download?token=abc123"
+        );
+        assert!(server_download_url("", "abc123").is_err());
+        assert!(server_download_url("https://jt.soulsoup.cn", "../bad").is_err());
+        assert_eq!(server_audio_format(Some("FLAC")), "flac");
+        assert_eq!(server_audio_format(Some("unknown")), "flac");
+        assert_eq!(server_audio_quality("flac").as_deref(), Some("FLAC 无损"));
     }
 }
