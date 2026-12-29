@@ -959,7 +959,13 @@ export class Paginator extends HTMLElement {
 
         const index = this.#index
         const detail = { reason, range, index }
-        if (this.scrolled) detail.fraction = this.start / this.viewSize
+        if (this.scrolled) {
+            detail.fraction = this.viewSize > 0 ? this.start / this.viewSize : 0
+            // 把当前视口占比作为页内 fraction，保证滚动到底时 section progress 能到 100%
+            detail.size = this.viewSize > 0
+                ? Math.max(0, Math.min(1 - detail.fraction, this.size / this.viewSize))
+                : 0
+        }
         else if (this.pages > 0) {
             const { page, pages } = this
             this.#header.style.visibility = page > 1 ? 'visible' : 'hidden'
@@ -1002,6 +1008,7 @@ export class Paginator extends HTMLElement {
         return index >= 0 && index <= this.sections.length - 1
     }
     async #goTo({ index, anchor, select}) {
+        if (!this.#canGoToIndex(index)) return
         if (index === this.#index) await this.#display({ index, anchor, select })
         else {
             const oldIndex = this.#index
@@ -1010,13 +1017,15 @@ export class Paginator extends HTMLElement {
                 this.setStyles(this.#styles)
                 this.dispatchEvent(new CustomEvent('load', { detail }))
             }
-            await this.#display(Promise.resolve(this.sections[index].load())
-                .then(src => ({ index, src, anchor, onLoad, select }))
-                .catch(e => {
-                    console.warn(e)
-                    console.warn(new Error(`Failed to load section ${index}`))
-                    return {}
-                }))
+            let src
+            try {
+                src = await this.sections[index].load()
+            } catch (e) {
+                console.warn(e)
+                console.warn(new Error(`Failed to load section ${index}`))
+                return
+            }
+            await this.#display({ index, src, anchor, onLoad, select })
         }
     }
     async goTo(target) {
@@ -1060,14 +1069,19 @@ export class Paginator extends HTMLElement {
     async #turnPage(dir, distance) {
         if (this.#locked) return
         this.#locked = true
-        const prev = dir === -1
-        const shouldGo = await (prev ? this.#scrollPrev(distance) : this.#scrollNext(distance))
-        if (shouldGo) await this.#goTo({
-            index: this.#adjacentIndex(dir),
-            anchor: prev ? () => 1 : () => 0,
-        })
-        if (shouldGo || !this.hasAttribute('animated')) await wait(100)
-        this.#locked = false
+        try {
+            const prev = dir === -1
+            const shouldGo = await (prev ? this.#scrollPrev(distance) : this.#scrollNext(distance))
+            const nextIndex = shouldGo ? this.#adjacentIndex(dir) : null
+            // scrolled 模式在全书首尾也会返回 true，必须确认存在相邻章节再跳转
+            if (shouldGo && this.#canGoToIndex(nextIndex)) await this.#goTo({
+                index: nextIndex,
+                anchor: prev ? () => 1 : () => 0,
+            })
+            if (shouldGo || !this.hasAttribute('animated')) await wait(100)
+        } finally {
+            this.#locked = false
+        }
     }
     prev(distance) {
         return this.#turnPage(-1, distance)

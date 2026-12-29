@@ -445,6 +445,41 @@ export function createPdfStage(host, options = {}) {
         return scrollToPage(page, opts.emit !== false);
     }
 
+    /**
+     * 翻页按钮：连续滚动下当前页未看完时先滚完当前页剩余部分；
+     * 到达页顶/页底边界时不再重置到当前页顶部。
+     */
+    function stepPage(dir) {
+        if (!doc || !host) return currentPage;
+        const entry = entries.get(currentPage);
+        const rect = host.getBoundingClientRect();
+        if (dir > 0) {
+            if (entry) {
+                const slotRect = entry.slot.getBoundingClientRect();
+                const viewportBottom = rect.top + host.clientHeight;
+                if (slotRect.bottom > viewportBottom + 1) {
+                    const slotBottom = slotRect.bottom - rect.top + host.scrollTop;
+                    const alignBottom = slotBottom - host.clientHeight + 16;
+                    const maxStep = host.scrollTop + Math.max(120, host.clientHeight * 0.88);
+                    host.scrollTop = Math.max(host.scrollTop + 1, Math.min(alignBottom, maxStep));
+                    return currentPage;
+                }
+            }
+            if (currentPage >= (doc.numPages || 1)) return currentPage;
+            return scrollToPage(currentPage + 1, true);
+        }
+        if (entry) {
+            const slotRect = entry.slot.getBoundingClientRect();
+            if (slotRect.top - rect.top < -4) {
+                const slotTop = slotRect.top - rect.top + host.scrollTop;
+                host.scrollTop = Math.max(0, slotTop - 8);
+                return currentPage;
+            }
+        }
+        if (currentPage <= 1) return currentPage;
+        return scrollToPage(currentPage - 1, true);
+    }
+
     function clear() {
         session += 1;
         clearTimer();
@@ -553,6 +588,7 @@ export function createPdfStage(host, options = {}) {
         setZoom,
         setCompact,
         goToPage,
+        stepPage,
         captureAnchor,
         getFit: () => fit,
         getZoom: () => zoom,

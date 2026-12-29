@@ -314,6 +314,7 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
     const lastReportRef = useRef({cfi: '', progress: -1, ts: 0});
     const hasRelocatedRef = useRef(false);
     const zoneHandlerRef = useRef(null);
+    const keyHandlerRef = useRef(null);
     const progressRef = useRef(safeProgress(book?.progress));
     const mountedRef = useRef(true);
     const speech = useSpeechPlayer();
@@ -494,10 +495,17 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
                             const selection = doc.defaultView?.getSelection?.()?.toString?.();
                             if (selection && selection.trim()) return;
                             const width = doc.documentElement?.clientWidth || doc.defaultView?.innerWidth || window.innerWidth;
-                            const x = event.clientX;
+                            // 分页模式下 iframe 宽度是整章展开宽度，clientX 是整章坐标；
+                            // 对页宽（含双栏 spread）取模，换算成当前页内坐标后再判断左右区域。
+                            const rawX = Number(event.clientX) || 0;
+                            const x = width > 0 ? ((rawX % width) + width) % width : rawX;
                             if (x < width * 0.28) zoneHandlerRef.current?.('left');
                             else if (x > width * 0.72) zoneHandlerRef.current?.('right');
                             else zoneHandlerRef.current?.('center');
+                        }, {signal: ac.signal});
+                        doc?.addEventListener('keydown', (event) => {
+                            if (cancelled) return;
+                            keyHandlerRef.current?.(event);
                         }, {signal: ac.signal});
                     } catch {
                         /* 个别环境不支持信号清理：旧文档销毁后监听自然失效 */
@@ -557,8 +565,12 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
     }, [isEpub, book?.id, book?.version, reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // EPUB navigation
-    const epubPrev = useCallback(() => { try { viewRef.current?.prev?.(); } catch {} }, []);
-    const epubNext = useCallback(() => { try { viewRef.current?.next?.(); } catch {} }, []);
+    const epubPrev = useCallback(() => {
+        try { return Promise.resolve(viewRef.current?.prev?.()).catch(() => {}); } catch { /* ignore */ }
+    }, []);
+    const epubNext = useCallback(() => {
+        try { return Promise.resolve(viewRef.current?.next?.()).catch(() => {}); } catch { /* ignore */ }
+    }, []);
     const epubGoTo = useCallback(async (href) => {
         if (!href) return;
         try { await viewRef.current?.goTo?.(href); setTocOpen(false); } catch {}
@@ -1033,18 +1045,24 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
 
     const goPrev = useCallback(() => {
         if (isEpub) return epubPrev();
-        if (isPdf) return pdfGoToPage((pdfPage || 1) - 1);
-    }, [isEpub, isPdf, epubPrev, pdfGoToPage, pdfPage]);
+        if (isPdf) return pdfStageRef.current?.stepPage?.(-1);
+    }, [isEpub, isPdf, epubPrev]);
 
     const goNext = useCallback(() => {
         if (isEpub) return epubNext();
-        if (isPdf) return pdfGoToPage((pdfPage || 1) + 1);
-    }, [isEpub, isPdf, epubNext, pdfGoToPage, pdfPage]);
+        if (isPdf) return pdfStageRef.current?.stepPage?.(1);
+    }, [isEpub, isPdf, epubNext]);
 
     zoneHandlerRef.current = (zone) => {
         // 不提供全屏沉浸模式：中间区域不做处理，保留顶栏/底栏
-        if (zone === 'left') goPrev();
-        else if (zone === 'right') goNext();
+        const rtl = isEpub && epubBookRef.current?.dir === 'rtl';
+        if (zone === 'left') {
+            if (rtl) goNext();
+            else goPrev();
+        } else if (zone === 'right') {
+            if (rtl) goPrev();
+            else goNext();
+        }
     };
 
     const onProgressSlider = useCallback((_, value) => {
@@ -1060,15 +1078,27 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
     // Keyboard navigation (Readest-like)
     useEffect(() => {
         const onKeyDown = (e) => {
-            if (settingsOpen || tocOpen) return;
+            if (settingsOpen || tocOpen || loading || error) return;
+            if (e.ctrlKey || e.metaKey || e.altKey) return;
             const tag = (e.target?.tagName || '').toLowerCase();
             if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
-            if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); goPrev(); }
-            else if (e.key === 'ArrowRight' || e.key === 'PageDown' || (e.key === ' ' && !e.shiftKey)) { e.preventDefault(); goNext(); }
+            const rtl = isEpub && epubBookRef.current?.dir === 'rtl';
+            if (e.key === 'ArrowLeft') {
+                e.preventDefault();
+                if (rtl) goNext(); else goPrev();
+            } else if (e.key === 'ArrowRight') {
+                e.preventDefault();
+                if (rtl) goPrev(); else goNext();
+            } else if (e.key === 'PageUp') { e.preventDefault(); goPrev(); }
+            else if (e.key === 'PageDown' || (e.key === ' ' && !e.shiftKey)) { e.preventDefault(); goNext(); }
         };
+        keyHandlerRef.current = onKeyDown;
         window.addEventListener('keydown', onKeyDown);
-        return () => window.removeEventListener('keydown', onKeyDown);
-    }, [goPrev, goNext, settingsOpen, tocOpen]);
+        return () => {
+            window.removeEventListener('keydown', onKeyDown);
+            if (keyHandlerRef.current === onKeyDown) keyHandlerRef.current = null;
+        };
+    }, [goPrev, goNext, settingsOpen, tocOpen, loading, error, isEpub]);
 
     const progressLabel = isPdf && pdfNumPages
         ? `${pdfPage} / ${pdfNumPages}`
