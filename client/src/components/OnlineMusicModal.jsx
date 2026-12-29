@@ -32,8 +32,6 @@ const SOURCE_LABELS = {
 const FALLBACK_SOURCE_OPTIONS = [
     {value: '', label: '全部来源'},
     {value: 'hk0', label: 'HK0 无损'},
-    {value: 'tunehub', label: 'TuneHub'},
-    {value: 'gdstudio', label: 'GD 音乐台'},
 ];
 
 function sourceLabel(value) {

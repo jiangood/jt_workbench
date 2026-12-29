@@ -43,57 +43,9 @@ const SOURCE_DEFS: &[SourceDef] = &[
         label: "HK0 免费无损 API",
         description: "免费公开音乐接口（无需登录/Cookie），支持 FLAC 无损直链",
     },
-    SourceDef {
-        alias: "tunehub",
-        class_name: "TuneHubMusicClient",
-        label: "TuneHub 音乐",
-        description: "免费音乐聚合解析，优先无损 FLAC/24bit",
-    },
-    SourceDef {
-        alias: "gdstudio",
-        class_name: "GDStudioMusicClient",
-        label: "GD 音乐台",
-        description: "免费音乐聚合解析，优先最高音质无损",
-    },
-    SourceDef {
-        alias: "xiaobai",
-        class_name: "XiaoBaiMusicClient",
-        label: "小白音乐",
-        description: "免费音乐聚合解析，支持无损直链",
-    },
-    SourceDef {
-        alias: "jamendo",
-        class_name: "JamendoMusicClient",
-        label: "Jamendo",
-        description: "完全免费 CC 授权音乐，优先无损 FLAC",
-    },
-    SourceDef {
-        alias: "ccmixter",
-        class_name: "CCMixterMusicClient",
-        label: "ccMixter",
-        description: "完全免费 CC 授权混音社区，支持无损 FLAC",
-    },
-    SourceDef {
-        alias: "opengameart",
-        class_name: "OpenGameArtMusicClient",
-        label: "OpenGameArt",
-        description: "免费开源游戏/背景音乐，优先无损 FLAC/WAV",
-    },
-    SourceDef {
-        alias: "fma",
-        class_name: "FMAMusicClient",
-        label: "Free Music Archive",
-        description: "免费 CC 授权音乐库，优先无损 FLAC",
-    },
-    SourceDef {
-        alias: "wikimedia",
-        class_name: "WikimediaCommonsMusicClient",
-        label: "维基共享资源",
-        description: "自由版权音频资源，优先无损 FLAC/OGG",
-    },
 ];
 
-const DEFAULT_SOURCE_ALIASES: &[&str] = &["hk0", "tunehub", "gdstudio"];
+const DEFAULT_SOURCE_ALIASES: &[&str] = &["hk0"];
 
 #[derive(Clone)]
 pub struct MusicCacheEntry {
@@ -907,10 +859,10 @@ mod tests {
 
     #[test]
     fn source_list_accepts_alias_and_class_name() {
-        let defs = parse_source_list("tunehub, JamendoMusicClient, tunehub").unwrap();
-        assert_eq!(defs.len(), 2);
-        assert_eq!(defs[0].alias, "tunehub");
-        assert_eq!(defs[1].alias, "jamendo");
+        let defs = parse_source_list("hk0, Hk0MusicClient, hk0").unwrap();
+        assert_eq!(defs.len(), 1);
+        assert_eq!(defs[0].alias, "hk0");
+        assert!(parse_source_list("tunehub").is_err());
         assert!(parse_source_list("netease").is_err());
     }
 
