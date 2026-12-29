@@ -261,7 +261,7 @@ function AppearancePanel({prefs, onChange, onClose, isPdf, pdfZoom, onPdfZoomCha
             </div>
 
             <div className="reader-setting-actions">
-                <Button size="small" color="inherit" onClick={() => onChange({...DEFAULT_READER_PREFS, flow: prefs.flow || 'paginated'})}>恢复默认</Button>
+                <Button size="small" color="inherit" onClick={() => onChange({...DEFAULT_READER_PREFS, flow: 'scrolled'})}>恢复默认</Button>
             </div>
         </div>
     );
@@ -275,11 +275,12 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
         try {
             const raw = localStorage.getItem(READER_PREFS_CACHE);
             const base = raw ? normalizeReaderPrefs(JSON.parse(raw)) : DEFAULT_READER_PREFS;
-            // flow is a local UI pref (not in normalizeReaderPrefs legacy); default paginated like Readest
-            const flow = raw ? (JSON.parse(raw)?.flow === 'scrolled' ? 'scrolled' : 'paginated') : 'paginated';
+            // flow 默认上下滚动；旧版曾默认分页，首次升级时统一迁移为滚动，之后尊重用户手动选择
+            const cached = raw ? JSON.parse(raw) : null;
+            const flow = cached?.flowDefaultScrolled && cached.flow === 'paginated' ? 'paginated' : 'scrolled';
             return {...base, flow};
         } catch {
-            return {...DEFAULT_READER_PREFS, flow: 'paginated'};
+            return {...DEFAULT_READER_PREFS, flow: 'scrolled'};
         }
     });
     const prefsRef = useRef(prefs);
@@ -287,7 +288,8 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
     const persistPrefs = useCallback((next) => {
         const normalized = {
             ...normalizeReaderPrefs(next),
-            flow: next?.flow === 'scrolled' ? 'scrolled' : 'paginated',
+            flow: next?.flow === 'paginated' ? 'paginated' : 'scrolled',
+            flowDefaultScrolled: true,
             pdfFit: next?.pdfFit === 'page' ? 'page' : 'width',
         };
         setPrefs(normalized);
@@ -1104,7 +1106,7 @@ export default function BookReader({book, onProgress, onClose, onCacheUpdated}) 
         ? `${pdfPage} / ${pdfNumPages}`
         : `${progress}%`;
 
-    const flow = prefs.flow || 'paginated';
+    const flow = prefs.flow || 'scrolled';
 
     const content = (
         <div
