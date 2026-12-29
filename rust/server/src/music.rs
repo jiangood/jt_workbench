@@ -35,70 +35,10 @@ struct SourceDef {
 
 const SOURCE_DEFS: &[SourceDef] = &[
     SourceDef {
-        alias: "gequbao",
-        class_name: "GequbaoMusicClient",
-        label: "歌曲宝",
-        description: "免费中文音乐站点，配置夸克 Cookie 后可下无损 FLAC",
-    },
-    SourceDef {
-        alias: "gequhai",
-        class_name: "GequhaiMusicClient",
-        label: "歌曲海",
-        description: "免费中文音乐站点，配置夸克 Cookie 后可下无损 FLAC",
-    },
-    SourceDef {
-        alias: "gequke",
-        class_name: "GequkeMusicClient",
-        label: "歌曲客",
-        description: "免费中文音乐站点，配置夸克 Cookie 后可下无损 FLAC",
-    },
-    SourceDef {
-        alias: "fangpi",
-        class_name: "FangpiMusicClient",
-        label: "放屁音乐",
-        description: "免费中文音乐站点，配置夸克 Cookie 后可下无损 FLAC",
-    },
-    SourceDef {
-        alias: "mitu",
-        class_name: "MituMusicClient",
-        label: "米兔音乐",
-        description: "免费中文音乐站点，配置夸克 Cookie 后可下无损 FLAC",
-    },
-    SourceDef {
-        alias: "yinyuedao",
-        class_name: "YinyuedaoMusicClient",
-        label: "音乐岛",
-        description: "免费中文音乐站点，配置夸克 Cookie 后可下无损 FLAC",
-    },
-    SourceDef {
-        alias: "buguyy",
-        class_name: "BuguyyMusicClient",
-        label: "布谷音乐",
-        description: "免费中文音乐站点，配置夸克 Cookie 后可下无损 FLAC",
-    },
-    SourceDef {
-        alias: "xmfwav",
-        class_name: "XMFWAVMusicClient",
-        label: "小蜜蜂音乐",
-        description: "免费中文音乐站点，配置夸克 Cookie 后可下无损 FLAC",
-    },
-    SourceDef {
-        alias: "twot58",
-        class_name: "TwoT58MusicClient",
-        label: "2T58 爱听音乐",
-        description: "免费音乐站点，优先尝试 FLAC/WAV 直链",
-    },
-    SourceDef {
-        alias: "kkws",
-        class_name: "KKWSMusicClient",
-        label: "开开无损音乐",
-        description: "免费无损音乐站点，需配置夸克 Cookie",
-    },
-    SourceDef {
-        alias: "fivesong",
-        class_name: "FiveSongMusicClient",
-        label: "5Song 无损音乐",
-        description: "免费无损音乐站点，需配置夸克 Cookie",
+        alias: "hk0",
+        class_name: "Hk0MusicClient",
+        label: "HK0 免费无损 API",
+        description: "免费公开音乐接口（无需登录/Cookie），支持 FLAC 无损直链",
     },
     SourceDef {
         alias: "tunehub",
@@ -150,9 +90,7 @@ const SOURCE_DEFS: &[SourceDef] = &[
     },
 ];
 
-const DEFAULT_SOURCE_ALIASES: &[&str] = &[
-    "gequbao", "gequhai", "gequke", "fangpi", "tunehub", "gdstudio",
-];
+const DEFAULT_SOURCE_ALIASES: &[&str] = &["hk0", "tunehub", "gdstudio"];
 
 #[derive(Clone)]
 pub struct MusicCacheEntry {
@@ -627,7 +565,6 @@ pub async fn search_handler(
         "sources": defs.iter().map(|def| def.class_name).collect::<Vec<_>>(),
         "limit": limit,
         "workDir": work_dir.to_string_lossy(),
-        "quarkCookies": env_non_empty("JT_MUSIC_QUARK_COOKIES").unwrap_or_default(),
     });
     let data = match run_bridge("search", &request, &work_dir, SEARCH_TIMEOUT).await {
         Ok(data) => data,
@@ -754,7 +691,6 @@ pub async fn download_handler(
     let request = json!({
         "songInfo": entry.song_info,
         "workDir": work_dir.to_string_lossy(),
-        "quarkCookies": env_non_empty("JT_MUSIC_QUARK_COOKIES").unwrap_or_default(),
     });
     let data = match run_bridge("download", &request, &work_dir, DOWNLOAD_TIMEOUT).await {
         Ok(data) => data,
@@ -880,7 +816,7 @@ mod tests {
         if source.trim().is_empty() {
             let defaults = default_sources();
             let aliases: Vec<&str> = defaults.iter().map(|def| def.alias).collect();
-            assert!(aliases.contains(&"gequbao"));
+            assert!(aliases.contains(&"hk0"));
             assert!(!aliases
                 .iter()
                 .any(|alias| matches!(*alias, "netease" | "qq" | "kuwo" | "kugou")));

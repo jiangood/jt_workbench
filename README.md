@@ -53,7 +53,7 @@ SYS_DATA_DIR=./data cargo run -p jt-server -- run-once reminderScan
 |------|------|
 | `reminderScan` | 每 10 分钟（Asia/Shanghai）：读取网盘 `.db/提醒/reminders.json`，按提醒时刻通过 SMTP 发送邮件；只读网盘、不回写，发送状态保存在 `/data/reminder-state.json` |
 | 配置中心 API | 容器内 `8080`（线上 Caddy 反代 `https://jt.soulsoup.cn`）：`GET /api/v1/config/baidu`、`GET /api/v1/status`、`GET /api/v1/music/sources`、`GET /api/v1/music/search`、`GET /api/v1/music/download` 需 `Authorization: Bearer <访问密码>`；公开 `/`、`/health`、`/healthz` 探活、`/api/v1/apps/android`（上传/查看，暂不鉴权）、`/downloads/android/latest.json` 与 `/downloads/android/latest.apk`（支持 Range） |
-| 音乐搜索/下载 API | 通过 `musicdl`（Docker 镜像内置 Python + musicdl 2.14.2）提供搜索与音频流下载；默认来源为歌曲宝、歌曲海、歌曲客、放屁音乐、TuneHub、GD 音乐台等免费来源（不含网易、QQ、酷我、酷狗原来源），可用 `JT_MUSIC_SOURCES` 覆盖；搜索默认过滤翻唱/Live/伴奏/串烧等版本，并可用 `includeCovers=true` 关闭过滤；配置 `JT_MUSIC_QUARK_COOKIES` 后可使用 `kkws`、`fivesong` 等夸克网盘无损来源 |
+| 音乐搜索/下载 API | 通过 `musicdl`（Docker 镜像内置 Python + musicdl 2.14.2）及免费公开无损接口提供搜索与音频流下载；默认来源为 HK0 免费无损 API、TuneHub、GD 音乐台等（无需登录/Cookie，不含网易/QQ/酷我/酷狗原来源），可用 `JT_MUSIC_SOURCES` 覆盖；搜索默认过滤翻唱/Live/伴奏/串烧等版本，并可用 `includeCovers=true` 关闭过滤 |
 | Android APK 托管 | APK 与 `latest.json` 保存在 `/data/apps/android/`，保留最近 3 个版本；`clients.yml` 发布 tag 时自动上传（可选 `vars.JT_SERVER_URL`），客户端设置页可切换更新来源 |
 | 共享 crate | `jt-baidu` 被客户端 `src-tauri` 复用（认证/令牌刷新/设备码/错误分类/stat/read 等）；`jt-reminder` 承载提醒解析、重复规则、农历匹配与邮件 HTML |
 
@@ -67,11 +67,11 @@ SYS_DATA_DIR=./data cargo run -p jt-server -- run-once reminderScan
 需要 `Authorization: Bearer <pwd>`（与配置中心同一访问密码；未设置 `pwd` 时返回 503）。
 
 - `GET /api/v1/music/sources`：列出可用免费来源与默认来源。
-- `GET /api/v1/music/search?keyword=晴天 周杰伦&title=晴天&artist=周杰伦&sources=gequbao,gequhai,gequke,fangpi&limit=5`
+- `GET /api/v1/music/search?keyword=晴天 周杰伦&title=晴天&artist=周杰伦&sources=hk0&limit=5`
   - 默认排除翻唱、Live、伴奏、钢琴版、串烧等版本（`includeCovers=true` 可关闭过滤）；`title`/`artist` 可选，用于精确匹配原唱。
   - 返回 `items[]`（含 `id` 下载令牌、`source`、`title`、`artist`、`album`、`duration`、`ext`、`lossless`、`bitrate`、`size`、`quality`）与 `errors[]`；无损结果排在前面。
 - `GET /api/v1/music/download?token=<items[].id>`：返回音频文件流（`Content-Disposition` 附带文件名），令牌有效期 30 分钟。
-- 无损来源说明：`kkws`（开开无损音乐）、`fivesong`（5Song 无损音乐）以及歌曲宝/歌曲海/歌曲客/放屁音乐/米兔/音乐岛/布谷/小蜜蜂的夸克线路需要配置环境变量 `JT_MUSIC_QUARK_COOKIES`（从已登录夸克网盘网页复制的 Cookie）；未配置时这些站点仅回退 MP3。也可用 `JT_MUSIC_SOURCES` 指定默认来源别名，`JT_MUSICDL_PYTHON` 指定 Python 可执行文件。
+- 无损来源说明：`hk0` 使用无需登录/Cookie 的免费公开音乐接口，直接返回 FLAC 直链（如晴天 24bit/44.1kHz FLAC）；`tunehub`、`gdstudio` 为 musicdl 免费聚合来源；`jamendo`、`ccmixter`、`opengameart`、`fma`、`wikimedia` 为完全免费 CC/开源音乐来源。可用 `JT_MUSIC_SOURCES` 指定默认来源别名，`JT_MUSICDL_PYTHON` 指定 Python 可执行文件。
 
 ## 发布与运维
 
