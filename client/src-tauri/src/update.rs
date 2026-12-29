@@ -24,12 +24,6 @@ const TARGET_OS: &str = if cfg!(target_os = "android") {
     "unknown"
 };
 const API_URL: &str = "https://api.github.com/repos/jiangood/jt_workbench/releases/latest";
-const MIRROR_PREFIXES: &[&str] = &[
-    "https://gh-proxy.com/",
-    "https://ghfast.top/",
-    "https://ghproxy.net/",
-    "https://github.moeyy.xyz/",
-];
 /// 分片下载的最小分片大小；低于该大小直接单连接下载。
 const MIN_SEGMENT_BYTES: u64 = 256 * 1024;
 #[allow(dead_code)]
@@ -722,15 +716,6 @@ pub async fn check_update(app: AppHandle) -> Result<Value, String> {
     }))
 }
 
-fn is_mirror_host(host: &str) -> bool {
-    MIRROR_PREFIXES.iter().any(|prefix| {
-        prefix
-            .trim_start_matches("https://")
-            .trim_end_matches('/')
-            .eq_ignore_ascii_case(host)
-    })
-}
-
 #[allow(dead_code)]
 fn validate_download_url_with(
     raw: &str,
@@ -743,7 +728,6 @@ fn validate_download_url_with(
     }
     let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
     let allowed = host == "github.com"
-        || is_mirror_host(&host)
         || host.ends_with(".githubusercontent.com")
         || extra_host.is_some_and(|allowed_host| allowed_host.eq_ignore_ascii_case(&host));
     if !allowed {
@@ -763,17 +747,7 @@ fn update_download_candidates_with(
     extra_host: Option<&str>,
 ) -> Result<Vec<String>, String> {
     let parsed = validate_download_url_with(raw, extra_host)?;
-    let primary = parsed.to_string();
-    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
-    let mut candidates = vec![primary.clone()];
-    if host == "github.com" {
-        for prefix in MIRROR_PREFIXES {
-            if !primary.starts_with(prefix) {
-                candidates.push(format!("{prefix}{primary}"));
-            }
-        }
-    }
-    Ok(candidates)
+    Ok(vec![parsed.to_string()])
 }
 
 #[allow(dead_code)]
@@ -1273,7 +1247,7 @@ async fn download_update_file(
                     Err(err) if err == ANDROID_CANCEL_MESSAGE || download_cancelled() => {
                         return Err(ANDROID_CANCEL_MESSAGE.into());
                     }
-                    // 分片/镜像下载失败时回退普通单连接，优先 GitHub 直连
+                    // 分片下载失败时回退普通单连接直连重试
                     Err(_) => {
                         return download_single(app, candidates, target, total, expected_size)
                             .await;
@@ -1283,7 +1257,7 @@ async fn download_update_file(
         }
         return download_single(app, &ordered, target, total, expected_size).await;
     }
-    // 所有加速源探测失败时，回退到普通单连接直连重试
+    // 探测失败时，回退到普通单连接直连重试
     if download_cancelled() {
         return Err(ANDROID_CANCEL_MESSAGE.into());
     }
@@ -1643,24 +1617,16 @@ mod tests {
     }
 
     #[test]
-    fn update_download_candidates_include_mirrors() {
+    fn update_download_candidates_use_direct_github_url() {
         let urls = update_download_candidates(
             "https://github.com/jiangood/jt_workbench/releases/download/v2.7.0/app.apk",
         )
         .expect("candidates");
-        assert_eq!(urls.len(), 1 + MIRROR_PREFIXES.len());
         assert_eq!(
-            urls[0],
-            "https://github.com/jiangood/jt_workbench/releases/download/v2.7.0/app.apk"
+            urls,
+            vec!["https://github.com/jiangood/jt_workbench/releases/download/v2.7.0/app.apk"]
         );
-        assert_eq!(
-            urls[1],
-            "https://gh-proxy.com/https://github.com/jiangood/jt_workbench/releases/download/v2.7.0/app.apk"
-        );
-        let mirror =
-            update_download_candidates("https://gh-proxy.com/https://github.com/a/b.apk")
-                .expect("mirror candidates");
-        assert_eq!(mirror.len(), 1);
+        assert!(update_download_candidates("https://gh-proxy.com/https://github.com/a/b.apk").is_err());
     }
 
     #[test]

@@ -1493,7 +1493,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                             title="更新来源"
                             description={updateSource === 'server'
                                 ? `国内服务器（${updateServerUrl}）检查并下载 APK`
-                                : 'GitHub Releases 检查并下载 APK（自动选择镜像加速）'}
+                                : 'GitHub Releases 检查并下载 APK（直连 GitHub）'}
                         >
                             <Switch
                                 checked={updateSource === 'server'}
@@ -1555,7 +1555,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                                         {updateBusy === 'installing'
                                             ? '下载完成，正在启动安装程序…'
                                             : updateProgress
-                                                ? `正在下载 ${formatBytes(updateProgress.downloaded)} / ${formatBytes(updateProgress.total)}（${Number(updateProgress.percent || 0).toFixed(0)}%）${updateInfo.platform === 'android' ? '，可最小化或锁屏，下载将在后台继续' : '，自动选择最快镜像并分片并发下载'}`
+                                                ? `正在下载 ${formatBytes(updateProgress.downloaded)} / ${formatBytes(updateProgress.total)}（${Number(updateProgress.percent || 0).toFixed(0)}%）${updateInfo.platform === 'android' ? '，可最小化或锁屏，下载将在后台继续' : '，直连 GitHub 分片并发下载'}`
                                                 : '正在连接下载服务器…'}
                                     </div>
                                 </div>
@@ -1606,7 +1606,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                     <p className="settings-footnote">
                         {updateSource === 'server'
                             ? `将从国内服务器（${updateServerUrl}）下载 APK（分片并发下载并校验 SHA256），下载在后台运行，通知栏显示进度并支持取消；首次安装需允许「安装未知应用」。`
-                            : '将在应用内下载 APK（自动选择最快镜像并分片并发下载），下载在后台运行，通知栏显示进度并支持取消；首次安装需允许「安装未知应用」。'}
+                            : '将在应用内下载 APK（直连 GitHub 分片并发下载），下载在后台运行，通知栏显示进度并支持取消；首次安装需允许「安装未知应用」。'}
                     </p>
                 ) : null}
             </section>
