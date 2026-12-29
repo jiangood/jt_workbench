@@ -83,6 +83,8 @@ export const api = {
         invoke('music_cached_bytes', {id, filename}),
     musicServiceSync: (payload) => invoke('music_service_sync', payload),
     musicServiceStop: () => invoke('music_service_stop'),
+    musicServiceRequestBluetoothPermission: () => invoke('music_service_request_bluetooth_permission'),
+    musicServiceBluetoothDevices: () => invoke('music_service_bluetooth_devices'),
     audioEngineStatus: () => invoke('audio_engine_status'),
     audioEnginePlayCached: (payload) => invoke('audio_engine_play_cached', payload),
     audioEngineQueueSync: (payload) => invoke('audio_engine_queue_sync', payload),

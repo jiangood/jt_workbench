@@ -8,6 +8,7 @@ import {
     extensionOf,
     formatSupportInfo,
     mimeForTrack,
+    normalizeBluetoothAutoPlayDevices,
     normalizePlayerPrefs,
     parseLrc,
     sidecarPath,
@@ -49,6 +50,7 @@ const initialState = {
     exclusiveMode: false,
     replayGain: 'off',
     autoPlayBluetooth: true,
+    bluetoothAutoPlayDevices: [],
 };
 
 export const PLAY_MODES = ['order', 'all', 'one', 'shuffle'];
@@ -213,6 +215,9 @@ function ensurePrefs() {
         if (!dirtyPrefKeys.has('exclusiveMode')) patch.exclusiveMode = prefs.exclusiveMode;
         if (!dirtyPrefKeys.has('replayGain')) patch.replayGain = prefs.replayGain;
         if (!dirtyPrefKeys.has('autoPlayBluetooth')) patch.autoPlayBluetooth = prefs.autoPlayBluetooth;
+        if (!dirtyPrefKeys.has('bluetoothAutoPlayDevices')) {
+            patch.bluetoothAutoPlayDevices = prefs.bluetoothAutoPlayDevices;
+        }
         if (!Object.keys(patch).length) return;
         setState(patch);
         if ('playbackSpeed' in patch) applySpeed();
@@ -234,6 +239,7 @@ function persistPrefs(changedKey = '') {
         exclusiveMode: state.exclusiveMode,
         replayGain: state.replayGain,
         autoPlayBluetooth: state.autoPlayBluetooth !== false,
+        bluetoothAutoPlayDevices: state.bluetoothAutoPlayDevices || [],
     };
     api.cacheSet(MUSIC_PREFS_CACHE, JSON.stringify(prefs)).catch(() => {});
 }
@@ -319,10 +325,30 @@ function setupServiceControlListener() {
                 const ms = Number(action.slice(5));
                 if (Number.isFinite(ms)) seekTo(ms);
             } else if (action === 'bluetooth-auto-play') {
-                void handleBluetoothAutoPlay();
+                void handleBluetoothAutoPlay(payload);
             }
         }))
         .catch(() => {});
+}
+
+function maybePromptBluetoothPermission() {
+    if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return;
+    const key = 'jt.bluetoothAutoPlay.permissionAsked.v1';
+    try {
+        if (window.localStorage.getItem(key) === '1') return;
+    } catch {
+        return;
+    }
+    api.appInfo().then((info) => {
+        if (info?.platform !== 'android') return;
+        if (state.autoPlayBluetooth === false) return;
+        try {
+            window.localStorage.setItem(key, '1');
+        } catch {
+            /* ignore */
+        }
+        api.musicServiceRequestBluetoothPermission().catch(() => {});
+    }).catch(() => {});
 }
 
 export function initMusicPlayer() {
@@ -331,6 +357,7 @@ export function initMusicPlayer() {
     setupProgressListener();
     setupAutoCacheListener();
     setupServiceControlListener();
+    maybePromptBluetoothPermission();
     void detectAudioEngine();
 }
 
@@ -501,13 +528,31 @@ export function setAutoPlayBluetooth(enabled) {
     persistPrefs('autoPlayBluetooth');
 }
 
+export function setBluetoothAutoPlayDevices(devices) {
+    setState({bluetoothAutoPlayDevices: normalizeBluetoothAutoPlayDevices(devices)});
+    persistPrefs('bluetoothAutoPlayDevices');
+}
+
+function isAutoPlayBluetoothDevice(payload) {
+    if (!payload || typeof payload !== 'object') return false;
+    const address = String(payload.address || '').trim().toUpperCase();
+    if (address) {
+        const configured = state.bluetoothAutoPlayDevices || [];
+        if (configured.some((item) => String(item?.address || '').trim().toUpperCase() === address)) {
+            return true;
+        }
+    }
+    return payload.carAudio === true;
+}
+
 function rememberLastTrack(track) {
     if (!track?.id) return;
     api.cacheSet(MUSIC_LAST_TRACK_CACHE, track.id).catch(() => {});
 }
 
-async function handleBluetoothAutoPlay() {
+async function handleBluetoothAutoPlay(payload) {
     if (state.autoPlayBluetooth === false) return;
+    if (!isAutoPlayBluetoothDevice(payload)) return;
     if (state.isPlaying || state.isPreparing) return;
     if (state.currentTrack) {
         if (mpvEndedHandled) {

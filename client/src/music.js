@@ -356,6 +356,23 @@ export function applyLocalCacheStatus(tracks, statusMap) {
     });
 }
 
+export function normalizeBluetoothAutoPlayDevices(value) {
+    if (!Array.isArray(value)) return [];
+    const seen = new Set();
+    const result = [];
+    for (const item of value) {
+        if (!item || typeof item !== 'object') continue;
+        const address = String(item.address || '').trim().toUpperCase();
+        if (!address || seen.has(address)) continue;
+        seen.add(address);
+        result.push({
+            address,
+            name: String(item.name || '').trim() || address,
+        });
+    }
+    return result;
+}
+
 export function normalizePlayerPrefs(value) {
     let data = value;
     if (typeof value === 'string') {
@@ -378,6 +395,7 @@ export function normalizePlayerPrefs(value) {
         exclusiveMode: data.exclusiveMode === true,
         replayGain: data.replayGain === 'album' ? 'album' : (data.replayGain === 'track' ? 'track' : 'off'),
         autoPlayBluetooth: data.autoPlayBluetooth !== false,
+        bluetoothAutoPlayDevices: normalizeBluetoothAutoPlayDevices(data.bluetoothAutoPlayDevices),
     };
 }
 

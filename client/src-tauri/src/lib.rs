@@ -223,6 +223,8 @@ pub fn run() {
             music::music_online_replace,
             music_service::music_service_sync,
             music_service::music_service_stop,
+            music_service::music_service_request_bluetooth_permission,
+            music_service::music_service_bluetooth_devices,
             tasks::task_manager_list,
             tasks::task_manager_create,
             tasks::task_manager_continue,

@@ -1,6 +1,8 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import Button from '@mui/material/Button';
+import Checkbox from '@mui/material/Checkbox';
 import Chip from '@mui/material/Chip';
+import CircularProgress from '@mui/material/CircularProgress';
 import IconButton from '@mui/material/IconButton';
 import InputAdornment from '@mui/material/InputAdornment';
 import LinearProgress from '@mui/material/LinearProgress';
@@ -32,7 +34,12 @@ import {canInstall, install as installAndroidApk, requestInstallPermission} from
 import {api, errorText} from '../api.js';
 import {ConfirmModal, Modal} from '../components/Modal.jsx';
 import {formatBytes} from '../notes.js';
-import {clearAutoCacheQueue, setAutoPlayBluetooth, useMusicSelector} from '../musicPlayer.js';
+import {
+    clearAutoCacheQueue,
+    setAutoPlayBluetooth,
+    setBluetoothAutoPlayDevices,
+    useMusicSelector,
+} from '../musicPlayer.js';
 import {useAndroidBack} from '../useAndroidBack.js';
 
 const DEFAULT_APP_NAME = '个人工作台';
@@ -239,6 +246,12 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
     const [desktopError, setDesktopError] = useState('');
     const activeTrackId = useMusicSelector((value) => value.currentTrack?.id || null);
     const autoPlayBluetooth = useMusicSelector((value) => value.autoPlayBluetooth !== false);
+    const autoPlayBluetoothDevices = useMusicSelector((value) => value.bluetoothAutoPlayDevices);
+    const bluetoothTargets = Array.isArray(autoPlayBluetoothDevices) ? autoPlayBluetoothDevices : [];
+    const [btDevicesOpen, setBtDevicesOpen] = useState(false);
+    const [btDevices, setBtDevices] = useState([]);
+    const [btDevicesLoading, setBtDevicesLoading] = useState(false);
+    const [btDevicesError, setBtDevicesError] = useState('');
 
     const readonlyAppName = status?.appName || DEFAULT_APP_NAME;
     const configSource = status?.configSource === 'server' ? 'server' : 'local';
@@ -908,6 +921,61 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
         }
     };
 
+    const loadBluetoothDevices = async () => {
+        setBtDevicesLoading(true);
+        setBtDevicesError('');
+        try {
+            const permission = await api.musicServiceRequestBluetoothPermission();
+            if (!permission?.granted) {
+                setBtDevices([]);
+                setBtDevicesError('未授予“附近设备”权限，无法读取和识别车机蓝牙。请在系统设置中允许后重试。');
+                return;
+            }
+            const result = await api.musicServiceBluetoothDevices();
+            if (result?.granted === false) {
+                setBtDevices([]);
+                setBtDevicesError('未授予“附近设备”权限，无法读取和识别车机蓝牙。');
+                return;
+            }
+            setBtDevices(Array.isArray(result?.devices) ? result.devices : []);
+            if (result?.enabled === false) {
+                setBtDevicesError('系统蓝牙未开启，请先开启系统蓝牙并配对车机后再试。');
+            }
+        } catch (err) {
+            setBtDevices([]);
+            setBtDevicesError(`读取蓝牙设备失败：${errorText(err)}`);
+        } finally {
+            setBtDevicesLoading(false);
+        }
+    };
+
+    const openBluetoothDevicePicker = () => {
+        setBtDevicesOpen(true);
+        void loadBluetoothDevices();
+    };
+
+    const toggleBluetoothTarget = (device) => {
+        const address = String(device?.address || '').trim().toUpperCase();
+        if (!address) return;
+        const exists = bluetoothTargets.some(
+            (item) => String(item?.address || '').trim().toUpperCase() === address,
+        );
+        const next = exists
+            ? bluetoothTargets.filter((item) => String(item?.address || '').trim().toUpperCase() !== address)
+            : [...bluetoothTargets, {
+                address,
+                name: String(device?.name || address).trim() || address,
+            }];
+        setBluetoothAutoPlayDevices(next);
+    };
+
+    const changeAutoPlayBluetooth = (enabled) => {
+        setAutoPlayBluetooth(enabled);
+        if (enabled && appMeta.platform === 'android') {
+            api.musicServiceRequestBluetoothPermission().catch(() => {});
+        }
+    };
+
     const doLogout = async () => {
         setBusy('logout');
         setError('');
@@ -1273,18 +1341,29 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                             icon={BluetoothAudioOutlinedIcon}
                             tone="info"
                             title="连接车机蓝牙自动播放"
-                            description="连接车机蓝牙或蓝牙耳机时自动继续播放音乐；没有正在播放的歌曲时从曲库上次播放的曲目开始，需保持应用在后台运行。"
+                            description="自动识别系统标记为“车载音频”的蓝牙设备并继续播放音乐；没有正在播放的歌曲时从曲库上次播放的曲目开始，需保持应用在后台运行。"
                         >
                             <Switch
                                 checked={autoPlayBluetooth}
-                                onChange={(event) => setAutoPlayBluetooth(event.target.checked)}
+                                onChange={(event) => changeAutoPlayBluetooth(event.target.checked)}
                                 edge="end"
                                 slotProps={{input: {'aria-label': '连接车机蓝牙自动播放'}}}
                             />
                         </SettingRow>
+                        <SettingRow
+                            icon={BluetoothAudioOutlinedIcon}
+                            title="指定蓝牙设备"
+                            description={bluetoothTargets.length
+                                ? `已指定：${bluetoothTargets.map((item) => item.name || item.address).join('、')}`
+                                : '车机未被系统识别为车载音频时，可手动指定配对过的蓝牙设备。'}
+                        >
+                            <Button variant="outlined" size="small" onClick={openBluetoothDevicePicker}>
+                                选择设备
+                            </Button>
+                        </SettingRow>
                     </div>
                     <p className="settings-footnote">
-                        设置为本机偏好，只对蓝牙音频输出（A2DP）生效；不会主动申请蓝牙权限。
+                        自动识别依据蓝牙设备类别（AUDIO_VIDEO_CAR_AUDIO）；手动指定后连接该设备（车机或耳机）也会触发。读取设备列表需要授予“附近设备”权限。
                     </p>
                 </section>
             ) : null}
@@ -1593,6 +1672,68 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                 }}
                 onConfirm={confirmAppNameChange}
             />
+
+            <Modal
+                open={btDevicesOpen}
+                title="指定蓝牙设备"
+                width={500}
+                onClose={btDevicesLoading ? undefined : () => setBtDevicesOpen(false)}
+                footer={(
+                    <>
+                        <Button variant="outlined" onClick={loadBluetoothDevices} disabled={btDevicesLoading}>
+                            {btDevicesLoading ? '读取中…' : '刷新列表'}
+                        </Button>
+                        <Button variant="contained" onClick={() => setBtDevicesOpen(false)} disabled={btDevicesLoading}>
+                            完成
+                        </Button>
+                    </>
+                )}
+            >
+                <p className="field-hint" style={{marginBottom: 10}}>
+                    勾选后，连接该蓝牙设备时会自动播放音乐；系统已识别为车载音频的设备无需勾选也会触发。
+                </p>
+                {btDevicesError ? <div className="banner error" role="alert">{btDevicesError}</div> : null}
+                {btDevicesLoading ? (
+                    <div className="list-state">
+                        <CircularProgress size={22} aria-hidden="true"/>
+                        <span>正在读取蓝牙设备…</span>
+                    </div>
+                ) : btDevices.length ? (
+                    <div className="bt-device-list">
+                        {btDevices.map((device) => {
+                            const address = String(device?.address || '').trim().toUpperCase();
+                            const checked = bluetoothTargets.some(
+                                (item) => String(item?.address || '').trim().toUpperCase() === address,
+                            );
+                            const meta = [
+                                device?.address || '',
+                                device?.connected ? '已连接' : '',
+                                device?.carAudio ? '系统识别为车机' : '',
+                            ].filter(Boolean).join(' · ');
+                            return (
+                                <label
+                                    key={address}
+                                    className={`bt-device-row${checked ? ' is-selected' : ''}`.trim()}
+                                >
+                                    <Checkbox
+                                        checked={checked}
+                                        onChange={() => toggleBluetoothTarget(device)}
+                                        slotProps={{input: {'aria-label': `指定 ${device?.name || address}`}}}
+                                    />
+                                    <span className="bt-device-main">
+                                        <span className="bt-device-name">{device?.name || address}</span>
+                                        {meta ? <span className="bt-device-meta">{meta}</span> : null}
+                                    </span>
+                                </label>
+                            );
+                        })}
+                    </div>
+                ) : (
+                    <div className="list-state">
+                        <span>未找到已配对的蓝牙设备，请先在系统蓝牙中配对车机后刷新。</span>
+                    </div>
+                )}
+            </Modal>
 
             <Modal
                 open={configOpen}

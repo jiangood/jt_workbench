@@ -72,3 +72,35 @@ pub async fn music_service_stop() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[tauri::command]
+pub async fn music_service_request_bluetooth_permission() -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        if let Some(handle) = SERVICE_HANDLE.get() {
+            return handle
+                .run_mobile_plugin_async::<serde_json::Value>("ensureBluetoothPermission", json!({}))
+                .await
+                .map_err(|e| format!("请求蓝牙权限失败：{e}"));
+        }
+    }
+    Ok(serde_json::json!({ "granted": false }))
+}
+
+#[tauri::command]
+pub async fn music_service_bluetooth_devices() -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        if let Some(handle) = SERVICE_HANDLE.get() {
+            return handle
+                .run_mobile_plugin_async::<serde_json::Value>("bluetoothDevices", json!({}))
+                .await
+                .map_err(|e| format!("读取蓝牙设备失败：{e}"));
+        }
+    }
+    Ok(serde_json::json!({
+        "granted": false,
+        "enabled": false,
+        "devices": [],
+    }))
+}
