@@ -127,6 +127,7 @@ export const api = {
             title: title || null,
             artist: artist || null,
         }),
+    musicOnlinePreviewUrl: (token) => invoke('music_online_preview_url', {token}),
     musicOnlineDownload: ({source, onlineId, ext, title, artist, album, quality, folder, duration}) =>
         invoke('music_online_download', {
             source,

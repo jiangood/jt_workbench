@@ -2,8 +2,11 @@ use crate::http::{json_response, AppState};
 use crate::log_warn;
 use axum::body::{Body, Bytes};
 use axum::extract::{Query, State};
-use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE};
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::header::{
+    ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE,
+    RANGE,
+};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -169,6 +172,8 @@ pub struct MusicSearchQuery {
 #[derive(Deserialize)]
 pub struct MusicDownloadQuery {
     token: Option<String>,
+    /// 为 true 时以内联方式返回（用于浏览器内试听），不强制下载附件。
+    inline: Option<bool>,
 }
 
 fn env_non_empty(name: &str) -> Option<String> {
@@ -652,6 +657,7 @@ pub async fn search_handler(
 /// 下载令牌来自 /api/v1/music/search 返回的 id，响应体为音频文件流。
 pub async fn download_handler(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(query): Query<MusicDownloadQuery>,
 ) -> Response {
     let token = query.token.as_deref().map(str::trim).unwrap_or("");
@@ -723,7 +729,7 @@ pub async fn download_handler(
             json!({"error": "音乐下载失败：音频文件为空"}),
         );
     }
-    let file = match tokio::fs::File::open(&canonical_file).await {
+    let mut file = match tokio::fs::File::open(&canonical_file).await {
         Ok(file) => file,
         Err(err) => {
             return json_response(
@@ -756,31 +762,140 @@ pub async fn download_handler(
         })
         .unwrap_or_default();
     let download_name = safe_download_name(&title, &artist, &ext);
-    let guard = Arc::new(guard);
-    let stream = futures_util::stream::unfold((file, guard), |(mut file, guard)| async move {
-        use tokio::io::AsyncReadExt;
-        let mut buf = vec![0u8; STREAM_CHUNK];
-        match file.read(&mut buf).await {
-            Ok(0) => None,
-            Ok(read) => {
-                buf.truncate(read);
-                Some((Ok::<Bytes, std::io::Error>(Bytes::from(buf)), (file, guard)))
+
+    // 支持单段 Range，便于 WebView 音频试听拖动/探测。
+    let mut range_start: u64 = 0;
+    let mut range_end: u64 = size.saturating_sub(1);
+    let mut partial = false;
+    if let Some(range_value) = headers.get(RANGE).and_then(|value| value.to_str().ok()) {
+        if let Some(spec) = range_value.trim().strip_prefix("bytes=") {
+            let spec = spec.split(',').next().unwrap_or("").trim();
+            if let Some((start_text, end_text)) = spec.split_once('-') {
+                let start_text = start_text.trim();
+                let end_text = end_text.trim();
+                let parsed = if start_text.is_empty() {
+                    // suffix range: bytes=-N
+                    end_text.parse::<u64>().ok().and_then(|len| {
+                        if len == 0 {
+                            None
+                        } else {
+                            let len = len.min(size);
+                            Some((size - len, size - 1))
+                        }
+                    })
+                } else {
+                    start_text.parse::<u64>().ok().map(|start| {
+                        let end = if end_text.is_empty() {
+                            size.saturating_sub(1)
+                        } else {
+                            end_text
+                                .parse::<u64>()
+                                .unwrap_or(size.saturating_sub(1))
+                                .min(size.saturating_sub(1))
+                        };
+                        (start, end)
+                    })
+                };
+                if let Some((start, end)) = parsed {
+                    if start >= size || start > end {
+                        let mut resp = json_response(
+                            StatusCode::RANGE_NOT_SATISFIABLE,
+                            json!({"error": "Range 不合法"}),
+                        );
+                        if let Ok(value) = HeaderValue::from_str(&format!("bytes */{size}")) {
+                            resp.headers_mut().insert(CONTENT_RANGE, value);
+                        }
+                        return resp;
+                    }
+                    range_start = start;
+                    range_end = end.min(size.saturating_sub(1));
+                    partial = true;
+                }
             }
-            Err(err) => Some((Err(err), (file, guard))),
         }
-    });
+    }
+    if partial && range_start > 0 {
+        use tokio::io::AsyncSeekExt;
+        if let Err(err) = file.seek(std::io::SeekFrom::Start(range_start)).await {
+            return json_response(
+                StatusCode::BAD_GATEWAY,
+                json!({"error": format!("音乐下载失败：读取音频文件失败：{err}")}),
+            );
+        }
+    }
+    let bytes_to_send = range_end.saturating_sub(range_start).saturating_add(1);
+    let guard = Arc::new(guard);
+    let stream = futures_util::stream::unfold(
+        (file, guard, bytes_to_send),
+        |(mut file, guard, remaining)| async move {
+            use tokio::io::AsyncReadExt;
+            if remaining == 0 {
+                return None;
+            }
+            let chunk = remaining.min(STREAM_CHUNK as u64) as usize;
+            let mut buf = vec![0u8; chunk];
+            match file.read(&mut buf).await {
+                Ok(0) => None,
+                Ok(read) => {
+                    buf.truncate(read);
+                    let next = remaining.saturating_sub(read as u64);
+                    Some((Ok::<Bytes, std::io::Error>(Bytes::from(buf)), (file, guard, next)))
+                }
+                Err(err) => Some((Err(err), (file, guard, 0))),
+            }
+        },
+    );
     let mut resp = Response::new(Body::from_stream(stream));
-    *resp.status_mut() = StatusCode::OK;
+    *resp.status_mut() = if partial {
+        StatusCode::PARTIAL_CONTENT
+    } else {
+        StatusCode::OK
+    };
     let response_headers = resp.headers_mut();
     response_headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response_headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     response_headers.insert(
         CONTENT_TYPE,
         HeaderValue::from_static(audio_content_type(&ext)),
     );
-    if let Ok(value) = HeaderValue::from_str(&size.to_string()) {
+    if let Ok(value) = HeaderValue::from_str(&bytes_to_send.to_string()) {
         response_headers.insert(CONTENT_LENGTH, value);
     }
-    if let Some(value) = content_disposition(&download_name) {
+    if partial {
+        if let Ok(value) =
+            HeaderValue::from_str(&format!("bytes {range_start}-{range_end}/{size}"))
+        {
+            response_headers.insert(CONTENT_RANGE, value);
+        }
+    }
+    // 试听场景由 WebView 跨源播放，需要 CORS；inline=1 时不强制附件下载。
+    response_headers.insert(
+        axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    let inline = query.inline.unwrap_or(false);
+    if !inline {
+        if let Some(value) = content_disposition(&download_name) {
+            response_headers.insert(CONTENT_DISPOSITION, value);
+        }
+    } else if let Ok(value) = HeaderValue::from_str(&format!(
+        "inline; filename=\"{}\"",
+        {
+            let mut out = String::new();
+            for ch in download_name.chars() {
+                if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') {
+                    out.push(ch);
+                } else {
+                    out.push('_');
+                }
+            }
+            if out.trim_matches(['_', '.', '-']).is_empty() {
+                "music.audio".to_string()
+            } else {
+                out
+            }
+        }
+    )) {
         response_headers.insert(CONTENT_DISPOSITION, value);
     }
     resp

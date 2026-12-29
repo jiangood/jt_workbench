@@ -3660,6 +3660,13 @@ pub async fn music_online_sources(app: AppHandle) -> Result<Value, String> {
 }
 
 #[tauri::command]
+pub async fn music_online_preview_url(app: AppHandle, token: String) -> Result<String, String> {
+    let cfg = store::load_config(&app).unwrap_or_default();
+    let base_url = store::effective_server_url(&cfg);
+    music_online::preview_url(&base_url, &token)
+}
+
+#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn music_online_download(
     app: AppHandle,

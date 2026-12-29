@@ -1775,6 +1775,15 @@ async fn server_search(
     Ok(parse_server_search_payload(&payload, limit))
 }
 
+pub fn preview_url(base_url: &str, token: &str) -> Result<String, String> {
+    let base = server_base_url(base_url)?;
+    let token = token.trim();
+    if token.is_empty() || !token.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        return Err("试听令牌无效".into());
+    }
+    Ok(format!("{base}/api/v1/music/download?token={token}&inline=1"))
+}
+
 pub async fn fetch_sources(base_url: &str) -> Result<Value, String> {
     let base = server_base_url(base_url)?;
     let resp = server_client()

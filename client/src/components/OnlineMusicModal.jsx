@@ -61,7 +61,88 @@ export default function OnlineMusicModal({
     const [pending, setPending] = useState(null);
     const [progress, setProgress] = useState(null);
     const [minimized, setMinimized] = useState(false);
+    const [previewKey, setPreviewKey] = useState('');
+    const [previewLoading, setPreviewLoading] = useState(false);
+    const [previewPlaying, setPreviewPlaying] = useState(false);
     const searchSeqRef = useRef(0);
+    const previewAudioRef = useRef(null);
+    const previewReqRef = useRef(0);
+
+    const stopPreview = useCallback((resetKey = true) => {
+        previewReqRef.current += 1;
+        const audio = previewAudioRef.current;
+        if (audio) {
+            try { audio.pause(); } catch { /* ignore */ }
+            try { audio.removeAttribute('src'); audio.load(); } catch { /* ignore */ }
+        }
+        setPreviewLoading(false);
+        setPreviewPlaying(false);
+        if (resetKey) setPreviewKey('');
+    }, []);
+
+    const ensurePreviewAudio = useCallback(() => {
+        if (previewAudioRef.current) return previewAudioRef.current;
+        const audio = new Audio();
+        audio.preload = 'none';
+        audio.addEventListener('ended', () => {
+            setPreviewPlaying(false);
+            setPreviewKey('');
+        });
+        audio.addEventListener('pause', () => {
+            setPreviewPlaying(false);
+        });
+        audio.addEventListener('play', () => {
+            setPreviewPlaying(true);
+        });
+        audio.addEventListener('error', () => {
+            // 忽略主动清空 src 触发的错误
+            if (!previewAudioRef.current?.getAttribute('src')) return;
+            setPreviewPlaying(false);
+            setPreviewLoading(false);
+            setPreviewKey('');
+            setError('试听失败，请稍后重试或切换来源');
+        });
+        previewAudioRef.current = audio;
+        return audio;
+    }, []);
+
+    const togglePreview = useCallback(async (song, key) => {
+        if (busy || loading) return;
+        const audio = ensurePreviewAudio();
+        // 同一首：切换暂停/继续
+        if (previewKey === key && !previewLoading) {
+            if (audio.paused) {
+                try {
+                    await audio.play();
+                } catch {
+                    setError('试听播放失败，请重试');
+                }
+            } else {
+                audio.pause();
+            }
+            return;
+        }
+
+        const req = ++previewReqRef.current;
+        stopPreview(false);
+        setPreviewKey(key);
+        setPreviewLoading(true);
+        setError('');
+        try {
+            const url = await api.musicOnlinePreviewUrl(song.id);
+            if (req !== previewReqRef.current) return;
+            audio.src = url;
+            audio.currentTime = 0;
+            await audio.play();
+            if (req !== previewReqRef.current) return;
+            setPreviewLoading(false);
+            setPreviewPlaying(true);
+        } catch (err) {
+            if (req !== previewReqRef.current) return;
+            stopPreview(true);
+            setError(errorText(err) || '试听失败，请稍后重试');
+        }
+    }, [busy, loading, previewKey, previewLoading, ensurePreviewAudio, stopPreview]);
 
     const runSearch = useCallback(async (rawKeyword, rawSource) => {
         const kw = String(rawKeyword ?? '').trim();
@@ -69,6 +150,7 @@ export default function OnlineMusicModal({
             setError('请输入搜索关键词');
             return;
         }
+        stopPreview();
         const seq = ++searchSeqRef.current;
         setLoading(true);
         setError('');
@@ -95,14 +177,16 @@ export default function OnlineMusicModal({
         } finally {
             if (seq === searchSeqRef.current) setLoading(false);
         }
-    }, [replaceTrack?.title, replaceTrack?.artist]);
+    }, [replaceTrack?.title, replaceTrack?.artist, stopPreview]);
 
     useEffect(() => {
         if (!open) {
             searchSeqRef.current += 1;
             setMinimized(false);
+            stopPreview();
             return undefined;
         }
+        stopPreview();
         setMinimized(false);
         const initialKeyword = replaceTrack
             ? [replaceTrack.title, replaceTrack.artist]
@@ -188,6 +272,7 @@ export default function OnlineMusicModal({
 
     const performDownload = async (song, key) => {
         if (busy || loading) return;
+        stopPreview();
         setBusy({key, action: 'download', song});
         setProgress({phase: 'prepare'});
         setError('');
@@ -226,6 +311,7 @@ export default function OnlineMusicModal({
 
     const performReplace = async (song, key) => {
         if (busy || loading || !replaceTrack) return;
+        stopPreview();
         setPending(null);
         setBusy({key, action: 'replace', song});
         setProgress({phase: 'prepare'});
@@ -504,6 +590,9 @@ export default function OnlineMusicModal({
                     ) : results.map((song, index) => {
                         const key = `${song.source}:${song.id}:${index}`;
                         const isBusy = busy?.key === key;
+                        const isPreviewActive = previewKey === key;
+                        const isPreviewLoading = isPreviewActive && previewLoading;
+                        const isPreviewPlaying = isPreviewActive && previewPlaying;
                         const subParts = [
                             song.artist || '未知歌手',
                             song.album,
@@ -512,7 +601,7 @@ export default function OnlineMusicModal({
                         ].filter(Boolean);
                         return (
                             <div
-                                className={`online-result-row ${isBusy ? 'is-busy' : ''}`.trim()}
+                                className={`online-result-row ${isBusy ? 'is-busy' : ''} ${isPreviewActive ? 'is-previewing' : ''}`.trim()}
                                 key={key}
                             >
                                 <div className="online-result-main">
@@ -533,22 +622,36 @@ export default function OnlineMusicModal({
                                         {subParts.join(' · ')}
                                     </div>
                                 </div>
-                                <IconButton
-                                    size="small"
-                                    className="online-result-btn"
-                                    onClick={() => handleAction(song, key)}
-                                    disabled={!!busy || loading}
-                                    aria-label={isBusy
-                                        ? (busy.action === 'replace' ? '替换中' : '下载中')
-                                        : (replaceTrack ? '替换' : '下载')}
-                                    title={isBusy
-                                        ? (busy.action === 'replace' ? '替换中' : '下载中')
-                                        : (replaceTrack ? '替换' : '下载')}
-                                >
-                                    {isBusy
-                                        ? <CircularProgress size={16} color="inherit" aria-hidden="true"/>
-                                        : <MusicIcon name={replaceTrack ? 'refresh' : 'online'} size={18}/>}
-                                </IconButton>
+                                <div className="online-result-actions">
+                                    <IconButton
+                                        size="small"
+                                        className={`online-result-btn online-preview-btn ${isPreviewPlaying ? 'is-active' : ''}`.trim()}
+                                        onClick={() => { void togglePreview(song, key); }}
+                                        disabled={!!busy || loading || (previewLoading && !isPreviewActive)}
+                                        aria-label={isPreviewLoading ? '试听加载中' : (isPreviewPlaying ? '暂停试听' : '试听')}
+                                        title={isPreviewLoading ? '试听加载中' : (isPreviewPlaying ? '暂停试听' : '试听')}
+                                    >
+                                        {isPreviewLoading
+                                            ? <CircularProgress size={16} color="inherit" aria-hidden="true"/>
+                                            : <MusicIcon name={isPreviewPlaying ? 'pause' : 'play'} size={18}/>}
+                                    </IconButton>
+                                    <IconButton
+                                        size="small"
+                                        className="online-result-btn"
+                                        onClick={() => handleAction(song, key)}
+                                        disabled={!!busy || loading}
+                                        aria-label={isBusy
+                                            ? (busy.action === 'replace' ? '替换中' : '下载中')
+                                            : (replaceTrack ? '替换' : '下载')}
+                                        title={isBusy
+                                            ? (busy.action === 'replace' ? '替换中' : '下载中')
+                                            : (replaceTrack ? '替换' : '下载')}
+                                    >
+                                        {isBusy
+                                            ? <CircularProgress size={16} color="inherit" aria-hidden="true"/>
+                                            : <MusicIcon name={replaceTrack ? 'refresh' : 'online'} size={18}/>}
+                                    </IconButton>
+                                </div>
                             </div>
                         );
                     })}
