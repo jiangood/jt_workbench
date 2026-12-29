@@ -8,7 +8,12 @@
 
 import {api} from './api.js';
 
-const MAX_CHUNK = 80
+/**
+ * 单块朗读上限：正常句子按句末标点整句朗读，不从逗号处截断；
+ * 仅当一整句超过该长度（多为缺少句末标点的长段）时才退化为按分句标点切块。
+ * 系统 TTS（Android TextToSpeech / WebView2 speechSynthesis）可安全朗读千字以内文本。
+ */
+const MAX_CHUNK = 1000
 const VOICE_KEY = 'reader:speech:voice'
 const WATCHDOG_MS = 5000
 /** 原生/网页引擎正常会持续回调 progress；长时间没有任何进度视为卡死 */
@@ -302,8 +307,8 @@ export function splitSpeechTextDetailed(text, max = MAX_CHUNK) {
         }
         while (rest.length > max) {
             let cut = max
-            // 尽量在标点 / 空白处断开，避免把词语或数字（如 5 190、1,000）切成两半
-            for (let i = max; i > max * 0.6; i--) {
+            // 超长句尽量在分句标点 / 空白处断开，避免把词语或数字（如 5 190、1,000）切成两半
+            for (let i = max; i > 0; i--) {
                 const ch = rest[i - 1]
                 const prevCh = rest[i - 2] || ''
                 const nextCh = rest[i] || ''
