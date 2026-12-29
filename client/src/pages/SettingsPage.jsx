@@ -6,6 +6,7 @@ import InputAdornment from '@mui/material/InputAdornment';
 import LinearProgress from '@mui/material/LinearProgress';
 import Switch from '@mui/material/Switch';
 import TextField from '@mui/material/TextField';
+import BluetoothAudioOutlinedIcon from '@mui/icons-material/BluetoothAudioOutlined';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import CloudDoneOutlinedIcon from '@mui/icons-material/CloudDoneOutlined';
 import CloudOffOutlinedIcon from '@mui/icons-material/CloudOffOutlined';
@@ -31,7 +32,7 @@ import {canInstall, install as installAndroidApk, requestInstallPermission} from
 import {api, errorText} from '../api.js';
 import {ConfirmModal, Modal} from '../components/Modal.jsx';
 import {formatBytes} from '../notes.js';
-import {clearAutoCacheQueue, useMusicSelector} from '../musicPlayer.js';
+import {clearAutoCacheQueue, setAutoPlayBluetooth, useMusicSelector} from '../musicPlayer.js';
 import {useAndroidBack} from '../useAndroidBack.js';
 
 const DEFAULT_APP_NAME = '个人工作台';
@@ -237,6 +238,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
     const [desktopBusy, setDesktopBusy] = useState('');
     const [desktopError, setDesktopError] = useState('');
     const activeTrackId = useMusicSelector((value) => value.currentTrack?.id || null);
+    const autoPlayBluetooth = useMusicSelector((value) => value.autoPlayBluetooth !== false);
 
     const readonlyAppName = status?.appName || DEFAULT_APP_NAME;
     const configSource = status?.configSource === 'server' ? 'server' : 'local';
@@ -1259,6 +1261,30 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                     </div>
                     <p className="settings-footnote">
                         设置仅保存在本机，修改后立即生效。重复启动客户端会唤回已运行的主窗口；彻底退出请使用托盘右键菜单。
+                    </p>
+                </section>
+            ) : null}
+
+            {appMeta.platform === 'android' ? (
+                <section className="settings-group" aria-labelledby="settings-music-title">
+                    <h3 className="settings-group-title" id="settings-music-title">音乐播放</h3>
+                    <div className="settings-card">
+                        <SettingRow
+                            icon={BluetoothAudioOutlinedIcon}
+                            tone="info"
+                            title="连接车机蓝牙自动播放"
+                            description="连接车机蓝牙或蓝牙耳机时自动继续播放音乐；没有正在播放的歌曲时从曲库上次播放的曲目开始，需保持应用在后台运行。"
+                        >
+                            <Switch
+                                checked={autoPlayBluetooth}
+                                onChange={(event) => setAutoPlayBluetooth(event.target.checked)}
+                                edge="end"
+                                slotProps={{input: {'aria-label': '连接车机蓝牙自动播放'}}}
+                            />
+                        </SettingRow>
+                    </div>
+                    <p className="settings-footnote">
+                        设置为本机偏好，只对蓝牙音频输出（A2DP）生效；不会主动申请蓝牙权限。
                     </p>
                 </section>
             ) : null}

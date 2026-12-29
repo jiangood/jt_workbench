@@ -46,6 +46,7 @@ class MusicServicePlugin(private val activity: Activity) : Plugin(activity) {
 
   init {
     instance = this
+    BluetoothAutoPlayMonitor.start(activity.applicationContext)
   }
 
   @Command

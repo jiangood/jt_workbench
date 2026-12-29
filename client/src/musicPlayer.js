@@ -2,6 +2,8 @@ import {useRef, useSyncExternalStore} from 'react';
 import {api, errorText} from './api.js';
 import {
     MUSIC_FX_CACHE,
+    MUSIC_LAST_TRACK_CACHE,
+    MUSIC_LIST_CACHE,
     MUSIC_PREFS_CACHE,
     extensionOf,
     formatSupportInfo,
@@ -9,6 +11,7 @@ import {
     normalizePlayerPrefs,
     parseLrc,
     sidecarPath,
+    sortTracksByName,
     trackCacheInfo,
 } from './music.js';
 import {
@@ -45,6 +48,7 @@ const initialState = {
     exclusiveSupported: false,
     exclusiveMode: false,
     replayGain: 'off',
+    autoPlayBluetooth: true,
 };
 
 export const PLAY_MODES = ['order', 'all', 'one', 'shuffle'];
@@ -208,6 +212,7 @@ function ensurePrefs() {
         if (!dirtyPrefKeys.has('playbackSpeed')) patch.playbackSpeed = prefs.playbackSpeed;
         if (!dirtyPrefKeys.has('exclusiveMode')) patch.exclusiveMode = prefs.exclusiveMode;
         if (!dirtyPrefKeys.has('replayGain')) patch.replayGain = prefs.replayGain;
+        if (!dirtyPrefKeys.has('autoPlayBluetooth')) patch.autoPlayBluetooth = prefs.autoPlayBluetooth;
         if (!Object.keys(patch).length) return;
         setState(patch);
         if ('playbackSpeed' in patch) applySpeed();
@@ -228,6 +233,7 @@ function persistPrefs(changedKey = '') {
         playbackSpeed: state.playbackSpeed,
         exclusiveMode: state.exclusiveMode,
         replayGain: state.replayGain,
+        autoPlayBluetooth: state.autoPlayBluetooth !== false,
     };
     api.cacheSet(MUSIC_PREFS_CACHE, JSON.stringify(prefs)).catch(() => {});
 }
@@ -312,6 +318,8 @@ function setupServiceControlListener() {
             } else if (action.startsWith('seek:')) {
                 const ms = Number(action.slice(5));
                 if (Number.isFinite(ms)) seekTo(ms);
+            } else if (action === 'bluetooth-auto-play') {
+                void handleBluetoothAutoPlay();
             }
         }))
         .catch(() => {});
@@ -486,6 +494,59 @@ export function setReplayGainMode(mode) {
     setState({replayGain: value});
     persistPrefs('replayGain');
     applyReplayGainSettings();
+}
+
+export function setAutoPlayBluetooth(enabled) {
+    setState({autoPlayBluetooth: !!enabled});
+    persistPrefs('autoPlayBluetooth');
+}
+
+function rememberLastTrack(track) {
+    if (!track?.id) return;
+    api.cacheSet(MUSIC_LAST_TRACK_CACHE, track.id).catch(() => {});
+}
+
+async function handleBluetoothAutoPlay() {
+    if (state.autoPlayBluetooth === false) return;
+    if (state.isPlaying || state.isPreparing) return;
+    if (state.currentTrack) {
+        if (mpvEndedHandled) {
+            await startTrack(state.currentTrack, {tracks: state.queue, restartShuffle: false});
+            return;
+        }
+        togglePlayPause();
+        return;
+    }
+    try {
+        const lastId = String(await api.cacheGet(MUSIC_LAST_TRACK_CACHE).catch(() => '') || '').trim();
+        let list = null;
+        const cachedList = await api.cacheGet(MUSIC_LIST_CACHE).catch(() => null);
+        if (cachedList) {
+            try {
+                const parsed = JSON.parse(cachedList);
+                if (Array.isArray(parsed)) list = parsed;
+            } catch {
+                /* 忽略损坏的曲库缓存 */
+            }
+        }
+        if (!list?.length) {
+            const remote = await api.musicList().catch(() => null);
+            if (Array.isArray(remote)) {
+                list = remote;
+                api.cacheSet(MUSIC_LIST_CACHE, JSON.stringify(remote)).catch(() => {});
+            }
+        }
+        if (!Array.isArray(list) || !list.length) return;
+        if (state.autoPlayBluetooth === false || state.isPlaying || state.isPreparing || state.currentTrack) {
+            return;
+        }
+        const sorted = sortTracksByName(list);
+        const chosen = (lastId && sorted.find((track) => track?.id === lastId)) || sorted[0];
+        if (!chosen?.id) return;
+        await startTrack(chosen, {tracks: sorted, restartShuffle: false});
+    } catch {
+        /* 自动播放失败不影响当前状态 */
+    }
 }
 
 function pathMatchesFilename(path, filename) {
@@ -858,6 +919,7 @@ function adoptMpvNext(track) {
     syncMediaSession();
     void loadLyrics(track, seq);
     cacheCurrentTrack(track);
+    rememberLastTrack(track);
     queueMpvNext(track, state.queue);
     syncSystemPlayback(true);
 }
@@ -1407,6 +1469,7 @@ async function startTrack(track, {tracks: nextTracks, restartShuffle = false} = 
     });
     syncMediaSession();
     void loadLyrics(track, seq);
+    rememberLastTrack(track);
     const info = trackCacheInfo(track, state.cacheInfo);
     if (Number(info.cachedSize || 0) > 0) {
         playAudioSource(track, info, seq);

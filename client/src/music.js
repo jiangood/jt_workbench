@@ -1,6 +1,7 @@
 export const MUSIC_DIR = '音乐';
 export const MUSIC_LIST_CACHE = 'music_list';
 export const MUSIC_PREFS_CACHE = 'music_player_prefs';
+export const MUSIC_LAST_TRACK_CACHE = 'music_last_track';
 export const MUSIC_ONLINE_QUALITY_CACHE = 'music_online_quality';
 export const MUSIC_FX_CACHE = 'music_audio_fx';
 
@@ -376,6 +377,7 @@ export function normalizePlayerPrefs(value) {
         playbackSpeed,
         exclusiveMode: data.exclusiveMode === true,
         replayGain: data.replayGain === 'album' ? 'album' : (data.replayGain === 'track' ? 'track' : 'off'),
+        autoPlayBluetooth: data.autoPlayBluetooth !== false,
     };
 }
 
