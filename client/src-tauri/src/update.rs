@@ -459,35 +459,8 @@ async fn fetch_release_from(url: &str, timeout: Duration) -> Result<Release, Str
     }
 }
 
-/// 并发请求 GitHub 直连与多个镜像，返回最先成功的结果，避免单个源卡住检查；
-/// 全部失败后再回退普通直连重试一次。
+/// 通过 GitHub 直连检查最新发布版本。
 async fn fetch_release() -> Result<Release, String> {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Result<Release, String>>();
-    let mut urls = vec![API_URL.to_string()];
-    for prefix in MIRROR_PREFIXES {
-        urls.push(format!("{prefix}{API_URL}"));
-    }
-    for url in urls {
-        let tx = tx.clone();
-        tauri::async_runtime::spawn(async move {
-            let _ = tx.send(fetch_release_from(&url, Duration::from_secs(10)).await);
-        });
-    }
-    drop(tx);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-    loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            break;
-        }
-        match tokio::time::timeout(remaining, rx.recv()).await {
-            Ok(Some(Ok(release))) => return Ok(release),
-            Ok(Some(Err(_))) => {}
-            Ok(None) => break,
-            Err(_) => break,
-        }
-    }
-    // 镜像与直连并发均失败时，回退正常直连单独重试
     fetch_release_from(API_URL, Duration::from_secs(15)).await
 }
 
