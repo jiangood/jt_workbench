@@ -1,11 +1,11 @@
 # 项目约定（jt_workbench）
 
-个人工作台：跨端客户端 `client/`（Tauri 2 + React + Vite，重点支持 Android / Windows）+ Rust 后台服务 `rust/`（`jt-server`：提醒定时任务 + 认证的服务端配置中心 + Android APK 上传/公开下载托管，无业务数据 API、不代理网盘文件）。客户端以百度网盘为中心，无账号/角色/机构/权限；客户端可完全脱离服务端运行（本机配置百度 Key），也可选服务端配置模式下发百度应用配置。
+个人工作台：跨端客户端 `client/`（Tauri 2 + React + Vite，重点支持 Android / Windows）+ Rust 后台服务 `rust/`（`jt-server`：提醒定时任务 + 认证的服务端配置中心 + Android APK 上传/公开下载托管 + 基于 musicdl 的音乐搜索/下载 API，不代理网盘文件）。客户端以百度网盘为中心，无账号/角色/机构/权限；客户端可完全脱离服务端运行（本机配置百度 Key），也可选服务端配置模式下发百度应用配置。
 
 ## 布局
 
 - `client/`：跨端客户端（Tauri 2 + React + Vite），页面 `client/src/pages/`，Rust 命令 `client/src-tauri/src/`；已含网盘、笔记、书籍 EPUB/PDF 阅读与听书、音乐曲库/播放/在线下载、知识星球、提醒、鱼池（自选股行情）与离线缓存；桌面端 Tauri Updater 自动更新，Android 应用内下载 APK 并调起系统安装
-- `rust/`：Rust workspace：`crates/jt-baidu`（客户端与服务端共用的百度认证/令牌刷新/设备码/错误处理/stat/read）、`crates/jt-reminder`（提醒解析、重复规则、农历匹配与邮件 HTML）、`server/`（`jt-server` 二进制：`/data` 配置/令牌、提醒定时任务、axum 配置中心 API 与 Android APK 托管 `/data/apps/android/`）。依赖精简，无 SQLite/open-admin 依赖
+- `rust/`：Rust workspace：`crates/jt-baidu`（客户端与服务端共用的百度认证/令牌刷新/设备码/错误处理/stat/read）、`crates/jt-reminder`（提醒解析、重复规则、农历匹配与邮件 HTML）、`server/`（`jt-server` 二进制：`/data` 配置/令牌、提醒定时任务、axum 配置中心 API、Android APK 托管 `/data/apps/android/` 与 musicdl 音乐搜索/下载 API）。依赖精简，无 SQLite/open-admin 依赖
 - `deploy/`：Docker Compose 基座（`workbench` 容器 + Watchtower，容器内监听 8080、compose 映射 8906:8080、线上 Caddy 反代 `https://jt.soulsoup.cn`、数据卷 `/data`）；仓库根 `Dockerfile` 为 Rust 多阶段构建的 `jt-server` 镜像
 - `docs/`：项目与同步说明文档（`docs/zsxq-sync.md`、`docs/notes-netdisk.md` 等）
 - `tools/`：个人研究/辅助脚本（非主程序）
@@ -30,7 +30,7 @@
 - 客户端无账号体系，百度 OAuth 设备码授权；令牌/配置保存在本机应用数据目录，不写入网盘。
 - 配置来源二选一：本机模式（本地 key 配置）或服务端配置模式（从配置中心同步 appKey/secretKey/appName 并缓存本机，离线/服务端不可用时继续使用缓存；配置只下发应用配置，不托管/下发百度 refreshToken，每端仍各自设备码授权保存令牌）。服务端变更 `appName` 会改变网盘根目录 `/apps/<appName>`，客户端必须提示确认后才能切换，不得静默覆盖。
 - 分工红线：**服务端只做采集/定时任务与简单计算**；展示类计算在客户端（Rust/JS）完成。客户端行情请求优先放 Rust 侧（避免 WebView CORS/Referer 限制）。
-- 服务端（Rust `jt-server`）不引入 open-admin、FastAPI、Web 静态资源、业务数据 API 或网盘文件代理；提供需认证的配置中心接口（`/api/v1/config/baidu`、`/api/v1/status`，Bearer 单密码）、公开的 Android APK 上传接口（`PUT /api/v1/apps/android`，暂不鉴权）与公开下载接口（`/downloads/android/latest.json`、`/downloads/android/latest.apk`，支持 Range；保留最近 3 个版本）及提醒定时任务。访问密码只读取容器环境变量 **`pwd`**（小写，避免与系统自带 `PWD` 冲突；未设置时配置中心接口 `/api/v1/config/baidu`、`/api/v1/status` 返回 503 锁定，APK 公开接口不受影响），客户端只需填写同一密码；旧公开 `/debug`、`/logs`、`/debug/run` 接口移除。依赖保持精简，配置优先环境变量（其次 `/data/worker-config.json`），日志输出 stdout，单容器单进程运行避免任务重复；客户端配置中心请求放 Rust 侧（避免 WebView CORS 与密码暴露）。
+- 服务端（Rust `jt-server`）不引入 open-admin、FastAPI、Web 静态资源、业务数据 API 或网盘文件代理；提供需认证的配置中心接口（`/api/v1/config/baidu`、`/api/v1/status`，Bearer 单密码）、需认证的音乐搜索/下载接口（`/api/v1/music/sources`、`/api/v1/music/search`、`/api/v1/music/download`，内部通过 Python 子进程调用 `musicdl`，默认使用歌曲宝/歌曲海/歌曲客/放屁音乐/TuneHub/GD 音乐台等免费来源并过滤翻唱/Live/伴奏/串烧，默认不接入网易/QQ/酷我/酷狗原来源；夸克无损线路通过环境变量 `JT_MUSIC_QUARK_COOKIES` 配置）、公开的 Android APK 上传接口（`PUT /api/v1/apps/android`，暂不鉴权）与公开下载接口（`/downloads/android/latest.json`、`/downloads/android/latest.apk`，支持 Range；保留最近 3 个版本）及提醒定时任务。访问密码只读取容器环境变量 **`pwd`**（小写，避免与系统自带 `PWD` 冲突；未设置时配置中心及音乐接口返回 503 锁定，APK 公开接口不受影响），客户端只需填写同一密码；旧公开 `/debug`、`/logs`、`/debug/run` 接口移除。依赖保持精简，配置优先环境变量（其次 `/data/worker-config.json`），日志输出 stdout，单容器单进程运行避免任务重复（musicdl 仅按请求启动一次性 Python 子进程）；客户端配置中心请求放 Rust 侧（避免 WebView CORS 与密码暴露）。
 - 服务端不再运行知识星球同步任务；知识星球同步/历史回填/评论补齐全部由客户端手动触发并写百度网盘；旧库 `open-admin.db` 的 `zsxq_*` 导出迁移已由历史 Python worker 完成，Rust 服务直接复用现有网盘数据，不访问旧库。
 - 提醒邮件任务只读网盘 `.db/提醒/reminders.json`，不回写网盘；发送状态保存在 `/data/reminder-state.json`。邮件/百度令牌等密钥只放本地 `/data` 或环境变量；`email.proxy` 暂不支持。
 - **上传一律支持分片**：客户端大文件上传继续走百度网盘分片上传实现。

@@ -18,6 +18,10 @@ services:
       SYS_FILE_BAIDU_APP_KEY: ${SYS_FILE_BAIDU_APP_KEY:-}
       SYS_FILE_BAIDU_SECRET_KEY: ${SYS_FILE_BAIDU_SECRET_KEY:-}
       SYS_FILE_BAIDU_APP_NAME: ${SYS_FILE_BAIDU_APP_NAME:-个人工作台}
+      # 音乐搜索/下载 API（使用 musicdl；默认免费无损来源，可用逗号分隔的来源别名覆盖）
+      JT_MUSIC_SOURCES: ${JT_MUSIC_SOURCES:-}
+      # 可选：夸克网盘 Cookie（用于 kkws/fivesong 等无损来源及歌曲宝等站点的夸克线路）
+      JT_MUSIC_QUARK_COOKIES: ${JT_MUSIC_QUARK_COOKIES:-}
       # 邮件发送（不配置时沿用旧数据库导入的 email.* 配置）
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-}

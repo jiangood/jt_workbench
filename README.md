@@ -11,7 +11,7 @@
 | 目录 | 说明 |
 |------|------|
 | `client/` | 跨端客户端（Tauri 2 + React + Vite）：笔记、书籍 EPUB/PDF 阅读、听书、音乐曲库与播放、知识星球、提醒、鱼池（自选股行情）、网盘管理与离线缓存；桌面端/Android 应用内更新 |
-| `rust/` | Rust 后台服务（`jt-server` CLI + 容器）：提醒邮件扫描 + 认证配置中心 API；共享 crate `jt-baidu`（与客户端共用百度认证/错误处理）、`jt-reminder`（提醒规则/农历/HTML） |
+| `rust/` | Rust 后台服务（`jt-server` CLI + 容器）：提醒邮件扫描 + 认证配置中心 API + 基于 musicdl 的音乐搜索/下载 API（免费无损来源）；共享 crate `jt-baidu`（与客户端共用百度认证/错误处理）、`jt-reminder`（提醒规则/农历/HTML） |
 | `deploy/` | Docker Compose 部署基座（`jt-server` 容器 + Watchtower）；Dockerfile 位于仓库根目录 |
 | `docs/` | 业务与同步说明文档 |
 | `tools/` | 个人研究/辅助脚本（非主程序） |
@@ -52,7 +52,8 @@ SYS_DATA_DIR=./data cargo run -p jt-server -- run-once reminderScan
 | 能力 | 说明 |
 |------|------|
 | `reminderScan` | 每 10 分钟（Asia/Shanghai）：读取网盘 `.db/提醒/reminders.json`，按提醒时刻通过 SMTP 发送邮件；只读网盘、不回写，发送状态保存在 `/data/reminder-state.json` |
-| 配置中心 API | 容器内 `8080`（线上 Caddy 反代 `https://jt.soulsoup.cn`）：`GET /api/v1/config/baidu`、`GET /api/v1/status` 需 `Authorization: Bearer <访问密码>`；公开 `/`、`/health`、`/healthz` 探活、`/api/v1/apps/android`（上传/查看，暂不鉴权）、`/downloads/android/latest.json` 与 `/downloads/android/latest.apk`（支持 Range） |
+| 配置中心 API | 容器内 `8080`（线上 Caddy 反代 `https://jt.soulsoup.cn`）：`GET /api/v1/config/baidu`、`GET /api/v1/status`、`GET /api/v1/music/sources`、`GET /api/v1/music/search`、`GET /api/v1/music/download` 需 `Authorization: Bearer <访问密码>`；公开 `/`、`/health`、`/healthz` 探活、`/api/v1/apps/android`（上传/查看，暂不鉴权）、`/downloads/android/latest.json` 与 `/downloads/android/latest.apk`（支持 Range） |
+| 音乐搜索/下载 API | 通过 `musicdl`（Docker 镜像内置 Python + musicdl 2.14.2）提供搜索与音频流下载；默认来源为歌曲宝、歌曲海、歌曲客、放屁音乐、TuneHub、GD 音乐台等免费来源（不含网易、QQ、酷我、酷狗原来源），可用 `JT_MUSIC_SOURCES` 覆盖；搜索默认过滤翻唱/Live/伴奏/串烧等版本，并可用 `includeCovers=true` 关闭过滤；配置 `JT_MUSIC_QUARK_COOKIES` 后可使用 `kkws`、`fivesong` 等夸克网盘无损来源 |
 | Android APK 托管 | APK 与 `latest.json` 保存在 `/data/apps/android/`，保留最近 3 个版本；`clients.yml` 发布 tag 时自动上传（可选 `vars.JT_SERVER_URL`），客户端设置页可切换更新来源 |
 | 共享 crate | `jt-baidu` 被客户端 `src-tauri` 复用（认证/令牌刷新/设备码/错误分类/stat/read 等）；`jt-reminder` 承载提醒解析、重复规则、农历匹配与邮件 HTML |
 
@@ -60,6 +61,17 @@ SYS_DATA_DIR=./data cargo run -p jt-server -- run-once reminderScan
 - 配置优先环境变量，其次 `/data/worker-config.json`；百度令牌 `/data/baidu-token.json`；配置中心访问密码只读取容器环境变量 **`pwd`**（小写，未设置时 `/api/v1/*` 返回 503），客户端只需填写同一密码。
 - 升级自旧 Python worker 时直接复用 `/data` 下的 `worker-config.json`、`baidu-token.json`、`reminder-state.json`，无需迁移；旧 `/data/open-admin.db` 保留不动；详见 `deploy/README.md`。
 - 调试观测（旧 `/debug`、`/logs` 公开接口已移除）：使用 `docker logs` 与 `jt-server status` / `run-once` / `send-test-mail`。
+
+### 音乐搜索/下载接口（musicdl）
+
+需要 `Authorization: Bearer <pwd>`（与配置中心同一访问密码；未设置 `pwd` 时返回 503）。
+
+- `GET /api/v1/music/sources`：列出可用免费来源与默认来源。
+- `GET /api/v1/music/search?keyword=晴天 周杰伦&title=晴天&artist=周杰伦&sources=gequbao,gequhai,gequke,fangpi&limit=5`
+  - 默认排除翻唱、Live、伴奏、钢琴版、串烧等版本（`includeCovers=true` 可关闭过滤）；`title`/`artist` 可选，用于精确匹配原唱。
+  - 返回 `items[]`（含 `id` 下载令牌、`source`、`title`、`artist`、`album`、`duration`、`ext`、`lossless`、`bitrate`、`size`、`quality`）与 `errors[]`；无损结果排在前面。
+- `GET /api/v1/music/download?token=<items[].id>`：返回音频文件流（`Content-Disposition` 附带文件名），令牌有效期 30 分钟。
+- 无损来源说明：`kkws`（开开无损音乐）、`fivesong`（5Song 无损音乐）以及歌曲宝/歌曲海/歌曲客/放屁音乐/米兔/音乐岛/布谷/小蜜蜂的夸克线路需要配置环境变量 `JT_MUSIC_QUARK_COOKIES`（从已登录夸克网盘网页复制的 Cookie）；未配置时这些站点仅回退 MP3。也可用 `JT_MUSIC_SOURCES` 指定默认来源别名，`JT_MUSICDL_PYTHON` 指定 Python 可执行文件。
 
 ## 发布与运维
 

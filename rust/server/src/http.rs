@@ -20,6 +20,7 @@ pub struct AppState {
     pub baidu: Arc<BaiduRemote>,
     pub last_run: Arc<Mutex<Option<Value>>>,
     pub android_upload_lock: Arc<Mutex<()>>,
+    pub music_cache: Arc<Mutex<crate::music::MusicCache>>,
 }
 
 pub(crate) fn json_response(status: StatusCode, value: Value) -> Response {
@@ -145,6 +146,9 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(health))
         .route("/api/v1/config/baidu", get(get_baidu_config))
         .route("/api/v1/status", get(get_status))
+        .route("/api/v1/music/sources", get(crate::music::list_sources_handler))
+        .route("/api/v1/music/search", get(crate::music::search_handler))
+        .route("/api/v1/music/download", get(crate::music::download_handler))
         .route(
             "/api/v1/apps/android",
             get(crate::apps::get_android_release).put(crate::apps::upload_android_apk),
