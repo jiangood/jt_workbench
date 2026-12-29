@@ -1,9 +1,9 @@
-use crate::http::{auth_ok, json_response, AppState};
+use crate::http::{json_response, AppState};
 use crate::log_warn;
 use axum::body::{Body, Bytes};
 use axum::extract::{Query, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::Response;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -502,10 +502,7 @@ fn sources_value() -> Value {
 }
 
 /// GET /api/v1/music/sources
-pub async fn list_sources_handler(State(_state): State<AppState>, headers: HeaderMap) -> Response {
-    if let Err(resp) = auth_ok(&headers) {
-        return resp;
-    }
+pub async fn list_sources_handler(State(_state): State<AppState>) -> Response {
     let defaults = default_sources()
         .iter()
         .map(|def| def.alias)
@@ -522,12 +519,8 @@ pub async fn list_sources_handler(State(_state): State<AppState>, headers: Heade
 /// GET /api/v1/music/search?keyword=...&sources=tunehub,gdstudio&limit=10
 pub async fn search_handler(
     State(state): State<AppState>,
-    headers: HeaderMap,
     Query(query): Query<MusicSearchQuery>,
 ) -> Response {
-    if let Err(resp) = auth_ok(&headers) {
-        return resp;
-    }
     let keyword = query.keyword.as_deref().map(str::trim).unwrap_or("");
     if keyword.is_empty() {
         return json_response(
@@ -659,12 +652,8 @@ pub async fn search_handler(
 /// 下载令牌来自 /api/v1/music/search 返回的 id，响应体为音频文件流。
 pub async fn download_handler(
     State(state): State<AppState>,
-    headers: HeaderMap,
     Query(query): Query<MusicDownloadQuery>,
 ) -> Response {
-    if let Err(resp) = auth_ok(&headers) {
-        return resp;
-    }
     let token = query.token.as_deref().map(str::trim).unwrap_or("");
     if token.is_empty() {
         return json_response(
