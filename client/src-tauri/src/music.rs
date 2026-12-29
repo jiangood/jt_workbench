@@ -2361,8 +2361,85 @@ pub async fn handle_audio_protocol(app: AppHandle, request: Request<Vec<u8>>) ->
     if raw_name.starts_with("stream-") {
         return handle_stream_protocol(&app, raw_name, &request).await;
     }
+    if raw_name.starts_with("preview-") {
+        return handle_preview_protocol(&app, raw_name, &request);
+    }
     let raw_name = raw_name.to_string();
     handle_local_audio_protocol(&app, &raw_name, &request)
+}
+
+fn handle_preview_protocol(
+    app: &AppHandle,
+    raw_name: &str,
+    request: &Request<Vec<u8>>,
+) -> Response<Vec<u8>> {
+    let Some(stem) = raw_name.rsplit_once('.').map(|(s, _)| s) else {
+        return not_found_response();
+    };
+    let Some(id) = stem.strip_prefix("preview-") else {
+        return not_found_response();
+    };
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+        return not_found_response();
+    }
+    let Ok(dir) = online_preview_dir(app) else {
+        return not_found_response();
+    };
+    let path = dir.join(raw_name);
+    let Ok(meta) = fs::metadata(&path) else {
+        return not_found_response();
+    };
+    if !meta.is_file() || meta.len() == 0 {
+        return not_found_response();
+    }
+    let total = meta.len();
+    let mime = mime_for_filename(raw_name);
+    let range_header = request
+        .headers()
+        .get("range")
+        .and_then(|value| value.to_str().ok());
+    match parse_byte_range(range_header, total) {
+        Ok(None) => match fs::read(&path) {
+            Ok(bytes) => protocol_response(
+                200,
+                mime,
+                vec![("Content-Length", total.to_string())],
+                bytes,
+            ),
+            Err(_) => not_found_response(),
+        },
+        Ok(Some((start, end))) => {
+            let length = end - start + 1;
+            let Ok(len) = usize::try_from(length) else {
+                return not_found_response();
+            };
+            let Ok(mut file) = fs::File::open(&path) else {
+                return not_found_response();
+            };
+            if file.seek(SeekFrom::Start(start)).is_err() {
+                return not_found_response();
+            }
+            let mut buffer = vec![0u8; len];
+            if file.read_exact(&mut buffer).is_err() {
+                return not_found_response();
+            }
+            protocol_response(
+                206,
+                mime,
+                vec![
+                    ("Content-Length", length.to_string()),
+                    ("Content-Range", format!("bytes {start}-{end}/{total}")),
+                ],
+                buffer,
+            )
+        }
+        Err(_) => protocol_response(
+            416,
+            "text/plain; charset=utf-8",
+            vec![("Content-Range", format!("bytes */{total}"))],
+            b"Range Not Satisfiable".to_vec(),
+        ),
+    }
 }
 
 fn handle_local_audio_protocol(
@@ -3374,11 +3451,20 @@ struct PreparedOnlineAudio {
     resolved: music_online::ResolvedAudio,
     tags_written: bool,
     quality: Option<AudioQualityInfo>,
+    keep: bool,
 }
 
 impl Drop for PreparedOnlineAudio {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.temp_path);
+        if !self.keep {
+            let _ = fs::remove_file(&self.temp_path);
+        }
+    }
+}
+
+impl PreparedOnlineAudio {
+    fn disarm(&mut self) {
+        self.keep = true;
     }
 }
 
@@ -3510,6 +3596,7 @@ async fn prepare_online_audio(
         resolved,
         tags_written: tag_editable,
         quality: probe.audio_quality,
+        keep: false,
     })
 }
 
@@ -3630,6 +3717,70 @@ async fn save_online_audio(
     }))
 }
 
+fn online_preview_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = state_dir(app)?.join("online-previews");
+    fs::create_dir_all(&dir).map_err(|err| format!("创建在线预览目录失败：{err}"))?;
+    Ok(dir)
+}
+
+fn cleanup_online_previews(dir: &Path) {
+    let now = now_millis();
+    let Ok(entries) = fs::read_dir(dir) else { return; };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else { continue; };
+        let age_ms = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| now.saturating_sub(d.as_millis() as i64))
+            .unwrap_or(0);
+        if age_ms > 2 * 60 * 60 * 1000 {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+fn preview_id() -> String {
+    format!("{:x}{:x}", now_millis() as u64, now_nanos())
+}
+
+fn online_preview_meta_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{id}.json"))
+}
+
+fn read_online_preview_meta(app: &AppHandle, id: &str) -> Result<Value, String> {
+    let safe = id.trim();
+    if safe.is_empty() || !safe.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("预览文件无效".into());
+    }
+    let dir = online_preview_dir(app)?;
+    let path = online_preview_meta_path(&dir, safe);
+    let raw = fs::read_to_string(&path).map_err(|_| "预览文件不存在或已过期，请重新试听".to_string())?;
+    serde_json::from_str::<Value>(&raw).map_err(|_| "预览信息已损坏，请重新试听".to_string())
+}
+
+fn remove_online_preview_files(app: &AppHandle, id: &str) {
+    let safe = id.trim();
+    if safe.is_empty() || !safe.chars().all(|c| c.is_ascii_hexdigit()) {
+        return;
+    }
+    if let Ok(dir) = online_preview_dir(app) {
+        let _ = fs::remove_file(online_preview_meta_path(&dir, safe));
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(name) = path.file_name().and_then(|v| v.to_str()) else {
+                    continue;
+                };
+                if name.starts_with(&format!("preview-{safe}.")) {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn music_online_search(
     app: AppHandle,
@@ -3665,6 +3816,171 @@ pub async fn music_online_preview_url(app: AppHandle, token: String) -> Result<S
     let base_url = store::effective_server_url(&cfg);
     music_online::preview_url(&base_url, &token)
 }
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn music_online_prepare_preview(
+    app: AppHandle,
+    source: String,
+    online_id: String,
+    title: String,
+    artist: Option<String>,
+    album: Option<String>,
+    quality: Option<String>,
+    duration: Option<i64>,
+    ext: Option<String>,
+) -> Result<Value, String> {
+    let source = source.trim().to_ascii_lowercase();
+    let online_id = online_id.trim().to_string();
+    if online_id.is_empty() {
+        return Err("在线歌曲 ID 无效".into());
+    }
+    let title_clean = clean_meta_text_str(&title).ok_or_else(|| "歌曲名不能为空".to_string())?;
+    let artist_clean = artist.as_deref().and_then(clean_meta_text_str);
+    let album_clean = album.as_deref().and_then(clean_meta_text_str);
+    let quality = normalize_online_quality(quality.as_deref());
+    let expected_duration = duration.filter(|value| *value > 0);
+    let ext_clean = ext
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    let cfg = store::load_config(&app).unwrap_or_default();
+    let base_url = store::effective_server_url(&cfg);
+    let task = BackgroundTask::start(
+        "music-online-preview",
+        &format!("试听准备 {}", title_clean),
+        "正在解析在线音源…",
+        Some(0),
+    )
+    .await;
+    let result: Result<Value, String> = async {
+        let mut prepared = prepare_online_audio(
+            &app,
+            &task,
+            &base_url,
+            &source,
+            &online_id,
+            quality,
+            ext_clean.as_deref(),
+            expected_duration,
+            &title_clean,
+            artist_clean.as_deref(),
+            album_clean.as_deref(),
+        )
+        .await?;
+        let dir = online_preview_dir(&app)?;
+        cleanup_online_previews(&dir);
+        let id = preview_id();
+        let file_name = format!("preview-{id}.{}", prepared.ext);
+        let target = dir.join(&file_name);
+        fs::rename(&prepared.temp_path, &target)
+            .or_else(|_| {
+                fs::copy(&prepared.temp_path, &target).map(|_| {
+                    let _ = fs::remove_file(&prepared.temp_path);
+                })
+            })
+            .map_err(|err| format!("保存试听文件失败：{err}"))?;
+        prepared.disarm();
+        let meta = json!({
+            "id": id,
+            "fileName": file_name,
+            "path": target.to_string_lossy(),
+            "source": source,
+            "onlineId": online_id,
+            "title": title_clean,
+            "artist": artist_clean,
+            "album": album_clean,
+            "ext": prepared.ext,
+            "size": prepared.size,
+            "duration": prepared.duration,
+            "quality": prepared.resolved.quality,
+            "bitrate": prepared.resolved.bitrate,
+            "audioQuality": prepared.quality,
+            "tagsWritten": prepared.tags_written,
+            "createdAt": now_millis(),
+        });
+        fs::write(
+            online_preview_meta_path(&dir, &id),
+            serde_json::to_vec(&meta).map_err(|e| e.to_string())?,
+        )
+        .map_err(|err| format!("保存试听信息失败：{err}"))?;
+        Ok(meta)
+    }
+    .await;
+    match result {
+        Ok(value) => {
+            task.finish(true, "试听已准备，可播放").await;
+            Ok(value)
+        }
+        Err(err) => {
+            task.finish(false, &err).await;
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn music_online_save_prepared(
+    app: AppHandle,
+    preview_id: String,
+    folder: Option<String>,
+) -> Result<Value, String> {
+    let meta = read_online_preview_meta(&app, &preview_id)?;
+    let source = meta.get("source").and_then(Value::as_str).unwrap_or("").to_string();
+    let online_id = meta.get("onlineId").and_then(Value::as_str).unwrap_or("").to_string();
+    let title = meta.get("title").and_then(Value::as_str).unwrap_or("未命名音乐").to_string();
+    let artist = meta.get("artist").and_then(Value::as_str).map(str::to_string);
+    let album = meta.get("album").and_then(Value::as_str).map(str::to_string);
+    let ext = meta.get("ext").and_then(Value::as_str).unwrap_or("mp3").to_string();
+    let size = meta.get("size").and_then(Value::as_u64).unwrap_or(0);
+    let duration = meta.get("duration").and_then(Value::as_i64);
+    let bitrate = meta.get("bitrate").and_then(Value::as_u64).map(|v| v as u32);
+    let quality = meta.get("quality").and_then(Value::as_str).map(str::to_string);
+    let tags_written = meta.get("tagsWritten").and_then(Value::as_bool).unwrap_or(false);
+    let audio_quality: Option<AudioQualityInfo> = meta.get("audioQuality").and_then(|v| serde_json::from_value(v.clone()).ok());
+    let file_path = meta.get("path").and_then(Value::as_str).unwrap_or("").to_string();
+    if file_path.is_empty() || !Path::new(&file_path).is_file() {
+        return Err("预览文件不存在或已过期，请重新试听".into());
+    }
+    let cfg = baidu::ensure_config(&app, false)?;
+    let folder = normalize_online_folder(folder.as_deref())?;
+    let task = BackgroundTask::start("music-online", &format!("保存在线音乐 {}", title), "正在准备上传…", Some(0)).await;
+    let result: Result<Value, String> = async {
+        let base = corrected_music_filename(&format!("untitled.{ext}"), &title, artist.as_deref());
+        let base = fit_music_filename(&base, 120);
+        let rel = unique_music_rel(&app, &folder, &base).await?;
+        let prepared = PreparedOnlineAudio {
+            temp_path: PathBuf::from(&file_path),
+            size,
+            ext: ext.clone(),
+            duration,
+            resolved: music_online::ResolvedAudio {
+                url: String::new(),
+                format: ext.clone(),
+                bitrate,
+                size: Some(size),
+                quality,
+            },
+            tags_written,
+            quality: audio_quality,
+            keep: true, // 由我们手动清理
+        };
+        let mut saved = save_online_audio(&app, &task, &cfg, &rel, &prepared, &title, artist.as_deref(), album.as_deref()).await?;
+        remove_online_preview_files(&app, &preview_id);
+        if let Some(obj) = saved.as_object_mut() {
+            obj.insert("source".into(), json!(source));
+            obj.insert("onlineId".into(), json!(online_id));
+            obj.insert("folder".into(), json!(folder));
+        }
+        Ok(saved)
+    }.await;
+    match result {
+        Ok(value) => { task.finish(true, "在线音乐已保存").await; Ok(value) }
+        Err(err) => { task.finish(false, &err).await; Err(err) }
+    }
+}
+
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]

@@ -128,6 +128,22 @@ export const api = {
             artist: artist || null,
         }),
     musicOnlinePreviewUrl: (token) => invoke('music_online_preview_url', {token}),
+    musicOnlinePreparePreview: ({source, onlineId, ext, title, artist, album, quality, duration}) =>
+        invoke('music_online_prepare_preview', {
+            source,
+            onlineId,
+            ext: ext || null,
+            title,
+            artist: artist || null,
+            album: album || null,
+            quality: quality || null,
+            duration: Number(duration) > 0 ? Number(duration) : null,
+        }),
+    musicOnlineSavePrepared: (previewId, folder = '') =>
+        invoke('music_online_save_prepared', {
+            previewId,
+            folder: folder || null,
+        }),
     musicOnlineDownload: ({source, onlineId, ext, title, artist, album, quality, folder, duration}) =>
         invoke('music_online_download', {
             source,
