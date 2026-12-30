@@ -14,6 +14,7 @@ import MusicIcon from './MusicIcons.jsx';
 
 const SOURCE_LABELS = {
     hk0: 'HK0 无损',
+    gomusicdl: 'go-music-dl',
     tunehub: 'TuneHub',
     gdstudio: 'GD 音乐台',
     xiaobai: '小白音乐',

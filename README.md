@@ -53,7 +53,7 @@ SYS_DATA_DIR=./data cargo run -p jt-server -- run-once reminderScan
 |------|------|
 | `reminderScan` | 每 10 分钟（Asia/Shanghai）：读取网盘 `.db/提醒/reminders.json`，按提醒时刻通过 SMTP 发送邮件；只读网盘、不回写，发送状态保存在 `/data/reminder-state.json` |
 | 配置中心 API | 容器内 `8080`（线上 Caddy 反代 `https://jt.soulsoup.cn`）：`GET /api/v1/config/baidu`、`GET /api/v1/status` 需 `Authorization: Bearer <访问密码>`；公开 `/`、`/health`、`/healthz` 探活、音乐接口 `/api/v1/music/sources`、`/api/v1/music/search`、`/api/v1/music/download`（免鉴权）、`/api/v1/apps/android`（上传/查看，暂不鉴权）、`/downloads/android/latest.json` 与 `/downloads/android/latest.apk`（支持 Range） |
-| 音乐搜索/下载 API | 通过 `musicdl`（Docker 镜像内置 Python + musicdl 2.14.2）及免费公开无损接口提供搜索与音频流下载；默认来源为 HK0 免费无损 API、TuneHub、GD 音乐台等（无需登录/Cookie，不含网易/QQ/酷我/酷狗原来源），可用 `JT_MUSIC_SOURCES` 覆盖；搜索默认过滤翻唱/Live/伴奏/串烧等版本，并可用 `includeCovers=true` 关闭过滤 |
+| 音乐搜索/下载 API | 通过 `musicdl`（Docker 镜像内置 Python + musicdl 2.14.2）、免费公开无损接口及可选的 [go-music-dl](https://github.com/guohuiyuan/go-music-dl) 聚合服务提供搜索与音频流下载；默认来源为 HK0 免费无损 API，配置 `JT_GO_MUSIC_DL_URL` 后自动加入 `gomusicdl` 来源（compose 内置 `music-dl` 侧车容器，仅内网访问，可继承其 Cookie/音质配置；`JT_GO_MUSIC_DL_SOURCES` 可限定上游平台）；可用 `JT_MUSIC_SOURCES` 覆盖默认来源；搜索默认过滤翻唱/Live/伴奏/串烧等版本，并可用 `includeCovers=true` 关闭过滤 |
 | Android APK 托管 | APK 与 `latest.json` 保存在 `/data/apps/android/`，上传新版本时自动清理旧 APK（仅保留最新版本）；`clients.yml` 发布 tag 时自动上传（可选 `vars.JT_SERVER_URL`），客户端设置页可切换更新来源 |
 | 共享 crate | `jt-baidu` 被客户端 `src-tauri` 复用（认证/令牌刷新/设备码/错误分类/stat/read 等）；`jt-reminder` 承载提醒解析、重复规则、农历匹配与邮件 HTML |
 
@@ -71,7 +71,7 @@ SYS_DATA_DIR=./data cargo run -p jt-server -- run-once reminderScan
   - 默认排除翻唱、Live、伴奏、钢琴版、串烧等版本（`includeCovers=true` 可关闭过滤）；`title`/`artist` 可选，用于精确匹配原唱。
   - 返回 `items[]`（含 `id` 下载令牌、`source`、`title`、`artist`、`album`、`duration`、`ext`、`lossless`、`bitrate`、`size`、`quality`）与 `errors[]`；无损结果排在前面。
 - `GET /api/v1/music/download?token=<items[].id>`：返回音频文件流（`Content-Disposition` 附带文件名），令牌有效期 30 分钟。
-- 无损来源说明：`hk0` 使用无需登录/Cookie 的免费公开音乐接口，直接返回 FLAC 直链（如晴天 24bit/44.1kHz FLAC）；`tunehub`、`gdstudio` 为 musicdl 免费聚合来源；`jamendo`、`ccmixter`、`opengameart`、`fma`、`wikimedia` 为完全免费 CC/开源音乐来源。可用 `JT_MUSIC_SOURCES` 指定默认来源别名，`JT_MUSICDL_PYTHON` 指定 Python 可执行文件。客户端「在线音乐」搜索/下载已接入上述公开接口（使用客户端配置的服务端地址，默认 `https://jt.soulsoup.cn`），支持 FLAC 等无损格式并写入音频标签。
+- 无损来源说明：`hk0` 使用无需登录/Cookie 的免费公开音乐接口，直接返回 FLAC 直链（如晴天 24bit/44.1kHz FLAC）；`tunehub`、`gdstudio` 为 musicdl 免费聚合来源；`jamendo`、`ccmixter`、`opengameart`、`fma`、`wikimedia` 为完全免费 CC/开源音乐来源；`gomusicdl` 代理 [go-music-dl](https://github.com/guohuiyuan/go-music-dl) Web 服务（`JT_GO_MUSIC_DL_URL`，默认 `http://music-dl:8080/music`，可用 `JT_GO_MUSIC_DL_SOURCES=netease,qq` 限定上游来源），其搜索结果会保留原平台标记 `rootSource`，下载流支持 Range。可用 `JT_MUSIC_SOURCES` 指定默认来源别名，`JT_MUSICDL_PYTHON` 指定 Python 可执行文件。客户端「在线音乐」搜索/下载已接入上述公开接口（使用客户端配置的服务端地址，默认 `https://jt.soulsoup.cn`），支持 FLAC 等无损格式并写入音频标签。
 
 ## 发布与运维
 

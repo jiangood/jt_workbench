@@ -2528,7 +2528,7 @@ fn server_audio_format(ext: Option<&str>) -> String {
     }
 }
 
-fn server_audio_quality(ext: &str) -> Option<String> {
+pub(crate) fn server_audio_quality(ext: &str) -> Option<String> {
     match ext {
         "flac" => Some("FLAC 无损".into()),
         "wav" => Some("WAV 无损".into()),
