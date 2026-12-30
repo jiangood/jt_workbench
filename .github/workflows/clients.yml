@@ -230,6 +230,42 @@ jobs:
           EOF2
           chmod 600 "client/src-tauri/gen/android/keystore.properties"
 
+      - name: Restore generated Android project files
+        uses: actions/cache@v4
+        with:
+          path: |
+            client/src-tauri/gen/android/app/src/main/java/com/jt/workbench/generated
+            client/src-tauri/gen/android/tauri.settings.gradle
+            client/src-tauri/gen/android/app/tauri.build.gradle.kts
+          key: android-codegen-${{ hashFiles('client/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            android-codegen-
+
+      - name: Validate and age restored Android project files
+        shell: bash
+        run: |
+          set -euo pipefail
+          # tauri-build/tauri/wry 会把自己生成的文件加入 rerun-if-changed，
+          # 首次生成后时间戳新于构建脚本，Gradle 触发的第二次 cargo 构建会重编译整条 Tauri 依赖。
+          # 缓存并回拨这些生成文件的时间戳，让第二次构建直接复用第一次的 Rust 产物。
+          settings="client/src-tauri/gen/android/tauri.settings.gradle"
+          build_kts="client/src-tauri/gen/android/app/tauri.build.gradle.kts"
+          if [ -f "$settings" ]; then
+            paths=$(grep -o 'new File("[^"]*")' "$settings" | sed 's/^new File("//; s/")$//' || true)
+            while IFS= read -r path; do
+              if [ -n "$path" ] && [ ! -d "$path" ]; then
+                rm -f "$settings" "$build_kts"
+                break
+              fi
+            done <<< "$paths"
+          fi
+          dir="client/src-tauri/gen/android/app/src/main/java/com/jt/workbench/generated"
+          for target in "$dir" "$settings" "$build_kts"; do
+            if [ -e "$target" ]; then
+              find "$target" -type f -exec touch -d '2020-01-01T00:00:00Z' {} +
+            fi
+          done
+
       - name: Build Android APK
         working-directory: client
         run: |
