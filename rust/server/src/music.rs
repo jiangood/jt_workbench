@@ -1,5 +1,5 @@
 use crate::http::{json_response, AppState};
-use crate::log_warn;
+use crate::{log_info, log_warn};
 use axum::body::{Body, Bytes};
 use axum::extract::{Query, State};
 use axum::http::header::{
@@ -34,6 +34,9 @@ const STREAM_CHUNK: usize = 64 * 1024;
 
 const GOMUSICDL_ALIAS: &str = "gomusicdl";
 const GOMUSICDL_CLASS: &str = "GoMusicDlClient";
+const GOMUSICDL_DEFAULT_PORT: &str = "18082";
+
+static EMBEDDED_GO_MUSIC_DL_URL: OnceLock<String> = OnceLock::new();
 
 struct SourceDef {
     alias: &'static str,
@@ -492,7 +495,10 @@ fn normalize_go_music_dl_base(raw: &str) -> Option<String> {
 }
 
 fn go_music_dl_base_url() -> Option<String> {
-    normalize_go_music_dl_base(&env_non_empty("JT_GO_MUSIC_DL_URL")?)
+    if let Some(raw) = env_non_empty("JT_GO_MUSIC_DL_URL") {
+        return normalize_go_music_dl_base(&raw);
+    }
+    EMBEDDED_GO_MUSIC_DL_URL.get().cloned()
 }
 
 fn go_music_dl_client() -> &'static reqwest::Client {
@@ -505,11 +511,165 @@ fn go_music_dl_client() -> &'static reqwest::Client {
         reqwest::Client::builder()
             .user_agent("Mozilla/5.0 (compatible; jt-workbench-music/1.0)")
             .tls_certs_only(certs)
+            .no_proxy()
             .connect_timeout(Duration::from_secs(10))
             .timeout(GOMUSICDL_DOWNLOAD_TIMEOUT)
             .build()
             .expect("build go-music-dl client")
     })
+}
+
+fn spawn_go_music_dl_child(
+    bin: &str,
+    work_dir: &Path,
+    port: &str,
+) -> std::io::Result<tokio::process::Child> {
+    let mut command = Command::new(bin);
+    command
+        .arg("web")
+        .arg("--port")
+        .arg(port)
+        .arg("--no-browser")
+        .arg("--base-path")
+        .arg("/music")
+        .current_dir(work_dir)
+        .env("MUSIC_DL_CONFIG_DB", work_dir.join("settings.db"))
+        .env("MUSIC_DL_FAVORITES_DB", work_dir.join("favorites.db"))
+        .env("TZ", "Asia/Shanghai")
+        .stdin(Stdio::null())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true);
+    command.spawn()
+}
+
+async fn wait_go_music_dl_health(base: &str, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Ok(response) = go_music_dl_client()
+            .get(format!("{base}/healthz"))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+        {
+            if response.status().is_success() {
+                return true;
+            }
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+async fn supervise_embedded_go_music_dl(
+    bin: String,
+    work_dir: PathBuf,
+    port: String,
+    base: String,
+    first: tokio::process::Child,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) {
+    let mut child = first;
+    loop {
+        tokio::select! {
+            changed = shutdown.changed() => {
+                if changed.is_err() || *shutdown.borrow() {
+                    let _ = child.start_kill();
+                    let _ = child.wait().await;
+                    return;
+                }
+            }
+            status = child.wait() => {
+                if *shutdown.borrow() {
+                    return;
+                }
+                log_warn!("内置 go-music-dl 退出（{status:?}），2 秒后重启");
+            }
+        }
+        loop {
+            if *shutdown.borrow() {
+                return;
+            }
+            match spawn_go_music_dl_child(&bin, &work_dir, &port) {
+                Ok(next) => {
+                    child = next;
+                    log_info!("内置 go-music-dl 已重启：{base}");
+                    break;
+                }
+                Err(err) => {
+                    log_warn!("重启内置 go-music-dl 失败：{err}，2 秒后重试");
+                }
+            }
+            tokio::select! {
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() {
+                        return;
+                    }
+                }
+                _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+            }
+        }
+    }
+}
+
+/// 在同一后端容器内启动自带的 go-music-dl Web 服务，由 jt-server 托管并自动重启。
+/// 显式设置 JT_GO_MUSIC_DL_URL 时优先使用外部地址；设置 JT_GO_MUSIC_DL_EMBED=0 可关闭内置启动。
+pub async fn start_embedded_go_music_dl(
+    data_dir: &Path,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+) {
+    if env_non_empty("JT_GO_MUSIC_DL_URL").is_some() {
+        return;
+    }
+    if let Some(raw) = env_non_empty("JT_GO_MUSIC_DL_EMBED") {
+        if matches!(
+            raw.to_ascii_lowercase().as_str(),
+            "0" | "false" | "off" | "no"
+        ) {
+            return;
+        }
+    }
+    let port = env_non_empty("JT_GO_MUSIC_DL_PORT")
+        .unwrap_or_else(|| GOMUSICDL_DEFAULT_PORT.to_string());
+    if port.parse::<u16>().is_err() {
+        log_warn!("JT_GO_MUSIC_DL_PORT 无效（{port}），跳过内置 go-music-dl 启动");
+        return;
+    }
+    let work_dir = data_dir.join("music-dl");
+    if let Err(err) = std::fs::create_dir_all(&work_dir) {
+        log_warn!(
+            "创建 go-music-dl 数据目录失败（{}）：{err}",
+            work_dir.display()
+        );
+        return;
+    }
+    let bin = env_non_empty("JT_GO_MUSIC_DL_BIN").unwrap_or_else(|| "music-dl".to_string());
+    let first = match spawn_go_music_dl_child(&bin, &work_dir, &port) {
+        Ok(child) => child,
+        Err(err) => {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                log_info!("未找到内置 go-music-dl（{bin}），跳过自动启动");
+            } else {
+                log_warn!("启动内置 go-music-dl 失败（{bin}）：{err}");
+            }
+            return;
+        }
+    };
+    let base = format!("http://127.0.0.1:{port}/music");
+    let _ = EMBEDDED_GO_MUSIC_DL_URL.set(base.clone());
+    if wait_go_music_dl_health(&base, Duration::from_secs(10)).await {
+        log_info!(
+            "内置 go-music-dl 已就绪：{base}（数据目录 {}）",
+            work_dir.display()
+        );
+    } else {
+        log_warn!("内置 go-music-dl 健康检查超时（{base}），将继续在后台运行并自动重启");
+    }
+    tokio::spawn(supervise_embedded_go_music_dl(
+        bin, work_dir, port, base, first, shutdown,
+    ));
 }
 
 fn decode_html_entities(raw: &str) -> String {

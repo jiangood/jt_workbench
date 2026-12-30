@@ -4,8 +4,8 @@
 
 `release.yml` 在 push `vX.Y.Z` tag（或手动指定 tag）时运行 Rust 检查、构建并推送 `:latest` 镜像至 GitHub Container Registry（GHCR），并创建 GitHub Release。镜像地址为 `ghcr.io/jiangood/jt_workbench`（仅 amd64），**本地不 docker build**。
 
-- 容器运行 `jt-server run`（Rust 单进程）：提醒邮件定时扫描（每 10 分钟，Asia/Shanghai）+ 服务端配置中心 HTTP API + 音乐搜索/下载 API + Android APK 托管（公开下载与鉴权上传）。
-- `music-dl` 侧车容器运行 [go-music-dl](https://github.com/guohuiyuan/go-music-dl) Web 服务（仅 compose 内网 `8080`，不映射宿主端口），数据目录 `./data/music-dl`；`jt-server` 通过 `JT_GO_MUSIC_DL_URL`（默认 `http://music-dl:8080/music`）调用它作为 `gomusicdl` 音乐来源，可用 `JT_GO_MUSIC_DL_SOURCES` 限定上游平台。
+- 容器运行 `jt-server run`：提醒邮件定时扫描（每 10 分钟，Asia/Shanghai）+ 服务端配置中心 HTTP API + 音乐搜索/下载 API + Android APK 托管（公开下载与鉴权上传）。
+- 镜像内置 [go-music-dl](https://github.com/guohuiyuan/go-music-dl) CLI/Web 二进制，`jt-server` 启动时在同一容器内回环端口 `18082` 自动拉起并监督重启，数据存放在 `./data/music-dl`（容器内 `/data/music-dl`），作为 `gomusicdl` 音乐来源；可用 `JT_GO_MUSIC_DL_URL` 改接外部 go-music-dl 地址、`JT_GO_MUSIC_DL_EMBED=0` 关闭内置启动、`JT_GO_MUSIC_DL_SOURCES` 限定上游平台。
 - 监听容器 `8080`（compose 映射 `8906:8080`，线上由 Caddy 反代 `https://jt.soulsoup.cn`）；无业务数据 API、不代理网盘文件；客户端业务数据仍直连百度网盘。
 - 数据卷 `./data:/data` 保存配置/百度令牌、提醒发送状态与 Android APK（`/data/apps/android/`，仅保留最新版本）；用户数据（笔记/星球/提醒/鱼池等）在百度网盘。
 - 保持单副本运行，避免定时任务重复执行。

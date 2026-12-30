@@ -290,6 +290,7 @@ async fn run_server(data_dir: PathBuf) -> Result<(), String> {
     );
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    music::start_embedded_go_music_dl(&data_dir, shutdown_rx.clone()).await;
     tokio::spawn(async move {
         #[cfg(unix)]
         {
