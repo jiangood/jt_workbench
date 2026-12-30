@@ -12,4 +12,31 @@ fn main() {
         attributes = attributes.codegen(tauri_build::CodegenContext::new());
     }
     tauri_build::try_build(attributes).expect("failed to run tauri-build");
+
+    // tauri/wry/tauri-build 生成的文件会登记为 rerun-if-changed；若它们刚在本次构建脚本中写入，
+    // Gradle 随后触发的第二次 cargo 构建会重编译整条 Tauri 依赖。把时间戳回拨后即可复用第一次产物。
+    if target_os == "android" && !tauri_build::is_dev() {
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(946684800);
+        let paths = [
+            "gen/android/tauri.settings.gradle",
+            "gen/android/app/tauri.build.gradle.kts",
+            "gen/android/app/src/main/java/com/jt/workbench/generated",
+        ];
+        for path in paths {
+            let Ok(meta) = std::fs::symlink_metadata(path) else {
+                continue;
+            };
+            if meta.is_dir() {
+                if let Ok(entries) = std::fs::read_dir(path) {
+                    for entry in entries.flatten() {
+                        if let Ok(file) = std::fs::OpenOptions::new().write(true).open(entry.path()) {
+                            let _ = file.set_modified(old);
+                        }
+                    }
+                }
+            } else if let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) {
+                let _ = file.set_modified(old);
+            }
+        }
+    }
 }
