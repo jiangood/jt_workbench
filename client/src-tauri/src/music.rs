@@ -861,28 +861,6 @@ fn tag_editable_ext(ext: &str) -> bool {
     TAG_EDITABLE_EXTS.contains(&ext)
 }
 
-fn audio_ext_from_file_type(file_type: FileType) -> Option<&'static str> {
-    let ext = match file_type {
-        FileType::Aac => "aac",
-        FileType::Aiff => "aiff",
-        FileType::Ape => "ape",
-        FileType::Flac => "flac",
-        FileType::Mpeg => "mp3",
-        FileType::Mp4 => "m4a",
-        FileType::Opus => "opus",
-        FileType::Vorbis => "ogg",
-        FileType::Wav => "wav",
-        _ => return None,
-    };
-    let ext = Some(ext);
-    ext.filter(|value| AUDIO_EXTS.contains(value))
-}
-
-fn detect_audio_ext(path: &Path) -> Option<&'static str> {
-    let probe = Probe::open(path).ok()?.guess_file_type().ok()?;
-    audio_ext_from_file_type(probe.file_type()?)
-}
-
 fn tag_unsupported_message(ext: &str) -> String {
     format!(
         "当前音频格式（{}）暂不支持编辑标签，请使用 MP3、FLAC、WAV、M4A、AAC、OGG、OPUS、AIFF 或 APE",
@@ -3510,8 +3488,8 @@ async fn prepare_online_audio(
     if task.progress(Some(0), "正在解析在线音源…").await {
         return Err("已取消下载".into());
     }
-    let mut resolved = music_online::resolve_audio(base_url, source, online_id, quality, ext).await?;
-    let mut ext = resolved.format.trim().to_ascii_lowercase();
+    let resolved = music_online::resolve_audio(base_url, source, online_id, quality, ext).await?;
+    let ext = resolved.format.trim().to_ascii_lowercase();
     if !is_audio_ext(&ext) {
         return Err(format!(
             "当前音源返回不支持的音频格式（{}）",
@@ -3519,7 +3497,7 @@ async fn prepare_online_audio(
         ));
     }
     let dir = state_dir(app)?;
-    let mut temp = dir.join(format!(
+    let temp = dir.join(format!(
         ".online-{}-{}.{}",
         now_millis(),
         now_nanos(),
@@ -3593,19 +3571,6 @@ async fn prepare_online_audio(
         return Err(format!(
             "下载的音频时长仅 {actual} 秒（原曲约 {expected} 秒），疑似试听片段，已终止。请选择其他来源或其他搜索结果"
         ));
-    }
-    if let Some(actual_ext) = detect_audio_ext(&temp) {
-        if actual_ext != ext {
-            let next_path = temp.with_extension(actual_ext);
-            if fs::rename(&temp, &next_path).is_ok() {
-                temp = next_path;
-                ext = actual_ext.to_string();
-                resolved.format = actual_ext.to_string();
-                if resolved.quality.is_none() {
-                    resolved.quality = music_online::server_audio_quality(actual_ext);
-                }
-            }
-        }
     }
     let title_clean = clean_meta_text_str(title).unwrap_or_else(|| "未命名音乐".to_string());
     let artist_clean = artist.and_then(clean_meta_text_str);
@@ -4373,14 +4338,6 @@ mod tests {
         assert_eq!(v1.len(), 18);
         assert_ne!(v1, version_for("m", &key, 1001, 1700000000));
         assert_ne!(v1, version_for("m", &key, 1000, 1700000001));
-    }
-
-    #[test]
-    fn audio_file_type_maps_to_supported_ext() {
-        assert_eq!(audio_ext_from_file_type(FileType::Flac), Some("flac"));
-        assert_eq!(audio_ext_from_file_type(FileType::Mpeg), Some("mp3"));
-        assert_eq!(audio_ext_from_file_type(FileType::Mp4), Some("m4a"));
-        assert_eq!(audio_ext_from_file_type(FileType::WavPack), None);
     }
 
     #[test]

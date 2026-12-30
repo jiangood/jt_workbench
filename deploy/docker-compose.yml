@@ -2,7 +2,6 @@
 # 容器内监听 8080（compose 映射 8906:8080，由 Caddy 反代 https://jt.soulsoup.cn）；无业务/网盘文件代理 API。
 # 用户数据统一在百度网盘，本地 /data 仅保存配置/令牌/同步状态。
 # :latest 镜像由 release 工作流（tag）推送至 GitHub Container Registry，目标机由 Watchtower 自动更新。
-# go-music-dl 已内置在同一 jt-server 容器内，由 jt-server 自动托管启动（监听容器内 127.0.0.1 回环端口），无需额外容器。
 services:
   app:
     image: ghcr.io/jiangood/jt_workbench:latest
@@ -19,13 +18,8 @@ services:
       SYS_FILE_BAIDU_APP_KEY: ${SYS_FILE_BAIDU_APP_KEY:-}
       SYS_FILE_BAIDU_SECRET_KEY: ${SYS_FILE_BAIDU_SECRET_KEY:-}
       SYS_FILE_BAIDU_APP_NAME: ${SYS_FILE_BAIDU_APP_NAME:-个人工作台}
-      # 音乐搜索/下载 API（musicdl + 免费无损接口 + 内置 go-music-dl；JT_MUSIC_SOURCES 留空时默认包含已配置的来源）
+      # 音乐搜索/下载 API（使用 musicdl + 免费无损接口；默认来源 hk0,tunehub,gdstudio）
       JT_MUSIC_SOURCES: ${JT_MUSIC_SOURCES:-}
-      # 可选：改为使用外部 go-music-dl Web 服务地址（留空则使用镜像内置的 go-music-dl）
-      JT_GO_MUSIC_DL_URL: ${JT_GO_MUSIC_DL_URL:-}
-      # 可选：内置 go-music-dl 监听的回环端口（仅容器内访问）与上游来源限定（逗号分隔，如 netease,qq）
-      JT_GO_MUSIC_DL_PORT: ${JT_GO_MUSIC_DL_PORT:-18082}
-      JT_GO_MUSIC_DL_SOURCES: ${JT_GO_MUSIC_DL_SOURCES:-}
       # 邮件发送（不配置时沿用旧数据库导入的 email.* 配置）
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-}
