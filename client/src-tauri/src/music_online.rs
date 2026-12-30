@@ -12,8 +12,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const LRCLIB_API: &str = "https://lrclib.net/api";
 const NETEASE_API: &str = "https://music.163.com/api";
 const HK0_API: &str = "https://api.hk0.cc/api/kuwo";
+const HK0_MIGU_API: &str = "https://api.hk0.cc/api/migu";
 const HK0_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36";
 const HK0_REFERER: &str = "https://www.kuwo.cn/";
+const MIGU_REFERER: &str = "https://music.migu.cn/";
 const USER_AGENT: &str = "jt-workbench-client (https://github.com/jiangood/jt_workbench)";
 const SEARCH_TIMEOUT_SECS: u64 = 15;
 const HK0_TIMEOUT_SECS: u64 = 25;
@@ -256,12 +258,12 @@ const DISCOVER_KEYWORDS: &[&str] = &[
     "雨天",
 ];
 
-async fn hk0_get(params: &[(&str, String)]) -> Result<Value, String> {
+async fn hk0_get(api: &str, params: &[(&str, String)]) -> Result<Value, String> {
     let mut last_error: Option<String> = None;
     for attempt in 0..3u64 {
         wait_online_slot().await;
         let response = hk0_client()
-            .get(HK0_API)
+            .get(api)
             .query(params)
             .header("Accept", "application/json")
             .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
@@ -1093,16 +1095,94 @@ async fn hk0_search_page(
     page: usize,
     limit: usize,
 ) -> Result<(Vec<OnlineSong>, usize), String> {
-    let payload = hk0_get(&[
-        ("type", "search".into()),
-        ("keyword", keyword.to_string()),
-        ("page", page.to_string()),
-        ("limit", limit.to_string()),
-        ("br", "1".into()),
-        ("lyric", "0".into()),
-    ])
+    let payload = hk0_get(
+        HK0_API,
+        &[
+            ("type", "search".into()),
+            ("keyword", keyword.to_string()),
+            ("page", page.to_string()),
+            ("limit", limit.to_string()),
+            ("br", "1".into()),
+            ("lyric", "0".into()),
+        ],
+    )
     .await?;
     parse_hk0_search_payload(&payload)
+}
+
+fn parse_migu_search_payload(payload: &Value) -> Result<(Vec<OnlineSong>, usize), String> {
+    let code = payload.get("code").and_then(Value::as_i64);
+    if code != Some(200) {
+        let message = payload_error_text(payload).unwrap_or_else(|| "咪咕搜索失败".into());
+        return Err(message);
+    }
+    let data = payload.get("data").cloned().unwrap_or(Value::Null);
+    let total = data
+        .get("total")
+        .and_then(Value::as_u64)
+        .map(|value| value as usize)
+        .unwrap_or(0);
+    let list = data
+        .get("list")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut items = Vec::new();
+    for candidate in list {
+        if !candidate.is_object() {
+            continue;
+        }
+        if candidate
+            .get("lossless_available")
+            .and_then(Value::as_bool)
+            == Some(false)
+        {
+            continue;
+        }
+        if candidate.get("playable").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        let Some(id) = value_text(candidate.get("id")).or_else(|| value_text(candidate.get("contentId")))
+        else {
+            continue;
+        };
+        let title = value_text(candidate.get("name")).unwrap_or_default();
+        if id.is_empty() || title.is_empty() {
+            continue;
+        }
+        items.push(OnlineSong {
+            source: "migu".into(),
+            id,
+            title,
+            artist: value_text(candidate.get("artist")),
+            album: value_text(candidate.get("album")),
+            duration: duration_seconds(candidate.get("duration")),
+            quality: Some("FLAC 无损".into()),
+            cover: value_text(candidate.get("cover")),
+            paid: false,
+            ext: Some("flac".into()),
+        });
+    }
+    Ok((items, total))
+}
+
+async fn migu_search_page(
+    keyword: &str,
+    limit: usize,
+) -> Result<(Vec<OnlineSong>, usize), String> {
+    let payload = hk0_get(
+        HK0_MIGU_API,
+        &[
+            ("type", "search".into()),
+            ("keyword", keyword.to_string()),
+            ("page", "1".into()),
+            ("limit", limit.clamp(1, 30).to_string()),
+            ("br", "1".into()),
+            ("lyric", "0".into()),
+        ],
+    )
+    .await?;
+    parse_migu_search_payload(&payload)
 }
 
 pub async fn search_songs(
@@ -1118,45 +1198,84 @@ pub async fn search_songs(
     let limit = limit.clamp(1, 30);
     let expected_title = focus_title.unwrap_or("").trim();
     let expected_artist = focus_artist.unwrap_or("").trim();
-    let (items, _) = hk0_search_page(keyword, 1, 30)
-        .await
-        .map_err(|err| format!("在线搜索失败：{err}"))?;
+    let mut source_results: Vec<Vec<OnlineSong>> = Vec::new();
+    let mut errors: Vec<OnlineSourceError> = Vec::new();
+    match hk0_search_page(keyword, 1, 30).await {
+        Ok((items, _)) => source_results.push(items),
+        Err(err) => errors.push(OnlineSourceError {
+            source: "hk0".into(),
+            message: err,
+        }),
+    }
+    match migu_search_page(keyword, 30).await {
+        Ok((items, _)) => source_results.push(items),
+        Err(err) => errors.push(OnlineSourceError {
+            source: "migu".into(),
+            message: err,
+        }),
+    }
+    if source_results.is_empty() {
+        let message = errors
+            .first()
+            .map(|item| item.message.clone())
+            .unwrap_or_else(|| "请稍后重试".into());
+        return Err(format!("在线搜索失败：{message}"));
+    }
+    let filtered: Vec<Vec<OnlineSong>> = source_results
+        .into_iter()
+        .map(|items| {
+            items
+                .into_iter()
+                .filter(|song| !looks_like_cover_or_variant(&song.title))
+                .filter(|song| {
+                    matches_keyword_query(
+                        &song.title,
+                        song.artist.as_deref(),
+                        keyword,
+                        expected_title,
+                        expected_artist,
+                    )
+                })
+                .collect()
+        })
+        .collect();
     let mut seen = HashSet::new();
     let mut seen_pairs = HashSet::new();
     let mut out = Vec::new();
-    for song in items {
+    let mut cursors = vec![0usize; filtered.len()];
+    loop {
         if out.len() >= limit {
             break;
         }
-        if looks_like_cover_or_variant(&song.title) {
-            continue;
+        let mut advanced = false;
+        for (index, items) in filtered.iter().enumerate() {
+            if out.len() >= limit {
+                break;
+            }
+            while cursors[index] < items.len() {
+                let song = &items[cursors[index]];
+                cursors[index] += 1;
+                if !seen.insert(format!("{}:{}", song.source, song.id)) {
+                    continue;
+                }
+                let pair = format!(
+                    "{}|{}",
+                    normalize_for_match(&song.title),
+                    normalize_for_match(song.artist.as_deref().unwrap_or(""))
+                );
+                if !seen_pairs.insert(pair) {
+                    continue;
+                }
+                out.push(song.clone());
+                advanced = true;
+                break;
+            }
         }
-        if !matches_keyword_query(
-            &song.title,
-            song.artist.as_deref(),
-            keyword,
-            expected_title,
-            expected_artist,
-        ) {
-            continue;
+        if !advanced {
+            break;
         }
-        if !seen.insert(song.id.clone()) {
-            continue;
-        }
-        let pair = format!(
-            "{}|{}",
-            normalize_for_match(&song.title),
-            normalize_for_match(song.artist.as_deref().unwrap_or(""))
-        );
-        if !seen_pairs.insert(pair) {
-            continue;
-        }
-        out.push(song);
     }
-    Ok(OnlineSearchResult {
-        items: out,
-        errors: Vec::new(),
-    })
+    Ok(OnlineSearchResult { items: out, errors })
 }
 
 struct ExcludeFilter {
@@ -1276,12 +1395,15 @@ struct Hk0SongDetail {
 }
 
 async fn hk0_song_detail(rid: &str) -> Result<Hk0SongDetail, String> {
-    let payload = hk0_get(&[
-        ("type", "song".into()),
-        ("rid", rid.to_string()),
-        ("br", "1".into()),
-        ("lyric", "1".into()),
-    ])
+    let payload = hk0_get(
+        HK0_API,
+        &[
+            ("type", "song".into()),
+            ("rid", rid.to_string()),
+            ("br", "1".into()),
+            ("lyric", "1".into()),
+        ],
+    )
     .await?;
     let code = payload.get("code").and_then(Value::as_i64);
     if code != Some(200) {
@@ -1354,6 +1476,59 @@ fn hk0_quality_label(ext: &str, bitrate: Option<u32>) -> String {
     }
 }
 
+async fn migu_song_detail(id: &str) -> Result<Hk0SongDetail, String> {
+    let payload = hk0_get(
+        HK0_MIGU_API,
+        &[
+            ("type", "song".into()),
+            ("contentId", id.to_string()),
+            ("br", "1".into()),
+            ("lyric", "1".into()),
+        ],
+    )
+    .await?;
+    let code = payload.get("code").and_then(Value::as_i64);
+    if code != Some(200) {
+        let message = payload_error_text(&payload).unwrap_or_else(|| "咪咕解析失败".into());
+        return Err(message);
+    }
+    let detail = payload.get("data").cloned().unwrap_or(Value::Null);
+    if detail.get("playable").and_then(Value::as_bool) == Some(false) {
+        let reason = value_text(detail.get("reason"));
+        return Err(reason.unwrap_or_else(|| "该歌曲当前不可播放".into()));
+    }
+    let raw_url = value_text(detail.get("url")).unwrap_or_default();
+    if !raw_url.starts_with("http") {
+        return Err("未返回有效音频链接".into());
+    }
+    let url = upgrade_audio_url(&raw_url);
+    let mut ext = value_text(detail.get("ext"))
+        .or_else(|| value_text(detail.get("format")))
+        .unwrap_or_else(|| "flac".into())
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
+    if ext.is_empty() || ext.len() > 8 || !ext.chars().all(|ch| ch.is_ascii_alphanumeric()) {
+        ext = "flac".into();
+    }
+    if ENCRYPTED_EXTS.contains(&ext.as_str()) {
+        return Err(format!(
+            "咪咕返回了加密音频格式（{}），请换一首试试",
+            ext.to_ascii_uppercase()
+        ));
+    }
+    let bitrate = value_i64(detail.get("bit_rate"))
+        .filter(|value| *value > 0)
+        .map(|value| value as u32);
+    Ok(Hk0SongDetail {
+        url,
+        ext,
+        bitrate,
+        album: value_text(detail.get("album")),
+        cover: value_text(detail.get("cover")),
+        lyric: value_text(detail.get("lyric")),
+    })
+}
+
 pub async fn resolve_audio(
     source: &str,
     id: &str,
@@ -1361,14 +1536,18 @@ pub async fn resolve_audio(
     ext: Option<&str>,
 ) -> Result<ResolvedAudio, String> {
     let source = source.trim().to_ascii_lowercase();
-    if !source.is_empty() && source != "hk0" {
+    if !source.is_empty() && source != "hk0" && source != "migu" {
         return Err(format!("不支持的在线音源：{source}"));
     }
     let id = id.trim();
     if id.is_empty() {
         return Err("在线歌曲 ID 无效".into());
     }
-    let detail = hk0_song_detail(id).await?;
+    let detail = if source == "migu" {
+        migu_song_detail(id).await?
+    } else {
+        hk0_song_detail(id).await?
+    };
     let format = if detail.ext.is_empty() {
         ext.unwrap_or("flac")
             .trim()
@@ -1387,7 +1566,7 @@ pub async fn resolve_audio(
     })
 }
 
-fn hk0_download_candidates(raw_url: &str) -> Vec<String> {
+fn download_candidates(source: &str, raw_url: &str) -> Vec<String> {
     let raw_url = raw_url.trim();
     let mut candidates: Vec<String> = Vec::new();
     let mut add = |url: String| {
@@ -1404,16 +1583,18 @@ fn hk0_download_candidates(raw_url: &str) -> Vec<String> {
         }
     }
     add(raw_url.to_string());
-    if let Ok(parsed) = url::Url::parse(raw_url) {
-        if parsed
-            .host_str()
-            .is_some_and(|host| host.to_ascii_lowercase().ends_with("kuwo.cn"))
-        {
-            for host in ["kw-er.kuwo.cn", "kw-lw.kuwo.cn"] {
-                let mut candidate = parsed.clone();
-                if candidate.set_host(Some(host)).is_ok() {
-                    candidate.set_scheme("https").ok();
-                    add(candidate.to_string());
+    if source == "hk0" {
+        if let Ok(parsed) = url::Url::parse(raw_url) {
+            if parsed
+                .host_str()
+                .is_some_and(|host| host.to_ascii_lowercase().ends_with("kuwo.cn"))
+            {
+                for host in ["kw-er.kuwo.cn", "kw-lw.kuwo.cn"] {
+                    let mut candidate = parsed.clone();
+                    if candidate.set_host(Some(host)).is_ok() {
+                        candidate.set_scheme("https").ok();
+                        add(candidate.to_string());
+                    }
                 }
             }
         }
@@ -1431,19 +1612,24 @@ where
     F: FnMut(u64, Option<u64>) -> bool,
 {
     let source = source.trim().to_ascii_lowercase();
-    if !source.is_empty() && source != "hk0" {
+    if !source.is_empty() && source != "hk0" && source != "migu" {
         return Err(format!("不支持的在线音源：{source}"));
     }
-    let candidates = hk0_download_candidates(url);
+    let candidates = download_candidates(&source, url);
     if candidates.is_empty() {
         return Err("下载音频失败：缺少有效音频链接".into());
     }
+    let referer = if source == "migu" {
+        MIGU_REFERER
+    } else {
+        HK0_REFERER
+    };
     let mut last_error: Option<String> = None;
     for candidate in candidates {
         let request = download_client()
             .get(&candidate)
             .header("Accept", "*/*")
-            .header("Referer", HK0_REFERER);
+            .header("Referer", referer);
         let mut resp = match request.send().await {
             Ok(resp) => resp,
             Err(_) => {
@@ -1692,12 +1878,49 @@ mod tests {
             upgrade_audio_url("http://kw-er.kuwo.cn/a.flac"),
             "https://kw-er.kuwo.cn/a.flac"
         );
-        let candidates = hk0_download_candidates("http://kw-er.kuwo.cn/a.flac?x=1");
+        let candidates = download_candidates("hk0", "http://kw-er.kuwo.cn/a.flac?x=1");
         assert!(candidates[0].starts_with("https://kw-er.kuwo.cn/a.flac"));
         assert!(candidates
             .iter()
             .any(|url| url.contains("kw-lw.kuwo.cn/a.flac")));
         assert!(ENCRYPTED_EXTS.contains(&"mgg"));
+    }
+
+    #[test]
+    fn migu_search_keeps_only_lossless_items_and_parses_fields() {
+        let payload = serde_json::json!({
+            "code": 200,
+            "data": {
+                "total": 20,
+                "list": [
+                    {
+                        "id": "600930000008132099",
+                        "name": "安河桥",
+                        "artist": "羞涩的短笛",
+                        "album": "单曲发行",
+                        "duration": 246,
+                        "cover": "https://example.com/a.jpg",
+                        "lossless_available": true,
+                        "formats": ["PQ", "HQ", "SQ"]
+                    },
+                    {
+                        "id": "600930000001610876",
+                        "name": "安河桥（Cover 宋冬野）",
+                        "artist": "季骁萌",
+                        "duration": 229,
+                        "lossless_available": false,
+                        "formats": ["PQ", "HQ"]
+                    }
+                ]
+            }
+        });
+        let (items, total) = parse_migu_search_payload(&payload).unwrap();
+        assert_eq!(total, 20);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].source, "migu");
+        assert_eq!(items[0].id, "600930000008132099");
+        assert_eq!(items[0].quality.as_deref(), Some("FLAC 无损"));
+        assert_eq!(items[0].duration, Some(246));
     }
 
     #[test]

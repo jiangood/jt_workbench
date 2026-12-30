@@ -13,6 +13,7 @@ import MusicIcon from './MusicIcons.jsx';
 
 const SOURCE_LABELS = {
     hk0: 'HK0 无损',
+    migu: '咪咕无损',
 };
 
 function sourceLabel(value) {
@@ -495,7 +496,7 @@ export default function OnlineMusicModal({
                     </div>
                 ) : embedded ? null : (
                     <p className="field-hint">
-                        先下载到本地试听，确认后再保存到「{targetFolder}」。通过客户端直连 HK0 免费无损接口搜索，默认过滤翻唱/Live/伴奏等版本，优先下载 FLAC 无损并写入音频标签。
+                        先下载到本地试听，确认后再保存到「{targetFolder}」。通过客户端直连 HK0 / 咪咕免费无损接口搜索，默认过滤翻唱/Live/伴奏等版本，优先下载 FLAC 无损并写入音频标签。
                     </p>
                 )}
 
@@ -526,8 +527,8 @@ export default function OnlineMusicModal({
 
                 <div className="online-filters">
                     <div className="online-source-fixed">
-                        <span className={`online-source-badge source-hk0`}>HK0 无损</span>
-                        <span>客户端直连 HK0 公开接口，自动优先无损 FLAC</span>
+                        <span className={`online-source-badge source-hk0`}>HK0 / 咪咕</span>
+                        <span>客户端直连公开无损接口，自动优先无损 FLAC</span>
                     </div>
                 </div>
 
@@ -590,7 +591,7 @@ export default function OnlineMusicModal({
                     {loading ? (
                         <div className="online-empty" role="status">
                             <CircularProgress size={15} aria-hidden="true"/>
-                            <span>正在直连 HK0 搜索歌曲…</span>
+                            <span>正在直连 HK0 / 咪咕搜索歌曲…</span>
                         </div>
                     ) : results.length === 0 ? (
                         <div className="online-empty" role="status">
@@ -695,7 +696,7 @@ export default function OnlineMusicModal({
                     <div className="discover-head-copy">
                         <div className="discover-title">在线音乐</div>
                         <div className="muted small">
-                            通过客户端直连 HK0 搜索歌曲，先下载到本地试听，确认后再保存到{targetFolder ? `「${targetFolder}」` : '网盘'}
+                            通过客户端直连 HK0 / 咪咕搜索歌曲，先下载到本地试听，确认后再保存到{targetFolder ? `「${targetFolder}」` : '网盘'}
                         </div>
                     </div>
                 </div>
