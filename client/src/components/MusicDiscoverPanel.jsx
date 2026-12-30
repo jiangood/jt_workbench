@@ -8,8 +8,6 @@ import {formatBytes} from '../notes.js';
 import {formatDurationSeconds} from '../music.js';
 import MusicIcon from './MusicIcons.jsx';
 
-const SOURCE_LABEL = 'HK0 无损';
-
 function buildAudioUrl(fileName) {
     try {
         const internals = window.__TAURI_INTERNALS__;
@@ -373,9 +371,7 @@ export default function MusicDiscoverPanel({tracks = [], defaultFolder = '', onS
             <div className="discover-head">
                 <div className="discover-head-copy">
                     <div className="discover-title">发现新歌</div>
-                    <div className="muted small">
-                        从 HK0 随机发现网盘曲库中还没有的歌曲，可随机试听或保存到网盘
-                    </div>
+                    <div className="muted small">随机推荐曲库中没有的歌曲</div>
                 </div>
                 <IconButton
                     className="discover-refresh"
@@ -419,7 +415,7 @@ export default function MusicDiscoverPanel({tracks = [], defaultFolder = '', onS
                 <div className="list-state list-state-card">
                     <MusicIcon name="discover" size={30}/>
                     <div className="list-state-title">暂时没有发现新歌</div>
-                    <div className="muted small">换一批试试，或先在网盘曲库中删除一些歌曲</div>
+                    <div className="muted small">换一批试试</div>
                     <IconButton
                         className="music-icon-action is-primary"
                         onClick={() => loadBatch()}
@@ -469,12 +465,6 @@ export default function MusicDiscoverPanel({tracks = [], defaultFolder = '', onS
                                             <span className="online-result-title" title={song.title}>
                                                 {song.title || '未命名音乐'}
                                             </span>
-                                            <span className="online-source-badge source-hk0">{SOURCE_LABEL}</span>
-                                            {isPrepared ? (
-                                                <span className="online-paid-badge discover-prepared-badge" title="已下载到本地，可试听">
-                                                    可试听
-                                                </span>
-                                            ) : null}
                                         </span>
                                         <span className="online-result-sub muted small" title={subParts.join(' · ')}>
                                             {subParts.join(' · ')}
@@ -482,18 +472,6 @@ export default function MusicDiscoverPanel({tracks = [], defaultFolder = '', onS
                                     </span>
                                 </button>
                                 <div className="discover-row-actions">
-                                    <IconButton
-                                        className={`online-result-btn online-preview-btn ${isPrepared ? 'is-active' : ''}`.trim()}
-                                        size="small"
-                                        onClick={() => handlePlay(song)}
-                                        disabled={disabled}
-                                        aria-label={isPreparing ? '加载中' : (isPrepared && isPlaying ? '暂停' : '播放')}
-                                        title={isPreparing ? '加载中' : (isPrepared && isPlaying ? '暂停' : '试听')}
-                                    >
-                                        {isPreparing
-                                            ? <CircularProgress size={16} color="inherit" aria-hidden="true"/>
-                                            : <MusicIcon name={isPrepared && isPlaying ? 'pause' : 'play'} size={18}/>}
-                                    </IconButton>
                                     <IconButton
                                         className="online-result-btn online-preview-btn"
                                         size="small"

@@ -5,13 +5,6 @@
 .online-search-btn.MuiIconButton-root { flex-shrink: 0; width: 40px; height: 40px; background: var(--accent); color: var(--on-accent); border-radius: 12px; }
 .online-search-btn.MuiIconButton-root:hover { background: var(--accent-hover); color: var(--on-accent); }
 .online-search-btn.MuiIconButton-root.Mui-disabled { background: var(--badge-bg); color: var(--muted); }
-.online-filters { display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
-.online-sources.MuiToggleButtonGroup-root { display: flex; width: 100%; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
-.online-sources.MuiToggleButtonGroup-root::-webkit-scrollbar { display: none; }
-.online-sources .MuiToggleButton-root { flex: 1 0 auto; min-width: 0; padding: 5px 8px; font-size: 12px; text-transform: none; }
-.online-quality { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
-.online-quality > span { flex-shrink: 0; }
-.online-quality-select.MuiSelect-root { min-width: 160px; flex: 1 1 160px; max-width: 220px; }
 .online-results { display: flex; flex-direction: column; gap: 6px; max-height: 46vh; overflow-y: auto; }
 .online-result-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel-soft); }
 .online-result-main { flex: 1; min-width: 0; }
@@ -69,8 +62,6 @@
     .online-sources .MuiToggleButton-root { min-height: 44px; }
     .online-quality-select.MuiSelect-root { min-height: 44px; }
 }
-
-.online-source-fixed { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
 
 /* 音乐 · 发现新歌 */
 .discover-panel { display: flex; flex-direction: column; gap: 10px; }
@@ -144,7 +135,6 @@
 .discover-row.is-active .discover-play-icon { border-color: transparent; background: var(--accent); color: var(--on-accent); }
 .discover-row-copy { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 2px; }
 .discover-row-actions { flex-shrink: 0; display: flex; align-items: center; gap: 6px; }
-.discover-prepared-badge { background: var(--ok-soft, rgba(62, 184, 122, 0.12)); color: var(--ok, #3eb87a); }
 
 @media (pointer: coarse), (max-width: 760px) {
     .discover-refresh.MuiIconButton-root { width: 44px; height: 44px; }

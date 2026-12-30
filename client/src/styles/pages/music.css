@@ -37,8 +37,6 @@
 .music-hero-top { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .music-hero h2 { margin: 0; font-size: 26px; font-weight: 800; line-height: 1.2; letter-spacing: -0.02em; color: #fff; }
 .music-hero-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.music-hero .music-online-btn.MuiIconButton-root { width: 40px; height: 40px; background: #fff; color: #154b3a; }
-.music-hero .music-online-btn.MuiIconButton-root:hover { background: rgba(255, 255, 255, 0.88); }
 .music-hero .music-hero-icon-btn.MuiIconButton-root {
     width: 40px;
     height: 40px;
@@ -95,20 +93,6 @@
 .music-tab-btn:hover { background: var(--panel-hover); color: var(--text); }
 .music-tab-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .music-tab-btn.is-active { background: var(--accent); color: var(--on-accent); box-shadow: 0 5px 14px rgba(31, 111, 84, 0.2); }
-.music-tab-count {
-    min-width: 20px;
-    padding: 1px 6px;
-    border-radius: 999px;
-    background: var(--badge-bg);
-    color: var(--muted);
-    font-size: 11px;
-    font-weight: 600;
-    line-height: 1.45;
-    text-align: center;
-    font-variant-numeric: tabular-nums;
-}
-.music-tab-btn.is-active .music-tab-count { background: rgba(255, 255, 255, 0.2); color: inherit; }
-
 /* ---------- 列表操作条 ---------- */
 .music-list-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
 .music-list-actions { display: flex; align-items: center; gap: 8px; }
@@ -898,7 +882,6 @@
 
 @media (max-width: 520px) {
     .music-tab-btn { flex: 1 1 0; gap: 4px; padding: 8px 6px; font-size: 12px; }
-    .music-tab-count { display: none; }
     .now-playing-head-title { font-size: 13px; letter-spacing: 0.02em; }
     .now-playing-head-sub { display: none; }
     .now-playing-actions .player-tool-btn.MuiIconButton-root { width: 29px; height: 29px; min-width: 29px; min-height: 29px; }
@@ -908,7 +891,6 @@
     .music-play-mode.MuiIconButton-root { width: 44px; height: 44px; }
     .music-play-all.MuiIconButton-root { width: 44px; height: 44px; }
     .music-hero-actions .MuiIconButton-root { width: 44px; height: 44px; }
-    .music-hero .music-online-btn.MuiIconButton-root { width: 44px; height: 44px; }
     .music-hero .music-hero-icon-btn.MuiIconButton-root { width: 44px; height: 44px; }
     .music-search-clear.MuiIconButton-root { position: relative; }
     .music-search-clear.MuiIconButton-root::after { content: ''; position: absolute; inset: -8px; }
