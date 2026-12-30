@@ -931,6 +931,33 @@ fn looks_like_cover_or_variant(title: &str) -> bool {
     title.contains('+') || title.contains('＋')
 }
 
+/// 允许同音字/错别字匹配：长标题（3 字及以上）对等长子串最多容忍 1 个字符差异，
+/// 例如搜索“安河桥”可以匹配歌名“安和桥”。
+fn contains_with_single_typo(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if haystack.contains(needle) {
+        return true;
+    }
+    let haystack_chars: Vec<char> = haystack.chars().collect();
+    let needle_chars: Vec<char> = needle.chars().collect();
+    let needle_len = needle_chars.len();
+    if needle_len < 3 || haystack_chars.len() < needle_len {
+        return false;
+    }
+    haystack_chars
+        .windows(needle_len)
+        .any(|window| {
+            window
+                .iter()
+                .zip(needle_chars.iter())
+                .filter(|(left, right)| left != right)
+                .count()
+                <= 1
+        })
+}
+
 fn matches_keyword_query(
     title: &str,
     artist: Option<&str>,
@@ -943,10 +970,14 @@ fn matches_keyword_query(
     let combined = format!("{normalized_title}{normalized_artist}");
     let expected_title_norm = normalize_for_match(expected_title);
     let expected_artist_norm = normalize_for_match(expected_artist);
-    if !expected_title_norm.is_empty() && !normalized_title.contains(&expected_title_norm) {
+    if !expected_title_norm.is_empty()
+        && !contains_with_single_typo(&normalized_title, &expected_title_norm)
+    {
         return false;
     }
-    if !expected_artist_norm.is_empty() && !normalized_artist.contains(&expected_artist_norm) {
+    if !expected_artist_norm.is_empty()
+        && !contains_with_single_typo(&normalized_artist, &expected_artist_norm)
+    {
         return false;
     }
     let tokens: Vec<String> = keyword
@@ -957,14 +988,23 @@ fn matches_keyword_query(
     if tokens.is_empty() {
         return true;
     }
-    if !tokens.iter().any(|token| combined.contains(token)) {
+    if !tokens
+        .iter()
+        .any(|token| contains_with_single_typo(&combined, token))
+    {
         return false;
     }
     if tokens.len() >= 2 {
-        if !tokens.iter().any(|token| normalized_title.contains(token)) {
+        if !tokens
+            .iter()
+            .any(|token| contains_with_single_typo(&normalized_title, token))
+        {
             return false;
         }
-        if !tokens.iter().any(|token| normalized_artist.contains(token)) {
+        if !tokens
+            .iter()
+            .any(|token| contains_with_single_typo(&normalized_artist, token))
+        {
             return false;
         }
     }
@@ -1605,6 +1645,28 @@ mod tests {
             "晴天 周杰伦",
             "晴天",
             "周杰伦"
+        ));
+        assert!(matches_keyword_query(
+            "安和桥",
+            Some("宋冬野"),
+            "安河桥",
+            "",
+            ""
+        ));
+        assert!(matches_keyword_query(
+            "安和桥",
+            Some("宋冬野"),
+            "安河桥 宋冬野",
+            "安河桥",
+            "宋冬野"
+        ));
+        assert!(!matches_keyword_query("晴天", Some("周杰伦"), "雨天", "", ""));
+        assert!(!matches_keyword_query(
+            "安和桥",
+            Some("宋冬野"),
+            "安河桥",
+            "李",
+            ""
         ));
     }
 
