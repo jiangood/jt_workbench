@@ -269,6 +269,15 @@ pub fn run() {
             zsxq::zsxq_sync_topic,
             zsxq::zsxq_download_file,
         ])
-        .run(tauri::generate_context!())
+        .run({
+            #[cfg(all(target_os = "android", not(dev)))]
+            {
+                tauri::tauri_build_context!()
+            }
+            #[cfg(not(all(target_os = "android", not(dev))))]
+            {
+                tauri::generate_context!()
+            }
+        })
         .expect("error while running jt-workbench client");
 }
