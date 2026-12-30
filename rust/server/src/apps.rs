@@ -4,8 +4,8 @@ use crate::{log_info, log_warn};
 use axum::body::{Body, Bytes};
 use axum::extract::{Query, State};
 use axum::http::header::{
-    ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE,
-    RANGE,
+    ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE,
+    CONTENT_TYPE, RANGE,
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -180,11 +180,217 @@ async fn prune_old_versions(dir: &Path, current_file: &str) {
     }
 }
 
+enum DecodeError {
+    TooLarge,
+    InvalidGzip(String),
+    Io(String),
+}
+
+async fn receive_raw_upload(
+    body: Body,
+    tmp_path: &Path,
+) -> Result<(String, u64, Vec<u8>), Response> {
+    let mut file = match tokio::fs::File::create(tmp_path).await {
+        Ok(file) => file,
+        Err(err) => {
+            return Err(json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": format!("创建上传临时文件失败：{err}")}),
+            ));
+        }
+    };
+    let mut hasher = Sha256::new();
+    let mut size: u64 = 0;
+    let mut head = Vec::with_capacity(4);
+    let mut stream = body.into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = match chunk {
+            Ok(chunk) => chunk,
+            Err(err) => {
+                let _ = tokio::fs::remove_file(tmp_path).await;
+                return Err(json_response(
+                    StatusCode::BAD_REQUEST,
+                    json!({"error": format!("读取上传数据失败：{err}")}),
+                ));
+            }
+        };
+        size += chunk.len() as u64;
+        if size > MAX_APK_BYTES {
+            let _ = tokio::fs::remove_file(tmp_path).await;
+            return Err(json_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                json!({
+                    "error": format!("APK 体积超过上限 {} MiB", MAX_APK_BYTES / 1024 / 1024),
+                    "code": "apk_too_large",
+                }),
+            ));
+        }
+        if head.len() < 4 {
+            let take = (4 - head.len()).min(chunk.len());
+            head.extend_from_slice(&chunk[..take]);
+        }
+        hasher.update(chunk.as_ref());
+        if let Err(err) = file.write_all(&chunk).await {
+            let _ = tokio::fs::remove_file(tmp_path).await;
+            return Err(json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": format!("写入 APK 失败：{err}")}),
+            ));
+        }
+    }
+    if let Err(err) = file.sync_all().await {
+        let _ = tokio::fs::remove_file(tmp_path).await;
+        return Err(json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"error": format!("写入 APK 失败：{err}")}),
+        ));
+    }
+    drop(file);
+    Ok((hex_encode(&hasher.finalize()), size, head))
+}
+
+async fn receive_gzip_upload(
+    body: Body,
+    gz_path: &Path,
+    tmp_path: &Path,
+) -> Result<(String, u64, Vec<u8>), Response> {
+    let mut file = match tokio::fs::File::create(gz_path).await {
+        Ok(file) => file,
+        Err(err) => {
+            return Err(json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": format!("创建上传临时文件失败：{err}")}),
+            ));
+        }
+    };
+    let mut stream = body.into_data_stream();
+    let mut compressed_size: u64 = 0;
+    while let Some(chunk) = stream.next().await {
+        let chunk = match chunk {
+            Ok(chunk) => chunk,
+            Err(err) => {
+                let _ = tokio::fs::remove_file(gz_path).await;
+                return Err(json_response(
+                    StatusCode::BAD_REQUEST,
+                    json!({"error": format!("读取上传数据失败：{err}")}),
+                ));
+            }
+        };
+        compressed_size += chunk.len() as u64;
+        if compressed_size > MAX_APK_BYTES {
+            let _ = tokio::fs::remove_file(gz_path).await;
+            return Err(json_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                json!({
+                    "error": format!("APK 体积超过上限 {} MiB", MAX_APK_BYTES / 1024 / 1024),
+                    "code": "apk_too_large",
+                }),
+            ));
+        }
+        if let Err(err) = file.write_all(&chunk).await {
+            let _ = tokio::fs::remove_file(gz_path).await;
+            return Err(json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": format!("写入 APK 失败：{err}")}),
+            ));
+        }
+    }
+    if let Err(err) = file.sync_all().await {
+        let _ = tokio::fs::remove_file(gz_path).await;
+        return Err(json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"error": format!("写入 APK 失败：{err}")}),
+        ));
+    }
+    drop(file);
+    if compressed_size == 0 {
+        let _ = tokio::fs::remove_file(gz_path).await;
+        return Err(json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "APK 内容为空", "code": "empty_body"}),
+        ));
+    }
+
+    let gz_path_owned = gz_path.to_path_buf();
+    let out_path_owned = tmp_path.to_path_buf();
+    let decoded = tokio::task::spawn_blocking(move || -> Result<(String, u64, Vec<u8>), DecodeError> {
+        use std::io::{Read, Write};
+        let gz_file = std::fs::File::open(&gz_path_owned)
+            .map_err(|err| DecodeError::Io(format!("打开压缩临时文件失败：{err}")))?;
+        let mut decoder = flate2::read::GzDecoder::new(std::io::BufReader::new(gz_file));
+        let mut out = std::fs::File::create(&out_path_owned)
+            .map_err(|err| DecodeError::Io(format!("创建 APK 临时文件失败：{err}")))?;
+        let mut hasher = Sha256::new();
+        let mut size: u64 = 0;
+        let mut head = Vec::with_capacity(4);
+        let mut buf = [0u8; STREAM_CHUNK];
+        loop {
+            let read = decoder
+                .read(&mut buf)
+                .map_err(|err| DecodeError::InvalidGzip(format!("解压 gzip 失败：{err}")))?;
+            if read == 0 {
+                break;
+            }
+            size += read as u64;
+            if size > MAX_APK_BYTES {
+                return Err(DecodeError::TooLarge);
+            }
+            if head.len() < 4 {
+                let take = (4 - head.len()).min(read);
+                head.extend_from_slice(&buf[..take]);
+            }
+            hasher.update(&buf[..read]);
+            out.write_all(&buf[..read])
+                .map_err(|err| DecodeError::Io(format!("写入 APK 失败：{err}")))?;
+        }
+        out.sync_all()
+            .map_err(|err| DecodeError::Io(format!("写入 APK 失败：{err}")))?;
+        Ok((hex_encode(&hasher.finalize()), size, head))
+    })
+    .await;
+    let _ = tokio::fs::remove_file(gz_path).await;
+    match decoded {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(DecodeError::TooLarge)) => {
+            let _ = tokio::fs::remove_file(tmp_path).await;
+            Err(json_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                json!({
+                    "error": format!("APK 体积超过上限 {} MiB", MAX_APK_BYTES / 1024 / 1024),
+                    "code": "apk_too_large",
+                }),
+            ))
+        }
+        Ok(Err(DecodeError::InvalidGzip(message))) => {
+            let _ = tokio::fs::remove_file(tmp_path).await;
+            Err(json_response(
+                StatusCode::BAD_REQUEST,
+                json!({"error": message, "code": "invalid_gzip"}),
+            ))
+        }
+        Ok(Err(DecodeError::Io(message))) => {
+            let _ = tokio::fs::remove_file(tmp_path).await;
+            Err(json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": message}),
+            ))
+        }
+        Err(err) => {
+            let _ = tokio::fs::remove_file(tmp_path).await;
+            Err(json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": format!("解压任务失败：{err}")}),
+            ))
+        }
+    }
+}
+
 /// PUT /api/v1/apps/android?version=X.Y.Z[&notes=...][&sha256=...]
-/// 请求体为 APK 原始字节流（公开接口，暂不需要鉴权）。
+/// 请求体为 APK 原始字节流，或带 Content-Encoding: gzip 的压缩流（公开接口，暂不需要鉴权）。
 pub async fn upload_android_apk(
     State(state): State<AppState>,
     Query(query): Query<UploadQuery>,
+    headers: HeaderMap,
     body: Body,
 ) -> Response {
     let Some(version) = normalize_version(&query.version) else {
@@ -215,6 +421,24 @@ pub async fn upload_android_apk(
             }
         },
         None => None,
+    };
+    let content_encoding = headers
+        .get(CONTENT_ENCODING)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let gzip = match content_encoding.as_str() {
+        "" | "identity" => false,
+        "gzip" => true,
+        _ => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({
+                    "error": "仅支持未压缩或 gzip 压缩的上传请求",
+                    "code": "unsupported_content_encoding",
+                }),
+            );
+        }
     };
 
     let _guard = state.android_upload_lock.lock().await;
@@ -248,64 +472,20 @@ pub async fn upload_android_apk(
         }
     }
 
-    let tmp_path = dir.join(format!(
-        ".upload-{}-{}.tmp",
-        std::process::id(),
-        shanghai_now().timestamp_millis()
-    ));
-    let mut file = match tokio::fs::File::create(&tmp_path).await {
-        Ok(file) => file,
-        Err(err) => {
-            return json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({"error": format!("创建上传临时文件失败：{err}")}),
-            );
+    let stamp = shanghai_now().timestamp_millis();
+    let tmp_path = dir.join(format!(".upload-{}-{stamp}.tmp", std::process::id()));
+    let gz_path = dir.join(format!(".upload-{}-{stamp}.gz.tmp", std::process::id()));
+    let (sha256, size, head) = if gzip {
+        match receive_gzip_upload(body, &gz_path, &tmp_path).await {
+            Ok(value) => value,
+            Err(resp) => return resp,
+        }
+    } else {
+        match receive_raw_upload(body, &tmp_path).await {
+            Ok(value) => value,
+            Err(resp) => return resp,
         }
     };
-    let mut hasher = Sha256::new();
-    let mut size: u64 = 0;
-    let mut head = Vec::with_capacity(4);
-    let mut stream = body.into_data_stream();
-    let mut failure: Option<Response> = None;
-    while let Some(chunk) = stream.next().await {
-        let chunk = match chunk {
-            Ok(chunk) => chunk,
-            Err(err) => {
-                failure = Some(json_response(
-                    StatusCode::BAD_REQUEST,
-                    json!({"error": format!("读取上传数据失败：{err}")}),
-                ));
-                break;
-            }
-        };
-        size += chunk.len() as u64;
-        if size > MAX_APK_BYTES {
-            failure = Some(json_response(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                json!({
-                    "error": format!("APK 体积超过上限 {} MiB", MAX_APK_BYTES / 1024 / 1024),
-                    "code": "apk_too_large",
-                }),
-            ));
-            break;
-        }
-        if head.len() < 4 {
-            let take = (4 - head.len()).min(chunk.len());
-            head.extend_from_slice(&chunk[..take]);
-        }
-        hasher.update(chunk.as_ref());
-        if let Err(err) = file.write_all(&chunk).await {
-            failure = Some(json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({"error": format!("写入 APK 失败：{err}")}),
-            ));
-            break;
-        }
-    }
-    if let Some(resp) = failure {
-        let _ = tokio::fs::remove_file(&tmp_path).await;
-        return resp;
-    }
     if size == 0 {
         let _ = tokio::fs::remove_file(&tmp_path).await;
         return json_response(
@@ -320,7 +500,6 @@ pub async fn upload_android_apk(
             json!({"error": "不是有效的 APK（缺少 ZIP 文件头）", "code": "invalid_apk"}),
         );
     }
-    let sha256 = hex_encode(&hasher.finalize());
     if let Some(expected) = expected_sha {
         if expected != sha256 {
             let _ = tokio::fs::remove_file(&tmp_path).await;
@@ -334,14 +513,6 @@ pub async fn upload_android_apk(
             );
         }
     }
-    if let Err(err) = file.sync_all().await {
-        let _ = tokio::fs::remove_file(&tmp_path).await;
-        return json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({"error": format!("写入 APK 失败：{err}")}),
-        );
-    }
-    drop(file);
 
     let file_name = apk_file_name(&version);
     let final_path = dir.join(&file_name);
@@ -916,6 +1087,75 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, vec!["jt-workbench-2.28.0-android-arm64.apk"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn upload_gzip_apk_flow() {
+        let dir = temp_dir("apk-gzip");
+        let app = test_router(&dir);
+        let apk = b"PK\x03\x04fake-apk-content-for-gzip-test";
+
+        let mut encoder =
+            flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        {
+            use std::io::Write as _;
+            encoder.write_all(apk).unwrap();
+        }
+        let gz = encoder.finish().unwrap();
+        let expected_sha = sha256_hex(apk);
+        let uri = format!("/api/v1/apps/android?version=2.30.0&sha256={expected_sha}");
+        let request = Request::builder()
+            .method("PUT")
+            .uri(&uri)
+            .header("Content-Encoding", "gzip")
+            .body(Body::from(gz))
+            .unwrap();
+        let (status, _, body) = collect(app.clone().oneshot(request).await.unwrap()).await;
+        assert_eq!(
+            status,
+            StatusCode::CREATED,
+            "{}",
+            String::from_utf8_lossy(&body)
+        );
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["release"]["version"], "2.30.0");
+        assert_eq!(value["release"]["size"], apk.len());
+        assert_eq!(value["release"]["sha256"], expected_sha);
+
+        let (status, _, body) = collect(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/downloads/android/latest.apk")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, apk);
+
+        let request = Request::builder()
+            .method("PUT")
+            .uri("/api/v1/apps/android?version=2.31.0")
+            .header("Content-Encoding", "gzip")
+            .body(Body::from(b"not-gzip".to_vec()))
+            .unwrap();
+        let (status, _, _) = collect(app.clone().oneshot(request).await.unwrap()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let request = Request::builder()
+            .method("PUT")
+            .uri("/api/v1/apps/android?version=2.31.0")
+            .header("Content-Encoding", "br")
+            .body(Body::from(apk.to_vec()))
+            .unwrap();
+        let (status, _, _) = collect(app.clone().oneshot(request).await.unwrap()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

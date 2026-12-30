@@ -234,12 +234,35 @@ jobs:
         working-directory: client
         run: |
           set -euo pipefail
+          # 与 tauri android build 首次构建保持同一套 Cargo target 环境，
+          # 让 Gradle 触发的第二次构建命中已有产物，避免重复编译 Rust 依赖。
+          NDK_CLANG="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+          test -x "$NDK_CLANG"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_CLANG"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-Clink-arg=-landroid -Clink-arg=-llog -Clink-arg=-lOpenSLES"
           npm run tauri android build -- --apk --target aarch64
           apk=$(find src-tauri/gen/android/app/build/outputs/apk -maxdepth 3 -name '*.apk' ! -name '*unsigned*' | head -1)
           test -n "$apk"
           mkdir -p ../dist
           cp "$apk" "../dist/jt-workbench-${VERSION}-android-arm64.apk"
           (cd ../dist && sha256sum "jt-workbench-${VERSION}-android-arm64.apk" > "jt-workbench-${VERSION}-android-arm64.apk.sha256")
+
+      - name: Publish APK to self-hosted server
+        if: needs.resolve.outputs.publish == 'true'
+        shell: bash
+        env:
+          SERVER_URL: ${{ vars.JT_SERVER_URL || 'https://jt.soulsoup.cn' }}
+        run: |
+          set -euo pipefail
+          apk="dist/jt-workbench-${VERSION}-android-arm64.apk"
+          sha=$(awk '{print $1}' "dist/jt-workbench-${VERSION}-android-arm64.apk.sha256")
+          gzip -c "$apk" > "${apk}.gz"
+          curl --fail-with-body --retry 3 --retry-all-errors --retry-delay 5 \
+            -X PUT \
+            -H "Content-Type: application/octet-stream" \
+            -H "Content-Encoding: gzip" \
+            --data-binary "@${apk}.gz" \
+            "${SERVER_URL%/}/api/v1/apps/android?version=${VERSION}&sha256=${sha}"
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
@@ -268,21 +291,6 @@ jobs:
             "dist/jt-workbench-${VERSION}-android-arm64.apk" \
             "dist/jt-workbench-${VERSION}-android-arm64.apk.sha256" \
             -R "$GITHUB_REPOSITORY" --clobber
-
-      - name: Publish APK to self-hosted server
-        if: needs.resolve.outputs.publish == 'true'
-        shell: bash
-        env:
-          SERVER_URL: ${{ vars.JT_SERVER_URL || 'https://jt.soulsoup.cn' }}
-        run: |
-          set -euo pipefail
-          apk="dist/jt-workbench-${VERSION}-android-arm64.apk"
-          sha=$(awk '{print $1}' "dist/jt-workbench-${VERSION}-android-arm64.apk.sha256")
-          curl --fail-with-body --retry 3 --retry-all-errors --retry-delay 5 \
-            -X PUT \
-            -H "Content-Type: application/octet-stream" \
-            --data-binary "@${apk}" \
-            "${SERVER_URL%/}/api/v1/apps/android?version=${VERSION}&sha256=${sha}"
 
   manifest:
     needs: [resolve, windows]

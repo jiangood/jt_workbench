@@ -17,7 +17,7 @@
 | `GET /`、`GET /health`、`GET /healthz` | 无 | 存活检查（兼容旧监控字段） |
 | `GET /api/v1/config/baidu` | Bearer 访问密码 | 下发百度应用配置（AppKey / SecretKey / 产品名称，不含百度令牌） |
 | `GET /api/v1/status` | Bearer 访问密码 | 配置/百度授权/提醒任务状态 |
-| `PUT /api/v1/apps/android?version=X.Y.Z[&notes=...][&sha256=...]` | 无（暂为公开接口） | 请求体为 APK 原始字节流：发布并更新最新 Android 版本（上传新版本时自动清理旧 APK，仅保留最新版本，禁止回退到更低版本） |
+| `PUT /api/v1/apps/android?version=X.Y.Z[&notes=...][&sha256=...]` | 无（暂为公开接口） | 请求体为 APK 原始字节流（或带 `Content-Encoding: gzip` 的压缩流，服务端自动解压并校验）：发布并更新最新 Android 版本（上传新版本时自动清理旧 APK，仅保留最新版本，禁止回退到更低版本） |
 | `GET /api/v1/apps/android` | 无（暂为公开接口） | 查看当前 Android APK 发布信息 |
 | `GET /downloads/android/latest.json` | 无 | 公开的 Android 更新元数据（版本、说明、大小、SHA256、下载路径） |
 | `GET /downloads/android/latest.apk` | 无 | 公开下载最新 APK，支持 HTTP Range（分片/断点续传） |
