@@ -3,9 +3,8 @@ import CircularProgress from '@mui/material/CircularProgress';
 import IconButton from '@mui/material/IconButton';
 import LinearProgress from '@mui/material/LinearProgress';
 import TextField from '@mui/material/TextField';
-import ToggleButton from '@mui/material/ToggleButton';
-import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import CloseIcon from '@mui/icons-material/Close';
+import {save} from '@tauri-apps/plugin-dialog';
 import {api, errorText} from '../api.js';
 import {formatBytes} from '../notes.js';
 import {formatDurationSeconds} from '../music.js';
@@ -14,28 +13,10 @@ import MusicIcon from './MusicIcons.jsx';
 
 const SOURCE_LABELS = {
     hk0: 'HK0 无损',
-    tunehub: 'TuneHub',
-    gdstudio: 'GD 音乐台',
-    xiaobai: '小白音乐',
-    jamendo: 'Jamendo',
-    ccmixter: 'ccMixter',
-    opengameart: 'OpenGameArt',
-    fma: 'FMA',
-    wikimedia: '维基共享',
-    server: '音乐服务',
-    netease: '网易云',
-    qq: 'QQ 音乐',
-    kuwo: '酷我',
-    kugou: '酷狗',
 };
 
-const FALLBACK_SOURCE_OPTIONS = [
-    {value: '', label: '全部来源'},
-    {value: 'hk0', label: 'HK0 无损'},
-];
-
 function sourceLabel(value) {
-    return SOURCE_LABELS[value] || value || '在线';
+    return SOURCE_LABELS[value] || value || 'HK0';
 }
 
 function buildAudioUrl(fileName) {
@@ -52,6 +33,7 @@ function buildAudioUrl(fileName) {
 
 export default function OnlineMusicModal({
     open,
+    embedded = false,
     replaceTrack = null,
     defaultFolder = '',
     onClose,
@@ -59,8 +41,6 @@ export default function OnlineMusicModal({
     onReplaced,
 }) {
     const [keyword, setKeyword] = useState('');
-    const [source, setSource] = useState('');
-    const [sourceOptions, setSourceOptions] = useState(FALLBACK_SOURCE_OPTIONS);
     const [results, setResults] = useState([]);
     const [sourceErrors, setSourceErrors] = useState([]);
     const [loading, setLoading] = useState(false);
@@ -106,7 +86,7 @@ export default function OnlineMusicModal({
         return audio;
     }, []);
 
-    const runSearch = useCallback(async (rawKeyword, rawSource) => {
+    const runSearch = useCallback(async (rawKeyword) => {
         const kw = String(rawKeyword ?? '').trim();
         if (!kw) {
             setError('请输入搜索关键词');
@@ -122,7 +102,6 @@ export default function OnlineMusicModal({
         try {
             const data = await api.musicOnlineSearch(
                 kw,
-                rawSource || '',
                 replaceTrack?.title || '',
                 replaceTrack?.artist || '',
             );
@@ -157,26 +136,7 @@ export default function OnlineMusicModal({
                 .join(' ')
             : '';
         setKeyword(initialKeyword);
-        setSource('');
         setResults([]);
-        api.musicOnlineSources().then((data) => {
-            const list = Array.isArray(data?.sources) ? data.sources : [];
-            const options = [{value: '', label: '全部来源'}].concat(
-                list
-                    .filter((item) => item && item.id)
-                    .map((item) => ({
-                        value: String(item.id),
-                        label: SOURCE_LABELS[String(item.id)] || item.name || String(item.id),
-                    })),
-            );
-            if (options.length > 1) {
-                setSourceOptions(options);
-            } else {
-                setSourceOptions(FALLBACK_SOURCE_OPTIONS);
-            }
-        }).catch(() => {
-            setSourceOptions(FALLBACK_SOURCE_OPTIONS);
-        });
         setSourceErrors([]);
         setSearched(false);
         setLoading(false);
@@ -186,10 +146,11 @@ export default function OnlineMusicModal({
         setPending(null);
         setProgress(null);
         if (initialKeyword) {
-            void runSearch(initialKeyword, '');
+            void runSearch(initialKeyword);
         }
         return () => {
             searchSeqRef.current += 1;
+            stopPreview(true);
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [open, replaceTrack?.id]);
@@ -385,6 +346,49 @@ export default function OnlineMusicModal({
         if (replaced) onClose?.();
     };
 
+    const performLocalDownload = async (song, key) => {
+        if (busy || loading || preparingKey) return;
+        const previewReady = prepared?.key === key && !!prepared?.previewId;
+        const actualExt = (previewReady && prepared?.ext) || song.ext || 'flac';
+        const clean = (value) => String(value || '').replace(/[\\/:*?"<>|]/g, '_').trim();
+        const base = [clean(song.title), clean(song.artist)].filter(Boolean).join(' - ') || 'music';
+        let target = '';
+        try {
+            target = await save({defaultPath: `${base}.${actualExt}`});
+        } catch (err) {
+            setError(errorText(err));
+            return;
+        }
+        if (!target) return;
+        if (busy || loading || preparingKey) return;
+        setError('');
+        setNotice('');
+        setBusy({key, action: 'local', song});
+        setProgress(null);
+        try {
+            const result = await api.musicOnlineDownloadLocal({
+                source: song.source,
+                onlineId: song.id,
+                ext: actualExt,
+                title: song.title,
+                artist: song.artist || '',
+                album: song.album || '',
+                quality: 'high',
+                duration: song.duration || null,
+                targetPath: String(target),
+                previewId: previewReady ? prepared.previewId : '',
+            });
+            const sizeText = Number(result?.size) > 0 ? `（${formatBytes(Number(result.size))}）` : '';
+            const qualityText = result?.quality ? ` · ${result.quality}` : '';
+            setNotice(`已下载《${result?.title || song.title}》到本地：${result?.target || target}${sizeText}${qualityText}`);
+        } catch (err) {
+            setError(errorText(err));
+        } finally {
+            setBusy(null);
+            setProgress(null);
+        }
+    };
+
     const handleAction = (song, key) => {
         if (busy || loading) return;
         if (!prepared || prepared.key !== key) {
@@ -401,13 +405,7 @@ export default function OnlineMusicModal({
         void performSave(song, key);
     };
 
-    const handleSource = (value) => {
-        if (value === source || busy || loading) return;
-        setSource(value);
-        if (keyword.trim()) void runSearch(keyword, value);
-    };
-
-    if (!open) return null;
+    if (!open && !embedded) return null;
 
     const percent = progress?.phase === 'download' ? progress.percent : null;
     const busyName = busy ? `《${busy.song?.title || '未命名音乐'}》` : '';
@@ -416,11 +414,14 @@ export default function OnlineMusicModal({
         if (progress?.phase === 'resolving') {
             busyText = `正在解析 ${sourceLabel(busy.song?.source)} 音源…`;
         } else if (progress?.phase === 'download') {
+            const destination = busy.action === 'local' ? '到本地' : '';
             busyText = percent != null
-                ? `正在下载${busyName} ${percent}%…`
-                : `正在下载${busyName}…`;
+                ? `正在下载${busyName}${destination} ${percent}%…`
+                : `正在下载${busyName}${destination}…`;
         } else if (progress?.phase === 'upload') {
             busyText = `正在上传${busyName} 到百度网盘…`;
+        } else if (busy.action === 'local') {
+            busyText = `正在下载${busyName} 到本地…`;
         } else {
             busyText = `${busy.action === 'replace' ? '正在准备替换' : '正在准备保存'}${busyName}…`;
         }
@@ -439,7 +440,7 @@ export default function OnlineMusicModal({
         ? sourceErrors.map((item) => `${sourceLabel(item.source)}：${item.message}`).join('；')
         : '';
 
-    if (minimized) {
+    if (!embedded && minimized) {
         return (
             <div className="online-bg-status" role="status" aria-live="polite">
                 {busy ? <CircularProgress size={15} aria-hidden="true"/> : null}
@@ -471,23 +472,7 @@ export default function OnlineMusicModal({
         );
     }
 
-    return (
-        <Modal
-            open={open}
-            title={replaceTrack ? '在线搜索并更换歌曲' : '在线全网搜索下载'}
-            width={720}
-            onClose={busy ? () => setMinimized(true) : onClose}
-            footer={(
-                <IconButton
-                    color="inherit"
-                    onClick={busy ? () => setMinimized(true) : onClose}
-                    aria-label={busy ? '后台运行' : '关闭'}
-                    title={busy ? '后台运行' : '关闭'}
-                >
-                    <MusicIcon name={busy ? 'down' : 'close'} size={20}/>
-                </IconButton>
-            )}
-        >
+    const panelContent = (
             <div className="online-music-modal">
                 {replaceTrack ? (
                     <div className="online-current">
@@ -508,9 +493,9 @@ export default function OnlineMusicModal({
                             先试听下载到本地的版本，确认无误后再替换。替换后会按在线歌曲信息规范化文件名、写入标签与网盘文件，同步重命名同名歌词并清理旧本地缓存。
                         </div>
                     </div>
-                ) : (
+                ) : embedded ? null : (
                     <p className="field-hint">
-                        先下载到本地试听，确认后再保存到「{targetFolder}」。通过音乐服务免费音源搜索，默认过滤翻唱/Live/伴奏等版本，优先下载 FLAC 无损并写入音频标签。
+                        先下载到本地试听，确认后再保存到「{targetFolder}」。通过客户端直连 HK0 免费无损接口搜索，默认过滤翻唱/Live/伴奏等版本，优先下载 FLAC 无损并写入音频标签。
                     </p>
                 )}
 
@@ -521,7 +506,7 @@ export default function OnlineMusicModal({
                         onChange={(event) => setKeyword(event.target.value || '')}
                         onKeyDown={(event) => {
                             if (event.key === 'Enter' && !loading && !busy && !preparingKey) {
-                                void runSearch(keyword, source);
+                                void runSearch(keyword);
                             }
                         }}
                         placeholder="输入歌名、歌手，例如：晴天 周杰伦"
@@ -530,7 +515,7 @@ export default function OnlineMusicModal({
                     />
                     <IconButton
                         className="online-search-btn"
-                        onClick={() => runSearch(keyword, source)}
+                        onClick={() => runSearch(keyword)}
                         disabled={loading || !!busy || !!preparingKey || !keyword.trim()}
                         aria-label={loading ? '搜索中…' : '搜索'}
                         title={loading ? '搜索中…' : '搜索'}
@@ -540,33 +525,14 @@ export default function OnlineMusicModal({
                 </div>
 
                 <div className="online-filters">
-                    <ToggleButtonGroup
-                        exclusive
-                        className="jt-segment online-sources"
-                        value={source || 'all'}
-                        onChange={(event, next) => {
-                            if (!next) return;
-                            handleSource(next === 'all' ? '' : next);
-                        }}
-                        aria-label="音乐来源"
-                    >
-                        {sourceOptions.map((option) => (
-                            <ToggleButton
-                                key={option.value || 'all'}
-                                value={option.value || 'all'}
-                                disabled={loading || !!busy || !!preparingKey}
-                            >
-                                <span>{option.label}</span>
-                            </ToggleButton>
-                        ))}
-                    </ToggleButtonGroup>
-                    <div className="online-quality">
-                        <span>下载音质：由音乐服务自动选择，优先无损 FLAC</span>
+                    <div className="online-source-fixed">
+                        <span className={`online-source-badge source-hk0`}>HK0 无损</span>
+                        <span>客户端直连 HK0 公开接口，自动优先无损 FLAC</span>
                     </div>
                 </div>
 
                 {partialErrors ? (
-                    <div className="banner warn" role="status">部分来源搜索失败：{partialErrors}</div>
+                    <div className="banner warn" role="status">HK0 搜索告警：{partialErrors}</div>
                 ) : null}
                 {error ? <div className="banner error" role="alert">{error}</div> : null}
                 {notice ? <div className="banner info" role="status">{notice}</div> : null}
@@ -624,12 +590,12 @@ export default function OnlineMusicModal({
                     {loading ? (
                         <div className="online-empty" role="status">
                             <CircularProgress size={15} aria-hidden="true"/>
-                            <span>正在全网搜索歌曲…</span>
+                            <span>正在直连 HK0 搜索歌曲…</span>
                         </div>
                     ) : results.length === 0 ? (
                         <div className="online-empty" role="status">
                             {searched
-                                ? '没有找到匹配的歌曲，换个关键词或来源试试'
+                                ? '没有找到匹配的歌曲，换个关键词试试'
                                 : '输入歌名或歌手后点击搜索'}
                         </div>
                     ) : results.map((song, index) => {
@@ -687,6 +653,18 @@ export default function OnlineMusicModal({
                                     </IconButton>
                                     <IconButton
                                         size="small"
+                                        className="online-result-btn online-preview-btn"
+                                        onClick={() => { void performLocalDownload(song, key); }}
+                                        disabled={!!busy || loading || !!preparingKey}
+                                        aria-label={busy?.key === key && busy?.action === 'local' ? '下载本地中' : '下载到本地'}
+                                        title={busy?.key === key && busy?.action === 'local' ? '下载本地中' : '下载到本地文件'}
+                                    >
+                                        {busy?.key === key && busy?.action === 'local'
+                                            ? <CircularProgress size={16} color="inherit" aria-hidden="true"/>
+                                            : <MusicIcon name="download" size={18}/>}
+                                    </IconButton>
+                                    <IconButton
+                                        size="small"
                                         className="online-result-btn"
                                         onClick={() => handleAction(song, key)}
                                         disabled={!!busy || loading || !!preparingKey || !isPrepared}
@@ -709,6 +687,40 @@ export default function OnlineMusicModal({
                     })}
                 </div>
             </div>
+    );
+    if (embedded) {
+        return (
+            <div className="online-music-embedded">
+                <div className="discover-head">
+                    <div className="discover-head-copy">
+                        <div className="discover-title">在线音乐</div>
+                        <div className="muted small">
+                            通过客户端直连 HK0 搜索歌曲，先下载到本地试听，确认后再保存到{targetFolder ? `「${targetFolder}」` : '网盘'}
+                        </div>
+                    </div>
+                </div>
+                {panelContent}
+            </div>
+        );
+    }
+    return (
+        <Modal
+            open={open}
+            title={replaceTrack ? '在线搜索并更换歌曲' : '在线全网搜索下载'}
+            width={720}
+            onClose={busy ? () => setMinimized(true) : onClose}
+            footer={(
+                <IconButton
+                    color="inherit"
+                    onClick={busy ? () => setMinimized(true) : onClose}
+                    aria-label={busy ? '后台运行' : '关闭'}
+                    title={busy ? '后台运行' : '关闭'}
+                >
+                    <MusicIcon name={busy ? 'down' : 'close'} size={20}/>
+                </IconButton>
+            )}
+        >
+            {panelContent}
         </Modal>
     );
 }

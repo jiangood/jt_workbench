@@ -3,7 +3,6 @@ mod baidu;
 mod config;
 mod http;
 mod mail;
-mod music;
 mod reminder;
 
 use crate::baidu::{build_http_client, BaiduRemote};
@@ -264,7 +263,6 @@ async fn run_server(data_dir: PathBuf) -> Result<(), String> {
         baidu,
         last_run,
         android_upload_lock: Arc::new(Mutex::new(())),
-        music_cache: Arc::new(Mutex::new(music::MusicCache::default())),
     };
     let host = std::env::var("JT_SERVER_HOST")
         .or_else(|_| std::env::var("DEBUG_HTTP_HOST"))
@@ -282,7 +280,7 @@ async fn run_server(data_dir: PathBuf) -> Result<(), String> {
         .await
         .map_err(|e| format!("监听 {host}:{port} 失败：{e}"))?;
     log_info!(
-        "jt-server {} 已启动：http://{}:{}（配置中心 + 提醒邮件扫描 + 音乐搜索下载 API），数据目录 {}",
+        "jt-server {} 已启动：http://{}:{}（配置中心 + 提醒邮件扫描 + APK 托管），数据目录 {}",
         env!("CARGO_PKG_VERSION"),
         host,
         port,

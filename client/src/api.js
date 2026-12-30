@@ -119,15 +119,18 @@ export const api = {
         invoke('music_auto_lyrics', {id: id || null, overwrite: !!overwrite}),
     musicAutoMetadata: (id, overwrite = false, writeLyrics = true) =>
         invoke('music_auto_metadata', {id: id || null, overwrite: !!overwrite, writeLyrics: !!writeLyrics}),
-    musicOnlineSources: () => invoke('music_online_sources'),
-    musicOnlineSearch: (keyword, source = '', title = '', artist = '') =>
+    musicOnlineSearch: (keyword, title = '', artist = '') =>
         invoke('music_online_search', {
             keyword,
-            source: source || null,
             title: title || null,
             artist: artist || null,
         }),
-    musicOnlinePreviewUrl: (token) => invoke('music_online_preview_url', {token}),
+    musicOnlineDiscover: (exclude = [], excludeIds = [], limit = 12) =>
+        invoke('music_online_discover', {
+            exclude,
+            excludeIds,
+            limit,
+        }),
     musicOnlinePreparePreview: ({source, onlineId, ext, title, artist, album, quality, duration}) =>
         invoke('music_online_prepare_preview', {
             source,
@@ -138,6 +141,21 @@ export const api = {
             album: album || null,
             quality: quality || null,
             duration: Number(duration) > 0 ? Number(duration) : null,
+        }),
+    musicOnlineDownloadLocal: ({
+        source, onlineId, ext, title, artist, album, quality, duration, targetPath, previewId = '',
+    }) =>
+        invoke('music_online_download_local', {
+            source,
+            onlineId,
+            ext: ext || null,
+            title,
+            artist: artist || null,
+            album: album || null,
+            quality: quality || null,
+            duration: Number(duration) > 0 ? Number(duration) : null,
+            targetPath,
+            previewId: previewId || null,
         }),
     musicOnlineSavePrepared: (previewId, folder = '') =>
         invoke('music_online_save_prepared', {

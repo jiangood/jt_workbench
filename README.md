@@ -2,7 +2,7 @@
 
 个人工作台：**跨端客户端 `client/`（Tauri 2 + React + Vite，支持 Windows / Android）+ Rust 后台服务 `rust/`**。
 
-客户端以百度网盘为中心，无账号/角色/机构/权限体系；笔记、书籍、音乐、知识星球、提醒、鱼池等用户数据统一保存在百度网盘，本机保留缓存。客户端可完全脱离服务端运行（本机配置百度 AppKey/SecretKey），也可选用服务端配置中心同步百度应用配置（单密码 Bearer 鉴权，仅下发应用配置、不托管百度授权令牌）。后台服务同时负责提醒邮件定时扫描；无业务数据 API、不代理网盘文件；知识星球同步全部在客户端手动触发。
+客户端以百度网盘为中心，无账号/角色/机构/权限体系；笔记、书籍、音乐、知识星球、提醒、鱼池等用户数据统一保存在百度网盘，本机保留缓存。客户端可完全脱离服务端运行（本机配置百度 AppKey/SecretKey），也可选用服务端配置中心同步百度应用配置（单密码 Bearer 鉴权，仅下发应用配置、不托管百度授权令牌）。后台服务同时负责提醒邮件定时扫描；无业务数据 API、不代理网盘文件；知识星球同步全部在客户端手动触发。音乐搜索/下载/发现由客户端直连 HK0 公开接口，不依赖服务端。
 
 - 开发 / 约定：`AGENTS.md`
 
@@ -10,8 +10,8 @@
 
 | 目录 | 说明 |
 |------|------|
-| `client/` | 跨端客户端（Tauri 2 + React + Vite）：笔记、书籍 EPUB/PDF 阅读、听书、音乐曲库与播放、知识星球、提醒、鱼池（自选股行情）、网盘管理与离线缓存；桌面端/Android 应用内更新 |
-| `rust/` | Rust 后台服务（`jt-server` CLI + 容器）：提醒邮件扫描 + 认证配置中心 API + 基于 musicdl 的音乐搜索/下载 API（免费无损来源）；共享 crate `jt-baidu`（与客户端共用百度认证/错误处理）、`jt-reminder`（提醒规则/农历/HTML） |
+| `client/` | 跨端客户端（Tauri 2 + React + Vite）：笔记、书籍 EPUB/PDF 阅读、听书、音乐曲库/播放/在线音乐/发现、知识星球、提醒、鱼池（自选股行情）、网盘管理与离线缓存；桌面端/Android 应用内更新 |
+| `rust/` | Rust 后台服务（`jt-server` CLI + 容器）：提醒邮件扫描 + 认证配置中心 API + Android APK 托管；共享 crate `jt-baidu`（与客户端共用百度认证/错误处理）、`jt-reminder`（提醒规则/农历/HTML） |
 | `deploy/` | Docker Compose 部署基座（`jt-server` 容器 + Watchtower）；Dockerfile 位于仓库根目录 |
 | `docs/` | 业务与同步说明文档 |
 | `tools/` | 个人研究/辅助脚本（非主程序） |
@@ -52,26 +52,15 @@ SYS_DATA_DIR=./data cargo run -p jt-server -- run-once reminderScan
 | 能力 | 说明 |
 |------|------|
 | `reminderScan` | 每 10 分钟（Asia/Shanghai）：读取网盘 `.db/提醒/reminders.json`，按提醒时刻通过 SMTP 发送邮件；只读网盘、不回写，发送状态保存在 `/data/reminder-state.json` |
-| 配置中心 API | 容器内 `8080`（线上 Caddy 反代 `https://jt.soulsoup.cn`）：`GET /api/v1/config/baidu`、`GET /api/v1/status` 需 `Authorization: Bearer <访问密码>`；公开 `/`、`/health`、`/healthz` 探活、音乐接口 `/api/v1/music/sources`、`/api/v1/music/search`、`/api/v1/music/download`（免鉴权）、`/api/v1/apps/android`（上传/查看，暂不鉴权）、`/downloads/android/latest.json` 与 `/downloads/android/latest.apk`（支持 Range） |
-| 音乐搜索/下载 API | 通过 `musicdl`（Docker 镜像内置 Python + musicdl 2.14.2）及免费公开无损接口提供搜索与音频流下载；默认来源为 HK0 免费无损 API、TuneHub、GD 音乐台等（无需登录/Cookie，不含网易/QQ/酷我/酷狗原来源），可用 `JT_MUSIC_SOURCES` 覆盖；搜索默认过滤翻唱/Live/伴奏/串烧等版本，并可用 `includeCovers=true` 关闭过滤 |
+| 配置中心 API | 容器内 `8080`（线上 Caddy 反代 `https://jt.soulsoup.cn`）：`GET /api/v1/config/baidu`、`GET /api/v1/status` 需 `Authorization: Bearer <访问密码>`；公开 `/`、`/health`、`/healthz` 探活、`/api/v1/apps/android`（上传/查看，暂不鉴权）、`/downloads/android/latest.json` 与 `/downloads/android/latest.apk`（支持 Range） |
 | Android APK 托管 | APK 与 `latest.json` 保存在 `/data/apps/android/`，上传新版本时自动清理旧 APK（仅保留最新版本）；`clients.yml` 发布 tag 时自动上传（可选 `vars.JT_SERVER_URL`），客户端设置页可切换更新来源 |
 | 共享 crate | `jt-baidu` 被客户端 `src-tauri` 复用（认证/令牌刷新/设备码/错误分类/stat/read 等）；`jt-reminder` 承载提醒解析、重复规则、农历匹配与邮件 HTML |
 
 - 知识星球同步/回填已从服务端移除，全部由客户端手动触发并共享百度网盘 `.db/知识星球/` 与 `知识星球图片/` 数据。
-- 配置优先环境变量，其次 `/data/worker-config.json`；百度令牌 `/data/baidu-token.json`；配置中心访问密码只读取容器环境变量 **`pwd`**（小写，未设置时配置中心接口返回 503；音乐接口为公开接口不受影响），客户端只需填写同一密码。
+- 音乐功能已从服务端移除（无音乐 API、musicdl/Python 依赖）：客户端 Rust 侧直连 HK0 免费无损接口完成搜索、解析、下载；在线音乐页签支持本地下载与上传保存到网盘，发现页签随机推荐网盘中还没有的歌曲。
+- 配置优先环境变量，其次 `/data/worker-config.json`；百度令牌 `/data/baidu-token.json`；配置中心访问密码只读取容器环境变量 **`pwd`**（小写，未设置时配置中心接口返回 503；APK 公开接口不受影响），客户端只需填写同一密码。
 - 升级自旧 Python worker 时直接复用 `/data` 下的 `worker-config.json`、`baidu-token.json`、`reminder-state.json`，无需迁移；旧 `/data/open-admin.db` 保留不动；详见 `deploy/README.md`。
 - 调试观测（旧 `/debug`、`/logs` 公开接口已移除）：使用 `docker logs` 与 `jt-server status` / `run-once` / `send-test-mail`。
-
-### 音乐搜索/下载接口（musicdl）
-
-公开接口，无需鉴权（不依赖 `pwd`）。
-
-- `GET /api/v1/music/sources`：列出可用免费来源与默认来源。
-- `GET /api/v1/music/search?keyword=晴天 周杰伦&title=晴天&artist=周杰伦&sources=hk0&limit=5`
-  - 默认排除翻唱、Live、伴奏、钢琴版、串烧等版本（`includeCovers=true` 可关闭过滤）；`title`/`artist` 可选，用于精确匹配原唱。
-  - 返回 `items[]`（含 `id` 下载令牌、`source`、`title`、`artist`、`album`、`duration`、`ext`、`lossless`、`bitrate`、`size`、`quality`）与 `errors[]`；无损结果排在前面。
-- `GET /api/v1/music/download?token=<items[].id>`：返回音频文件流（`Content-Disposition` 附带文件名），令牌有效期 30 分钟。
-- 无损来源说明：`hk0` 使用无需登录/Cookie 的免费公开音乐接口，直接返回 FLAC 直链（如晴天 24bit/44.1kHz FLAC）；`tunehub`、`gdstudio` 为 musicdl 免费聚合来源；`jamendo`、`ccmixter`、`opengameart`、`fma`、`wikimedia` 为完全免费 CC/开源音乐来源。可用 `JT_MUSIC_SOURCES` 指定默认来源别名，`JT_MUSICDL_PYTHON` 指定 Python 可执行文件。客户端「在线音乐」搜索/下载已接入上述公开接口（使用客户端配置的服务端地址，默认 `https://jt.soulsoup.cn`），支持 FLAC 等无损格式并写入音频标签。
 
 ## 发布与运维
 

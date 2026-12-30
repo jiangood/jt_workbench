@@ -617,7 +617,6 @@ mod tests {
             )),
             last_run: Arc::new(Mutex::new(None)),
             android_upload_lock: Arc::new(Mutex::new(())),
-            music_cache: Arc::new(Mutex::new(crate::music::MusicCache::default())),
         };
         crate::http::router(state)
     }

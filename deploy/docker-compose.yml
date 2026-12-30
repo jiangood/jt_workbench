@@ -18,8 +18,7 @@ services:
       SYS_FILE_BAIDU_APP_KEY: ${SYS_FILE_BAIDU_APP_KEY:-}
       SYS_FILE_BAIDU_SECRET_KEY: ${SYS_FILE_BAIDU_SECRET_KEY:-}
       SYS_FILE_BAIDU_APP_NAME: ${SYS_FILE_BAIDU_APP_NAME:-个人工作台}
-      # 音乐搜索/下载 API（使用 musicdl + 免费无损接口；默认来源 hk0,tunehub,gdstudio）
-      JT_MUSIC_SOURCES: ${JT_MUSIC_SOURCES:-}
+      # 音乐在线搜索/下载由客户端直连 HK0 接口，服务端不再提供音乐 API
       # 邮件发送（不配置时沿用旧数据库导入的 email.* 配置）
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-}

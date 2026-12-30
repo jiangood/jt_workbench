@@ -6,6 +6,7 @@ import CloudDoneIcon from '@mui/icons-material/CloudDoneOutlined';
 import CloudDownloadIcon from '@mui/icons-material/CloudDownloadOutlined';
 import CloudIcon from '@mui/icons-material/CloudOutlined';
 import CloseIcon from '@mui/icons-material/Close';
+import ExploreOutlinedIcon from '@mui/icons-material/ExploreOutlined';
 import FolderOpenIcon from '@mui/icons-material/FolderOpen';
 import FormatListNumberedRoundedIcon from '@mui/icons-material/FormatListNumberedRounded';
 import GraphicEqIcon from '@mui/icons-material/GraphicEqOutlined';
@@ -18,6 +19,7 @@ import PersonOutlineIcon from '@mui/icons-material/PersonOutline';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import QueueMusicIcon from '@mui/icons-material/QueueMusic';
 import RefreshIcon from '@mui/icons-material/RefreshRounded';
+import DownloadRoundedIcon from '@mui/icons-material/DownloadRounded';
 import RepeatIcon from '@mui/icons-material/Repeat';
 import SearchIcon from '@mui/icons-material/Search';
 import ShuffleIcon from '@mui/icons-material/Shuffle';
@@ -41,10 +43,12 @@ const ICONS = {
     folder: FolderOpenIcon,
     online: CloudDownloadIcon,
     refresh: RefreshIcon,
+    download: DownloadRoundedIcon,
     cache: CloudDoneIcon,
     remote: CloudIcon,
     quality: GraphicEqIcon,
     songs: LibraryMusicIcon,
+    discover: ExploreOutlinedIcon,
     album: AlbumIcon,
     artist: PersonOutlineIcon,
     lyrics: LyricsIcon,

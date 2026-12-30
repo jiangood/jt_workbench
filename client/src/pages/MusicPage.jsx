@@ -55,11 +55,14 @@ import {ConfirmModal, Modal, PromptModal} from '../components/Modal.jsx';
 import MusicArtwork from '../components/MusicArtwork.jsx';
 import MusicIcon from '../components/MusicIcons.jsx';
 import OnlineMusicModal from '../components/OnlineMusicModal.jsx';
+import MusicDiscoverPanel from '../components/MusicDiscoverPanel.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
 
 const MUSIC_TABS = [
     {key: 'songs', label: '歌曲', icon: 'songs'},
     {key: 'folders', label: '文件夹', icon: 'folder'},
+    {key: 'online', label: '在线音乐', icon: 'online'},
+    {key: 'discover', label: '发现', icon: 'discover'},
 ];
 
 function playModeIcon(mode) {
@@ -335,6 +338,7 @@ export default function MusicPage({status}) {
 
     const playableTracks = useMemo(() => {
         if (searchTracks) return searchTracks;
+        if (viewTab === 'discover' || viewTab === 'online') return [];
         if (viewTab === 'folders') return folderView.songs;
         return sortedAllTracks;
     }, [searchTracks, viewTab, folderView, sortedAllTracks]);
@@ -927,6 +931,28 @@ export default function MusicPage({status}) {
             return renderTrackList(searchTracks);
         }
 
+        if (viewTab === 'online') {
+            return (
+                <OnlineMusicModal
+                    open
+                    embedded
+                    replaceTrack={null}
+                    defaultFolder={folderPath || ''}
+                    onDownloaded={handleOnlineDownloaded}
+                />
+            );
+        }
+
+        if (viewTab === 'discover') {
+            return (
+                <MusicDiscoverPanel
+                    tracks={mergedTracks}
+                    defaultFolder={folderPath || ''}
+                    onSaved={handleOnlineDownloaded}
+                />
+            );
+        }
+
         if (viewTab === 'folders') {
             return (
                 <>
@@ -1037,9 +1063,9 @@ export default function MusicPage({status}) {
                     <div className="music-hero-actions">
                         <IconButton
                             className="music-online-btn"
-                            onClick={() => openOnlineSearch(null)}
-                            aria-label="在线下载"
-                            title="在线下载"
+                            onClick={() => switchTab('online')}
+                            aria-label="在线音乐"
+                            title="在线音乐"
                         >
                             <MusicIcon name="online" size={20}/>
                         </IconButton>
@@ -1068,42 +1094,44 @@ export default function MusicPage({status}) {
                     </div>
                 </div>
 
-                <div className="music-search-row">
-                    <TextField
-                        inputRef={searchInputRef}
-                        className="jt-searchbar music-search-input"
-                        value={keyword}
-                        onChange={(event) => setKeyword(event.target.value || '')}
-                        onKeyDown={(event) => {
-                            if (event.key !== 'Escape') return;
-                            if (keyword) setKeyword('');
-                        }}
-                        placeholder="搜索歌曲或文件夹"
-                        slotProps={{
-                            htmlInput: {'aria-label': '搜索歌曲或文件夹'},
-                            input: {
-                                startAdornment: (
-                                    <InputAdornment position="start">
-                                        <SearchIcon fontSize="small" aria-hidden="true"/>
-                                    </InputAdornment>
-                                ),
-                                endAdornment: keyword ? (
-                                    <InputAdornment position="end">
-                                        <IconButton
-                                            size="small"
-                                            className="music-search-clear"
-                                            onClick={clearSearch}
-                                            aria-label="清空搜索"
-                                            title="清空搜索"
-                                        >
-                                            <MusicIcon name="close" size={16}/>
-                                        </IconButton>
-                                    </InputAdornment>
-                                ) : null,
-                            },
-                        }}
-                    />
-                </div>
+                {viewTab !== 'discover' && viewTab !== 'online' ? (
+                    <div className="music-search-row">
+                        <TextField
+                            inputRef={searchInputRef}
+                            className="jt-searchbar music-search-input"
+                            value={keyword}
+                            onChange={(event) => setKeyword(event.target.value || '')}
+                            onKeyDown={(event) => {
+                                if (event.key !== 'Escape') return;
+                                if (keyword) setKeyword('');
+                            }}
+                            placeholder="搜索歌曲或文件夹"
+                            slotProps={{
+                                htmlInput: {'aria-label': '搜索歌曲或文件夹'},
+                                input: {
+                                    startAdornment: (
+                                        <InputAdornment position="start">
+                                            <SearchIcon fontSize="small" aria-hidden="true"/>
+                                        </InputAdornment>
+                                    ),
+                                    endAdornment: keyword ? (
+                                        <InputAdornment position="end">
+                                            <IconButton
+                                                size="small"
+                                                className="music-search-clear"
+                                                onClick={clearSearch}
+                                                aria-label="清空搜索"
+                                                title="清空搜索"
+                                            >
+                                                <MusicIcon name="close" size={16}/>
+                                            </IconButton>
+                                        </InputAdornment>
+                                    ) : null,
+                                },
+                            }}
+                        />
+                    </div>
+                ) : null}
             </section>
 
             <div className="music-tabs" role="tablist" aria-label="音乐库分类">
@@ -1120,52 +1148,56 @@ export default function MusicPage({status}) {
                     >
                         <MusicIcon name={tab.icon} size={17}/>
                         <span>{tab.label}</span>
-                        <span className="music-tab-count">{tabCounts[tab.key]}</span>
+                        {tabCounts[tab.key] != null ? (
+                            <span className="music-tab-count">{tabCounts[tab.key]}</span>
+                        ) : null}
                     </button>
                 ))}
             </div>
 
-            <div className="music-list-bar">
-                <div className="music-list-actions">
-                    <IconButton
-                        className="music-play-all"
-                        onClick={handlePlayAll}
-                        disabled={!playableTracks.length || (currentInView && isPreparing)}
-                        title={playAllLabel}
-                        aria-label={playAllLabel}
-                    >
-                        {currentInView && isPreparing
-                            ? <CircularProgress size={18} color="inherit" aria-hidden="true"/>
-                            : <MusicIcon
-                                name={currentInView ? (isPlaying ? 'pause' : 'play') : 'play'}
-                                size={22}
-                            />}
-                    </IconButton>
-                    <IconButton
-                        ref={modeBtnRef}
-                        className={`music-play-mode${playMode !== 'order' ? ' is-active' : ''}`}
-                        onClick={() => setModeMenuOpen((open) => !open)}
-                        aria-haspopup="menu"
-                        aria-expanded={modeMenuOpen}
-                        aria-label={`播放模式：${playModeLabel(playMode)}`}
-                        title={`播放模式：${playModeLabel(playMode)}，点击切换`}
-                    >
-                        <MusicIcon name={playModeIcon(playMode)} size={20}/>
-                    </IconButton>
+            {!(viewTab === 'discover' || viewTab === 'online') ? (
+                <div className="music-list-bar">
+                    <div className="music-list-actions">
+                        <IconButton
+                            className="music-play-all"
+                            onClick={handlePlayAll}
+                            disabled={!playableTracks.length || (currentInView && isPreparing)}
+                            title={playAllLabel}
+                            aria-label={playAllLabel}
+                        >
+                            {currentInView && isPreparing
+                                ? <CircularProgress size={18} color="inherit" aria-hidden="true"/>
+                                : <MusicIcon
+                                    name={currentInView ? (isPlaying ? 'pause' : 'play') : 'play'}
+                                    size={22}
+                                />}
+                        </IconButton>
+                        <IconButton
+                            ref={modeBtnRef}
+                            className={`music-play-mode${playMode !== 'order' ? ' is-active' : ''}`}
+                            onClick={() => setModeMenuOpen((open) => !open)}
+                            aria-haspopup="menu"
+                            aria-expanded={modeMenuOpen}
+                            aria-label={`播放模式：${playModeLabel(playMode)}`}
+                            title={`播放模式：${playModeLabel(playMode)}，点击切换`}
+                        >
+                            <MusicIcon name={playModeIcon(playMode)} size={20}/>
+                        </IconButton>
+                    </div>
+                    {summaryText ? <div className="music-summary">{summaryText}</div> : null}
                 </div>
-                {summaryText ? <div className="music-summary">{summaryText}</div> : null}
-            </div>
+            ) : null}
 
             {offline ? (
                 <div className="banner warn" role="status">{error || '离线模式：曲库列表与本地音乐文件来自本地同步盘，联网后可刷新同步网盘。'}</div>
             ) : error ? <div className="banner error" role="alert">{error}</div> : null}
             {message ? <div className={`banner ${messageKind}`} role={messageKind === 'error' ? 'alert' : 'status'}>{message}</div> : null}
-            {loading && mergedTracks.length === 0 ? (
+            {loading && mergedTracks.length === 0 && viewTab !== 'discover' && viewTab !== 'online' ? (
                 <div className="list-state list-state-card" role="status">
                     <CircularProgress size={22} aria-hidden="true"/>
                     <span>正在加载音乐…</span>
                 </div>
-            ) : mergedTracks.length === 0 ? (
+            ) : mergedTracks.length === 0 && viewTab !== 'discover' && viewTab !== 'online' ? (
                 <div className="list-state list-state-card">
                     <MusicNoteOutlinedIcon className="list-state-icon" style={{fontSize: 30}} aria-hidden="true"/>
                     <div className="list-state-title">暂无音乐</div>
@@ -1182,9 +1214,9 @@ export default function MusicPage({status}) {
                         </IconButton>
                         <IconButton
                             className="music-icon-action"
-                            onClick={() => openOnlineSearch(null)}
-                            aria-label="在线下载"
-                            title="在线下载"
+                            onClick={() => switchTab('online')}
+                            aria-label="在线音乐"
+                            title="在线音乐"
                         >
                             <MusicIcon name="online" size={18}/>
                         </IconButton>

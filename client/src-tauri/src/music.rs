@@ -3471,7 +3471,6 @@ impl PreparedOnlineAudio {
 async fn prepare_online_audio(
     app: &AppHandle,
     task: &BackgroundTask,
-    base_url: &str,
     source: &str,
     online_id: &str,
     quality: &str,
@@ -3488,7 +3487,7 @@ async fn prepare_online_audio(
     if task.progress(Some(0), "正在解析在线音源…").await {
         return Err("已取消下载".into());
     }
-    let resolved = music_online::resolve_audio(base_url, source, online_id, quality, ext).await?;
+    let resolved = music_online::resolve_audio(source, online_id, quality, ext).await?;
     let ext = resolved.format.trim().to_ascii_lowercase();
     if !is_audio_ext(&ext) {
         return Err(format!(
@@ -3783,18 +3782,12 @@ fn remove_online_preview_files(app: &AppHandle, id: &str) {
 
 #[tauri::command]
 pub async fn music_online_search(
-    app: AppHandle,
     keyword: String,
-    source: Option<String>,
     title: Option<String>,
     artist: Option<String>,
 ) -> Result<Value, String> {
-    let cfg = store::load_config(&app).unwrap_or_default();
-    let base_url = store::effective_server_url(&cfg);
     let result = music_online::search_songs(
-        &base_url,
         &keyword,
-        source.as_deref().unwrap_or(""),
         15,
         title.as_deref(),
         artist.as_deref(),
@@ -3804,17 +3797,195 @@ pub async fn music_online_search(
 }
 
 #[tauri::command]
-pub async fn music_online_sources(app: AppHandle) -> Result<Value, String> {
-    let cfg = store::load_config(&app).unwrap_or_default();
-    let base_url = store::effective_server_url(&cfg);
-    music_online::fetch_sources(&base_url).await
+pub async fn music_online_discover(
+    exclude: Option<Vec<String>>,
+    exclude_ids: Option<Vec<String>>,
+    limit: Option<usize>,
+) -> Result<Value, String> {
+    let result = music_online::discover_songs(
+        exclude.as_deref().unwrap_or(&[]),
+        exclude_ids.as_deref().unwrap_or(&[]),
+        limit.unwrap_or(12),
+    )
+    .await?;
+    serde_json::to_value(result).map_err(|err| err.to_string())
+}
+
+async fn copy_audio_to_target(source_path: &Path, target_path: &str) -> Result<u64, String> {
+    if target_path.starts_with("content://") {
+        return crate::task_service::copy_file_to_android_uri(source_path, target_path).await;
+    }
+    let target = PathBuf::from(target_path);
+    if let Some(parent) = target.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|err| format!("创建保存目录失败：{err}"))?;
+        }
+    }
+    let source_size = fs::metadata(source_path)
+        .map_err(|err| format!("读取音频文件失败：{err}"))?
+        .len();
+    if target == source_path {
+        return Ok(source_size);
+    }
+    if target.exists() {
+        fs::remove_file(&target).map_err(|err| format!("替换目标文件失败：{err}"))?;
+    }
+    fs::copy(source_path, &target).map_err(|err| format!("保存音频文件失败：{err}"))?;
+    let actual = fs::metadata(&target)
+        .map_err(|err| format!("校验保存文件失败：{err}"))?
+        .len();
+    if actual != source_size {
+        return Err(format!("保存的音频大小不一致：{actual} != {source_size}"));
+    }
+    Ok(actual)
 }
 
 #[tauri::command]
-pub async fn music_online_preview_url(app: AppHandle, token: String) -> Result<String, String> {
-    let cfg = store::load_config(&app).unwrap_or_default();
-    let base_url = store::effective_server_url(&cfg);
-    music_online::preview_url(&base_url, &token)
+#[allow(clippy::too_many_arguments)]
+pub async fn music_online_download_local(
+    app: AppHandle,
+    source: String,
+    online_id: String,
+    title: String,
+    artist: Option<String>,
+    album: Option<String>,
+    quality: Option<String>,
+    duration: Option<i64>,
+    ext: Option<String>,
+    target_path: String,
+    preview_id: Option<String>,
+) -> Result<Value, String> {
+    let target_path = target_path.trim().to_string();
+    if target_path.is_empty() {
+        return Err("保存路径无效".into());
+    }
+    let source = source.trim().to_ascii_lowercase();
+    let online_id = online_id.trim().to_string();
+    if online_id.is_empty() {
+        return Err("在线歌曲 ID 无效".into());
+    }
+    let title_clean = clean_meta_text_str(&title).ok_or_else(|| "歌曲名不能为空".to_string())?;
+    let task = BackgroundTask::start(
+        "music-online-local",
+        &format!("下载到本地 {}", title_clean),
+        "正在准备下载…",
+        Some(0),
+    )
+    .await;
+    let result: Result<Value, String> = async {
+        if let Some(preview_id) = preview_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            let meta = read_online_preview_meta(&app, preview_id)?;
+            let path_text = meta
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if path_text.is_empty() || !Path::new(&path_text).is_file() {
+                return Err("预览文件不存在或已过期，请重新试听".into());
+            }
+            let _ = task.progress(Some(100), "正在写入本地文件…").await;
+            let size = copy_audio_to_target(Path::new(&path_text), &target_path).await?;
+            return Ok(json!({
+                "target": target_path,
+                "size": size,
+                "title": meta.get("title").and_then(Value::as_str).unwrap_or(&title_clean),
+                "artist": meta.get("artist").and_then(Value::as_str),
+                "album": meta.get("album").and_then(Value::as_str),
+                "duration": meta.get("duration").and_then(Value::as_i64),
+                "format": meta.get("ext").and_then(Value::as_str).unwrap_or("flac"),
+                "bitrate": meta.get("bitrate").and_then(Value::as_u64).map(|value| value as u32),
+                "quality": meta.get("quality").and_then(Value::as_str),
+            }));
+        }
+        let artist_clean = artist.as_deref().and_then(clean_meta_text_str);
+        let album_clean = album.as_deref().and_then(clean_meta_text_str);
+        let quality = normalize_online_quality(quality.as_deref());
+        let expected_duration = duration.filter(|value| *value > 0);
+        let ext_clean = ext
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let mut prepared = prepare_online_audio(
+            &app,
+            &task,
+            &source,
+            &online_id,
+            quality,
+            ext_clean.as_deref(),
+            expected_duration,
+            &title_clean,
+            artist_clean.as_deref(),
+            album_clean.as_deref(),
+        )
+        .await?;
+        let _ = task.progress(Some(100), "正在写入本地文件…").await;
+        let size = if target_path.starts_with("content://") {
+            let copied = crate::task_service::copy_file_to_android_uri(
+                &prepared.temp_path,
+                &target_path,
+            )
+            .await?;
+            if copied != prepared.size {
+                return Err(format!("保存的音频大小不一致：{copied} != {}", prepared.size));
+            }
+            copied
+        } else {
+            let target = PathBuf::from(&target_path);
+            if let Some(parent) = target.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent)
+                        .map_err(|err| format!("创建保存目录失败：{err}"))?;
+                }
+            }
+            if target.exists() {
+                fs::remove_file(&target)
+                    .map_err(|err| format!("替换目标文件失败：{err}"))?;
+            }
+            match fs::rename(&prepared.temp_path, &target) {
+                Ok(()) => {
+                    prepared.disarm();
+                }
+                Err(_) => {
+                    fs::copy(&prepared.temp_path, &target)
+                        .map_err(|err| format!("保存音频文件失败：{err}"))?;
+                }
+            }
+            let actual = fs::metadata(&target)
+                .map_err(|err| format!("校验保存文件失败：{err}"))?
+                .len();
+            if actual != prepared.size {
+                return Err(format!("保存的音频大小不一致：{actual} != {}", prepared.size));
+            }
+            actual
+        };
+        Ok(json!({
+            "target": target_path,
+            "size": size,
+            "title": title_clean,
+            "artist": artist_clean,
+            "album": album_clean,
+            "duration": prepared.duration,
+            "format": prepared.ext,
+            "bitrate": prepared.resolved.bitrate,
+            "quality": prepared.resolved.quality,
+        }))
+    }
+    .await;
+    match result {
+        Ok(value) => {
+            task.finish(true, "已下载到本地").await;
+            Ok(value)
+        }
+        Err(err) => {
+            task.finish(false, &err).await;
+            Err(err)
+        }
+    }
 }
 
 #[tauri::command]
@@ -3845,8 +4016,6 @@ pub async fn music_online_prepare_preview(
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .map(str::to_string);
-    let cfg = store::load_config(&app).unwrap_or_default();
-    let base_url = store::effective_server_url(&cfg);
     let task = BackgroundTask::start(
         "music-online-preview",
         &format!("试听准备 {}", title_clean),
@@ -3858,7 +4027,6 @@ pub async fn music_online_prepare_preview(
         let mut prepared = prepare_online_audio(
             &app,
             &task,
-            &base_url,
             &source,
             &online_id,
             quality,
@@ -4014,7 +4182,6 @@ pub async fn music_online_download(
         .filter(|value| !value.is_empty())
         .map(str::to_string);
     let folder = normalize_online_folder(folder.as_deref())?;
-    let base_url = store::effective_server_url(&cfg);
     let task = BackgroundTask::start(
         "music-online",
         &format!("在线下载 {}", title_clean),
@@ -4026,7 +4193,6 @@ pub async fn music_online_download(
         let prepared = prepare_online_audio(
             &app,
             &task,
-            &base_url,
             &source,
             &online_id,
             quality,
@@ -4127,7 +4293,6 @@ pub async fn music_online_replace(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string);
-    let base_url = store::effective_server_url(&cfg);
     let task = BackgroundTask::start(
         "music-online",
         &format!("在线替换 {}", title_clean),
@@ -4139,7 +4304,6 @@ pub async fn music_online_replace(
         let prepared = prepare_online_audio(
             &app,
             &task,
-            &base_url,
             &source,
             &online_id,
             quality,

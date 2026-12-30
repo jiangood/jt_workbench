@@ -69,3 +69,85 @@
     .online-sources .MuiToggleButton-root { min-height: 44px; }
     .online-quality-select.MuiSelect-root { min-height: 44px; }
 }
+
+.online-source-fixed { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+
+/* 音乐 · 发现新歌 */
+.discover-panel { display: flex; flex-direction: column; gap: 10px; }
+.discover-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 14px;
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    background: var(--panel);
+    box-shadow: var(--shadow-sm);
+}
+.discover-head-copy { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.discover-title { font-size: 15px; font-weight: 700; }
+.discover-refresh.MuiIconButton-root {
+    flex-shrink: 0;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--on-accent);
+}
+.discover-refresh.MuiIconButton-root:hover { background: var(--accent-hover); color: var(--on-accent); }
+.discover-refresh.MuiIconButton-root.Mui-disabled { background: var(--badge-bg); color: var(--muted); }
+.discover-list { display: flex; flex-direction: column; gap: 8px; }
+.discover-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--panel);
+    transition: border-color 0.16s var(--ease), background-color 0.16s var(--ease);
+}
+.discover-row:hover { background: var(--panel-hover); }
+.discover-row.is-active { border-color: var(--accent-border); background: var(--accent-soft); }
+.discover-row-main {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+}
+.discover-row-main:disabled { cursor: default; opacity: 0.72; }
+.discover-row-main:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.discover-play-icon {
+    flex-shrink: 0;
+    width: 38px;
+    height: 38px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--border);
+    border-radius: 50%;
+    background: var(--panel-soft);
+    color: var(--text-soft);
+}
+.discover-row.is-active .discover-play-icon { border-color: transparent; background: var(--accent); color: var(--on-accent); }
+.discover-row-copy { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 2px; }
+.discover-row-actions { flex-shrink: 0; display: flex; align-items: center; gap: 6px; }
+.discover-prepared-badge { background: var(--ok-soft, rgba(62, 184, 122, 0.12)); color: var(--ok, #3eb87a); }
+
+@media (pointer: coarse), (max-width: 760px) {
+    .discover-refresh.MuiIconButton-root { width: 44px; height: 44px; }
+    .discover-play-icon { width: 44px; height: 44px; }
+    .discover-row-actions .online-result-btn.MuiIconButton-root { width: 44px; height: 44px; }
+}
