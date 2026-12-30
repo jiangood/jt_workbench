@@ -238,6 +238,10 @@ export default function OnlineMusicModal({
         // 已准备好同一首：切换播放/暂停
         if (prepared?.key === key && prepared?.previewId) {
             if (audio.paused) {
+                if (!audio.getAttribute('src')) {
+                    const url = buildAudioUrl(prepared.fileName);
+                    if (url) audio.src = url;
+                }
                 try { await audio.play(); } catch { setError('试听播放失败，请重试'); }
             } else {
                 audio.pause();
@@ -245,8 +249,8 @@ export default function OnlineMusicModal({
             return;
         }
 
-        const req = ++previewReqRef.current;
         stopPreview(false);
+        const req = ++previewReqRef.current;
         setPrepared(null);
         setPreparingKey(key);
         setError('');
@@ -285,9 +289,14 @@ export default function OnlineMusicModal({
             setProgress(null);
             audio.src = url;
             audio.currentTime = 0;
-            await audio.play();
-            if (req !== previewReqRef.current) return;
-            setNotice('已下载到本地，可试听后再保存/替换');
+            try {
+                await audio.play();
+                if (req !== previewReqRef.current) return;
+                setNotice('已下载到本地，可试听后再保存/替换');
+            } catch {
+                if (req !== previewReqRef.current) return;
+                setNotice('已下载到本地，点击播放按钮即可试听');
+            }
         } catch (err) {
             if (req !== previewReqRef.current) return;
             stopPreview(true);
