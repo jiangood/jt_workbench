@@ -35,11 +35,9 @@ function buildAudioUrl(fileName) {
 export default function OnlineMusicModal({
     open,
     embedded = false,
-    replaceTrack = null,
     defaultFolder = '',
     onClose,
     onDownloaded,
-    onReplaced,
 }) {
     const [keyword, setKeyword] = useState('');
     const [results, setResults] = useState([]);
@@ -49,7 +47,6 @@ export default function OnlineMusicModal({
     const [error, setError] = useState('');
     const [notice, setNotice] = useState('');
     const [busy, setBusy] = useState(null);
-    const [pending, setPending] = useState(null);
     const [progress, setProgress] = useState(null);
     const [minimized, setMinimized] = useState(false);
     const [preparingKey, setPreparingKey] = useState('');
@@ -98,14 +95,9 @@ export default function OnlineMusicModal({
         setLoading(true);
         setError('');
         setNotice('');
-        setPending(null);
         setSourceErrors([]);
         try {
-            const data = await api.musicOnlineSearch(
-                kw,
-                replaceTrack?.title || '',
-                replaceTrack?.artist || '',
-            );
+            const data = await api.musicOnlineSearch(kw);
             if (seq !== searchSeqRef.current) return;
             setResults(Array.isArray(data?.items) ? data.items : []);
             setSourceErrors(Array.isArray(data?.errors) ? data.errors : []);
@@ -119,7 +111,7 @@ export default function OnlineMusicModal({
         } finally {
             if (seq === searchSeqRef.current) setLoading(false);
         }
-    }, [replaceTrack?.title, replaceTrack?.artist, stopPreview]);
+    }, [stopPreview]);
 
     useEffect(() => {
         if (!open) {
@@ -130,13 +122,7 @@ export default function OnlineMusicModal({
         }
         stopPreview();
         setMinimized(false);
-        const initialKeyword = replaceTrack
-            ? [replaceTrack.title, replaceTrack.artist]
-                .map((value) => String(value || '').trim())
-                .filter(Boolean)
-                .join(' ')
-            : '';
-        setKeyword(initialKeyword);
+        setKeyword('');
         setResults([]);
         setSourceErrors([]);
         setSearched(false);
@@ -144,17 +130,12 @@ export default function OnlineMusicModal({
         setError('');
         setNotice('');
         setBusy(null);
-        setPending(null);
         setProgress(null);
-        if (initialKeyword) {
-            void runSearch(initialKeyword);
-        }
         return () => {
             searchSeqRef.current += 1;
             stopPreview(true);
         };
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [open, replaceTrack?.id]);
+    }, [open, stopPreview]);
 
     useEffect(() => {
         if (!open) return undefined;
@@ -254,7 +235,7 @@ export default function OnlineMusicModal({
             try {
                 await audio.play();
                 if (req !== previewReqRef.current) return;
-                setNotice('已下载到本地，可试听后再保存/替换');
+                setNotice('已下载到本地，可试听后再保存');
             } catch {
                 if (req !== previewReqRef.current) return;
                 setNotice('已下载到本地，点击播放按钮即可试听');
@@ -300,51 +281,6 @@ export default function OnlineMusicModal({
             setProgress(null);
         }
         return result;
-    };
-
-    const performReplace = async (song, key) => {
-        if (busy || loading || !replaceTrack) return;
-        if (!prepared || prepared.key !== key) {
-            setError('请先点击试听，下载到本地后再替换');
-            return;
-        }
-        setPending(null);
-        stopPreview(false);
-        setBusy({key, action: 'replace', song});
-        setProgress({phase: 'prepare'});
-        setError('');
-        setNotice('');
-        let replaced = false;
-        try {
-            // 使用已试听的在线来源执行替换（服务端会重新解析并下载该来源的最佳版本）
-            const result = await api.musicOnlineReplace({
-                trackId: replaceTrack.id,
-                path: replaceTrack.path || replaceTrack.remotePath,
-                version: replaceTrack.version,
-                format: replaceTrack.format,
-                source: song.source,
-                onlineId: song.id,
-                ext: song.ext || '',
-                title: song.title || replaceTrack.title || '',
-                artist: song.artist || replaceTrack.artist || '',
-                album: song.album || replaceTrack.album || '',
-                quality: 'high',
-                duration: song.duration || replaceTrack.duration || null,
-            });
-            replaced = true;
-            setPrepared(null);
-            try {
-                await onReplaced?.(result, replaceTrack, song);
-            } catch {
-                /* 列表刷新失败不影响替换结果 */
-            }
-        } catch (err) {
-            setError(errorText(err));
-        } finally {
-            setBusy(null);
-            setProgress(null);
-        }
-        if (replaced) onClose?.();
     };
 
     const performLocalDownload = async (song, key) => {
@@ -398,11 +334,6 @@ export default function OnlineMusicModal({
         }
         setError('');
         setNotice('');
-        setPending(null);
-        if (replaceTrack) {
-            setPending({song, key});
-            return;
-        }
         void performSave(song, key);
     };
 
@@ -424,18 +355,13 @@ export default function OnlineMusicModal({
         } else if (busy.action === 'local') {
             busyText = `正在下载${busyName} 到本地…`;
         } else {
-            busyText = `${busy.action === 'replace' ? '正在准备替换' : '正在准备保存'}${busyName}…`;
+            busyText = `正在准备保存${busyName}…`;
         }
     } else if (preparingKey) {
         if (progress?.phase === 'resolving') busyText = '正在解析音源，准备本地试听…';
         else if (progress?.phase === 'download') busyText = percent != null ? `正在下载到本地试听 ${percent}%…` : '正在下载到本地试听…';
         else busyText = '正在准备本地试听…';
     }
-    const currentFormat = String(replaceTrack?.format || '').toUpperCase();
-    const currentSize = Number(replaceTrack?.size) > 0 ? formatBytes(Number(replaceTrack.size)) : '';
-    const currentDuration = Number(replaceTrack?.duration) > 0
-        ? formatDurationSeconds(replaceTrack.duration)
-        : '';
     const targetFolder = defaultFolder ? `音乐/${defaultFolder}` : '音乐';
     const partialErrors = sourceErrors.length
         ? sourceErrors.map((item) => `${sourceLabel(item.source)}：${item.message}`).join('；')
@@ -475,28 +401,9 @@ export default function OnlineMusicModal({
 
     const panelContent = (
             <div className="online-music-modal">
-                {replaceTrack ? (
-                    <div className="online-current">
-                        <div className="online-current-title">
-                            为当前歌曲更换更好版本
-                        </div>
-                        <div className="online-current-main">
-                            <strong>{replaceTrack.title || '未命名音乐'}</strong>
-                            {replaceTrack.artist ? ` · ${replaceTrack.artist}` : ''}
-                        </div>
-                        <div className="muted small">
-                            当前文件：{replaceTrack.filename || '—'}
-                            {currentFormat ? ` · ${currentFormat}` : ''}
-                            {currentSize ? ` · ${currentSize}` : ''}
-                            {currentDuration ? ` · ${currentDuration}` : ''}
-                        </div>
-                        <div className="muted small">
-                            先试听下载到本地的版本，确认无误后再替换。替换后会按在线歌曲信息规范化文件名、写入标签与网盘文件，同步重命名同名歌词并清理旧本地缓存。
-                        </div>
-                    </div>
-                ) : embedded ? null : (
+                {embedded ? null : (
                     <p className="field-hint">
-                        先下载到本地试听，确认后再保存到「{targetFolder}」。通过客户端直连 HK0 / 咪咕免费无损接口搜索，默认过滤翻唱/Live/伴奏等版本，优先下载 FLAC 无损并写入音频标签。
+                        先试听再保存到「{targetFolder}」，优先无损 FLAC。
                     </p>
                 )}
 
@@ -525,13 +432,6 @@ export default function OnlineMusicModal({
                     </IconButton>
                 </div>
 
-                <div className="online-filters">
-                    <div className="online-source-fixed">
-                        <span className={`online-source-badge source-hk0`}>HK0 / 咪咕</span>
-                        <span>客户端直连公开无损接口，自动优先无损 FLAC</span>
-                    </div>
-                </div>
-
                 {partialErrors ? (
                     <div className="banner warn" role="status">HK0 搜索告警：{partialErrors}</div>
                 ) : null}
@@ -555,37 +455,6 @@ export default function OnlineMusicModal({
                     </div>
                 ) : null}
 
-                {pending ? (
-                    <div className="online-confirm" role="status">
-                        <div>
-                            将用「{sourceLabel(pending.song.source)} · {pending.song.title}
-                            {pending.song.quality ? ` · ${pending.song.quality}` : ''}」替换当前歌曲
-                            《{replaceTrack?.title || '未命名音乐'}》，替换后旧音频文件会被删除。
-                        </div>
-                        <div className="online-confirm-actions">
-                            <IconButton
-                                className="online-confirm-btn"
-                                size="small"
-                                onClick={() => setPending(null)}
-                                disabled={!!busy}
-                                aria-label="取消替换"
-                                title="取消替换"
-                            >
-                                <MusicIcon name="close" size={18}/>
-                            </IconButton>
-                            <IconButton
-                                className="online-confirm-btn is-primary"
-                                size="small"
-                                onClick={() => performReplace(pending.song, pending.key)}
-                                disabled={!!busy}
-                                aria-label="确认替换"
-                                title="确认替换"
-                            >
-                                <MusicIcon name="check" size={18}/>
-                            </IconButton>
-                        </div>
-                    </div>
-                ) : null}
 
                 <div className="online-results" aria-busy={loading}>
                     {loading ? (
@@ -629,11 +498,6 @@ export default function OnlineMusicModal({
                                                 付费
                                             </span>
                                         ) : null}
-                                        {isPrepared ? (
-                                            <span className="online-paid-badge" style={{background: 'var(--ok-soft, rgba(62,184,122,.12))', color: 'var(--ok, #3eb87a)'}} title="已下载到本地，可试听">
-                                                已下载本地
-                                            </span>
-                                        ) : null}
                                     </div>
                                     <div className="online-result-sub muted small" title={subParts.join(' · ')}>
                                         {subParts.join(' · ')}
@@ -669,18 +533,14 @@ export default function OnlineMusicModal({
                                         className="online-result-btn"
                                         onClick={() => handleAction(song, key)}
                                         disabled={!!busy || loading || !!preparingKey || !isPrepared}
-                                        aria-label={isBusy
-                                            ? (busy.action === 'replace' ? '替换中' : '保存中')
-                                            : (replaceTrack ? '确认替换' : '保存到网盘')}
+                                        aria-label={isBusy ? '保存中' : '保存到网盘'}
                                         title={!isPrepared
                                             ? '请先试听后再操作'
-                                            : (isBusy
-                                                ? (busy.action === 'replace' ? '替换中' : '保存中')
-                                                : (replaceTrack ? '确认替换' : '保存到网盘'))}
+                                            : (isBusy ? '保存中' : '保存到网盘')}
                                     >
                                         {isBusy
                                             ? <CircularProgress size={16} color="inherit" aria-hidden="true"/>
-                                            : <MusicIcon name={replaceTrack ? 'check' : 'online'} size={18}/>}
+                                            : <MusicIcon name="online" size={18}/>}
                                     </IconButton>
                                 </div>
                             </div>
@@ -692,14 +552,6 @@ export default function OnlineMusicModal({
     if (embedded) {
         return (
             <div className="online-music-embedded">
-                <div className="discover-head">
-                    <div className="discover-head-copy">
-                        <div className="discover-title">在线音乐</div>
-                        <div className="muted small">
-                            通过客户端直连 HK0 / 咪咕搜索歌曲，先下载到本地试听，确认后再保存到{targetFolder ? `「${targetFolder}」` : '网盘'}
-                        </div>
-                    </div>
-                </div>
                 {panelContent}
             </div>
         );
@@ -707,7 +559,7 @@ export default function OnlineMusicModal({
     return (
         <Modal
             open={open}
-            title={replaceTrack ? '在线搜索并更换歌曲' : '在线全网搜索下载'}
+            title="在线全网搜索下载"
             width={720}
             onClose={busy ? () => setMinimized(true) : onClose}
             footer={(

@@ -174,23 +174,6 @@ export const api = {
             folder: folder || null,
             duration: Number(duration) > 0 ? Number(duration) : null,
         }),
-    musicOnlineReplace: ({
-        trackId, path, version, format, source, onlineId, ext, title, artist, album, quality, duration,
-    }) =>
-        invoke('music_online_replace', {
-            trackId,
-            path,
-            version,
-            format: format || null,
-            source,
-            onlineId,
-            ext: ext || null,
-            title: title || null,
-            artist: artist || null,
-            album: album || null,
-            quality: quality || null,
-            duration: Number(duration) > 0 ? Number(duration) : null,
-        }),
     musicGetTags: (id, path, version, format) =>
         invoke('music_get_tags', {id, path, version, format}),
     musicUpdateTags: (id, path, version, format, title, artist, album) =>

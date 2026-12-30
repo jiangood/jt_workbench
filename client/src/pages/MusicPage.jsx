@@ -186,7 +186,6 @@ export default function MusicPage({status}) {
     const [cacheStats, setCacheStats] = useState({audioBytes: 0, audioCount: 0, lyricCount: 0});
     const [confirm, setConfirm] = useState(null);
     const [tagEditor, setTagEditor] = useState(null);
-    const [onlineModal, setOnlineModal] = useState(null);
     const [renameTrack, setRenameTrack] = useState(null);
     const [renaming, setRenaming] = useState(false);
     const messageTimerRef = useRef(null);
@@ -296,7 +295,6 @@ export default function MusicPage({status}) {
             setMenuTrackId('');
             setHeaderMenuOpen(false);
             setModeMenuOpen(false);
-            setOnlineModal(null);
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [status?.authorized]);
@@ -329,11 +327,6 @@ export default function MusicPage({status}) {
     const folderView = useMemo(
         () => folderViewData(mergedTracks, folderPath),
         [mergedTracks, folderPath],
-    );
-
-    const rootFolderCount = useMemo(
-        () => folderViewData(mergedTracks, '').folders.length,
-        [mergedTracks],
     );
 
     const playableTracks = useMemo(() => {
@@ -606,38 +599,10 @@ export default function MusicPage({status}) {
         }
     };
 
-    const openOnlineSearch = (track = null) => {
-        setMenuTrackId('');
-        setHeaderMenuOpen(false);
-        setOnlineModal({track: track || null});
-    };
-
     const handleOnlineDownloaded = async (result, song) => {
         const label = result?.title || song?.title || '未命名音乐';
         const detail = result?.quality ? `（${result.quality}）` : '';
         showMessage(`已下载《${label}》到 ${result?.path || MUSIC_DIR}${detail}`);
-        await load(true);
-        void refreshCacheStats();
-    };
-
-    const handleOnlineReplaced = async (result, track) => {
-        if (!result?.id || result.id !== track?.id) {
-            try {
-                await removeTrackCache(track);
-            } catch {
-                /* 旧本地文件清理失败不影响网盘替换结果 */
-            }
-        }
-        const detail = [
-            result?.format ? String(result.format).toUpperCase() : '',
-            result?.quality || '',
-        ].filter(Boolean).join(' · ');
-        let text = `已替换《${result?.title || track?.title || '未命名音乐'}》为在线版本${detail ? `（${detail}）` : ''}`;
-        if (result?.renamed && result?.filename) {
-            text += `，文件已更新为 ${result.filename}`;
-        }
-        if (result?.warning) text += `（${result.warning}）`;
-        showMessage(text, result?.warning ? 'warn' : 'info');
         await load(true);
         void refreshCacheStats();
     };
@@ -771,10 +736,6 @@ export default function MusicPage({status}) {
         menuTrack.hasLrc ? (menuTrackInfo?.lyricCached ? '歌词已在本地' : '歌词未保存') : '',
     ].filter(Boolean).join(' · ') : '';
 
-    const tabCounts = {
-        songs: sortedAllTracks.length,
-        folders: rootFolderCount,
-    };
     let summaryText = '';
     if (searching) {
         summaryText = `找到 ${searchTracks?.length || 0} 首`;
@@ -936,7 +897,6 @@ export default function MusicPage({status}) {
                 <OnlineMusicModal
                     open
                     embedded
-                    replaceTrack={null}
                     defaultFolder={folderPath || ''}
                     onDownloaded={handleOnlineDownloaded}
                 />
@@ -1062,14 +1022,6 @@ export default function MusicPage({status}) {
                     <h2 id="music-hero-title">音乐</h2>
                     <div className="music-hero-actions">
                         <IconButton
-                            className="music-online-btn"
-                            onClick={() => switchTab('online')}
-                            aria-label="在线音乐"
-                            title="在线音乐"
-                        >
-                            <MusicIcon name="online" size={20}/>
-                        </IconButton>
-                        <IconButton
                             className="music-hero-icon-btn"
                             onClick={() => load(true)}
                             disabled={loading}
@@ -1148,9 +1100,6 @@ export default function MusicPage({status}) {
                     >
                         <MusicIcon name={tab.icon} size={17}/>
                         <span>{tab.label}</span>
-                        {tabCounts[tab.key] != null ? (
-                            <span className="music-tab-count">{tabCounts[tab.key]}</span>
-                        ) : null}
                     </button>
                 ))}
             </div>
@@ -1299,12 +1248,6 @@ export default function MusicPage({status}) {
                         >
                             编辑音频标签
                         </MenuItem>
-                        <MenuItem
-                            disabled={renaming}
-                            onClick={() => openOnlineSearch(menuTrack)}
-                        >
-                            重新搜索
-                        </MenuItem>
                         <Divider/>
                         {menuCached ? (
                             <MenuItem
@@ -1329,15 +1272,6 @@ export default function MusicPage({status}) {
                 onClose={() => setTagEditor(null)}
                 onChange={changeTagEditor}
                 onSave={saveTagEditor}
-            />
-
-            <OnlineMusicModal
-                open={!!onlineModal}
-                replaceTrack={onlineModal?.track || null}
-                defaultFolder={folderPath}
-                onClose={() => setOnlineModal(null)}
-                onDownloaded={handleOnlineDownloaded}
-                onReplaced={handleOnlineReplaced}
             />
 
             <PromptModal

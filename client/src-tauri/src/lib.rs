@@ -223,7 +223,6 @@ pub fn run() {
             music::music_online_prepare_preview,
             music::music_online_save_prepared,
             music::music_online_download,
-            music::music_online_replace,
             music_service::music_service_sync,
             music_service::music_service_stop,
             music_service::music_service_request_bluetooth_permission,
