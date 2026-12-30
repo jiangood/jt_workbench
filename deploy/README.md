@@ -6,7 +6,7 @@
 
 - 容器运行 `jt-server run`（Rust 单进程）：提醒邮件定时扫描（每 10 分钟，Asia/Shanghai）+ 服务端配置中心 HTTP API + Android APK 托管（公开下载与鉴权上传）。
 - 监听容器 `8080`（compose 映射 `8906:8080`，线上由 Caddy 反代 `https://jt.soulsoup.cn`）；无业务数据 API、不代理网盘文件；客户端业务数据仍直连百度网盘。
-- 数据卷 `./data:/data` 保存配置/百度令牌、提醒发送状态与 Android APK（`/data/apps/android/`，保留最近 3 个版本）；用户数据（笔记/星球/提醒/鱼池等）在百度网盘。
+- 数据卷 `./data:/data` 保存配置/百度令牌、提醒发送状态与 Android APK（`/data/apps/android/`，仅保留最新版本）；用户数据（笔记/星球/提醒/鱼池等）在百度网盘。
 - 保持单副本运行，避免定时任务重复执行。
 - Watchtower 监控 `:latest` 自动重建容器；发布后查看 `docker logs workbench` 确认启动与任务日志。
 
@@ -17,7 +17,7 @@
 | `GET /`、`GET /health`、`GET /healthz` | 无 | 存活检查（兼容旧监控字段） |
 | `GET /api/v1/config/baidu` | Bearer 访问密码 | 下发百度应用配置（AppKey / SecretKey / 产品名称，不含百度令牌） |
 | `GET /api/v1/status` | Bearer 访问密码 | 配置/百度授权/提醒任务状态 |
-| `PUT /api/v1/apps/android?version=X.Y.Z[&notes=...][&sha256=...]` | 无（暂为公开接口） | 请求体为 APK 原始字节流：发布并更新最新 Android 版本（保留最近 3 个 APK，禁止回退到更低版本） |
+| `PUT /api/v1/apps/android?version=X.Y.Z[&notes=...][&sha256=...]` | 无（暂为公开接口） | 请求体为 APK 原始字节流：发布并更新最新 Android 版本（上传新版本时自动清理旧 APK，仅保留最新版本，禁止回退到更低版本） |
 | `GET /api/v1/apps/android` | 无（暂为公开接口） | 查看当前 Android APK 发布信息 |
 | `GET /downloads/android/latest.json` | 无 | 公开的 Android 更新元数据（版本、说明、大小、SHA256、下载路径） |
 | `GET /downloads/android/latest.apk` | 无 | 公开下载最新 APK，支持 HTTP Range（分片/断点续传） |

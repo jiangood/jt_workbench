@@ -20,8 +20,8 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, SeekFrom};
 pub const ANDROID_DIR: &str = "apps/android";
 /// 单个 APK 最大体积（512 MiB）。
 pub const MAX_APK_BYTES: u64 = 512 * 1024 * 1024;
-/// 保留的 APK 版本数量（含最新版本）。
-pub const KEEP_VERSIONS: usize = 3;
+/// 保留的 APK 版本数量（含最新版本）：仅保留最新版本，上传后清理历史版本。
+pub const KEEP_VERSIONS: usize = 1;
 
 const LATEST_JSON: &str = "latest.json";
 const LATEST_APK_PATH: &str = "/downloads/android/latest.apk";
@@ -894,7 +894,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::CONFLICT);
 
-        // 发布更多版本后仅保留最新 3 个 APK。
+        // 发布新版本后仅保留最新 APK，历史版本被清理。
         for version in ["2.26.0", "2.27.0", "2.28.0"] {
             let (status, _, body) = collect(
                 app.clone()
@@ -916,14 +916,7 @@ mod tests {
             .filter(|name| name.ends_with(".apk"))
             .collect();
         names.sort();
-        assert_eq!(
-            names,
-            vec![
-                "jt-workbench-2.26.0-android-arm64.apk",
-                "jt-workbench-2.27.0-android-arm64.apk",
-                "jt-workbench-2.28.0-android-arm64.apk",
-            ]
-        );
+        assert_eq!(names, vec!["jt-workbench-2.28.0-android-arm64.apk"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

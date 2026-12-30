@@ -54,7 +54,7 @@ SYS_DATA_DIR=./data cargo run -p jt-server -- run-once reminderScan
 | `reminderScan` | 每 10 分钟（Asia/Shanghai）：读取网盘 `.db/提醒/reminders.json`，按提醒时刻通过 SMTP 发送邮件；只读网盘、不回写，发送状态保存在 `/data/reminder-state.json` |
 | 配置中心 API | 容器内 `8080`（线上 Caddy 反代 `https://jt.soulsoup.cn`）：`GET /api/v1/config/baidu`、`GET /api/v1/status` 需 `Authorization: Bearer <访问密码>`；公开 `/`、`/health`、`/healthz` 探活、音乐接口 `/api/v1/music/sources`、`/api/v1/music/search`、`/api/v1/music/download`（免鉴权）、`/api/v1/apps/android`（上传/查看，暂不鉴权）、`/downloads/android/latest.json` 与 `/downloads/android/latest.apk`（支持 Range） |
 | 音乐搜索/下载 API | 通过 `musicdl`（Docker 镜像内置 Python + musicdl 2.14.2）及免费公开无损接口提供搜索与音频流下载；默认来源为 HK0 免费无损 API、TuneHub、GD 音乐台等（无需登录/Cookie，不含网易/QQ/酷我/酷狗原来源），可用 `JT_MUSIC_SOURCES` 覆盖；搜索默认过滤翻唱/Live/伴奏/串烧等版本，并可用 `includeCovers=true` 关闭过滤 |
-| Android APK 托管 | APK 与 `latest.json` 保存在 `/data/apps/android/`，保留最近 3 个版本；`clients.yml` 发布 tag 时自动上传（可选 `vars.JT_SERVER_URL`），客户端设置页可切换更新来源 |
+| Android APK 托管 | APK 与 `latest.json` 保存在 `/data/apps/android/`，上传新版本时自动清理旧 APK（仅保留最新版本）；`clients.yml` 发布 tag 时自动上传（可选 `vars.JT_SERVER_URL`），客户端设置页可切换更新来源 |
 | 共享 crate | `jt-baidu` 被客户端 `src-tauri` 复用（认证/令牌刷新/设备码/错误分类/stat/read 等）；`jt-reminder` 承载提醒解析、重复规则、农历匹配与邮件 HTML |
 
 - 知识星球同步/回填已从服务端移除，全部由客户端手动触发并共享百度网盘 `.db/知识星球/` 与 `知识星球图片/` 数据。
