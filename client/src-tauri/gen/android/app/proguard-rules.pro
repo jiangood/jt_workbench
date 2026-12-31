@@ -26,3 +26,7 @@
 -keep class com.jt.workbench.AudioEnginePlugin { *; }
 -keep class com.jt.workbench.ExoPlayerEngine { *; }
 -keep class com.jt.workbench.Audio*Args { *; }
+# WebView JS 桥接：前端通过固定方法名 getInsets 读取系统栏安全区
+-keepclassmembers class com.jt.workbench.MainActivity$InsetsBridge {
+  @android.webkit.JavascriptInterface <methods>;
+}

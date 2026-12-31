@@ -100,10 +100,12 @@
     }
 }
 
-/* Android edge-to-edge 下 WebView 可能拿不到 safe-area 环境变量，按系统栏最小高度兜底 */
+/* Android edge-to-edge 下 WebView 通常拿不到 safe-area 环境变量：
+   原生 MainActivity 会通过 jtAndroidInsets 桥接写入真实系统栏/刘海/输入法安全区，
+   这里仅作为桥接尚未就绪时的兜底（底部按三键虚拟导航栏高度留足）。 */
 :root.jt-android {
-    --jt-safe-top: max(env(safe-area-inset-top, 0px), 24px);
-    --jt-safe-bottom: max(env(safe-area-inset-bottom, 0px), 16px);
+    --jt-safe-top: max(env(safe-area-inset-top, 0px), 32px);
+    --jt-safe-bottom: max(env(safe-area-inset-bottom, 0px), 48px);
 }
 
 * { box-sizing: border-box; }

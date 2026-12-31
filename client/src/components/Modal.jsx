@@ -64,7 +64,7 @@ export function Modal({open, title, onClose, children, footer, width = 460, mask
                     <CloseIcon/>
                 </IconButton>
             </DialogTitle>
-            <DialogContent className="jt-modal-content" sx={{px: 0, py: 0, overflowY: 'auto', flex: 1}}>
+            <DialogContent className="jt-modal-content" sx={{px: 0, py: 0, pb: footer ? 0 : 'var(--jt-safe-bottom)', overflowY: 'auto', flex: 1}}>
                 <div className="jt-modal-body">{children}</div>
             </DialogContent>
             {footer ? (
