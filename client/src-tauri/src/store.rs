@@ -43,7 +43,7 @@ pub struct AppConfig {
     /// 上次同步服务端配置的时间戳（毫秒）。
     #[serde(default)]
     pub server_synced_at: f64,
-    /// Android 更新来源："github"（默认 GitHub Releases）或 "server"（自建服务端）。
+    /// 客户端更新来源："github"（默认 GitHub Releases）、"server"（自建服务端）或 "netdisk"（百度网盘）。
     #[serde(default)]
     pub update_source: String,
 }
@@ -335,8 +335,14 @@ pub fn is_server_update_source(cfg: &AppConfig) -> bool {
     cfg.update_source.trim().eq_ignore_ascii_case("server")
 }
 
+pub fn is_netdisk_update_source(cfg: &AppConfig) -> bool {
+    cfg.update_source.trim().eq_ignore_ascii_case("netdisk")
+}
+
 pub fn normalized_update_source(cfg: &AppConfig) -> &'static str {
-    if is_server_update_source(cfg) {
+    if is_netdisk_update_source(cfg) {
+        "netdisk"
+    } else if is_server_update_source(cfg) {
         "server"
     } else {
         "github"
@@ -536,6 +542,13 @@ mod tests {
         };
         assert_eq!(normalized_update_source(&cfg), "server");
         assert_eq!(effective_server_url(&cfg), "https://example.com");
+        let cfg = AppConfig {
+            update_source: " NetDisk ".into(),
+            ..Default::default()
+        };
+        assert_eq!(normalized_update_source(&cfg), "netdisk");
+        assert!(is_netdisk_update_source(&cfg));
+        assert!(!is_server_update_source(&cfg));
         let empty = AppConfig::default();
         assert_eq!(effective_server_url(&empty), DEFAULT_SERVER_URL);
     }

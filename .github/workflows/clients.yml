@@ -154,7 +154,8 @@ jobs:
           set -euo pipefail
           setup="dist/jt-workbench-${VERSION}-windows-x64-setup.exe"
           sha=$(awk '{print $1}' "dist/jt-workbench-${VERSION}-windows-x64-setup.exe.sha256")
-          url="${SERVER_URL%/}/api/v1/apps/windows?version=${VERSION}&sha256=${sha}"
+          sig=$(node -e "process.stdout.write(encodeURIComponent(require('fs').readFileSync('${setup}.sig','utf8').trim()))")
+          url="${SERVER_URL%/}/api/v1/apps/windows?version=${VERSION}&sha256=${sha}&signature=${sig}"
           gzip -c "$setup" > "${setup}.gz"
           if ! curl --fail-with-body --retry 2 --retry-delay 1 \
             -X PUT \

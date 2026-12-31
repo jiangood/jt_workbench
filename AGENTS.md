@@ -1,55 +1,78 @@
 # 项目约定（jt_workbench）
 
-个人工作台：跨端客户端 `client/`（Tauri 2 + React + Vite，重点支持 Android / Windows）+ Rust 后台服务 `rust/`（`jt-server`：提醒定时任务 + 认证的服务端配置中心 + Android APK 上传/公开下载托管，不代理网盘文件）。客户端以百度网盘为中心，无账号/角色/机构/权限；客户端可完全脱离服务端运行（本机配置百度 Key），也可选服务端配置模式下发百度应用配置。音乐在线搜索/下载与发现由客户端 Rust 侧直连 HK0 公开接口，不依赖服务端。
+个人工作台：跨端客户端 `client/`（Tauri 2 + React + Vite，重点支持 Windows / Android）+ Rust 后台服务 `rust/`（`jt-server`）。
 
-## 布局
+## 核心不变量：所有端围绕同一个网盘存储
 
-- `client/`：跨端客户端（Tauri 2 + React + Vite），页面 `client/src/pages/`，Rust 命令 `client/src-tauri/src/`；已含网盘、笔记、书籍 EPUB/PDF 阅读与听书、音乐曲库/播放/在线下载、知识星球、提醒、鱼池（自选股行情）与离线缓存；桌面端 Tauri Updater 自动更新，Android 应用内下载 APK 并调起系统安装
-- `rust/`：Rust workspace：`crates/jt-baidu`（客户端与服务端共用的百度认证/令牌刷新/设备码/错误处理/stat/read）、`crates/jt-reminder`（提醒解析、重复规则、农历匹配与邮件 HTML）、`crates/jt-zsxq`（客户端与服务端共用的知识星球同步核心：接口请求/限流风控/话题与评论合并/网盘布局，通过 `Host` trait 抽象本地缓存与网盘读写）、`server/`（`jt-server` 二进制：`/data` 配置/令牌、提醒定时任务、知识星球定时增量同步、axum 配置中心 API、Android APK 与 Windows 安装包托管 `/data/apps/android/`、`/data/apps/windows/`，发布时同步备份到百度网盘 `/apps/<appName>/应用/android/`、`/apps/<appName>/应用/windows/`）。依赖精简，无 SQLite/open-admin 依赖，不再提供音乐 API/Python 运行时
-- `deploy/`：Docker Compose 基座（`workbench` 容器 + Watchtower，容器内监听 8080、compose 映射 8906:8080、线上 Caddy 反代 `https://jt.soulsoup.cn`、数据卷 `/data`）；仓库根 `Dockerfile` 为 Rust 多阶段构建的 `jt-server` 镜像
-- `docs/`：项目与同步说明文档（`docs/zsxq-sync.md`、`docs/notes-netdisk.md` 等）
-- `tools/`：个人研究/辅助脚本（非主程序）
-- `.github/workflows/`：`release.yml`（Rust 服务检查、构建并推送 `ghcr.io/jiangood/jt_workbench:latest` amd64、创建 GitHub Release，并以 `main` 为触发 ref 调度 `clients.yml` 复用缓存）、`clients.yml`（Windows / Android 客户端安装包、更新签名与 `latest.json`）、`cleanup-releases.yml`（每周清理旧 Release，仅保留最新 3 个版本）
-- 参考旧项目：`D:\ws\workbench`（只读）
+- **用户数据唯一数据源是百度网盘**，根目录 `/apps/<appName>/`（默认 `个人工作台`）。Windows 客户端、Android 客户端、`jt-server` 都读写同一份网盘数据；本机只做缓存、离线和增量数据（配置、令牌、任务状态、发布安装包）。新增功能先想清楚网盘目录结构与跨端兼容，不要把用户数据改成服务端数据库或某台设备的本地权威副本。
+- 客户端无账号/角色/机构/权限体系，百度 OAuth 设备码授权；令牌/配置只存本机应用数据目录，不写网盘。配置可本机填写，或从服务端配置中心同步并缓存（只下发 `appKey/secretKey/appName`，不托管 refreshToken）。服务端 `appName` 变化会切换网盘根目录，客户端必须确认后才能切换，禁止静默覆盖。
+- 分工红线：**服务端只做定时任务、采集与简单计算**，展示/交互计算放客户端；服务端不提供业务数据 API、不代理网盘文件、不托管客户端用户数据。客户端业务请求不走服务端，例外：HK0 音乐接口由客户端 Rust 直连、可选配置中心同步、Android 国内更新源下载。
 
-## Git
+## 目录与入口
 
-- 功能性修改和文档修改直接提交并推送到 `main`；**禁止使用 Pull Request / 分支合并流程**（仓库协作以直推 `main` 为准）。
-- **提交前本地自检**：
-  - 服务端/共享 crate 变更跑 `cd rust && cargo test --workspace --locked`
-  - 客户端前端变更跑 `cd client && npm ci --registry=https://registry.npmmirror.com && npm run build`
-  - 客户端 Rust 变更跑 `cargo test --manifest-path client/src-tauri/Cargo.toml`
-  - Android APK / Windows 安装包由 `clients.yml` 构建
-- 直推 `main` **不会触发构建或发布**（`release.yml` 仅 `v*` tag push / `workflow_dispatch` 触发；它再以 `main` ref 触发 `clients.yml` 构建设定 tag 的代码）；触发工作流后需主动监控直至完成。
-- 版本号同步：发布前执行 `node client/scripts/set-version.mjs X.Y.Z`（同步客户端 package/tauri/cargo/lock、`rust/Cargo.toml`、`rust/Cargo.lock` 的服务端 crate 版本、根 `VERSION`）。
+- `client/`：React 页面在 `src/pages/`，业务辅助在 `src/*.js`；Tauri 命令/Rust 实现集中在 `src-tauri/src/`，入口 `src-tauri/src/lib.rs`、桌面 `main.rs`；Android 原生在 `src-tauri/gen/android/app/src/main/java/com/jt/workbench/`。
+- `rust/`：workspace。`crates/jt-baidu`（客户端与服务端共用百度认证/令牌/错误/stat/read/write）、`crates/jt-reminder`（提醒解析、重复、农历、邮件 HTML）、`crates/jt-zsxq`（客户端/服务端共用知识星球同步核心，`Host` trait 抽象网盘与本地缓存）、`server/`（`jt-server`：配置中心、提醒、星球同步、安装包托管）。
+- `deploy/`：Compose 基座（`workbench` 容器 + Watchtower，容器 8080 → 宿主机 8906，Caddy 反代 `https://jt.soulsoup.cn`，数据卷 `/data`）；根 `Dockerfile` 多阶段构建 `jt-server`。
+- `docs/`：同步/网盘/音乐引擎说明；`tools/`：个人辅助脚本（非主程序）；旧项目参考 `D:\ws\workbench`（只读）。
+- `.github/workflows/`：`release.yml`（服务端测试、构建推送镜像、创建 Release 并调度 `clients.yml`）、`clients.yml`（Windows/Android 安装包与更新清单）、`cleanup-releases.yml`（保留最新 3 个版本及 `moss-model-*`/`vits-model-*` 资产）。
+- `client/README.md` 的音乐在线聚合/播放器等段落已滞后，涉及实现以源码和本文件为准。
 
-## 开发约定
+## 常用命令与自检
 
-- 客户端 JSON 数据统一存百度网盘 `.db/`：笔记 `.db/笔记/index.json`、知识星球 `.db/知识星球/`、书籍进度 `.db/书籍/book-progress.json`、提醒 `.db/提醒/reminders.json`、鱼池 `.db/鱼池/stocks.json`；旧 `工作台数据/` 与 `*/.jt/` 路径仅作读取兼容迁移；本机只做缓存与离线兜底。
-- **Windows 同步文件夹（只读，常驻必开启）**：通过 Windows Cloud Files API（cfapi）注册同步根，默认 `文档/<appName>/`，可在设置中选择其他 NTFS 空目录（配置存本机 `vfs-config.json`），映射 `/apps/<appName>/` 并隐藏 `.db/`。同步文件夹是 Windows 端唯一本机文件存储，资源管理器与应用内播放/阅读都在读取时按需水合并下载，无启用/关闭开关；一律只读，写入只通过百度网盘或应用内百度 API 完成并刷新占位符，禁止直接 `fs::write` 占位符。Android 无 cfapi，继续使用应用数据目录内部缓存。
-- 客户端无账号体系，百度 OAuth 设备码授权；令牌/配置保存在本机应用数据目录，不写入网盘。
-- 配置来源二选一：本机模式（本地 key 配置）或服务端配置模式（从配置中心同步 appKey/secretKey/appName 并缓存本机，离线/服务端不可用时继续使用缓存；配置只下发应用配置，不托管/下发百度 refreshToken，每端仍各自设备码授权保存令牌）。服务端变更 `appName` 会改变网盘根目录 `/apps/<appName>`，客户端必须提示确认后才能切换，不得静默覆盖。
-- 分工红线：**服务端只做采集/定时任务与简单计算**；展示类计算在客户端（Rust/JS）完成。客户端行情请求优先放 Rust 侧（避免 WebView CORS/Referer 限制）。
-- 服务端（Rust `jt-server`）不引入 open-admin、FastAPI、Web 静态资源、业务数据 API 或网盘文件代理；提供需认证的配置中心接口（`/api/v1/config/baidu`、`/api/v1/status`，Bearer 单密码）、公开的 Android APK 上传接口（`PUT /api/v1/apps/android`，暂不鉴权）与公开下载接口（`/downloads/android/latest.json`、`/downloads/android/latest.apk`，支持 Range；上传新版本时自动清理旧 APK，仅保留最新版本）及提醒定时任务。访问密码只读取容器环境变量 **`pwd`**（小写，避免与系统自带 `PWD` 冲突；未设置时配置中心返回 503 锁定，APK 公开接口不受影响），客户端只需填写同一密码；旧公开 `/debug`、`/logs`、`/debug/run` 接口移除。依赖保持精简，配置优先环境变量（其次 `/data/worker-config.json`），日志输出 stdout，单容器单进程运行避免任务重复；客户端配置中心请求放 Rust 侧（避免 WebView CORS 与密码暴露）。音乐功能已全部迁移到客户端直连 HK0（`api.hk0.cc` 免费无损接口），服务端音乐 API、musicdl 桥接与 Python 依赖已移除。
-- 知识星球同步核心抽到共享 crate `jt-zsxq`：服务端 `jt-server` 默认每 30 分钟执行一轮增量同步（`JT_ZSXQ_SYNC_MINUTES` 可调，设为 `0` 关闭；可用 `run-once zsxqSync` 手动触发），复用网盘 `.db/知识星球/` 的共享 Token、`meta.json` 风控冷却与按月话题文件，本地缓存落在 `/data/zsxq-cache/`；客户端仍可手动触发增量同步、单帖同步、历史回填与评论补齐，历史回填不跑在服务端；旧库 `open-admin.db` 的 `zsxq_*` 导出迁移已由历史 Python worker 完成，Rust 服务不访问旧库。
-- 提醒邮件任务只读网盘 `.db/提醒/reminders.json`，不回写网盘；发送状态保存在 `/data/reminder-state.json`。邮件/百度令牌等密钥只放本地 `/data` 或环境变量；`email.proxy` 暂不支持。
-- 音乐页签：歌曲 / 文件夹 / 在线音乐 / 发现 平级；在线音乐与发现均由客户端 Rust 侧直连 HK0（唯一音乐下载来源，`api.hk0.cc`），搜索默认过滤翻唱/Live/伴奏等版本；在线音乐支持试听、下载到本地（桌面保存对话框 / Android content URI）与上传保存到百度网盘；搜索框同时支持粘贴网易云歌曲/歌单分享链接，解析元数据并通过 HK0/咪咕等来源匹配无损完整版（强制无损并过滤试听片段），歌单支持逐首试听/下载与批量保存到网盘；发现随机推荐网盘曲库中没有的歌曲，可试听/下载本地/保存网盘。
-- **上传一律支持分片**：客户端大文件上传继续走百度网盘分片上传实现。
-- **音乐播放引擎**：Windows 使用 libmpv（随安装包附带 LGPL `libmpv-2.dll`，支持 EQ/ReplayGain/WASAPI 独占），Android 使用 Media3 ExoPlayer 原生插件（不再打包 libmpv/FFmpeg，APK 更小；暂不支持均衡器与 ReplayGain，保持直通并在 UI 提示，冷门格式如 APE/WMA 可能不支持）；引擎不可用时回退 WebView HTMLAudio。
-- **听书朗读**：客户端听书统一使用系统 TTS（Android 原生 `TextToSpeech`，Windows 使用 WebView2 的 `window.speechSynthesis` 系统语音）。Android 由原生前台服务 `TtsService` 调系统语音引擎逐句队列朗读（保留通知栏/锁屏/定时关闭/暂停继续/后台播放，暂停后从当前句开头继续），并在启动时清理旧版离线模型目录；Windows 由前端 `SystemWebEngine` 调系统语音逐句朗读。音色列表来自系统语音设置，按句子切块高亮并支持切换音色与定时关闭，不提供独立播放页、语速调整与音量增强；不再下载或打包任何离线语音模型，也不再包含 MOSS 离线生成、云端预生成音频与预生成任务；历史 `moss-model-*` 与 `vits-model-*` GitHub Release 资产仍按约定保留不删除（`cleanup-releases.yml` 继续保留这两类 tag）。
-- **Android R8 混淆红线**：Release 启用了 R8，任何由 JNI/native 按固定类名、字段名、方法名访问的 Java/Kotlin 类必须在 `client/src-tauri/gen/android/app/proguard-rules.pro` 中显式 `-keep`，否则会正常编译但运行时在加载/推理瞬间闪退。当前听书已使用系统 `TextToSpeech`，不再依赖 sherpa-onnx/ONNX Runtime，保留此红线供后续新增原生依赖时检查并实测 Release APK。
-- 原生客户端依赖优先选择 star 多、维护活跃的组件；客户端业务数据请求不使用服务端 API（音乐搜索/下载/发现例外：由客户端 Rust 侧直接请求 HK0 公共接口；另仅可选的配置中心同步经 Rust 侧调用 `/api/v1/config/baidu`、`/api/v1/status`，以及 Android 更新来源切换为国内服务器时的更新检查/APK 下载 `/downloads/android/*`）。设置页提供 Android 更新来源开关（GitHub / 国内服务器，持久化在客户端本机配置 `updateSource`，默认 GitHub）；`clients.yml` 发布 tag 时直接上传 APK 到服务端（可选 `vars.JT_SERVER_URL`，上传接口公开暂不鉴权）。
-- **编码红线**：改文件一律使用 UTF-8；避免使用会破坏编码的 PowerShell 重定向/读写方式，优先用编辑工具或 Node 脚本。
+```bash
+# 服务端 / 共享 crate（变更后必跑）
+cd rust && cargo test --workspace --locked
 
-## 发布与运维
+# 客户端前端（变更后必跑）
+cd client && npm ci --registry=https://registry.npmmirror.com && npm run build
 
-- **版本发布**：push `vX.Y.Z` tag（或 `workflow_dispatch`）触发 `release.yml` 构建并推送 `jt-server` 的 `:latest` 镜像、创建 GitHub Release；`release.yml` 随后以 `main` 为触发 ref 调用 `clients.yml`（checkout 传入的 tag 代码，`publish=true`）构建客户端安装包、更新签名与 `latest.json` 并附加到该 Release，Rust/Gradle 缓存归属默认分支以便后续发布复用。
-- **线上自动更新**：目标机由 Watchtower 监控 `ghcr.io/jiangood/jt_workbench:latest`，约每 5 分钟检查一次；发现新镜像后自动拉取、按 60 秒优雅停止旧容器、启动新容器并清理旧镜像。tag 发布成功后即进入自动部署队列，**不要默认要求手工 `docker compose pull && up -d`**；发布后应监控 Watchtower 日志和线上健康状态（`docker logs workbench` 与 `https://jt.soulsoup.cn/health`）。
-- 部署 compose 使用 GHCR 地址 `ghcr.io/jiangood/jt_workbench:latest`；数据卷 `./data:/data`（容器内 `/data`）保存 `worker-config.json`、`baidu-token.json`、`reminder-state.json`、Android APK（`apps/android/`）与旧 `open-admin.db`（保留只读）。`docker compose pull && docker compose up -d` 仅作为无 Watchtower 环境或应急恢复的手动方式（包为私有时目标机需先 `docker login ghcr.io`；详见 `deploy/README.md`）。
-- Rust 服务直接复用现有 `/data/worker-config.json`、`/data/baidu-token.json`、`/data/reminder-state.json`，文件字段格式保持与历史 Python worker 兼容（便于回滚）；旧 `/data/open-admin.db` 保留只读，不再执行旧库迁移。不要把旧库提前删除。
-- 线上服务排查：`docker exec workbench jt-server status`、`docker logs --tail 200 workbench`、`docker exec workbench jt-server run-once reminderScan`、`docker exec workbench jt-server run-once zsxqSync`、`docker exec workbench jt-server send-test-mail`。
-- **禁止直操作生产**：本地不对线上资源做破坏性/变更性写操作；线上功能与配置变更走既定发布流程，由 Watchtower 执行自动更新。**例外**：经用户明确授权，可执行低风险的内容标记类操作（如知识星球帖子打标/清除标识），操作时需确认目标与影响范围。
+# 客户端 Rust（变更后必跑）
+cargo test --manifest-path client/src-tauri/Cargo.toml
 
-## 存储位置（用户约定）
+# 本地调试客户端（Vite 固定 1420，tauri dev 会自动拉起）
+cd client && npm run tauri dev
 
-- 容器实际只映射 `/root` 目录：持久化的工作文件、缓存、构建产物尽量放在 `/root` 的子目录下，避免依赖 `/tmp` 等临时目录长期保存。
+# 本地运行服务端（默认数据目录 /data，可用 SYS_DATA_DIR 或 --data-dir）
+cd rust
+SYS_DATA_DIR=./data cargo run -p jt-server -- status
+SYS_DATA_DIR=./data cargo run -p jt-server -- run
+SYS_DATA_DIR=./data cargo run -p jt-server -- run-once reminderScan
+SYS_DATA_DIR=./data cargo run -p jt-server -- run-once zsxqSync
+SYS_DATA_DIR=./data cargo run -p jt-server -- auth
+```
+
+- Android/Windows 安装包由 `clients.yml` 构建，不在本地强求；Android 需 JDK 21 + Android SDK/NDK（CI 安装 `platforms;android-37.0`、`build-tools;37.0.0`、`ndk;28.2.13676358`，只构建 arm64）。Windows 打包的 `libmpv-2.dll` 由 CI 下载并校验 SHA256，不提交进仓库。
+- `client/src-tauri/build.rs` 为 Android 发布构建预生成资源并回拨生成文件时间戳以复用 Gradle 触发的第二次 Cargo 构建；改 Android 构建配置前先看它和 `clients.yml`，否则会重复编译、拖慢发布会话。
+- 发布前运行 `node client/scripts/set-version.mjs X.Y.Z`，同步 `client/package*.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`Cargo.lock`、`rust/Cargo.toml`、`rust/Cargo.lock`、根 `VERSION`。**注意脚本目前未更新两处 Cargo.lock 中的 `jt-zsxq` 条目**，发布后检查并补齐（或顺手扩展脚本）。
+
+## Git 与发布
+
+- 功能性/文档修改直接提交推送到 `main`；**禁止 PR / 分支合并流程**。直推 `main` 不触发发布。
+- 发布：push `vX.Y.Z` tag（或 `workflow_dispatch`）触发 `release.yml`，要求 tag 在 `main` 上；它跑服务端测试、推送 `ghcr.io/jiangood/jt_workbench:latest`（仅 amd64）、建 Release，并以 `main` 为触发 ref 调用 `clients.yml` 构建发布 tag 代码。
+- `clients.yml` 生成 Windows NSIS 安装包（Tauri Updater 签名 + `latest.json`）和 Android arm64 APK，按 `publish` 上传 GitHub Release，同时上传到自建服务端（`JT_SERVER_URL`，默认 `https://jt.soulsoup.cn`）；服务端在本地保留最新包并同步备份到百度网盘 `应用/android/`、`应用/windows/`，清理上一版网盘副本，备份失败不影响发布。
+- 线上由 Watchtower 监控 `:latest` 约每 5 分钟自动更新（60 秒优雅停止），发布后监控 `docker logs workbench`、`curl -sS https://jt.soulsoup.cn/health`；不要默认要求手工 `docker compose pull && up -d`（仅无 Watchtower 或应急恢复时）。
+- **禁止直接操作生产**：不对线上资源做破坏性/变更性写操作，线上变更走发布流程。例外：用户明确授权的低风险内容标记操作（如知识星球帖子打标/清除标识），操作前确认目标与范围。
+- 不要随意更换 `tauri.conf.json` 的 updater 公钥或 CI 的签名密钥；更换后已安装客户端无法自动验证更新。
+
+## 服务端要点
+
+- 配置优先环境变量，其次 `/data/worker-config.json`；令牌 `/data/baidu-token.json`；密码只读取小写环境变量 **`pwd`**（未设置时配置中心接口返回 503，公开安装包接口不受影响）。兼容复用旧 `/data/worker-config.json`、`baidu-token.json`、`reminder-state.json`；旧 `/data/open-admin.db` 只读保留，不迁移、不删除、Rust 服务不访问。
+- 不引入 open-admin/FastAPI/Web 静态资源/SQLite/业务 API；日志输出 stdout，单容器单进程（避免定时任务重复）。依赖保持精简，配置中心请求在客户端 Rust 侧发起。
+- 接口：`GET /api/v1/config/baidu`、`GET /api/v1/status`（Bearer `pwd`）；公开 `PUT /api/v1/apps/{android|windows}?version=&notes=&sha256=&signature=`（支持 gzip 请求体、校验 ZIP/MZ 头、拒绝降级）、`GET /api/v1/apps/{android|windows}`、`GET /downloads/{android|windows}/latest.json`、`latest.apk` / `latest.exe`（支持单段 Range）；本地各只保留最新 1 个版本。`reminderScan` 每 10 分钟（Asia/Shanghai）读取网盘 `.db/提醒/reminders.json` 发邮件，只读网盘，状态写 `/data/reminder-state.json`；`email.proxy` 不支持。`zsxqSync` 默认每 30 分钟（`JT_ZSXQ_SYNC_MINUTES` 可调，`0` 关闭）增量同步，缓存 `/data/zsxq-cache/`，不跑历史回填。
+- 知识星球凭据和各端共享数据都在网盘 `.db/知识星球/`；服务端与客户端共用 `jt-zsxq` 的请求间隔/1059 风控冷却/月份分桶布局，客户端仍负责手动同步、单帖同步、历史回填与评论补齐，历史回填/扫码登录只在桌面端。
+
+## 客户端数据与平台约束
+
+- 网盘 JSON 统一在 `.db/`：笔记索引 `笔记/index.json`、进度 `书籍/book-progress.json`、提醒 `提醒/reminders.json`、鱼池 `鱼池/stocks.json`、知识星球 `知识星球/`；内容目录 `笔记/`、`书籍/`（已读在 `书籍/已读完/`）、`音乐/`、`知识星球图片/`。读取兼容旧 `工作台数据/` 与 `*/.jt/` 路径并尽量迁到 `.db/`，新写入只落 `.db/`。封面在 `.db/书籍/covers/`。
+- **Windows 同步文件夹只读且常驻开启**：cfapi 注册同步根，默认 `文档/<appName>/`，可在设置改 NTFS 空目录（本机 `vfs-config.json`），映射 `/apps/<appName>/` 并隐藏 `.db/`；它是 Windows 唯一本机文件存储，按需水合并下载。禁止 `fs::write` 占位符；写入必须走百度网盘 API 后刷新占位符/通知变更。Android 用应用数据目录缓存（无 cfapi）。
+- **上传一律支持分片**；大文件下载走 Range/断点续传；耗时任务使用后台服务/任务框架，Android 切后台或锁屏不能中断（通用 `task-service` 前台服务 + WakeLock/通知栏进度取消）。
+- 客户端 Rust 直连 HK0（`api.hk0.cc`）做在线音乐搜索、发现与无损下载，不依赖服务端；支持网易云歌曲/歌单分享链接，强制无损并过滤试听片段；在线音乐可试听、下载到本地、上传保存到网盘。曲库/文件夹/在线音乐/发现为平级页签，搜索默认过滤翻唱/Live/伴奏。
+- **播放引擎**：Windows 用 libmpv（随安装包附带 LGPL `libmpv-2.dll`，支持 EQ/ReplayGain/WASAPI 独占）；Android 用 Media3 ExoPlayer 原生插件，不打包 libmpv/FFmpeg，暂不支持 EQ/ReplayGain 且 UI 要提示，冷门格式如 APE/WMA 可能不支持；引擎不可用时回退 WebView HTMLAudio。
+- **听书统一系统 TTS**：Android 原生前台服务 `TtsService` 用系统 `TextToSpeech` 逐句朗读，Windows 用 WebView2 `speechSynthesis`。不下载/打包任何离线语音模型，不提供独立播放页、语速、音量增强、MOSS 云端预生成；历史 `moss-model-*`/`vits-model-*` Release 资产仍按约定保留。
+- **Android R8 混淆红线**：Release 启用了 R8，JNI/native/反射按固定类名、字段名、方法名访问的类必须在 `client/src-tauri/gen/android/app/proguard-rules.pro` 显式 `-keep`（当前包括 `AudioEnginePlugin`、`ExoPlayerEngine`、`Audio*Args` 与 `MainActivity$InsetsBridge` 的 JS 桥接方法），否则编译正常但运行时闪退。后续新增原生依赖要补规则并实测 Release APK。
+- 原生依赖优先 star 多、维护活跃的组件。客户端更新来源设置持久化本机 `updateSource`（默认 GitHub；可切国内服务器或百度网盘应用目录 `应用/<android|windows>/`，网盘更新读取 `latest.json` 并分片下载、校验 SHA256/Windows 签名）；Windows 更新走 Tauri Updater 签名校验，Android 用 `tauri-plugin-android-installer` 覆盖安装。
+- **编码红线**：改文件一律 UTF-8；避免 PowerShell 重定向/读写导致编码损坏，优先编辑工具或 Node 脚本。
+
+## 容器环境约定
+
+- 本容器实际只持久化 `/root` 目录：需要长期保留的工作文件、缓存、构建产物放 `/root` 子目录，不要依赖 `/tmp` 等容器临时目录长期保存。

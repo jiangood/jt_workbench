@@ -24,6 +24,10 @@ const TARGET_OS: &str = if cfg!(target_os = "android") {
     "unknown"
 };
 const API_URL: &str = "https://api.github.com/repos/jiangood/jt_workbench/releases/latest";
+const NETDISK_ANDROID_DIR: &str = "应用/android";
+const NETDISK_WINDOWS_DIR: &str = "应用/windows";
+/// 与 tauri.conf.json 中 updater.pubkey 一致，用于校验网盘/服务端下载的 Windows 安装包签名。
+const UPDATER_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA1N0FGRUM3ODE2MTFDREUKUldUZUhHR0J4LzU2QmNhUkQrUGlHbEhJMnJrZS9BME8xU2JtU3FwRW1GdjZnL3ZYUm5IR0VDUjUK";
 /// 分片下载的最小分片大小；低于该大小直接单连接下载。
 const MIN_SEGMENT_BYTES: u64 = 256 * 1024;
 #[allow(dead_code)]
@@ -117,6 +121,8 @@ struct ServerAndroidRelease {
     size: u64,
     #[serde(default)]
     sha256: String,
+    #[serde(default)]
+    signature: String,
     #[serde(default)]
     published_at: String,
     #[serde(default)]
@@ -624,6 +630,7 @@ async fn check_server_update(app: &AppHandle, cfg: &crate::store::AppConfig) -> 
         "downloadUrl": download_url,
         "sha256Url": Value::Null,
         "sha256": sha256,
+        "signature": release.signature.trim(),
     });
     Ok(json!({
         "currentVersion": current,
@@ -641,11 +648,76 @@ async fn check_server_update(app: &AppHandle, cfg: &crate::store::AppConfig) -> 
     }))
 }
 
-/// 供 Android 检查更新（桌面端使用 tauri-plugin-updater）。
-/// 根据设置中的更新来源选择自建服务端或 GitHub Releases。
+fn netdisk_release_dir() -> &'static str {
+    if cfg!(target_os = "android") {
+        NETDISK_ANDROID_DIR
+    } else {
+        NETDISK_WINDOWS_DIR
+    }
+}
+
+async fn fetch_netdisk_release(app: &AppHandle) -> Result<ServerAndroidRelease, String> {
+    let cfg = crate::baidu::ensure_config(app, false)?;
+    let rel = format!("{}/latest.json", netdisk_release_dir());
+    let bytes = crate::baidu::read_bytes_remote(app, &cfg, &rel)
+        .await?
+        .ok_or_else(|| format!("检查更新失败：网盘中尚未发布 {rel}"))?;
+    match serde_json::from_slice::<ServerAndroidRelease>(&bytes) {
+        Ok(release) if !release.version.trim().is_empty() => Ok(release),
+        Ok(_) => Err("检查更新失败：网盘发布信息缺少版本号".into()),
+        Err(err) => Err(format!("检查更新失败：网盘发布信息格式错误（{err}）")),
+    }
+}
+
+async fn check_netdisk_update(app: &AppHandle, _cfg: &crate::store::AppConfig) -> Result<Value, String> {
+    let release = fetch_netdisk_release(app).await?;
+    let current = env!("CARGO_PKG_VERSION");
+    let latest = release
+        .version
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .to_string();
+    let has_update = compare_versions(&latest, current) == Ordering::Greater;
+    #[cfg(target_os = "android")]
+    prune_stale_update_cache(app, current, &latest).await;
+    let file_name = if release.file_name.trim().is_empty() {
+        format!("jt-workbench-{latest}-android-arm64.apk")
+    } else {
+        release.file_name.trim().to_string()
+    };
+    let download_rel = format!("{}/{}", netdisk_release_dir(), file_name);
+    let sha256 = release.sha256.trim().to_ascii_lowercase();
+    let asset = json!({
+        "name": file_name,
+        "size": release.size,
+        "downloadUrl": format!("netdisk:{download_rel}"),
+        "sha256Url": Value::Null,
+        "sha256": sha256,
+        "signature": release.signature.trim(),
+    });
+    Ok(json!({
+        "currentVersion": current,
+        "latestVersion": latest,
+        "hasUpdate": has_update,
+        "tag": format!("v{latest}"),
+        "name": format!("跨端客户端 v{latest}"),
+        "notes": release.notes,
+        "publishedAt": release.published_at,
+        "htmlUrl": Value::Null,
+        "platform": TARGET_OS,
+        "asset": asset,
+        "manualInstall": false,
+        "source": "netdisk",
+    }))
+}
+
+/// 供客户端检查更新：支持 GitHub Releases、自建服务端与百度网盘三种来源。
 #[tauri::command]
 pub async fn check_update(app: AppHandle) -> Result<Value, String> {
     let cfg = crate::store::load_config(&app)?;
+    if crate::store::is_netdisk_update_source(&cfg) {
+        return check_netdisk_update(&app, &cfg).await;
+    }
     if crate::store::is_server_update_source(&cfg) {
         return check_server_update(&app, &cfg).await;
     }
@@ -1311,6 +1383,52 @@ fn verify_file_sha256(path: &Path, expected: &str) -> Result<(), String> {
     }
 }
 
+async fn download_netdisk_to_temp(
+    app: &AppHandle,
+    rel: &str,
+    target: &Path,
+    expected_size: Option<u64>,
+) -> Result<u64, String> {
+    let cfg = crate::baidu::ensure_config(app, false)?;
+    let received = Arc::new(AtomicU64::new(0));
+    let total_hint = Arc::new(AtomicU64::new(expected_size.unwrap_or(0)));
+    let done = Arc::new(AtomicBool::new(false));
+    spawn_progress_reporter(app, received.clone(), total_hint.clone(), done.clone());
+    let result = crate::baidu::download_remote_to_file_advanced(
+        app,
+        &cfg,
+        rel,
+        target,
+        false,
+        |got, total| {
+            received.store(got, AtomicOrdering::SeqCst);
+            if let Some(size) = total.filter(|size| *size > 0) {
+                total_hint.store(size, AtomicOrdering::SeqCst);
+            }
+            !download_cancelled()
+        },
+    )
+    .await;
+    done.store(true, AtomicOrdering::SeqCst);
+    if download_cancelled() {
+        return Err(ANDROID_CANCEL_MESSAGE.into());
+    }
+    match result {
+        Ok(Some(size)) => {
+            if let Some(expected) = expected_size.filter(|size| *size > 0) {
+                if size != expected {
+                    return Err(format!(
+                        "更新包校验失败：大小不一致（{size}/{expected}）"
+                    ));
+                }
+            }
+            Ok(size)
+        }
+        Ok(None) => Err(format!("网盘中未找到更新包：{rel}")),
+        Err(err) => Err(err),
+    }
+}
+
 #[tauri::command]
 pub async fn download_android_update(
     app: AppHandle,
@@ -1330,14 +1448,23 @@ pub async fn download_android_update(
         let Some(_download_guard) = AndroidUpdateDownloadGuard::acquire() else {
             return Err("更新包正在下载中，请勿重复触发下载".into());
         };
+        let netdisk_rel = url.strip_prefix("netdisk:").map(str::to_string);
         let server_host = configured_server_host(&app);
-        let candidates = update_download_candidates_with(&url, server_host.as_deref())?;
-        let sha256_candidates = match sha256_url.as_deref() {
-            Some(raw) if !raw.trim().is_empty() => Some(update_download_candidates_with(
-                raw,
-                server_host.as_deref(),
-            )?),
-            _ => None,
+        let candidates = if netdisk_rel.is_some() {
+            Vec::new()
+        } else {
+            update_download_candidates_with(&url, server_host.as_deref())?
+        };
+        let sha256_candidates = if netdisk_rel.is_some() {
+            None
+        } else {
+            match sha256_url.as_deref() {
+                Some(raw) if !raw.trim().is_empty() => Some(update_download_candidates_with(
+                    raw,
+                    server_host.as_deref(),
+                )?),
+                _ => None,
+            }
         };
         let direct_sha256 = sha256
             .as_deref()
@@ -1392,13 +1519,18 @@ pub async fn download_android_update(
         let _ = fs::remove_file(&meta_path);
         UPDATE_DOWNLOAD_CANCEL.store(false, AtomicOrdering::SeqCst);
         let _ = crate::update_service::start(&version).await;
-        let size = match download_update_file(&app, &candidates, &temp, expected).await {
+        let download_result = if let Some(rel) = netdisk_rel.as_deref() {
+            download_netdisk_to_temp(&app, rel, &temp, expected).await
+        } else {
+            download_update_file(&app, &candidates, &temp, expected).await
+        };
+        let size = match download_result {
             Ok(size) => size,
             Err(err) => {
                 let _ = fs::remove_file(&temp);
-                if err == ANDROID_CANCEL_MESSAGE {
+                if err == ANDROID_CANCEL_MESSAGE || download_cancelled() {
                     crate::update_service::stop().await;
-                    return Err(err);
+                    return Err(ANDROID_CANCEL_MESSAGE.into());
                 }
                 crate::update_service::fail(&version, &err).await;
                 return Err(err);
@@ -1450,12 +1582,184 @@ pub async fn download_android_update(
     }
 }
 
+#[cfg(desktop)]
+fn base64_to_text(value: &str) -> Result<String, String> {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(value.trim())
+        .map_err(|e| format!("签名编码无效：{e}"))?;
+    String::from_utf8(bytes).map_err(|_| "签名内容不是有效 UTF-8".to_string())
+}
+
+#[cfg(desktop)]
+fn verify_update_signature(path: &Path, signature: &str, version: &str) -> Result<(), String> {
+    let pubkey_text = base64_to_text(UPDATER_PUBKEY)?;
+    let public_key = minisign_verify::PublicKey::decode(&pubkey_text)
+        .map_err(|e| format!("更新公钥无效：{e}"))?;
+    let signature_text = base64_to_text(signature)?;
+    let parsed = minisign_verify::Signature::decode(&signature_text)
+        .map_err(|e| format!("更新签名无效：{e}"))?;
+    let comment = parsed.trusted_comment();
+    if let Some(signed_version) = comment
+        .split_whitespace()
+        .find_map(|part| part.strip_prefix("version:"))
+    {
+        let signed = signed_version.trim_start_matches(['v', 'V']);
+        let announced = version.trim().trim_start_matches(['v', 'V']);
+        if !signed.is_empty() && signed != announced {
+            return Err(format!(
+                "更新包签名版本不匹配（期望 v{announced}，签名 v{signed}）"
+            ));
+        }
+    }
+    let bytes = fs::read(path).map_err(|e| format!("读取更新包失败：{e}"))?;
+    public_key
+        .verify(&bytes, &parsed, true)
+        .map_err(|e| format!("更新包签名校验失败：{e}"))?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn install_windows_setup(setup_path: &Path) -> Result<(), String> {
+    let escaped = setup_path.display().to_string().replace('"', "\"");
+    let command = format!("start \"\" \"{escaped}\" /P /UPDATE /R");
+    let status = std::process::Command::new("cmd")
+        .args(["/C", &command])
+        .status()
+        .map_err(|e| format!("启动安装程序失败：{e}"))?;
+    if !status.success() {
+        return Err(format!("启动安装程序失败（退出码 {:?}）", status.code()));
+    }
+    std::process::exit(0);
+}
+
+#[cfg(not(windows))]
+fn install_windows_setup(_setup_path: &Path) -> Result<(), String> {
+    Err("当前平台不支持安装 Windows 更新包".into())
+}
+
+#[cfg(desktop)]
+async fn install_desktop_release(
+    app: &AppHandle,
+    release: &ServerAndroidRelease,
+    temp: &Path,
+    size: u64,
+) -> Result<Value, String> {
+    let current = env!("CARGO_PKG_VERSION");
+    let latest = release
+        .version
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .to_string();
+    if latest.is_empty() {
+        return Err("更新信息缺少版本号".into());
+    }
+    if compare_versions(&latest, current) != Ordering::Greater {
+        let _ = fs::remove_file(temp);
+        return Err(format!(
+            "当前已是最新版本（v{current}），无需重复下载安装"
+        ));
+    }
+    if release.size > 0 && size != release.size {
+        let _ = fs::remove_file(temp);
+        return Err(format!(
+            "更新包校验失败：大小不一致（{size}/{}）",
+            release.size
+        ));
+    }
+    let sha256 = release.sha256.trim();
+    if !sha256.is_empty() {
+        if let Err(err) = verify_file_sha256(temp, sha256) {
+            let _ = fs::remove_file(temp);
+            return Err(err);
+        }
+    }
+    let signature = release.signature.trim();
+    if signature.is_empty() {
+        let _ = fs::remove_file(temp);
+        return Err("更新包缺少签名，无法验证安装包来源".into());
+    }
+    if let Err(err) = verify_update_signature(temp, signature, &latest) {
+        let _ = fs::remove_file(temp);
+        return Err(err);
+    }
+    emit_update_download_done(app, size);
+    if let Err(err) = install_windows_setup(temp) {
+        let _ = fs::remove_file(temp);
+        return Err(err);
+    }
+    Ok(json!({
+        "version": latest,
+        "size": size,
+        "installed": true,
+    }))
+}
+
 /// 桌面端通过多镜像 + 分片并发下载更新包，校验签名后启动安装。
+/// 支持 GitHub Releases（tauri-plugin-updater）、自建服务端与百度网盘三种来源。
 #[tauri::command]
 pub async fn download_desktop_update(app: AppHandle) -> Result<Value, String> {
     #[cfg(desktop)]
     {
         UPDATE_DOWNLOAD_CANCEL.store(false, AtomicOrdering::SeqCst);
+        let cfg = crate::store::load_config(&app)?;
+        if crate::store::is_netdisk_update_source(&cfg) {
+            let release = fetch_netdisk_release(&app).await?;
+            let file_name = release.file_name.trim();
+            if file_name.is_empty() {
+                return Err("网盘发布信息缺少安装包文件名".into());
+            }
+            let cache_dir = app
+                .path()
+                .app_cache_dir()
+                .map_err(|e| format!("获取应用缓存目录失败：{e}"))?;
+            fs::create_dir_all(&cache_dir).map_err(|e| format!("创建更新缓存目录失败：{e}"))?;
+            let temp = cache_dir.join(DESKTOP_UPDATE_TEMP_FILE);
+            let _ = fs::remove_file(&temp);
+            let rel = format!("{}/{file_name}", netdisk_release_dir());
+            let expected = (release.size > 0).then_some(release.size);
+            let size = match download_netdisk_to_temp(&app, &rel, &temp, expected).await {
+                Ok(size) => size,
+                Err(err) => {
+                    let _ = fs::remove_file(&temp);
+                    return Err(err);
+                }
+            };
+            return install_desktop_release(&app, &release, &temp, size).await;
+        }
+        if crate::store::is_server_update_source(&cfg) {
+            let base = crate::store::effective_server_url(&cfg);
+            let release = fetch_server_android_release(&base).await?;
+            let raw_path = release.download_path.trim();
+            let download_url = if raw_path.starts_with("https://") || raw_path.starts_with("http://")
+            {
+                raw_path.to_string()
+            } else if raw_path.starts_with('/') {
+                format!("{base}{raw_path}")
+            } else {
+                format!("{base}/{raw_path}")
+            };
+            let host = url::Url::parse(&base)
+                .ok()
+                .and_then(|parsed| parsed.host_str().map(|value| value.to_ascii_lowercase()));
+            let candidates = update_download_candidates_with(&download_url, host.as_deref())?;
+            let cache_dir = app
+                .path()
+                .app_cache_dir()
+                .map_err(|e| format!("获取应用缓存目录失败：{e}"))?;
+            fs::create_dir_all(&cache_dir).map_err(|e| format!("创建更新缓存目录失败：{e}"))?;
+            let temp = cache_dir.join(DESKTOP_UPDATE_TEMP_FILE);
+            let _ = fs::remove_file(&temp);
+            let expected = (release.size > 0).then_some(release.size);
+            let size = match download_update_file(&app, &candidates, &temp, expected).await {
+                Ok(size) => size,
+                Err(err) => {
+                    let _ = fs::remove_file(&temp);
+                    return Err(err);
+                }
+            };
+            return install_desktop_release(&app, &release, &temp, size).await;
+        }
         let updater = app
             .updater_builder()
             .timeout(Duration::from_secs(12))
@@ -1526,7 +1830,7 @@ pub async fn android_update_is_foreground() -> bool {
 pub fn set_update_source(app: AppHandle, source: String) -> Result<Value, String> {
     let mut cfg = crate::store::load_config(&app)?;
     let normalized = source.trim().to_ascii_lowercase();
-    if normalized != "server" && normalized != "github" {
+    if normalized != "server" && normalized != "netdisk" && normalized != "github" {
         return Err("不支持的更新来源".into());
     }
     cfg.update_source = normalized;

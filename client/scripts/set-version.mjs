@@ -37,6 +37,7 @@ try {
   const cargoLock = fs.readFileSync(cargoLockPath, 'utf8')
   let nextLock = cargoLock.replace(/(\[\[package\]\]\r?\nname = "jt-workbench-client"\r?\nversion = ")[^"]+(")/, `$1${version}$2`)
   nextLock = nextLock.replace(/(\[\[package\]\]\r?\nname = "jt-baidu"\r?\nversion = ")[^"]+(")/, `$1${version}$2`)
+  nextLock = nextLock.replace(/(\[\[package\]\]\r?\nname = "jt-zsxq"\r?\nversion = ")[^"]+(")/, `$1${version}$2`)
   if (nextLock === cargoLock && !new RegExp(`name = "jt-workbench-client"\\r?\\nversion = "${version}"`).test(cargoLock)) {
     throw new Error('package not found')
   }
@@ -48,7 +49,7 @@ try {
 } catch { /* 旧分支可能没有 rust 目录 */ }
 try {
   let rustLock = fs.readFileSync(files.rustLock, 'utf8')
-  for (const name of ['jt-baidu', 'jt-reminder', 'jt-server']) {
+  for (const name of ['jt-baidu', 'jt-reminder', 'jt-zsxq', 'jt-server']) {
     const re = new RegExp(`(\\[\\[package\\]\\]\r?\nname = "${name}"\r?\nversion = ")[^"]+(")`)
     const next = rustLock.replace(re, `$1${version}$2`)
     if (next === rustLock && !new RegExp(`name = "${name}"\\r?\\nversion = "${version}"`).test(rustLock)) {

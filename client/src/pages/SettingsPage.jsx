@@ -255,7 +255,16 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
 
     const readonlyAppName = status?.appName || DEFAULT_APP_NAME;
     const configSource = status?.configSource === 'server' ? 'server' : 'local';
-    const updateSource = status?.updateSource === 'server' ? 'server' : 'github';
+    const updateSource = status?.updateSource === 'netdisk'
+        ? 'netdisk'
+        : status?.updateSource === 'server'
+            ? 'server'
+            : 'github';
+    const updateSourceLabels = {
+        github: 'GitHub Releases',
+        server: '国内服务器',
+        netdisk: '百度网盘',
+    };
     const updateServerUrl = status?.serverUrl || DEFAULT_SERVER_URL;
     const isConfigured = !!status?.configured;
     const isAuthorized = !!status?.authorized;
@@ -479,7 +488,9 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
             }
             try {
                 let result;
-                if (meta.platform === 'android') {
+                const useRustCheck = meta.platform === 'android'
+                    || (meta.platform !== 'android' && updateSource !== 'github');
+                if (useRustCheck) {
                     result = await api.checkUpdate();
                 } else {
                     const found = await checkDesktopUpdate({ timeout: 12000 });
@@ -505,7 +516,9 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
         try {
             const platform = appMeta.platform || '';
             let result;
-            if (platform === 'android') {
+            const useRustCheck = platform === 'android'
+                || (platform !== 'android' && updateSource !== 'github');
+            if (useRustCheck) {
                 result = await api.checkUpdate();
             } else {
                 const found = await checkDesktopUpdate({ timeout: 12000 });
@@ -524,12 +537,13 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
 
     const changeUpdateSource = async (source) => {
         if (updateBusy) return;
-        if ((source === 'server' ? 'server' : 'github') === updateSource) return;
+        const nextSource = source === 'server' ? 'server' : source === 'netdisk' ? 'netdisk' : 'github';
+        if (nextSource === updateSource) return;
         setUpdateBusy('source');
         setUpdateError('');
         setUpdateMessage('');
         try {
-            const next = await api.setUpdateSource(source);
+            const next = await api.setUpdateSource(nextSource);
             onStatus(next);
             updateCheckCache = null;
             androidApkCache = null;
@@ -1486,24 +1500,30 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                         </Button>
                     </SettingRow>
 
-                    {appMeta.platform === 'android' ? (
-                        <SettingRow
-                            icon={SwapHorizOutlinedIcon}
-                            tone="info"
-                            title="更新来源"
-                            description={updateSource === 'server'
-                                ? `国内服务器（${updateServerUrl}）检查并下载 APK`
-                                : 'GitHub Releases 检查并下载 APK（直连 GitHub）'}
-                        >
-                            <Switch
-                                checked={updateSource === 'server'}
-                                onChange={(event) => changeUpdateSource(event.target.checked ? 'server' : 'github')}
-                                disabled={!!updateBusy}
-                                edge="end"
-                                slotProps={{input: {'aria-label': '使用国内更新源'}}}
-                            />
-                        </SettingRow>
-                    ) : null}
+                    <SettingRow
+                        icon={SwapHorizOutlinedIcon}
+                        tone="info"
+                        title="更新来源"
+                        description={updateSource === 'netdisk'
+                            ? `百度网盘 /apps/${readonlyAppName}/应用/${appMeta.platform === 'android' ? 'android' : 'windows'}/ 检查并下载更新`
+                            : updateSource === 'server'
+                                ? `自建服务端（${updateServerUrl}）检查并下载更新`
+                                : 'GitHub Releases 检查并下载更新（直连 GitHub）'}
+                    >
+                        <div className="settings-inline-actions">
+                            {['github', 'server', 'netdisk'].map((source) => (
+                                <Button
+                                    key={source}
+                                    size="small"
+                                    variant={updateSource === source ? 'contained' : 'outlined'}
+                                    onClick={() => changeUpdateSource(source)}
+                                    disabled={!!updateBusy}
+                                >
+                                    {updateSourceLabels[source]}
+                                </Button>
+                            ))}
+                        </div>
+                    </SettingRow>
 
                     {updateError ? (
                         <div className="settings-inline-note error" role="alert">{updateError}</div>
@@ -1555,7 +1575,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                                         {updateBusy === 'installing'
                                             ? '下载完成，正在启动安装程序…'
                                             : updateProgress
-                                                ? `正在下载 ${formatBytes(updateProgress.downloaded)} / ${formatBytes(updateProgress.total)}（${Number(updateProgress.percent || 0).toFixed(0)}%）${updateInfo.platform === 'android' ? '，可最小化或锁屏，下载将在后台继续' : '，直连 GitHub 分片并发下载'}`
+                                                ? `正在下载 ${formatBytes(updateProgress.downloaded)} / ${formatBytes(updateProgress.total)}（${Number(updateProgress.percent || 0).toFixed(0)}%）${updateInfo.platform === 'android' ? '，可最小化或锁屏，下载将在后台继续' : updateSource === 'github' ? '，直连 GitHub 分片并发下载' : '，正在下载更新包'}`
                                                 : '正在连接下载服务器…'}
                                     </div>
                                 </div>
@@ -1602,11 +1622,19 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                         </>
                     ) : null}
                 </div>
-                {updateInfo?.platform === 'android' && updateInfo?.hasUpdate ? (
+                {updateInfo?.hasUpdate ? (
                     <p className="settings-footnote">
-                        {updateSource === 'server'
-                            ? `将从国内服务器（${updateServerUrl}）下载 APK（分片并发下载并校验 SHA256），下载在后台运行，通知栏显示进度并支持取消；首次安装需允许「安装未知应用」。`
-                            : '将在应用内下载 APK（直连 GitHub 分片并发下载），下载在后台运行，通知栏显示进度并支持取消；首次安装需允许「安装未知应用」。'}
+                        {updateInfo?.platform === 'android' ? (
+                            updateSource === 'netdisk'
+                                ? `将从百度网盘应用目录下载 APK（分片下载并校验 SHA256），下载在后台运行，通知栏显示进度并支持取消；首次安装需允许「安装未知应用」。`
+                                : updateSource === 'server'
+                                    ? `将从国内服务器（${updateServerUrl}）下载 APK（分片并发下载并校验 SHA256），下载在后台运行，通知栏显示进度并支持取消；首次安装需允许「安装未知应用」。`
+                                    : '将在应用内下载 APK（直连 GitHub 分片并发下载），下载在后台运行，通知栏显示进度并支持取消；首次安装需允许「安装未知应用」。'
+                        ) : updateSource === 'netdisk'
+                            ? '将从百度网盘应用目录下载 Windows 安装包（校验 SHA256 与更新签名），下载完成后自动启动安装程序。'
+                            : updateSource === 'server'
+                                ? `将从国内服务器（${updateServerUrl}）下载 Windows 安装包（校验 SHA256 与更新签名），下载完成后自动启动安装程序。`
+                                : '将从 GitHub Releases 下载 Windows 安装包（校验更新签名），下载完成后自动启动安装程序。'}
                     </p>
                 ) : null}
             </section>

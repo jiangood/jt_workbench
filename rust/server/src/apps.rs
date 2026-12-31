@@ -89,6 +89,8 @@ pub struct PublishedRelease {
     pub file_name: String,
     pub size: u64,
     pub sha256: String,
+    #[serde(default)]
+    pub signature: String,
     pub published_at: String,
     #[serde(default = "default_download_path")]
     pub download_path: String,
@@ -105,6 +107,8 @@ pub struct UploadQuery {
     notes: Option<String>,
     #[serde(default)]
     sha256: Option<String>,
+    #[serde(default)]
+    signature: Option<String>,
 }
 
 pub fn android_dir(data_dir: &Path) -> PathBuf {
@@ -200,6 +204,7 @@ fn release_value(release: &PublishedRelease, platform: Platform) -> Value {
         "fileName": release.file_name,
         "size": release.size,
         "sha256": release.sha256,
+        "signature": release.signature,
         "publishedAt": release.published_at,
         "downloadPath": release.download_path,
         "metadataPath": platform.metadata_path,
@@ -469,6 +474,19 @@ async fn upload_package(
             json!({"error": "notes 过长（最多 4000 字符）", "code": "notes_too_long"}),
         );
     }
+    let signature = query
+        .signature
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or_default()
+        .to_string();
+    if signature.len() > 8192 {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "signature 过长", "code": "signature_too_long"}),
+        );
+    }
     let expected_sha = match query.sha256.as_deref() {
         Some(raw) => match normalize_sha256(raw) {
             Some(value) => Some(value),
@@ -589,6 +607,7 @@ async fn upload_package(
         file_name: file_name.clone(),
         size,
         sha256: sha256.clone(),
+        signature,
         published_at: shanghai_now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
         download_path: platform.download_path.to_string(),
     };
@@ -613,6 +632,7 @@ async fn upload_package(
         platform,
         &file_name,
         &final_path,
+        &metadata,
         previous_file_name.as_deref(),
     )
     .await;
@@ -648,6 +668,7 @@ async fn backup_package_to_netdisk(
     platform: Platform,
     file_name: &str,
     local_path: &Path,
+    metadata: &Value,
     previous_file_name: Option<&str>,
 ) -> Value {
     let label = platform.label;
@@ -660,7 +681,19 @@ async fn backup_package_to_netdisk(
         log_warn!("{label}备份到百度网盘失败（{key}）：{err}");
         return json!({"uploaded": false, "path": key, "error": err});
     }
-    log_info!("{label}已备份到百度网盘：{key}");
+    let metadata_key = format!("{}/latest.json", platform.netdisk_prefix);
+    let metadata_bytes = match serde_json::to_vec_pretty(metadata) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            log_warn!("{label}元数据序列化失败：{err}");
+            return json!({"uploaded": false, "path": key, "error": err.to_string()});
+        }
+    };
+    if let Err(err) = state.baidu.write_bytes(&metadata_key, &metadata_bytes).await {
+        log_warn!("{label}元数据写入百度网盘失败（{metadata_key}）：{err}");
+        return json!({"uploaded": false, "path": key, "error": err});
+    }
+    log_info!("{label}已备份到百度网盘：{key}（{metadata_key}）");
     if let Some(previous) = previous_file_name.filter(|name| *name != file_name) {
         let old_key = format!("{}/{previous}", platform.netdisk_prefix);
         if let Err(err) = state.baidu.delete_paths(&[old_key.clone()]).await {
