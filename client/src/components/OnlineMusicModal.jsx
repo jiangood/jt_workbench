@@ -1,4 +1,5 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
+import Button from '@mui/material/Button';
 import CircularProgress from '@mui/material/CircularProgress';
 import IconButton from '@mui/material/IconButton';
 import LinearProgress from '@mui/material/LinearProgress';
@@ -14,6 +15,7 @@ import MusicIcon from './MusicIcons.jsx';
 const SOURCE_LABELS = {
     hk0: 'HK0 无损',
     migu: '咪咕无损',
+    netease: '网易云无损',
 };
 
 function sourceLabel(value) {
@@ -41,6 +43,7 @@ export default function OnlineMusicModal({
 }) {
     const [keyword, setKeyword] = useState('');
     const [results, setResults] = useState([]);
+    const [playlist, setPlaylist] = useState(null);
     const [sourceErrors, setSourceErrors] = useState([]);
     const [loading, setLoading] = useState(false);
     const [searched, setSearched] = useState(false);
@@ -52,9 +55,12 @@ export default function OnlineMusicModal({
     const [preparingKey, setPreparingKey] = useState('');
     const [prepared, setPrepared] = useState(null); // {key,song,previewId,fileName,...}
     const [previewPlaying, setPreviewPlaying] = useState(false);
+    const [batch, setBatch] = useState(null); // {total,processed,success,failed,currentTitle,running}
     const searchSeqRef = useRef(0);
     const previewAudioRef = useRef(null);
     const previewReqRef = useRef(0);
+    const batchCancelRef = useRef(false);
+    const batchRunning = !!batch?.running;
 
     const stopPreview = useCallback((resetPrepared = true) => {
         previewReqRef.current += 1;
@@ -96,15 +102,18 @@ export default function OnlineMusicModal({
         setError('');
         setNotice('');
         setSourceErrors([]);
+        setPlaylist(null);
         try {
             const data = await api.musicOnlineSearch(kw);
             if (seq !== searchSeqRef.current) return;
             setResults(Array.isArray(data?.items) ? data.items : []);
+            setPlaylist(data?.playlist || null);
             setSourceErrors(Array.isArray(data?.errors) ? data.errors : []);
             setSearched(true);
         } catch (err) {
             if (seq !== searchSeqRef.current) return;
             setResults([]);
+            setPlaylist(null);
             setSourceErrors([]);
             setSearched(true);
             setError(errorText(err));
@@ -116,6 +125,7 @@ export default function OnlineMusicModal({
     useEffect(() => {
         if (!open) {
             searchSeqRef.current += 1;
+            batchCancelRef.current = true;
             setMinimized(false);
             stopPreview();
             return undefined;
@@ -124,6 +134,7 @@ export default function OnlineMusicModal({
         setMinimized(false);
         setKeyword('');
         setResults([]);
+        setPlaylist(null);
         setSourceErrors([]);
         setSearched(false);
         setLoading(false);
@@ -131,8 +142,11 @@ export default function OnlineMusicModal({
         setNotice('');
         setBusy(null);
         setProgress(null);
+        setBatch(null);
+        batchCancelRef.current = false;
         return () => {
             searchSeqRef.current += 1;
+            batchCancelRef.current = true;
             stopPreview(true);
         };
     }, [open, stopPreview]);
@@ -176,7 +190,7 @@ export default function OnlineMusicModal({
     }, [open]);
 
     const prepareAndPreview = async (song, key) => {
-        if (busy || loading) return;
+        if (busy || loading || batchRunning) return;
         const audio = ensurePreviewAudio();
         // 已准备好同一首：切换播放/暂停
         if (prepared?.key === key && prepared?.previewId) {
@@ -250,7 +264,7 @@ export default function OnlineMusicModal({
     };
 
     const performSave = async (song, key) => {
-        if (busy || loading) return;
+        if (busy || loading || batchRunning) return;
         if (!prepared || prepared.key !== key || !prepared.previewId) {
             setError('请先点击试听，下载到本地后再保存');
             return;
@@ -284,7 +298,7 @@ export default function OnlineMusicModal({
     };
 
     const performLocalDownload = async (song, key) => {
-        if (busy || loading || preparingKey) return;
+        if (busy || loading || preparingKey || batchRunning) return;
         const previewReady = prepared?.key === key && !!prepared?.previewId;
         const actualExt = (previewReady && prepared?.ext) || song.ext || 'flac';
         const clean = (value) => String(value || '').replace(/[\\/:*?"<>|]/g, '_').trim();
@@ -297,7 +311,7 @@ export default function OnlineMusicModal({
             return;
         }
         if (!target) return;
-        if (busy || loading || preparingKey) return;
+        if (busy || loading || preparingKey || batchRunning) return;
         setError('');
         setNotice('');
         setBusy({key, action: 'local', song});
@@ -327,7 +341,7 @@ export default function OnlineMusicModal({
     };
 
     const handleAction = (song, key) => {
-        if (busy || loading) return;
+        if (busy || loading || batchRunning) return;
         if (!prepared || prepared.key !== key) {
             setError('请先点击试听，下载到本地后再操作');
             return;
@@ -335,6 +349,86 @@ export default function OnlineMusicModal({
         setError('');
         setNotice('');
         void performSave(song, key);
+    };
+
+    const downloadPlaylist = async () => {
+        if (busy || loading || preparingKey || batchRunning) return;
+        if (!results.length) return;
+        stopPreview();
+        batchCancelRef.current = false;
+        setError('');
+        setNotice('');
+        setProgress(null);
+        const list = results.slice();
+        setBatch({
+            total: list.length,
+            processed: 0,
+            success: 0,
+            failed: 0,
+            currentTitle: list[0]?.title || '',
+            running: true,
+        });
+        let success = 0;
+        let failed = 0;
+        let firstError = '';
+        for (let index = 0; index < list.length; index += 1) {
+            if (batchCancelRef.current) break;
+            const song = list[index];
+            setBatch((prev) => ({
+                ...(prev || {total: list.length}),
+                currentTitle: song.title || '',
+            }));
+            try {
+                await api.musicOnlineDownload({
+                    source: song.source,
+                    onlineId: song.id,
+                    ext: song.ext || 'flac',
+                    title: song.title,
+                    artist: song.artist || '',
+                    album: song.album || '',
+                    quality: 'high',
+                    folder: defaultFolder || '',
+                    duration: song.duration || null,
+                });
+                success += 1;
+            } catch (err) {
+                failed += 1;
+                if (!firstError) firstError = errorText(err);
+            }
+            if (batchCancelRef.current) break;
+            setBatch({
+                total: list.length,
+                processed: index + 1,
+                success,
+                failed,
+                currentTitle: list[index + 1]?.title || '',
+                running: true,
+            });
+        }
+        const stopped = batchCancelRef.current;
+        setBatch(null);
+        setProgress(null);
+        setNotice(
+            `歌单批量下载${stopped ? '已停止' : '已完成'}：成功 ${success} 首，失败 ${failed} 首${firstError ? `（${firstError}）` : ''}`,
+        );
+        if (success > 0) {
+            try {
+                await onDownloaded?.(
+                    {
+                        title: `${success} 首歌曲`,
+                        path: `音乐${defaultFolder ? `/${defaultFolder}` : ''}`,
+                    },
+                    null,
+                );
+            } catch {
+                /* 刷新曲库失败不影响下载结果 */
+            }
+        }
+    };
+
+    const cancelBatch = () => {
+        batchCancelRef.current = true;
+        setBatch((prev) => (prev ? {...prev, currentTitle: `${prev.currentTitle || ''}（当前歌曲完成后停止）`} : prev));
     };
 
     if (!open && !embedded) return null;
@@ -368,11 +462,14 @@ export default function OnlineMusicModal({
         : '';
 
     if (!embedded && minimized) {
+        const batchText = batchRunning
+            ? `正在批量下载歌单 ${Math.min((batch?.processed || 0) + 1, batch?.total || 1)}/${batch?.total || 0}：${batch?.currentTitle || ''}`
+            : '';
         return (
             <div className="online-bg-status" role="status" aria-live="polite">
-                {busy ? <CircularProgress size={15} aria-hidden="true"/> : null}
+                {(busy || batchRunning) ? <CircularProgress size={15} aria-hidden="true"/> : null}
                 <span className="online-bg-text">
-                    {busy ? busyText : (error || notice || '在线音乐操作已完成')}
+                    {batchRunning ? batchText : (busy ? busyText : (error || notice || '在线音乐操作已完成'))}
                 </span>
                 <IconButton
                     size="small"
@@ -383,7 +480,7 @@ export default function OnlineMusicModal({
                 >
                     <MusicIcon name="down" size={18}/>
                 </IconButton>
-                {!busy ? (
+                {!(busy || batchRunning) ? (
                     <IconButton
                         size="small"
                         aria-label="关闭提示"
@@ -403,7 +500,7 @@ export default function OnlineMusicModal({
             <div className="online-music-modal">
                 {embedded ? null : (
                     <p className="field-hint">
-                        先试听再保存到「{targetFolder}」，优先无损 FLAC。
+                        支持歌名/歌手搜索，也支持粘贴网易云歌曲或歌单链接；网易云链接仅下载无损完整版并过滤试听片段，保存到「{targetFolder}」。
                     </p>
                 )}
 
@@ -413,18 +510,18 @@ export default function OnlineMusicModal({
                         value={keyword}
                         onChange={(event) => setKeyword(event.target.value || '')}
                         onKeyDown={(event) => {
-                            if (event.key === 'Enter' && !loading && !busy && !preparingKey) {
+                            if (event.key === 'Enter' && !loading && !busy && !preparingKey && !batchRunning) {
                                 void runSearch(keyword);
                             }
                         }}
-                        placeholder="输入歌名、歌手，例如：晴天 周杰伦"
-                        slotProps={{htmlInput: {'aria-label': '在线搜索歌曲关键词'}}}
-                        disabled={!!busy || !!preparingKey}
+                        placeholder="输入歌名、歌手，或粘贴网易云歌曲/歌单链接"
+                        slotProps={{htmlInput: {'aria-label': '在线搜索歌曲关键词或网易云链接'}}}
+                        disabled={!!busy || !!preparingKey || batchRunning}
                     />
                     <IconButton
                         className="online-search-btn"
                         onClick={() => runSearch(keyword)}
-                        disabled={loading || !!busy || !!preparingKey || !keyword.trim()}
+                        disabled={loading || !!busy || !!preparingKey || batchRunning || !keyword.trim()}
                         aria-label={loading ? '搜索中…' : '搜索'}
                         title={loading ? '搜索中…' : '搜索'}
                     >
@@ -433,10 +530,32 @@ export default function OnlineMusicModal({
                 </div>
 
                 {partialErrors ? (
-                    <div className="banner warn" role="status">HK0 搜索告警：{partialErrors}</div>
+                    <div className="banner warn" role="status">搜索告警：{partialErrors}</div>
                 ) : null}
                 {error ? <div className="banner error" role="alert">{error}</div> : null}
                 {notice ? <div className="banner info" role="status">{notice}</div> : null}
+                {batchRunning ? (
+                    <div className="banner info online-progress" role="status">
+                        <CircularProgress size={15} aria-hidden="true"/>
+                        <span className="online-progress-text">
+                            正在批量下载歌单 {Math.min((batch?.processed || 0) + 1, batch?.total || 1)}/{batch?.total || 0}：
+                            {batch?.currentTitle || '准备中'}
+                            （成功 {batch?.success || 0}，失败 {batch?.failed || 0}）
+                        </span>
+                        {percent != null ? <span className="online-progress-percent">{percent}%</span> : null}
+                        <Button size="small" variant="outlined" color="inherit" onClick={cancelBatch}>
+                            停止
+                        </Button>
+                        {progress?.phase === 'download' ? (
+                            <LinearProgress
+                                className="online-progress-track"
+                                variant={percent == null ? 'indeterminate' : 'determinate'}
+                                value={percent != null ? Math.max(0, Math.min(100, percent)) : 0}
+                                aria-hidden="true"
+                            />
+                        ) : null}
+                    </div>
+                ) : null}
                 {(busy || preparingKey) ? (
                     <div className="banner info online-progress" role="status">
                         <CircularProgress size={15} aria-hidden="true"/>
@@ -456,17 +575,40 @@ export default function OnlineMusicModal({
                 ) : null}
 
 
+                {playlist ? (
+                    <div className="online-playlist-head">
+                        <div className="online-playlist-copy">
+                            <div className="online-playlist-title" title={playlist.name}>
+                                网易云歌单：{playlist.name}
+                            </div>
+                            <div className="muted small">
+                                {playlist.creator ? `${playlist.creator} · ` : ''}
+                                共 {playlist.trackCount || results.length} 首 · 逐首解析无损完整版
+                            </div>
+                        </div>
+                        <Button
+                            className="online-playlist-download"
+                            variant="contained"
+                            size="small"
+                            onClick={() => { void downloadPlaylist(); }}
+                            disabled={loading || !!busy || !!preparingKey || batchRunning || results.length === 0}
+                        >
+                            下载全部到网盘
+                        </Button>
+                    </div>
+                ) : null}
+
                 <div className="online-results" aria-busy={loading}>
                     {loading ? (
                         <div className="online-empty" role="status">
                             <CircularProgress size={15} aria-hidden="true"/>
-                            <span>正在直连 HK0 / 咪咕搜索歌曲…</span>
+                            <span>正在搜索 / 解析网易云链接…</span>
                         </div>
                     ) : results.length === 0 ? (
                         <div className="online-empty" role="status">
                             {searched
-                                ? '没有找到匹配的歌曲，换个关键词试试'
-                                : '输入歌名或歌手后点击搜索'}
+                                ? '没有找到匹配的歌曲，换个关键词或网易云链接试试'
+                                : '输入歌名、歌手，或粘贴网易云歌曲/歌单链接后点击搜索'}
                         </div>
                     ) : results.map((song, index) => {
                         const key = `${song.source}:${song.id}:${index}`;
@@ -508,7 +650,7 @@ export default function OnlineMusicModal({
                                         size="small"
                                         className={`online-result-btn online-preview-btn ${isPreviewPlaying || isPrepared ? 'is-active' : ''}`.trim()}
                                         onClick={() => { void prepareAndPreview(song, key); }}
-                                        disabled={!!busy || loading || (!!preparingKey && !isPreparing) }
+                                        disabled={!!busy || loading || batchRunning || (!!preparingKey && !isPreparing) }
                                         aria-label={isPreparing ? '下载试听中' : (isPreviewPlaying ? '暂停试听' : (isPrepared ? '继续试听' : '下载并试听'))}
                                         title={isPreparing ? '下载试听中' : (isPreviewPlaying ? '暂停试听' : (isPrepared ? '继续试听' : '下载并试听'))}
                                     >
@@ -520,7 +662,7 @@ export default function OnlineMusicModal({
                                         size="small"
                                         className="online-result-btn online-preview-btn"
                                         onClick={() => { void performLocalDownload(song, key); }}
-                                        disabled={!!busy || loading || !!preparingKey}
+                                        disabled={!!busy || loading || batchRunning || !!preparingKey}
                                         aria-label={busy?.key === key && busy?.action === 'local' ? '下载本地中' : '下载到本地'}
                                         title={busy?.key === key && busy?.action === 'local' ? '下载本地中' : '下载到本地文件'}
                                     >
@@ -532,7 +674,7 @@ export default function OnlineMusicModal({
                                         size="small"
                                         className="online-result-btn"
                                         onClick={() => handleAction(song, key)}
-                                        disabled={!!busy || loading || !!preparingKey || !isPrepared}
+                                        disabled={!!busy || loading || batchRunning || !!preparingKey || !isPrepared}
                                         aria-label={isBusy ? '保存中' : '保存到网盘'}
                                         title={!isPrepared
                                             ? '请先试听后再操作'
@@ -561,15 +703,15 @@ export default function OnlineMusicModal({
             open={open}
             title="在线全网搜索下载"
             width={720}
-            onClose={busy ? () => setMinimized(true) : onClose}
+            onClose={(busy || batchRunning) ? () => setMinimized(true) : onClose}
             footer={(
                 <IconButton
                     color="inherit"
-                    onClick={busy ? () => setMinimized(true) : onClose}
-                    aria-label={busy ? '后台运行' : '关闭'}
-                    title={busy ? '后台运行' : '关闭'}
+                    onClick={(busy || batchRunning) ? () => setMinimized(true) : onClose}
+                    aria-label={(busy || batchRunning) ? '后台运行' : '关闭'}
+                    title={(busy || batchRunning) ? '后台运行' : '关闭'}
                 >
-                    <MusicIcon name={busy ? 'down' : 'close'} size={20}/>
+                    <MusicIcon name={(busy || batchRunning) ? 'down' : 'close'} size={20}/>
                 </IconButton>
             )}
         >

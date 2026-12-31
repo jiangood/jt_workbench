@@ -1,7 +1,7 @@
 use regex::Regex;
 use serde::Serialize;
-use serde_json::Value;
-use std::collections::HashSet;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -16,6 +16,8 @@ const HK0_MIGU_API: &str = "https://api.hk0.cc/api/migu";
 const HK0_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36";
 const HK0_REFERER: &str = "https://www.kuwo.cn/";
 const MIGU_REFERER: &str = "https://music.migu.cn/";
+const NETEASE_REFERER: &str = "https://music.163.com/";
+const LOSSLESS_EXTS: &[&str] = &["flac", "wav", "aiff", "aif", "alac", "ape", "wv", "dsf", "dff"];
 const USER_AGENT: &str = "jt-workbench-client (https://github.com/jiangood/jt_workbench)";
 const SEARCH_TIMEOUT_SECS: u64 = 15;
 const HK0_TIMEOUT_SECS: u64 = 25;
@@ -908,13 +910,26 @@ pub struct OnlineSourceError {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct OnlinePlaylist {
+    pub id: String,
+    pub name: String,
+    pub creator: Option<String>,
+    pub cover: Option<String>,
+    pub track_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OnlineSearchResult {
     pub items: Vec<OnlineSong>,
     pub errors: Vec<OnlineSourceError>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub playlist: Option<OnlinePlaylist>,
 }
 
 #[derive(Debug, Clone)]
 pub struct ResolvedAudio {
+    pub source: String,
     pub url: String,
     pub format: String,
     pub bitrate: Option<u32>,
@@ -1185,6 +1200,283 @@ async fn migu_search_page(
     parse_migu_search_payload(&payload)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NeteaseLink {
+    Song(String),
+    Playlist(String),
+}
+
+fn netease_link_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"(?i)music\.163\.com[^\s"'<>]+"#).expect("netease link regex"))
+}
+
+fn netease_id_param_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)[?&#]id=(\d+)").expect("netease id param regex"))
+}
+
+fn netease_path_id_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)/(?:song|playlist)/(\d+)").expect("netease path regex"))
+}
+
+fn parse_netease_link(input: &str) -> Result<Option<NeteaseLink>, String> {
+    let raw = input.trim();
+    let Some(matched) = netease_link_re().find(raw) else {
+        if raw.to_ascii_lowercase().contains("music.163.com") {
+            return Err("无法识别网易云链接，请复制完整的歌曲或歌单链接".into());
+        }
+        return Ok(None);
+    };
+    let mut candidate = matched.as_str().to_string();
+    if let Some(index) = candidate.find(['(', '（', ')', '）', '，', '。']) {
+        candidate.truncate(index);
+    }
+    let candidate = candidate.trim_end_matches(['.', ',', ';', '；', '、', '!', '！']);
+    let lower = candidate.to_ascii_lowercase();
+    let is_playlist = lower.contains("playlist");
+    let is_song = lower.contains("song") || lower.contains("/track");
+    if !is_playlist && !is_song {
+        return Err("仅支持网易云歌曲或歌单链接".into());
+    }
+    let id = netease_id_param_re()
+        .captures(candidate)
+        .and_then(|caps| caps.get(1))
+        .map(|m| m.as_str().to_string())
+        .or_else(|| {
+            netease_path_id_re()
+                .captures(candidate)
+                .and_then(|caps| caps.get(1))
+                .map(|m| m.as_str().to_string())
+        });
+    let Some(id) = id else {
+        return Err("网易云链接中未找到歌曲或歌单 ID".into());
+    };
+    if is_playlist {
+        Ok(Some(NeteaseLink::Playlist(id)))
+    } else {
+        Ok(Some(NeteaseLink::Song(id)))
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct NeteaseSong {
+    id: String,
+    title: String,
+    artist: Option<String>,
+    album: Option<String>,
+    duration: Option<i64>,
+    cover: Option<String>,
+}
+
+impl NeteaseSong {
+    fn to_online_song(&self) -> OnlineSong {
+        OnlineSong {
+            source: "netease".into(),
+            id: self.id.clone(),
+            title: self.title.clone(),
+            artist: self.artist.clone(),
+            album: self.album.clone(),
+            duration: self.duration,
+            quality: Some("FLAC 无损".into()),
+            cover: self.cover.clone(),
+            paid: false,
+            ext: Some("flac".into()),
+        }
+    }
+}
+
+fn netease_cache() -> &'static tokio::sync::Mutex<HashMap<String, NeteaseSong>> {
+    static CACHE: OnceLock<tokio::sync::Mutex<HashMap<String, NeteaseSong>>> = OnceLock::new();
+    CACHE.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
+}
+
+async fn cache_netease_songs(songs: &[NeteaseSong]) {
+    if songs.is_empty() {
+        return;
+    }
+    let mut cache = netease_cache().lock().await;
+    for song in songs {
+        cache.insert(song.id.clone(), song.clone());
+    }
+}
+
+async fn cached_netease_song(id: &str) -> Option<NeteaseSong> {
+    netease_cache().lock().await.get(id).cloned()
+}
+
+fn parse_netease_song(value: &Value) -> Option<NeteaseSong> {
+    let obj = value.as_object()?;
+    let id = value_text(obj.get("id"))?;
+    let title = value_text(obj.get("name"))?;
+    if id.is_empty() || title.is_empty() {
+        return None;
+    }
+    let artists = obj
+        .get("ar")
+        .or_else(|| obj.get("artists"))
+        .and_then(Value::as_array);
+    let artist = artists.and_then(|items| {
+        let names: Vec<String> = items
+            .iter()
+            .filter_map(|item| value_text(item.get("name")))
+            .collect();
+        if names.is_empty() {
+            None
+        } else {
+            Some(names.join(" / "))
+        }
+    });
+    let album_obj = obj
+        .get("al")
+        .or_else(|| obj.get("album"))
+        .and_then(Value::as_object);
+    let album = album_obj.and_then(|album| value_text(album.get("name")));
+    let cover = album_obj
+        .and_then(|album| value_text(album.get("picUrl")))
+        .or_else(|| value_text(obj.get("picUrl")));
+    let duration_ms = value_i64(obj.get("dt")).or_else(|| value_i64(obj.get("duration")));
+    let duration = duration_ms
+        .filter(|value| *value > 0)
+        .map(|ms| ((ms + 500) / 1000).max(1));
+    Some(NeteaseSong {
+        id,
+        title,
+        artist,
+        album,
+        duration,
+        cover,
+    })
+}
+
+async fn fetch_netease_songs(ids: &[String]) -> Result<Vec<NeteaseSong>, String> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut songs = Vec::new();
+    for chunk in ids.chunks(100) {
+        let items: Vec<Value> = chunk
+            .iter()
+            .map(|id| match id.parse::<u64>() {
+                Ok(number) => json!({ "id": number }),
+                Err(_) => json!({ "id": id }),
+            })
+            .collect();
+        let c = Value::Array(items).to_string();
+        let payload = get_json(
+            &format!("{NETEASE_API}/v3/song/detail"),
+            &[("c", c)],
+            Some(NETEASE_REFERER),
+        )
+        .await?;
+        if let Some(code) = payload.get("code").and_then(Value::as_i64) {
+            if code != 200 {
+                let message =
+                    payload_error_text(&payload).unwrap_or_else(|| "网易云歌曲详情获取失败".into());
+                return Err(message);
+            }
+        }
+        let list = payload
+            .get("songs")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        for item in list {
+            if let Some(song) = parse_netease_song(&item) {
+                songs.push(song);
+            }
+        }
+    }
+    Ok(songs)
+}
+
+async fn netease_song(id: &str) -> Result<NeteaseSong, String> {
+    if let Some(song) = cached_netease_song(id).await {
+        return Ok(song);
+    }
+    let songs = fetch_netease_songs(&[id.to_string()]).await?;
+    let song = songs
+        .into_iter()
+        .find(|song| song.id == id)
+        .ok_or_else(|| "未找到该网易云歌曲，可能已下架或 ID 无效".to_string())?;
+    cache_netease_songs(std::slice::from_ref(&song)).await;
+    Ok(song)
+}
+
+async fn fetch_netease_playlist(id: &str) -> Result<OnlineSearchResult, String> {
+    let payload = get_json(
+        &format!("{NETEASE_API}/v6/playlist/detail"),
+        &[("id", id.to_string()), ("n", "1000".into())],
+        Some(NETEASE_REFERER),
+    )
+    .await?;
+    if payload.get("code").and_then(Value::as_i64) != Some(200) {
+        let message =
+            payload_error_text(&payload).unwrap_or_else(|| "网易云歌单获取失败".into());
+        return Err(format!("网易云歌单解析失败：{message}"));
+    }
+    let Some(playlist) = payload.get("playlist").and_then(Value::as_object) else {
+        return Err("网易云歌单不存在或链接无效".into());
+    };
+    let name = value_text(playlist.get("name")).unwrap_or_else(|| format!("网易云歌单 {id}"));
+    let creator = playlist
+        .get("creator")
+        .and_then(|value| value_text(value.get("nickname")));
+    let cover = value_text(playlist.get("coverImgUrl"));
+    let mut ids: Vec<String> = Vec::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    if let Some(track_ids) = playlist.get("trackIds").and_then(Value::as_array) {
+        for item in track_ids {
+            if let Some(track_id) = value_text(item.get("id")) {
+                if seen_ids.insert(track_id.clone()) {
+                    ids.push(track_id);
+                }
+            }
+        }
+    }
+    if let Some(tracks) = playlist.get("tracks").and_then(Value::as_array) {
+        for item in tracks {
+            if let Some(track_id) = value_text(item.get("id")) {
+                if seen_ids.insert(track_id.clone()) {
+                    ids.push(track_id);
+                }
+            }
+        }
+    }
+    if ids.is_empty() {
+        return Err("网易云歌单中没有可解析的歌曲".into());
+    }
+    let details = fetch_netease_songs(&ids).await?;
+    if details.is_empty() {
+        return Err("网易云歌单歌曲详情获取失败".into());
+    }
+    cache_netease_songs(&details).await;
+    let by_id: HashMap<String, NeteaseSong> = details
+        .into_iter()
+        .map(|song| (song.id.clone(), song))
+        .collect();
+    let items: Vec<OnlineSong> = ids
+        .iter()
+        .filter_map(|track_id| by_id.get(track_id))
+        .map(NeteaseSong::to_online_song)
+        .collect();
+    if items.is_empty() {
+        return Err("网易云歌单中没有可解析的歌曲".into());
+    }
+    Ok(OnlineSearchResult {
+        items,
+        errors: Vec::new(),
+        playlist: Some(OnlinePlaylist {
+            id: id.to_string(),
+            name,
+            creator,
+            cover,
+            track_count: by_id.len(),
+        }),
+    })
+}
+
 pub async fn search_songs(
     keyword: &str,
     limit: usize,
@@ -1194,6 +1486,19 @@ pub async fn search_songs(
     let keyword = keyword.trim();
     if keyword.is_empty() {
         return Err("请输入搜索关键词".into());
+    }
+    if let Some(link) = parse_netease_link(keyword)? {
+        return match link {
+            NeteaseLink::Song(id) => {
+                let song = netease_song(&id).await?;
+                Ok(OnlineSearchResult {
+                    items: vec![song.to_online_song()],
+                    errors: Vec::new(),
+                    playlist: None,
+                })
+            }
+            NeteaseLink::Playlist(id) => fetch_netease_playlist(&id).await,
+        };
     }
     let limit = limit.clamp(1, 30);
     let expected_title = focus_title.unwrap_or("").trim();
@@ -1275,7 +1580,11 @@ pub async fn search_songs(
             break;
         }
     }
-    Ok(OnlineSearchResult { items: out, errors })
+    Ok(OnlineSearchResult {
+        items: out,
+        errors,
+        playlist: None,
+    })
 }
 
 struct ExcludeFilter {
@@ -1382,6 +1691,7 @@ pub async fn discover_songs(
     Ok(OnlineSearchResult {
         items: collected,
         errors: Vec::new(),
+        playlist: None,
     })
 }
 
@@ -1389,9 +1699,36 @@ struct Hk0SongDetail {
     url: String,
     ext: String,
     bitrate: Option<u32>,
+    duration: Option<i64>,
+    quality: Option<String>,
     album: Option<String>,
     cover: Option<String>,
     lyric: Option<String>,
+}
+
+fn is_lossless_ext(ext: &str) -> bool {
+    let normalized = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    LOSSLESS_EXTS.contains(&normalized.as_str())
+}
+
+fn is_lossless_quality(ext: &str, bitrate: Option<u32>, quality: Option<&str>) -> bool {
+    let normalized = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    if is_lossless_ext(&normalized) {
+        return true;
+    }
+    if matches!(
+        normalized.as_str(),
+        "" | "mp3" | "aac" | "m4a" | "ogg" | "opus" | "wma"
+    ) {
+        return false;
+    }
+    let quality = quality.unwrap_or("").to_ascii_lowercase();
+    quality.contains("lossless")
+        || quality.contains("hires")
+        || quality.contains("hi-res")
+        || quality.contains("无损")
+        || quality == "sq"
+        || bitrate.unwrap_or(0) >= 700
 }
 
 async fn hk0_song_detail(rid: &str) -> Result<Hk0SongDetail, String> {
@@ -1439,6 +1776,8 @@ async fn hk0_song_detail(rid: &str) -> Result<Hk0SongDetail, String> {
         url,
         ext,
         bitrate,
+        duration: duration_seconds(detail.get("duration")),
+        quality: value_text(detail.get("quality")),
         album: value_text(detail.get("album")),
         cover: value_text(detail.get("cover")),
         lyric: value_text(detail.get("lyric")),
@@ -1523,10 +1862,166 @@ async fn migu_song_detail(id: &str) -> Result<Hk0SongDetail, String> {
         url,
         ext,
         bitrate,
+        duration: duration_seconds(detail.get("duration")),
+        quality: value_text(detail.get("quality")),
         album: value_text(detail.get("album")),
         cover: value_text(detail.get("cover")),
         lyric: value_text(detail.get("lyric")),
     })
+}
+
+async fn netease_direct_audio(id: &str) -> Result<Option<ResolvedAudio>, String> {
+    let payload = get_json(
+        &format!("{NETEASE_API}/song/enhance/player/url"),
+        &[
+            ("id", id.to_string()),
+            ("ids", format!("[{id}]")),
+            ("br", "999000".into()),
+        ],
+        Some(NETEASE_REFERER),
+    )
+    .await?;
+    if payload.get("code").and_then(Value::as_i64) != Some(200) {
+        return Ok(None);
+    }
+    let Some(item) = payload
+        .get("data")
+        .and_then(Value::as_array)
+        .and_then(|items| items.first())
+    else {
+        return Ok(None);
+    };
+    if item
+        .get("freeTrialInfo")
+        .is_some_and(|value| !value.is_null())
+    {
+        return Ok(None);
+    }
+    let raw_url = value_text(item.get("url")).unwrap_or_default();
+    if !raw_url.starts_with("http") {
+        return Ok(None);
+    }
+    let ext = value_text(item.get("type"))
+        .unwrap_or_default()
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
+    if !is_lossless_ext(&ext) {
+        return Ok(None);
+    }
+    let bitrate = value_i64(item.get("br"))
+        .filter(|value| *value > 0)
+        .map(|value| (value / 1000) as u32);
+    let size = value_i64(item.get("size"))
+        .filter(|value| *value > 0)
+        .map(|value| value as u64);
+    let quality = Some(hk0_quality_label(&ext, bitrate));
+    Ok(Some(ResolvedAudio {
+        source: "netease".into(),
+        url: upgrade_audio_url(&raw_url),
+        format: ext,
+        bitrate,
+        size,
+        quality,
+    }))
+}
+
+async fn resolve_netease_audio(id: &str) -> Result<ResolvedAudio, String> {
+    let meta = netease_song(id).await?;
+    let keyword = match meta.artist.as_deref().filter(|value| !value.trim().is_empty()) {
+        Some(artist) => format!("{} {}", meta.title, artist),
+        None => meta.title.clone(),
+    };
+    let mut candidates: Vec<OnlineSong> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+    match hk0_search_page(&keyword, 1, 30).await {
+        Ok((items, _)) => candidates.extend(items),
+        Err(err) => errors.push(err),
+    }
+    match migu_search_page(&keyword, 30).await {
+        Ok((items, _)) => candidates.extend(items),
+        Err(err) => errors.push(err),
+    }
+    let query_is_variant = looks_like_cover_or_variant(&meta.title);
+    let mut ranked: Vec<(f64, OnlineSong)> = Vec::new();
+    for song in candidates {
+        if !query_is_variant && looks_like_cover_or_variant(&song.title) {
+            continue;
+        }
+        if let (Some(expected), Some(candidate)) = (meta.duration, song.duration) {
+            if expected > 0 && candidate > 0 && (expected - candidate).abs() > 20 {
+                continue;
+            }
+        }
+        let score = score_candidate(
+            &meta.title,
+            meta.artist.as_deref(),
+            meta.duration,
+            &song.title,
+            song.artist.as_deref(),
+            song.duration,
+            true,
+            true,
+        );
+        if score < 120.0 {
+            continue;
+        }
+        ranked.push((score, song));
+    }
+    if ranked.is_empty() && !errors.is_empty() {
+        return Err(format!(
+            "网易云无损解析失败：{}",
+            errors.remove(0)
+        ));
+    }
+    ranked.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut detail_errors: Vec<String> = Vec::new();
+    for (_, candidate) in ranked.into_iter().take(5) {
+        let detail = if candidate.source == "migu" {
+            migu_song_detail(&candidate.id).await
+        } else {
+            hk0_song_detail(&candidate.id).await
+        };
+        let detail = match detail {
+            Ok(detail) => detail,
+            Err(err) => {
+                if detail_errors.len() < 2 {
+                    detail_errors.push(err);
+                }
+                continue;
+            }
+        };
+        let format = detail.ext.trim_start_matches('.').to_ascii_lowercase();
+        if !is_lossless_quality(&format, detail.bitrate, detail.quality.as_deref()) {
+            continue;
+        }
+        if let (Some(expected), Some(actual)) = (meta.duration, detail.duration) {
+            if expected > 0 && actual > 0 && (expected - actual).abs() > 15 {
+                continue;
+            }
+        }
+        return Ok(ResolvedAudio {
+            source: candidate.source,
+            url: detail.url,
+            format: format.clone(),
+            bitrate: detail.bitrate,
+            size: None,
+            quality: Some(hk0_quality_label(&format, detail.bitrate)),
+        });
+    }
+    if let Ok(Some(direct)) = netease_direct_audio(id).await {
+        return Ok(direct);
+    }
+    let hint = detail_errors
+        .first()
+        .map(|err| format!("（{err}）"))
+        .unwrap_or_default();
+    Err(format!(
+        "未找到《{}》的无损完整版音源{hint}，已避免下载有损或试听版本",
+        meta.title
+    ))
 }
 
 pub async fn resolve_audio(
@@ -1536,12 +2031,15 @@ pub async fn resolve_audio(
     ext: Option<&str>,
 ) -> Result<ResolvedAudio, String> {
     let source = source.trim().to_ascii_lowercase();
-    if !source.is_empty() && source != "hk0" && source != "migu" {
-        return Err(format!("不支持的在线音源：{source}"));
-    }
     let id = id.trim();
     if id.is_empty() {
         return Err("在线歌曲 ID 无效".into());
+    }
+    if source == "netease" {
+        return resolve_netease_audio(id).await;
+    }
+    if !source.is_empty() && source != "hk0" && source != "migu" {
+        return Err(format!("不支持的在线音源：{source}"));
     }
     let detail = if source == "migu" {
         migu_song_detail(id).await?
@@ -1558,6 +2056,7 @@ pub async fn resolve_audio(
     };
     let _ = (&detail.album, &detail.cover, &detail.lyric);
     Ok(ResolvedAudio {
+        source: if source.is_empty() { "hk0".into() } else { source },
         url: detail.url,
         format: format.clone(),
         bitrate: detail.bitrate,
@@ -1612,7 +2111,7 @@ where
     F: FnMut(u64, Option<u64>) -> bool,
 {
     let source = source.trim().to_ascii_lowercase();
-    if !source.is_empty() && source != "hk0" && source != "migu" {
+    if !source.is_empty() && source != "hk0" && source != "migu" && source != "netease" {
         return Err(format!("不支持的在线音源：{source}"));
     }
     let candidates = download_candidates(&source, url);
@@ -1621,6 +2120,8 @@ where
     }
     let referer = if source == "migu" {
         MIGU_REFERER
+    } else if source == "netease" {
+        NETEASE_REFERER
     } else {
         HK0_REFERER
     };
@@ -1929,5 +2430,71 @@ mod tests {
         assert_eq!(payload_error_text(&payload).as_deref(), Some("请求失败"));
         let json = serde_json::json!({"code": 0, "data": {}});
         assert_eq!(payload_error_text(&json), None);
+    }
+
+    #[test]
+    fn netease_share_links_are_recognized() {
+        let song = "分享Emiliana Torrini的单曲《Sounds of silence》: https://y.music.163.com/m/song?id=1369107422&ts-wakeup=t1&uct2=A%2Fjn3QXbHD3F1BzrAww%2FPg%3D%3D&sc=wm&tn=&dlt=0846 (来自@网易云音乐)";
+        assert_eq!(
+            parse_netease_link(song).unwrap(),
+            Some(NeteaseLink::Song("1369107422".into()))
+        );
+        let playlist = "分享歌单: 经典老歌丨500首精选老歌金曲 青春回忆杀 恒星master https://music.163.com/m/playlist?id=17742378880&creatorId=3903565928，下载源不限定";
+        assert_eq!(
+            parse_netease_link(playlist).unwrap(),
+            Some(NeteaseLink::Playlist("17742378880".into()))
+        );
+        let hash = "https://music.163.com/#/playlist?id=12345";
+        assert_eq!(
+            parse_netease_link(hash).unwrap(),
+            Some(NeteaseLink::Playlist("12345".into()))
+        );
+        let path = "https://music.163.com/song/6789";
+        assert_eq!(
+            parse_netease_link(path).unwrap(),
+            Some(NeteaseLink::Song("6789".into()))
+        );
+        assert_eq!(parse_netease_link("晴天 周杰伦").unwrap(), None);
+        assert!(parse_netease_link("https://music.163.com/playlist").is_err());
+    }
+
+    #[test]
+    fn netease_song_payload_is_parsed() {
+        let payload = serde_json::json!({
+            "id": 1369107422,
+            "name": "Sounds of silence",
+            "ar": [{"name": "Emiliana Torrini"}],
+            "al": {
+                "name": "Stone Free",
+                "picUrl": "https://p2.music.126.net/cover.jpg"
+            },
+            "dt": 211719,
+            "fee": 8
+        });
+        let song = parse_netease_song(&payload).expect("song");
+        assert_eq!(song.id, "1369107422");
+        assert_eq!(song.title, "Sounds of silence");
+        assert_eq!(song.artist.as_deref(), Some("Emiliana Torrini"));
+        assert_eq!(song.album.as_deref(), Some("Stone Free"));
+        assert_eq!(song.duration, Some(212));
+        assert_eq!(
+            song.cover.as_deref(),
+            Some("https://p2.music.126.net/cover.jpg")
+        );
+        let online = song.to_online_song();
+        assert_eq!(online.source, "netease");
+        assert_eq!(online.ext.as_deref(), Some("flac"));
+    }
+
+    #[test]
+    fn lossless_quality_filter_rejects_lossy_sources() {
+        assert!(is_lossless_quality("flac", Some(2000), Some("lossless")));
+        assert!(is_lossless_quality(".wav", Some(1411), None));
+        assert!(is_lossless_quality("flac", Some(900), Some("lossless")));
+        assert!(!is_lossless_quality("mp3", Some(320), Some("lossless")));
+        assert!(!is_lossless_quality("m4a", Some(256), Some("hq")));
+        assert!(!is_lossless_quality("", None, None));
+        assert!(!is_lossless_ext("mp3"));
+        assert!(is_lossless_ext("ape"));
     }
 }

@@ -57,7 +57,7 @@ SYS_DATA_DIR=./data cargo run -p jt-server -- run-once reminderScan
 | 共享 crate | `jt-baidu` 被客户端 `src-tauri` 复用（认证/令牌刷新/设备码/错误分类/stat/read 等）；`jt-reminder` 承载提醒解析、重复规则、农历匹配与邮件 HTML |
 
 - 知识星球同步/回填已从服务端移除，全部由客户端手动触发并共享百度网盘 `.db/知识星球/` 与 `知识星球图片/` 数据。
-- 音乐功能已从服务端移除（无音乐 API、musicdl/Python 依赖）：客户端 Rust 侧直连 HK0 免费无损接口完成搜索、解析、下载；在线音乐页签支持本地下载与上传保存到网盘，发现页签随机推荐网盘中还没有的歌曲。
+- 音乐功能已从服务端移除（无音乐 API、musicdl/Python 依赖）：客户端 Rust 侧直连 HK0 免费无损接口完成搜索、解析、下载；在线音乐页签支持本地下载与上传保存到网盘，搜索框支持粘贴网易云歌曲/歌单分享链接（歌单可批量下载，网易云链接强制匹配无损完整版并过滤试听），发现页签随机推荐网盘中还没有的歌曲。
 - 配置优先环境变量，其次 `/data/worker-config.json`；百度令牌 `/data/baidu-token.json`；配置中心访问密码只读取容器环境变量 **`pwd`**（小写，未设置时配置中心接口返回 503；APK 公开接口不受影响），客户端只需填写同一密码。
 - 升级自旧 Python worker 时直接复用 `/data` 下的 `worker-config.json`、`baidu-token.json`、`reminder-state.json`，无需迁移；旧 `/data/open-admin.db` 保留不动；详见 `deploy/README.md`。
 - 调试观测（旧 `/debug`、`/logs` 公开接口已移除）：使用 `docker logs` 与 `jt-server status` / `run-once` / `send-test-mail`。

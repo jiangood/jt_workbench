@@ -3498,7 +3498,7 @@ async fn prepare_online_audio(
     let mut last_emit = Instant::now() - Duration::from_secs(1);
     let mut last_total: Option<u64> = None;
     let result = music_online::download_audio(
-        source,
+        &resolved.source,
         &resolved.url,
         &temp,
         |received, total| {
@@ -3560,6 +3560,26 @@ async fn prepare_online_audio(
         return Err(format!(
             "下载的音频时长仅 {actual} 秒（原曲约 {expected} 秒），疑似试听片段，已终止。请选择其他来源或其他搜索结果"
         ));
+    }
+    if source == "netease" {
+        let lossless = probe
+            .audio_quality
+            .as_ref()
+            .map(|quality| quality.lossless)
+            .unwrap_or(false);
+        if !lossless {
+            let _ = fs::remove_file(&temp);
+            return Err("下载的文件不是无损音频，已终止。请稍后重试或更换其他歌曲".into());
+        }
+        if let (Some(actual), Some(expected)) = (probe.duration, expected_duration) {
+            if actual > 0 && expected >= 60 && actual.saturating_mul(100) < expected.saturating_mul(85)
+            {
+                let _ = fs::remove_file(&temp);
+                return Err(format!(
+                    "下载的音频时长仅 {actual} 秒（原曲约 {expected} 秒），疑似试听片段，已终止"
+                ));
+            }
+        }
     }
     let title_clean = clean_meta_text_str(title).unwrap_or_else(|| "未命名音乐".to_string());
     let artist_clean = artist.and_then(clean_meta_text_str);
@@ -4114,6 +4134,7 @@ pub async fn music_online_save_prepared(
             ext: ext.clone(),
             duration,
             resolved: music_online::ResolvedAudio {
+                source: String::new(),
                 url: String::new(),
                 format: ext.clone(),
                 bitrate,

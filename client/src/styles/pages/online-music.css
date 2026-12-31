@@ -5,6 +5,19 @@
 .online-search-btn.MuiIconButton-root { flex-shrink: 0; width: 40px; height: 40px; background: var(--accent); color: var(--on-accent); border-radius: 12px; }
 .online-search-btn.MuiIconButton-root:hover { background: var(--accent-hover); color: var(--on-accent); }
 .online-search-btn.MuiIconButton-root.Mui-disabled { background: var(--badge-bg); color: var(--muted); }
+.online-playlist-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--accent-border);
+    border-radius: 12px;
+    background: var(--accent-soft, var(--panel-soft));
+}
+.online-playlist-copy { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.online-playlist-title { font-weight: 700; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.online-playlist-download.MuiButton-root { flex-shrink: 0; border-radius: 10px; white-space: nowrap; }
 .online-results { display: flex; flex-direction: column; gap: 6px; max-height: 46vh; overflow-y: auto; }
 .online-result-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel-soft); }
 .online-result-main { flex: 1; min-width: 0; }
