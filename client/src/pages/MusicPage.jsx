@@ -1,5 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import Breadcrumbs from '@mui/material/Breadcrumbs';
+import Button from '@mui/material/Button';
 import Chip from '@mui/material/Chip';
 import CircularProgress from '@mui/material/CircularProgress';
 import Divider from '@mui/material/Divider';
@@ -175,6 +176,7 @@ export default function MusicPage({status}) {
     const [messageKind, setMessageKind] = useState('info');
     const [keyword, setKeyword] = useState('');
     const [viewTab, setViewTab] = useState('songs');
+    const [onlineQuery, setOnlineQuery] = useState('');
     const searchInputRef = useRef(null);
     const headerMenuBtnRef = useRef(null);
     const modeBtnRef = useRef(null);
@@ -292,6 +294,7 @@ export default function MusicPage({status}) {
             setFolderPath('');
             setViewTab('songs');
             setKeyword('');
+            setOnlineQuery('');
             setMenuTrackId('');
             setHeaderMenuOpen(false);
             setModeMenuOpen(false);
@@ -394,8 +397,18 @@ export default function MusicPage({status}) {
     const switchTab = (nextTab) => {
         setMenuTrackId('');
         setKeyword('');
+        setOnlineQuery('');
         setViewTab(nextTab);
         if (nextTab === 'folders') setFolderPath('');
+    };
+
+    const searchOnline = () => {
+        const query = keyword.trim();
+        if (!query) return;
+        setMenuTrackId('');
+        setKeyword('');
+        setOnlineQuery(query);
+        setViewTab('online');
     };
 
     const openFolder = (path) => {
@@ -876,16 +889,25 @@ export default function MusicPage({status}) {
                     <div className="list-state list-state-card">
                         <SearchIcon className="list-state-icon" style={{fontSize: 30}} aria-hidden="true"/>
                         <div className="list-state-title">没有找到匹配的音乐</div>
-                        <div className="muted small">换个关键词试试</div>
-                        <IconButton
-                            variant="contained"
-                            className="music-icon-action is-primary"
-                            onClick={clearSearch}
-                            aria-label="清空搜索"
-                            title="清空搜索"
-                        >
-                            <MusicIcon name="close" size={18}/>
-                        </IconButton>
+                        <div className="muted small">本地曲库没有匹配结果，是否进行网络搜索？</div>
+                        <div className="music-empty-actions">
+                            <Button
+                                variant="contained"
+                                size="small"
+                                className="music-online-search-btn"
+                                onClick={searchOnline}
+                            >
+                                网络搜索
+                            </Button>
+                            <IconButton
+                                className="music-icon-action is-primary"
+                                onClick={clearSearch}
+                                aria-label="清空搜索"
+                                title="清空搜索"
+                            >
+                                <MusicIcon name="close" size={18}/>
+                            </IconButton>
+                        </div>
                     </div>
                 );
             }
@@ -898,6 +920,7 @@ export default function MusicPage({status}) {
                     open
                     embedded
                     defaultFolder={folderPath || ''}
+                    initialKeyword={onlineQuery}
                     onDownloaded={handleOnlineDownloaded}
                 />
             );

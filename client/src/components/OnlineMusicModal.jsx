@@ -5,7 +5,6 @@ import IconButton from '@mui/material/IconButton';
 import LinearProgress from '@mui/material/LinearProgress';
 import TextField from '@mui/material/TextField';
 import CloseIcon from '@mui/icons-material/Close';
-import {save} from '@tauri-apps/plugin-dialog';
 import {api, errorText} from '../api.js';
 import {formatBytes} from '../notes.js';
 import {formatDurationSeconds} from '../music.js';
@@ -38,6 +37,7 @@ export default function OnlineMusicModal({
     open,
     embedded = false,
     defaultFolder = '',
+    initialKeyword = '',
     onClose,
     onDownloaded,
 }) {
@@ -132,7 +132,8 @@ export default function OnlineMusicModal({
         }
         stopPreview();
         setMinimized(false);
-        setKeyword('');
+        const seed = String(initialKeyword || '').trim();
+        setKeyword(seed);
         setResults([]);
         setPlaylist(null);
         setSourceErrors([]);
@@ -144,12 +145,13 @@ export default function OnlineMusicModal({
         setProgress(null);
         setBatch(null);
         batchCancelRef.current = false;
+        if (seed) void runSearch(seed);
         return () => {
             searchSeqRef.current += 1;
             batchCancelRef.current = true;
             stopPreview(true);
         };
-    }, [open, stopPreview]);
+    }, [open, stopPreview, initialKeyword, runSearch]);
 
     useEffect(() => {
         if (!open) return undefined;
@@ -297,49 +299,6 @@ export default function OnlineMusicModal({
         return result;
     };
 
-    const performLocalDownload = async (song, key) => {
-        if (busy || loading || preparingKey || batchRunning) return;
-        const previewReady = prepared?.key === key && !!prepared?.previewId;
-        const actualExt = (previewReady && prepared?.ext) || song.ext || 'flac';
-        const clean = (value) => String(value || '').replace(/[\\/:*?"<>|]/g, '_').trim();
-        const base = [clean(song.title), clean(song.artist)].filter(Boolean).join(' - ') || 'music';
-        let target = '';
-        try {
-            target = await save({defaultPath: `${base}.${actualExt}`});
-        } catch (err) {
-            setError(errorText(err));
-            return;
-        }
-        if (!target) return;
-        if (busy || loading || preparingKey || batchRunning) return;
-        setError('');
-        setNotice('');
-        setBusy({key, action: 'local', song});
-        setProgress(null);
-        try {
-            const result = await api.musicOnlineDownloadLocal({
-                source: song.source,
-                onlineId: song.id,
-                ext: actualExt,
-                title: song.title,
-                artist: song.artist || '',
-                album: song.album || '',
-                quality: 'high',
-                duration: song.duration || null,
-                targetPath: String(target),
-                previewId: previewReady ? prepared.previewId : '',
-            });
-            const sizeText = Number(result?.size) > 0 ? `（${formatBytes(Number(result.size))}）` : '';
-            const qualityText = result?.quality ? ` · ${result.quality}` : '';
-            setNotice(`已下载《${result?.title || song.title}》到本地：${result?.target || target}${sizeText}${qualityText}`);
-        } catch (err) {
-            setError(errorText(err));
-        } finally {
-            setBusy(null);
-            setProgress(null);
-        }
-    };
-
     const handleAction = (song, key) => {
         if (busy || loading || batchRunning) return;
         if (!prepared || prepared.key !== key) {
@@ -440,14 +399,11 @@ export default function OnlineMusicModal({
         if (progress?.phase === 'resolving') {
             busyText = `正在解析 ${sourceLabel(busy.song?.source)} 音源…`;
         } else if (progress?.phase === 'download') {
-            const destination = busy.action === 'local' ? '到本地' : '';
             busyText = percent != null
-                ? `正在下载${busyName}${destination} ${percent}%…`
-                : `正在下载${busyName}${destination}…`;
+                ? `正在下载${busyName} ${percent}%…`
+                : `正在下载${busyName}…`;
         } else if (progress?.phase === 'upload') {
             busyText = `正在上传${busyName} 到百度网盘…`;
-        } else if (busy.action === 'local') {
-            busyText = `正在下载${busyName} 到本地…`;
         } else {
             busyText = `正在准备保存${busyName}…`;
         }
@@ -657,18 +613,6 @@ export default function OnlineMusicModal({
                                         {isPreparing
                                             ? <CircularProgress size={16} color="inherit" aria-hidden="true"/>
                                             : <MusicIcon name={isPreviewPlaying ? 'pause' : 'play'} size={18}/>}
-                                    </IconButton>
-                                    <IconButton
-                                        size="small"
-                                        className="online-result-btn online-preview-btn"
-                                        onClick={() => { void performLocalDownload(song, key); }}
-                                        disabled={!!busy || loading || batchRunning || !!preparingKey}
-                                        aria-label={busy?.key === key && busy?.action === 'local' ? '下载本地中' : '下载到本地'}
-                                        title={busy?.key === key && busy?.action === 'local' ? '下载本地中' : '下载到本地文件'}
-                                    >
-                                        {busy?.key === key && busy?.action === 'local'
-                                            ? <CircularProgress size={16} color="inherit" aria-hidden="true"/>
-                                            : <MusicIcon name="download" size={18}/>}
                                     </IconButton>
                                     <IconButton
                                         size="small"
