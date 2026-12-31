@@ -11,7 +11,7 @@
 ## 客户端同步
 
 - 打开知识星球页时先从网盘拉取共享配置与已同步数据（离线或失败时回退本机缓存），不会自动向知识星球接口同步新帖。
-- 抓取新内容仅在用户点击「同步 / 历史回填 / 单帖同步」时触发，网盘数据也可点击「刷新」手动重拉。
+- 抓取新内容仅在用户点击「同步 / 历史回填 / 单帖同步」时触发，网盘数据也可点击「刷新」手动重拉；同步/回填过程中每处理完一个话题立即落盘并更新元数据（一个话题保存一次），中途取消或触发风控不会丢失已完成的话题。
 - 客户端使用知识星球凭据（`config.json` 的 `token` 字段，兼容旧 `cookie` 字段中的 `zsxq_access_token`；输入完整 Cookie 或 Token 均可）直连 `api.zsxq.com`。普通接口（星球/话题/评论/专栏/附件）统一采用 App 端鉴权：`authorization: <token>` + `x-version=2.83.0` + 固定 `x-aduid`（由 Token 派生）+ `xiaomiquan/2.83.0 SDK/1.0.0` 请求头，不发送网页 Cookie 或签名。客户端维护自己的风控冷却并在页面提示，同步遵循风控退避；更换 Token 后请刷新页面以使用新凭据。
 - 支持 Windows 桌面端微信扫码登录（`zsxq_qr_login`，Android 端不提供扫码登录，仅保留手动粘贴 Token）：点击后弹出内嵌 Tauri WebView 子窗口加载微信 `https://open.weixin.qq.com/connect/qrconnect` 页面（appid `wxa8d63c1238079ec4`，`redirect_uri=https://wx.zsxq.com/load`），拦截跳转 `https://wx.zsxq.com/load?code=...&state=...` 取得授权 code 后，在 Rust 侧按网页端同款加密协议调用 `POST /v3/access_tokens`（RSA PKCS#1 v1.5 加密临时 AES Key（`x-key`）+ `x-iv` + AES-128-CBC 加密请求/响应体），从 `Set-Cookie` 读取 `zsxq_access_token` 并保存（同时写入百度网盘 `config.json`）；手动粘贴 Token 方式继续保留。
 - **历史回填任务中心（仅桌面端）**：知识星球页的「历史回填」按钮会创建「知识星球历史回填」任务并跳转到「任务」页；也可在任务页手动添加。任务队列与日志保存在本机 `%APPDATA%\com.jt.workbench\tasks\tasks.json`，实时显示回填进度与日志；支持取消、删除与「继续任务」（失败 / 取消 / 风控冷却 / 客户端退出后从已保存游标恢复）。回填任务使用本机串行任务队列，无法与页面手动同步同时运行。

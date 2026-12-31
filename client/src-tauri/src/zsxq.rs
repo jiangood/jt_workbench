@@ -2212,70 +2212,26 @@ fn load_group_search(
     Ok(out)
 }
 
-fn save_group_topics_changed(
+/// 每处理完一个主题立即落盘并更新元数据，避免同步中途取消/风控导致当前页进度丢失。
+fn save_topic_checkpoint(
     app: &AppHandle,
     meta: &mut ZsxqMeta,
     group_id: &str,
-    topics: &BTreeMap<String, Topic>,
-    changed_ids: &HashSet<String>,
+    topic: &Topic,
     total_count: usize,
 ) -> Result<(), String> {
-    if !changed_ids.is_empty() {
-        let mut by_month: BTreeMap<String, BTreeMap<String, Topic>> = BTreeMap::new();
-        for tid in changed_ids {
-            let Some(topic) = topics.get(tid) else {
-                continue;
-            };
-            let month = topic_month_key(topic);
-            let mut topic = topic.clone();
-            if topic.topic_id.is_empty() {
-                topic.topic_id = tid.clone();
-            }
-            by_month
-                .entry(month)
-                .or_default()
-                .insert(tid.clone(), topic);
-        }
-        for (month, updates) in by_month {
-            let mut month_topics = load_month_topics_uncached(app, group_id, &month)?;
-            for (tid, topic) in updates {
-                month_topics.insert(tid, topic);
-            }
-            write_month_bundle(app, group_id, &month, &month_topics)?;
-        }
+    let tid = topic.topic_id.trim();
+    if tid.is_empty() {
+        return Ok(());
     }
+    let month = topic_month_key(topic);
+    let mut saved = topic.clone();
+    saved.topic_id = tid.to_string();
+    let mut month_topics = load_month_topics_uncached(app, group_id, &month)?;
+    month_topics.insert(tid.to_string(), saved);
+    write_month_bundle(app, group_id, &month, &month_topics)?;
     meta.topic_counts.insert(group_id.to_string(), total_count);
-    Ok(())
-}
-
-fn save_group_topics_batch(
-    app: &AppHandle,
-    meta: &mut ZsxqMeta,
-    group_id: &str,
-    updates: &[Topic],
-    total_count: usize,
-) -> Result<(), String> {
-    let mut by_month: BTreeMap<String, BTreeMap<String, Topic>> = BTreeMap::new();
-    for topic in updates {
-        let tid = if topic.topic_id.trim().is_empty() {
-            continue;
-        } else {
-            topic.topic_id.trim().to_string()
-        };
-        let month = topic_month_key(topic);
-        let mut topic = topic.clone();
-        topic.topic_id = tid.clone();
-        by_month.entry(month).or_default().insert(tid, topic);
-    }
-    for (month, month_updates) in by_month {
-        let mut month_topics = load_month_topics_uncached(app, group_id, &month)?;
-        for (tid, topic) in month_updates {
-            month_topics.insert(tid, topic);
-        }
-        write_month_bundle(app, group_id, &month, &month_topics)?;
-    }
-    meta.topic_counts.insert(group_id.to_string(), total_count);
-    Ok(())
+    save_meta(app, meta)
 }
 
 fn save_single_topic(
@@ -2287,7 +2243,7 @@ fn save_single_topic(
 ) -> Result<(), String> {
     let current = meta.topic_counts.get(group_id).copied().unwrap_or(0);
     let total = current.saturating_add(usize::from(is_new));
-    save_group_topics_batch(app, meta, group_id, &[topic], total)
+    save_topic_checkpoint(app, meta, group_id, &topic, total)
 }
 
 fn collect_group_ids(meta: &ZsxqMeta) -> Vec<String> {
@@ -4151,7 +4107,6 @@ async fn sync_topics_incremental(
         );
         let mut topics = load_group_topics(app, &gid).map_err(|e| SyncError::new(-1, e))?;
         let mut end_time = String::new();
-        let mut inserted: HashSet<String> = HashSet::new();
         for page_idx in 0..HEAD_PAGES {
             check_cancelled()?;
             if page_idx > 0 {
@@ -4245,8 +4200,9 @@ async fn sync_topics_incremental(
                             }
                         }
                         if changed {
+                            save_topic_checkpoint(app, meta, &gid, &updated, topics.len())
+                                .map_err(|e| SyncError::new(-1, e))?;
                             topics.insert(tid.clone(), updated);
-                            inserted.insert(tid.clone());
                         }
                         break 'all_topics_existing_update;
                     }
@@ -4274,8 +4230,10 @@ async fn sync_topics_incremental(
                         }
                     }
                 }
-                topics.insert(tid.clone(), topic);
-                inserted.insert(tid);
+                let total_count = topics.len() + 1;
+                save_topic_checkpoint(app, meta, &gid, &topic, total_count)
+                    .map_err(|e| SyncError::new(-1, e))?;
+                topics.insert(tid, topic);
                 stats.added_topics += 1;
                 emit_progress(
                     app,
@@ -4287,9 +4245,6 @@ async fn sync_topics_incremental(
                     }),
                 );
             }
-            save_group_topics_changed(app, meta, &gid, &topics, &inserted, topics.len())
-                .map_err(|e| SyncError::new(-1, e))?;
-            save_meta(app, meta).map_err(|e| SyncError::new(-1, e))?;
             if existing_page > 0 || items.len() < TOPICS_PER_PAGE {
                 break;
             }
@@ -4389,7 +4344,6 @@ async fn sync_columns(
                     break;
                 }
                 let before = end_time.clone();
-                let mut changed_ids: HashSet<String> = HashSet::new();
                 for remote_topic in &items {
                     check_cancelled()?;
                     let tid = normalize_id(&value_text(remote_topic.get("topic_id")));
@@ -4431,12 +4385,11 @@ async fn sync_columns(
                     if is_new {
                         stats.added_topics += 1;
                     }
-                    changed_ids.insert(tid.clone());
+                    let total_count = topics.len() + usize::from(is_new);
+                    save_topic_checkpoint(app, meta, &gid, &topic, total_count)
+                        .map_err(|e| SyncError::new(-1, e))?;
                     topics.insert(tid, topic);
                 }
-                save_group_topics_changed(app, meta, &gid, &topics, &changed_ids, topics.len())
-                    .map_err(|e| SyncError::new(-1, e))?;
-                save_meta(app, meta).map_err(|e| SyncError::new(-1, e))?;
                 if !backfill
                     || items.len() < TOPICS_PER_PAGE
                     || end_time.is_empty()
@@ -4494,7 +4447,6 @@ async fn sync_topics_backfill(
                 break;
             }
             let before = end_time.clone();
-            let mut changed_ids: HashSet<String> = HashSet::new();
             for remote in &items {
                 check_cancelled()?;
                 let tid = normalize_id(&value_text(remote.get("topic_id")));
@@ -4535,8 +4487,9 @@ async fn sync_topics_backfill(
                         }
                     }
                     if changed {
+                        save_topic_checkpoint(app, meta, &gid, &updated, topics.len())
+                            .map_err(|e| SyncError::new(-1, e))?;
                         topics.insert(tid.clone(), updated);
-                        changed_ids.insert(tid.clone());
                     }
                     continue;
                 }
@@ -4560,7 +4513,9 @@ async fn sync_topics_backfill(
                         }
                     }
                 }
-                changed_ids.insert(tid.clone());
+                let total_count = topics.len() + 1;
+                save_topic_checkpoint(app, meta, &gid, &topic, total_count)
+                    .map_err(|e| SyncError::new(-1, e))?;
                 topics.insert(tid, topic);
                 stats.added_topics += 1;
                 emit_progress(
@@ -4574,8 +4529,6 @@ async fn sync_topics_backfill(
                 );
             }
             meta.cursors.insert(gid.clone(), end_time.clone());
-            save_group_topics_changed(app, meta, &gid, &topics, &changed_ids, topics.len())
-                .map_err(|e| SyncError::new(-1, e))?;
             save_meta(app, meta).map_err(|e| SyncError::new(-1, e))?;
             if items.len() < TOPICS_PER_PAGE || end_time.is_empty() || end_time == before {
                 break;
