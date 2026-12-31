@@ -63,7 +63,7 @@ SYS_DATA_DIR=./data cargo run -p jt-server -- auth
 
 ## 客户端数据与平台约束
 
-- 网盘 JSON 统一在 `.db/`：笔记索引 `笔记/index.json`、进度 `书籍/book-progress.json`、提醒 `提醒/reminders.json`、鱼池 `鱼池/stocks.json`、知识星球 `知识星球/`；内容目录 `笔记/`、`书籍/`（已读在 `书籍/已读完/`）、`音乐/`、`知识星球图片/`。读取兼容旧 `工作台数据/` 与 `*/.jt/` 路径并尽量迁到 `.db/`，新写入只落 `.db/`。封面在 `.db/书籍/covers/`。
+- 网盘 JSON 统一在 `.db/`：笔记索引 `笔记/index.json`、进度 `书籍/book-progress.json`、音乐歌单 `音乐/playlists.json`、提醒 `提醒/reminders.json`、鱼池 `鱼池/stocks.json`、知识星球 `知识星球/`；内容目录 `笔记/`、`书籍/`（已读在 `书籍/已读完/`）、`音乐/`、`知识星球图片/`。读取兼容旧 `工作台数据/` 与 `*/.jt/` 路径并尽量迁到 `.db/`，新写入只落 `.db/`。封面在 `.db/书籍/covers/`。
 - **Windows 同步文件夹只读且常驻开启**：cfapi 注册同步根，默认 `文档/<appName>/`，可在设置改 NTFS 空目录（本机 `vfs-config.json`），映射 `/apps/<appName>/` 并隐藏 `.db/`；它是 Windows 唯一本机文件存储，按需水合并下载。禁止 `fs::write` 占位符；写入必须走百度网盘 API 后刷新占位符/通知变更。Android 用应用数据目录缓存（无 cfapi）。
 - **上传一律支持分片**；大文件下载走 Range/断点续传；耗时任务使用后台服务/任务框架，Android 切后台或锁屏不能中断（通用 `task-service` 前台服务 + WakeLock/通知栏进度取消）。
 - 客户端 Rust 直连 HK0（`api.hk0.cc`）做在线音乐搜索、发现与无损下载，不依赖服务端；支持网易云歌曲/歌单分享链接，强制无损并过滤试听片段；在线音乐可试听、下载到本地、上传保存到网盘。曲库/文件夹/在线音乐/发现为平级页签，搜索默认过滤翻唱/Live/伴奏。

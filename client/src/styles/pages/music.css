@@ -193,6 +193,22 @@
 .music-folder-count { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); }
 .music-folder-arrow { margin-left: auto; flex-shrink: 0; font-size: 20px !important; color: var(--muted); transform: rotate(180deg); opacity: 0.65; }
 
+/* ---------- 歌单 ---------- */
+.music-playlist-icon { background: var(--accent-soft); color: var(--accent-strong); }
+.music-playlist-create.MuiButton-root { border-radius: 12px; min-height: 40px; text-transform: none; font-weight: 600; }
+.music-playlist-nav { align-items: center; flex-wrap: nowrap; gap: 10px; padding: 4px 2px; }
+.music-playlist-heading { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.music-playlist-title { font-size: 16px; font-weight: 700; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.music-playlist-sub { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.music-playlist-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.music-playlist-delete.MuiIconButton-root:hover { color: var(--danger); border-color: var(--danger-border); background: var(--danger-soft); }
+.music-playlist-picker { display: flex; flex-direction: column; gap: 4px; }
+.music-playlist-picker-item.MuiListItemButton-root { display: flex; align-items: center; gap: 12px; min-height: 58px; padding: 8px 10px; border-radius: 14px; }
+.music-playlist-picker-item .music-folder-icon-wrap { width: 40px; height: 40px; border-radius: 12px; }
+.music-playlist-picker-item .MuiListItemText-root { min-width: 0; margin: 0; }
+.music-playlist-check { margin-left: auto; flex-shrink: 0; color: var(--accent); }
+.music-playlist-picker-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 26px 12px; color: var(--muted); text-align: center; }
+
 .music-row-art { position: relative; flex-shrink: 0; display: flex; align-items: center; }
 .music-row-main { min-width: 0; flex: 1; }
 .music-row-title-line { display: flex; align-items: center; gap: 6px; min-width: 0; }

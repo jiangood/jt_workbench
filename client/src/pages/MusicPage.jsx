@@ -56,12 +56,27 @@ import {ConfirmModal, Modal, PromptModal} from '../components/Modal.jsx';
 import MusicArtwork from '../components/MusicArtwork.jsx';
 import MusicIcon from '../components/MusicIcons.jsx';
 import OnlineMusicModal from '../components/OnlineMusicModal.jsx';
+import {
+    addTracksToPlaylist,
+    createPlaylist,
+    deletePlaylist,
+    loadMusicPlaylists,
+    movePlaylistTrack,
+    removeTrackFromAllPlaylists,
+    removeTrackFromPlaylist,
+    renamePlaylist,
+    replaceTrackIdInPlaylists,
+    setMusicPlaylistsAuthorized,
+    useMusicPlaylistsFile,
+    useMusicPlaylistsSyncError,
+} from '../musicPlaylists.js';
 import MusicDiscoverPanel from '../components/MusicDiscoverPanel.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
 
 const MUSIC_TABS = [
     {key: 'songs', label: '歌曲', icon: 'songs'},
     {key: 'folders', label: '文件夹', icon: 'folder'},
+    {key: 'playlists', label: '歌单', icon: 'queue'},
     {key: 'online', label: '在线音乐', icon: 'online'},
     {key: 'discover', label: '发现', icon: 'discover'},
 ];
@@ -167,6 +182,55 @@ function TagEditorModal({editor, onClose, onChange, onSave}) {
     );
 }
 
+function PlaylistPickerModal({track, playlists, trackById, onClose, onAdd, onCreate}) {
+    const trackLabel = track ? `《${track.title || '未命名音乐'}》` : '';
+    return (
+        <Modal
+            open={!!track}
+            title={`${trackLabel}添加到歌单`}
+            width={460}
+            onClose={onClose}
+            footer={(
+                <>
+                    <Button color="inherit" onClick={onClose}>取消</Button>
+                    <Button variant="contained" onClick={onCreate}>新建歌单</Button>
+                </>
+            )}
+        >
+            {!playlists.length ? (
+                <div className="music-playlist-picker-empty">
+                    <MusicIcon name="queue" size={34}/>
+                    <div className="list-state-title">还没有歌单</div>
+                    <div className="muted small">新建一个歌单后即可把歌曲加入其中</div>
+                </div>
+            ) : (
+                <List disablePadding className="music-playlist-picker">
+                    {playlists.map((playlist) => {
+                        const contains = !!track && playlist.trackIds.includes(track.id);
+                        const count = playlist.trackIds.filter((id) => trackById.has(id)).length;
+                        return (
+                            <ListItemButton
+                                key={playlist.id}
+                                className="music-playlist-picker-item"
+                                onClick={() => onAdd(playlist.id)}
+                            >
+                                <span className="music-folder-icon-wrap music-playlist-icon">
+                                    <MusicIcon name="queue" size={20}/>
+                                </span>
+                                <ListItemText
+                                    primary={<span className="music-folder-name">{playlist.name}</span>}
+                                    secondary={<span className="music-folder-count">{count} 首{contains ? ' · 已在歌单中' : ''}</span>}
+                                />
+                                {contains ? <MusicIcon name="check" size={18} className="music-playlist-check"/> : null}
+                            </ListItemButton>
+                        );
+                    })}
+                </List>
+            )}
+        </Modal>
+    );
+}
+
 export default function MusicPage({status}) {
     const [tracks, setTracks] = useState([]);
     const [loading, setLoading] = useState(false);
@@ -190,7 +254,13 @@ export default function MusicPage({status}) {
     const [tagEditor, setTagEditor] = useState(null);
     const [renameTrack, setRenameTrack] = useState(null);
     const [renaming, setRenaming] = useState(false);
+    const [selectedPlaylistId, setSelectedPlaylistId] = useState('');
+    const [playlistPrompt, setPlaylistPrompt] = useState(null);
+    const [playlistPickerTrack, setPlaylistPickerTrack] = useState(null);
     const messageTimerRef = useRef(null);
+    const playlistsFile = useMusicPlaylistsFile();
+    const playlists = playlistsFile.playlists || [];
+    const playlistSyncError = useMusicPlaylistsSyncError();
 
     const currentTrack = useMusicSelector((value) => value.currentTrack);
     const playMode = useMusicSelector((value) => resolvePlayMode(value));
@@ -260,8 +330,9 @@ export default function MusicPage({status}) {
         }
         if (!forceRemote && hasCachedList) {
             setOffline(false);
-            return;
+            return cachedTracks;
         }
+        if (forceRemote) void loadMusicPlaylists(true);
         setLoading(true);
         try {
             const listed = await api.musicList();
@@ -270,21 +341,24 @@ export default function MusicPage({status}) {
             await api.cacheSet(MUSIC_LIST_CACHE, JSON.stringify(raw)).catch(() => {});
             setOffline(false);
             setError('');
+            return raw;
         } catch (err) {
             if (hasCachedList) {
                 setTracks(cachedTracks);
                 setOffline(true);
                 setError(`无法访问百度网盘，已加载本地同步盘曲库：${errorText(err)}`);
-            } else {
-                setTracks([]);
-                setError(errorText(err));
+                return cachedTracks;
             }
+            setTracks([]);
+            setError(errorText(err));
+            return null;
         } finally {
             setLoading(false);
         }
     }, [status?.authorized, refreshCacheStats]);
 
     useEffect(() => {
+        setMusicPlaylistsAuthorized(!!status?.authorized);
         if (status?.authorized) {
             load();
         } else {
@@ -298,6 +372,9 @@ export default function MusicPage({status}) {
             setMenuTrackId('');
             setHeaderMenuOpen(false);
             setModeMenuOpen(false);
+            setSelectedPlaylistId('');
+            setPlaylistPrompt(null);
+            setPlaylistPickerTrack(null);
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [status?.authorized]);
@@ -318,14 +395,48 @@ export default function MusicPage({status}) {
 
     const sortedAllTracks = useMemo(() => sortTracksByName(mergedTracks), [mergedTracks]);
 
+    const trackById = useMemo(
+        () => new Map(mergedTracks.map((track) => [track.id, track])),
+        [mergedTracks],
+    );
+
+    const selectedPlaylist = useMemo(
+        () => (viewTab === 'playlists' && selectedPlaylistId
+            ? playlists.find((playlist) => playlist.id === selectedPlaylistId) || null
+            : null),
+        [viewTab, selectedPlaylistId, playlists],
+    );
+
+    const playlistTracks = useMemo(() => {
+        if (!selectedPlaylist) return [];
+        return selectedPlaylist.trackIds
+            .map((trackId) => trackById.get(trackId))
+            .filter(Boolean);
+    }, [selectedPlaylist, trackById]);
+
+    const playlistKeyword = keyword.trim().toLowerCase();
+    const visiblePlaylists = useMemo(() => {
+        if (viewTab !== 'playlists' || selectedPlaylist) return playlists;
+        if (!playlistKeyword) return playlists;
+        return playlists.filter((playlist) => playlist.name.toLowerCase().includes(playlistKeyword));
+    }, [viewTab, selectedPlaylist, playlists, playlistKeyword]);
+
+    const playlistSearchTracks = useMemo(() => {
+        if (viewTab !== 'playlists' || !selectedPlaylist || !playlistKeyword) return null;
+        return playlistTracks.filter((track) => {
+            const haystack = `${track.title || ''} ${track.artist || ''} ${track.album || ''} ${track.filename || ''} ${track.folder || ''}`.toLowerCase();
+            return haystack.includes(playlistKeyword);
+        });
+    }, [viewTab, selectedPlaylist, playlistKeyword, playlistTracks]);
+
     const searchTracks = useMemo(() => {
         const kw = keyword.trim().toLowerCase();
-        if (!kw) return null;
+        if (!kw || viewTab === 'playlists') return null;
         return sortTracksByName(mergedTracks.filter((track) => {
             const haystack = `${track.title || ''} ${track.artist || ''} ${track.album || ''} ${track.filename || ''} ${track.folder || ''}`.toLowerCase();
             return haystack.includes(kw);
         }));
-    }, [mergedTracks, keyword]);
+    }, [mergedTracks, keyword, viewTab]);
 
     const folderView = useMemo(
         () => folderViewData(mergedTracks, folderPath),
@@ -333,11 +444,15 @@ export default function MusicPage({status}) {
     );
 
     const playableTracks = useMemo(() => {
+        if (viewTab === 'playlists') {
+            if (!selectedPlaylist) return [];
+            return playlistSearchTracks || playlistTracks;
+        }
         if (searchTracks) return searchTracks;
         if (viewTab === 'discover' || viewTab === 'online') return [];
         if (viewTab === 'folders') return folderView.songs;
         return sortedAllTracks;
-    }, [searchTracks, viewTab, folderView, sortedAllTracks]);
+    }, [searchTracks, viewTab, folderView, sortedAllTracks, selectedPlaylist, playlistSearchTracks, playlistTracks]);
 
     useEffect(() => {
         if (!folderPath) return;
@@ -400,6 +515,45 @@ export default function MusicPage({status}) {
         setOnlineQuery('');
         setViewTab(nextTab);
         if (nextTab === 'folders') setFolderPath('');
+        if (nextTab !== 'playlists') setSelectedPlaylistId('');
+    };
+
+    const openPlaylist = (playlistId) => {
+        setMenuTrackId('');
+        setKeyword('');
+        setSelectedPlaylistId(playlistId);
+    };
+
+    const askDeletePlaylist = (playlist) => {
+        setMenuTrackId('');
+        setConfirm({
+            title: '删除歌单',
+            message: `确定删除歌单「${playlist.name}」吗？只会删除歌单，不会删除网盘中的音乐文件。`,
+            confirmText: '删除',
+            danger: true,
+            action: async () => {
+                deletePlaylist(playlist.id);
+                if (selectedPlaylistId === playlist.id) setSelectedPlaylistId('');
+                setConfirm(null);
+                showMessage(`已删除歌单「${playlist.name}」`);
+            },
+        });
+    };
+
+    const handleAddTrackToPlaylist = (track, playlistId) => {
+        const playlist = playlists.find((item) => item.id === playlistId);
+        setPlaylistPickerTrack(null);
+        if (!playlist || !track) return;
+        try {
+            const added = addTracksToPlaylist(playlistId, [track.id]);
+            showMessage(
+                added
+                    ? `已将《${track.title || '未命名音乐'}》添加到「${playlist.name}」`
+                    : `《${track.title || '未命名音乐'}》已在「${playlist.name}」中`,
+            );
+        } catch (err) {
+            showMessage(`添加失败：${errorText(err)}`, 'error');
+        }
     };
 
     const searchOnline = () => {
@@ -603,10 +757,18 @@ export default function MusicPage({status}) {
         }
         setRenaming(true);
         try {
+            const oldId = track.id;
+            const oldFolder = track.folder || '';
             const lrcWarning = await renameRemoteTrackFiles(track, name);
             setRenameTrack(null);
             showMessage(`已重命名为 ${name}${lrcWarning}`, lrcWarning ? 'warn' : 'info');
-            await load(true);
+            const listed = await load(true);
+            if (Array.isArray(listed)) {
+                const renamed = listed.find((item) => (item.folder || '') === oldFolder && item.filename === name);
+                if (renamed?.id && renamed.id !== oldId) {
+                    replaceTrackIdInPlaylists(oldId, renamed.id);
+                }
+            }
         } finally {
             setRenaming(false);
         }
@@ -655,6 +817,7 @@ export default function MusicPage({status}) {
                 const remaining = tracks.filter((item) => item.id !== track.id);
                 setTracks(remaining);
                 api.cacheSet(MUSIC_LIST_CACHE, JSON.stringify(remaining)).catch(() => {});
+                removeTrackFromAllPlaylists(track.id);
                 clearAutoCacheQueue();
                 setConfirm(null);
                 void refreshCacheStats();
@@ -718,12 +881,17 @@ export default function MusicPage({status}) {
             clearSearch();
             return true;
         }
+        if (viewTab === 'playlists' && selectedPlaylistId) {
+            setKeyword('');
+            setSelectedPlaylistId('');
+            return true;
+        }
         if (folderPath) {
             goParentFolder();
             return true;
         }
         return false;
-    }, {enabled: modeMenuOpen || headerMenuOpen || !!menuTrackId || !!keyword || !!folderPath});
+    }, {enabled: modeMenuOpen || headerMenuOpen || !!menuTrackId || !!keyword || (viewTab === 'playlists' && !!selectedPlaylistId) || !!folderPath});
 
     if (!status?.authorized) {
         return (
@@ -737,6 +905,9 @@ export default function MusicPage({status}) {
     }
 
     const menuTrack = menuTrackId ? (mergedTracks.find((track) => track.id === menuTrackId) || null) : null;
+    const menuPlaylistIndex = selectedPlaylist && menuTrack
+        ? selectedPlaylist.trackIds.indexOf(menuTrack.id)
+        : -1;
     const menuTrackInfo = menuTrack ? trackCacheInfo(menuTrack, cacheInfo) : null;
     const menuCached = Number(menuTrackInfo?.cachedSize || 0) > 0;
     const menuStale = menuCached && !!menuTrackInfo?.cacheStale;
@@ -750,7 +921,17 @@ export default function MusicPage({status}) {
     ].filter(Boolean).join(' · ') : '';
 
     let summaryText = '';
-    if (searching) {
+    if (viewTab === 'playlists') {
+        if (selectedPlaylist) {
+            const missing = Math.max(0, selectedPlaylist.trackIds.length - playlistTracks.length);
+            if (playlistSearchTracks) summaryText = `找到 ${playlistSearchTracks.length} 首`;
+            else summaryText = `${playlistTracks.length} 首${missing ? ` · ${missing} 首已不在曲库` : ''}`;
+        } else if (searching) {
+            summaryText = `找到 ${visiblePlaylists.length} 个歌单`;
+        } else {
+            summaryText = `${playlists.length} 个歌单`;
+        }
+    } else if (searching) {
         summaryText = `找到 ${searchTracks?.length || 0} 首`;
     } else if (viewTab === 'folders' && folderPath) {
         summaryText = `${folderView.folders.length} 个文件夹 · ${folderView.songs.length} 首`;
@@ -912,6 +1093,152 @@ export default function MusicPage({status}) {
                 );
             }
             return renderTrackList(searchTracks);
+        }
+
+        if (viewTab === 'playlists') {
+            if (!selectedPlaylist) {
+                if (!playlists.length) {
+                    return (
+                        <div className="list-state list-state-card">
+                            <MusicIcon name="queue" size={32}/>
+                            <div className="list-state-title">还没有歌单</div>
+                            <div className="muted small">创建歌单整理喜欢的歌曲，歌单会同步到网盘</div>
+                            <div className="music-empty-actions">
+                                <Button
+                                    variant="contained"
+                                    size="small"
+                                    startIcon={<MusicIcon name="add" size={18}/>}
+                                    onClick={() => setPlaylistPrompt({mode: 'create'})}
+                                >
+                                    新建歌单
+                                </Button>
+                            </div>
+                        </div>
+                    );
+                }
+                if (!visiblePlaylists.length) {
+                    return (
+                        <div className="list-state list-state-card">
+                            <SearchIcon className="list-state-icon" style={{fontSize: 30}} aria-hidden="true"/>
+                            <div className="list-state-title">没有找到匹配的歌单</div>
+                            <div className="muted small">换个关键词试试</div>
+                            <IconButton
+                                className="music-icon-action is-primary"
+                                onClick={clearSearch}
+                                aria-label="清空搜索"
+                                title="清空搜索"
+                            >
+                                <MusicIcon name="close" size={18}/>
+                            </IconButton>
+                        </div>
+                    );
+                }
+                return (
+                    <List disablePadding className="music-list music-playlist-list">
+                        {visiblePlaylists.map((playlist) => {
+                            const missing = Math.max(0, playlist.trackIds.length - playlist.trackIds.filter((id) => trackById.has(id)).length);
+                            const count = Math.max(0, playlist.trackIds.length - missing);
+                            return (
+                                <ListItemButton
+                                    key={playlist.id}
+                                    className="music-folder-row music-playlist-row"
+                                    onClick={() => openPlaylist(playlist.id)}
+                                >
+                                    <span className="music-folder-icon-wrap music-playlist-icon">
+                                        <MusicIcon name="queue" size={22}/>
+                                    </span>
+                                    <ListItemText
+                                        primary={<span className="music-folder-name">{playlist.name}</span>}
+                                        secondary={(
+                                            <span className="music-folder-count">
+                                                {count} 首{missing ? ` · ${missing} 首已不在曲库` : ''}
+                                            </span>
+                                        )}
+                                    />
+                                    <ChevronLeftIcon className="music-folder-arrow" aria-hidden="true"/>
+                                </ListItemButton>
+                            );
+                        })}
+                    </List>
+                );
+            }
+            return (
+                <>
+                    <div className="music-folder-nav music-playlist-nav">
+                        <IconButton
+                            size="small"
+                            className="music-folder-back"
+                            onClick={() => {
+                                setKeyword('');
+                                setSelectedPlaylistId('');
+                            }}
+                            aria-label="返回歌单列表"
+                            title="返回歌单列表"
+                        >
+                            <ChevronLeftIcon/>
+                        </IconButton>
+                        <div className="music-playlist-heading">
+                            <div className="music-playlist-title" title={selectedPlaylist.name}>{selectedPlaylist.name}</div>
+                            <div className="music-playlist-sub">
+                                {playlistTracks.length} 首{selectedPlaylist.trackIds.length > playlistTracks.length
+                                    ? ` · ${selectedPlaylist.trackIds.length - playlistTracks.length} 首已不在曲库`
+                                    : ''}
+                            </div>
+                        </div>
+                        <div className="music-playlist-actions">
+                            <IconButton
+                                size="small"
+                                className="music-folder-back"
+                                onClick={() => setPlaylistPrompt({mode: 'rename', playlistId: selectedPlaylist.id})}
+                                aria-label="重命名歌单"
+                                title="重命名歌单"
+                            >
+                                <MusicIcon name="edit" size={18}/>
+                            </IconButton>
+                            <IconButton
+                                size="small"
+                                className="music-folder-back music-playlist-delete"
+                                onClick={() => askDeletePlaylist(selectedPlaylist)}
+                                aria-label="删除歌单"
+                                title="删除歌单"
+                            >
+                                <MusicIcon name="delete" size={18}/>
+                            </IconButton>
+                        </div>
+                    </div>
+                    {playlistSearchTracks && !playlistSearchTracks.length ? (
+                        <div className="list-state list-state-card">
+                            <SearchIcon className="list-state-icon" style={{fontSize: 30}} aria-hidden="true"/>
+                            <div className="list-state-title">歌单中没有匹配的音乐</div>
+                            <div className="muted small">换个关键词试试</div>
+                            <IconButton
+                                className="music-icon-action is-primary"
+                                onClick={clearSearch}
+                                aria-label="清空搜索"
+                                title="清空搜索"
+                            >
+                                <MusicIcon name="close" size={18}/>
+                            </IconButton>
+                        </div>
+                    ) : !playlistTracks.length ? (
+                        <div className="list-state list-state-card">
+                            <MusicIcon name="queue" size={32}/>
+                            <div className="list-state-title">歌单还是空的</div>
+                            <div className="muted small">在「歌曲」列表中打开歌曲菜单，选择「添加到歌单」</div>
+                            <div className="music-empty-actions">
+                                <Button
+                                    variant="contained"
+                                    size="small"
+                                    startIcon={<MusicIcon name="songs" size={18}/>}
+                                    onClick={() => switchTab('songs')}
+                                >
+                                    去选歌曲
+                                </Button>
+                            </div>
+                        </div>
+                    ) : renderTrackList(playlistSearchTracks || playlistTracks)}
+                </>
+            );
         }
 
         if (viewTab === 'online') {
@@ -1080,9 +1407,15 @@ export default function MusicPage({status}) {
                                 if (event.key !== 'Escape') return;
                                 if (keyword) setKeyword('');
                             }}
-                            placeholder="搜索歌曲或文件夹"
+                            placeholder={viewTab === 'playlists'
+                                ? (selectedPlaylist ? '搜索歌单中的歌曲' : '搜索歌单')
+                                : '搜索歌曲或文件夹'}
                             slotProps={{
-                                htmlInput: {'aria-label': '搜索歌曲或文件夹'},
+                                htmlInput: {
+                                    'aria-label': viewTab === 'playlists'
+                                        ? (selectedPlaylist ? '搜索歌单中的歌曲' : '搜索歌单')
+                                        : '搜索歌曲或文件夹',
+                                },
                                 input: {
                                     startAdornment: (
                                         <InputAdornment position="start">
@@ -1127,7 +1460,22 @@ export default function MusicPage({status}) {
                 ))}
             </div>
 
-            {!(viewTab === 'discover' || viewTab === 'online') ? (
+            {viewTab === 'playlists' && !selectedPlaylist ? (
+                <div className="music-list-bar">
+                    <div className="music-list-actions">
+                        <Button
+                            variant="contained"
+                            size="small"
+                            className="music-playlist-create"
+                            startIcon={<MusicIcon name="add" size={18}/>}
+                            onClick={() => setPlaylistPrompt({mode: 'create'})}
+                        >
+                            新建歌单
+                        </Button>
+                    </div>
+                    {summaryText ? <div className="music-summary">{summaryText}</div> : null}
+                </div>
+            ) : !(viewTab === 'discover' || viewTab === 'online') ? (
                 <div className="music-list-bar">
                     <div className="music-list-actions">
                         <IconButton
@@ -1163,13 +1511,14 @@ export default function MusicPage({status}) {
             {offline ? (
                 <div className="banner warn" role="status">{error || '离线模式：曲库列表与本地音乐文件来自本地同步盘，联网后可刷新同步网盘。'}</div>
             ) : error ? <div className="banner error" role="alert">{error}</div> : null}
+            {playlistSyncError ? <div className="banner warn" role="status">{playlistSyncError}</div> : null}
             {message ? <div className={`banner ${messageKind}`} role={messageKind === 'error' ? 'alert' : 'status'}>{message}</div> : null}
-            {loading && mergedTracks.length === 0 && viewTab !== 'discover' && viewTab !== 'online' ? (
+            {loading && mergedTracks.length === 0 && viewTab !== 'discover' && viewTab !== 'online' && viewTab !== 'playlists' ? (
                 <div className="list-state list-state-card" role="status">
                     <CircularProgress size={22} aria-hidden="true"/>
                     <span>正在加载音乐…</span>
                 </div>
-            ) : mergedTracks.length === 0 && viewTab !== 'discover' && viewTab !== 'online' ? (
+            ) : mergedTracks.length === 0 && viewTab !== 'discover' && viewTab !== 'online' && viewTab !== 'playlists' ? (
                 <div className="list-state list-state-card">
                     <MusicNoteOutlinedIcon className="list-state-icon" style={{fontSize: 30}} aria-hidden="true"/>
                     <div className="list-state-title">暂无音乐</div>
@@ -1260,6 +1609,47 @@ export default function MusicPage({status}) {
                             </Typography>
                         ) : null}
                         <MenuItem
+                            onClick={() => {
+                                setMenuTrackId('');
+                                setPlaylistPickerTrack(menuTrack);
+                            }}
+                        >
+                            添加到歌单
+                        </MenuItem>
+                        {selectedPlaylist && menuPlaylistIndex >= 0 ? (
+                            <>
+                                <MenuItem
+                                    disabled={menuPlaylistIndex <= 0}
+                                    onClick={() => {
+                                        setMenuTrackId('');
+                                        movePlaylistTrack(selectedPlaylist.id, menuTrack.id, -1);
+                                    }}
+                                >
+                                    上移
+                                </MenuItem>
+                                <MenuItem
+                                    disabled={menuPlaylistIndex >= selectedPlaylist.trackIds.length - 1}
+                                    onClick={() => {
+                                        setMenuTrackId('');
+                                        movePlaylistTrack(selectedPlaylist.id, menuTrack.id, 1);
+                                    }}
+                                >
+                                    下移
+                                </MenuItem>
+                                <MenuItem
+                                    sx={{color: 'error.main'}}
+                                    onClick={() => {
+                                        setMenuTrackId('');
+                                        removeTrackFromPlaylist(selectedPlaylist.id, menuTrack.id);
+                                        showMessage(`已将《${menuTrack.title || '未命名音乐'}》移出「${selectedPlaylist.name}」`);
+                                    }}
+                                >
+                                    移出歌单
+                                </MenuItem>
+                            </>
+                        ) : null}
+                        <Divider/>
+                        <MenuItem
                             disabled={renaming}
                             onClick={() => openRenameTrack(menuTrack)}
                         >
@@ -1295,6 +1685,45 @@ export default function MusicPage({status}) {
                 onClose={() => setTagEditor(null)}
                 onChange={changeTagEditor}
                 onSave={saveTagEditor}
+            />
+
+            <PlaylistPickerModal
+                track={playlistPickerTrack}
+                playlists={playlists}
+                trackById={trackById}
+                onClose={() => setPlaylistPickerTrack(null)}
+                onAdd={(playlistId) => handleAddTrackToPlaylist(playlistPickerTrack, playlistId)}
+                onCreate={() => {
+                    const trackId = playlistPickerTrack?.id || '';
+                    setPlaylistPickerTrack(null);
+                    setPlaylistPrompt({mode: 'create', trackId});
+                }}
+            />
+
+            <PromptModal
+                open={!!playlistPrompt}
+                title={playlistPrompt?.mode === 'rename' ? '重命名歌单' : '新建歌单'}
+                label={playlistPrompt?.mode === 'rename' ? '请输入新的歌单名称' : '请输入歌单名称，歌单会同步到网盘'}
+                initialValue={playlistPrompt?.mode === 'rename'
+                    ? (playlists.find((item) => item.id === playlistPrompt.playlistId)?.name || '')
+                    : ''}
+                confirmText={playlistPrompt?.mode === 'rename' ? '保存' : '创建'}
+                onCancel={() => setPlaylistPrompt(null)}
+                onConfirm={async (rawName) => {
+                    const prompt = playlistPrompt;
+                    if (!prompt) return;
+                    if (prompt.mode === 'rename') {
+                        renamePlaylist(prompt.playlistId, rawName);
+                        setPlaylistPrompt(null);
+                        showMessage(`歌单已重命名为「${rawName.trim()}」`);
+                        return;
+                    }
+                    const playlist = createPlaylist(rawName, prompt.trackId ? [prompt.trackId] : []);
+                    setPlaylistPrompt(null);
+                    showMessage(prompt.trackId
+                        ? `已创建歌单「${playlist.name}」并添加歌曲`
+                        : `已创建歌单「${playlist.name}」`);
+                }}
             />
 
             <PromptModal

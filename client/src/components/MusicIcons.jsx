@@ -1,6 +1,9 @@
 import React from 'react';
+import AddRoundedIcon from '@mui/icons-material/AddRounded';
 import AlbumIcon from '@mui/icons-material/AlbumOutlined';
 import CheckRoundedIcon from '@mui/icons-material/CheckRounded';
+import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
+import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
 import ChevronDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import CloudDoneIcon from '@mui/icons-material/CloudDoneOutlined';
 import CloudDownloadIcon from '@mui/icons-material/CloudDownloadOutlined';
@@ -33,6 +36,9 @@ const ICONS = {
     shuffle: ShuffleIcon,
     order: FormatListNumberedRoundedIcon,
     check: CheckRoundedIcon,
+    add: AddRoundedIcon,
+    edit: EditOutlinedIcon,
+    delete: DeleteOutlineIcon,
     repeat: RepeatIcon,
     queue: QueueMusicIcon,
     speed: SpeedIcon,
