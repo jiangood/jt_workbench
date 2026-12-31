@@ -40,6 +40,11 @@
     "createUpdaterArtifacts": true,
     "android": {
       "minSdkVersion": 24
+    },
+    "windows": {
+      "nsis": {
+        "compression": "zlib"
+      }
     }
   },
   "plugins": {

@@ -85,6 +85,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '24'
+          cache: npm
+          cache-dependency-path: client/package-lock.json
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -130,6 +132,19 @@ jobs:
           cp "${setup}.sig" "dist/jt-workbench-${VERSION}-windows-x64-setup.exe.sig"
           (cd dist && sha256sum "jt-workbench-${VERSION}-windows-x64-setup.exe" > "jt-workbench-${VERSION}-windows-x64-setup.exe.sha256")
 
+      - name: Generate updater manifest (latest.json)
+        shell: bash
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          node client/scripts/make-update-manifest.mjs \
+            --version "$VERSION" \
+            --repo "$REPO" \
+            --out "dist/latest.json" \
+            --windows-setup "dist/jt-workbench-${VERSION}-windows-x64-setup.exe"
+
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -138,6 +153,7 @@ jobs:
             dist/jt-workbench-${{ needs.resolve.outputs.version }}-windows-x64-setup.exe
             dist/jt-workbench-${{ needs.resolve.outputs.version }}-windows-x64-setup.exe.sig
             dist/jt-workbench-${{ needs.resolve.outputs.version }}-windows-x64-setup.exe.sha256
+            dist/latest.json
           if-no-files-found: error
 
       - name: Attach to GitHub Release
@@ -159,6 +175,7 @@ jobs:
             "dist/jt-workbench-${VERSION}-windows-x64-setup.exe" \
             "dist/jt-workbench-${VERSION}-windows-x64-setup.exe.sig" \
             "dist/jt-workbench-${VERSION}-windows-x64-setup.exe.sha256" \
+            "dist/latest.json" \
             -R "$GITHUB_REPOSITORY" --clobber
 
   android:
@@ -176,6 +193,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '24'
+          cache: npm
+          cache-dependency-path: client/package-lock.json
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -301,54 +320,3 @@ jobs:
             "dist/jt-workbench-${VERSION}-android-arm64.apk.sha256" \
             -R "$GITHUB_REPOSITORY" --clobber
 
-  manifest:
-    needs: [resolve, windows]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.ref || github.ref }}
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
-      - name: Download Windows updater artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: jt-workbench-windows-${{ needs.resolve.outputs.version }}
-          path: update-dist/windows
-
-      - name: Generate updater manifest (latest.json)
-        shell: bash
-        env:
-          VERSION: ${{ needs.resolve.outputs.version }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          args=(--version "$VERSION" --repo "$REPO" --out "update-dist/latest.json")
-          win="update-dist/windows/jt-workbench-${VERSION}-windows-x64-setup.exe"
-          if [ -f "$win" ]; then args+=(--windows-setup "$win"); fi
-          node client/scripts/make-update-manifest.mjs "${args[@]}"
-
-      - name: Upload updater manifest artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: jt-workbench-update-manifest-${{ needs.resolve.outputs.version }}
-          path: update-dist/latest.json
-          if-no-files-found: error
-
-      - name: Attach latest.json to GitHub Release
-        if: needs.resolve.outputs.publish == 'true'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          TAG="v${{ needs.resolve.outputs.version }}"
-          for _ in $(seq 1 80); do
-            if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then break; fi
-            sleep 15
-          done
-          gh release upload "$TAG" update-dist/latest.json -R "$GITHUB_REPOSITORY" --clobber
