@@ -7,4 +7,5 @@
 - 点击 `.epub`/`.pdf` 使用客户端内置阅读器打开，整本离线缓存到应用数据目录；
 - 应用 JSON 数据统一放在 `.db/`：`.db/笔记/index.json`、`.db/书籍/book-progress.json`、`.db/知识星球/config.json`、`.db/知识星球/meta.json`、`.db/知识星球/topics/<group>/<YYYY-MM>.json`、`.db/提醒/reminders.json`、`.db/鱼池/stocks.json`；兼容旧版 `工作台数据/` 与分散在 `笔记/.jt/`、`书籍/.jt/`、`知识星球/.jt/`、`提醒/.jt/`、`鱼池/.jt/` 的路径读取，写入统一落到 `.db/`。
 - 书籍封面抽取后同步到 `.db/书籍/covers/<书籍ID>__<版本>.jpg`，本机缓存按需回读，保证电脑端与移动端封面一致。
+- 服务端发布 Android APK 时会同时分片备份到 `应用/android/<APK 文件名>`，并清理上一版本副本；网盘未授权或备份失败不影响服务端本地发布（响应 `netdisk.uploaded` 标记结果）。
 - 内容目录：书籍 `书籍/`、`书籍/已读完/`；音乐 `音乐/`；笔记 `笔记/`；知识星球图片 `知识星球图片/`。

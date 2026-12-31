@@ -5,7 +5,7 @@
 ## 布局
 
 - `client/`：跨端客户端（Tauri 2 + React + Vite），页面 `client/src/pages/`，Rust 命令 `client/src-tauri/src/`；已含网盘、笔记、书籍 EPUB/PDF 阅读与听书、音乐曲库/播放/在线下载、知识星球、提醒、鱼池（自选股行情）与离线缓存；桌面端 Tauri Updater 自动更新，Android 应用内下载 APK 并调起系统安装
-- `rust/`：Rust workspace：`crates/jt-baidu`（客户端与服务端共用的百度认证/令牌刷新/设备码/错误处理/stat/read）、`crates/jt-reminder`（提醒解析、重复规则、农历匹配与邮件 HTML）、`crates/jt-zsxq`（客户端与服务端共用的知识星球同步核心：接口请求/限流风控/话题与评论合并/网盘布局，通过 `Host` trait 抽象本地缓存与网盘读写）、`server/`（`jt-server` 二进制：`/data` 配置/令牌、提醒定时任务、知识星球定时增量同步、axum 配置中心 API、Android APK 托管 `/data/apps/android/`）。依赖精简，无 SQLite/open-admin 依赖，不再提供音乐 API/Python 运行时
+- `rust/`：Rust workspace：`crates/jt-baidu`（客户端与服务端共用的百度认证/令牌刷新/设备码/错误处理/stat/read）、`crates/jt-reminder`（提醒解析、重复规则、农历匹配与邮件 HTML）、`crates/jt-zsxq`（客户端与服务端共用的知识星球同步核心：接口请求/限流风控/话题与评论合并/网盘布局，通过 `Host` trait 抽象本地缓存与网盘读写）、`server/`（`jt-server` 二进制：`/data` 配置/令牌、提醒定时任务、知识星球定时增量同步、axum 配置中心 API、Android APK 托管 `/data/apps/android/`，发布时同步备份到百度网盘 `/apps/<appName>/应用/android/`）。依赖精简，无 SQLite/open-admin 依赖，不再提供音乐 API/Python 运行时
 - `deploy/`：Docker Compose 基座（`workbench` 容器 + Watchtower，容器内监听 8080、compose 映射 8906:8080、线上 Caddy 反代 `https://jt.soulsoup.cn`、数据卷 `/data`）；仓库根 `Dockerfile` 为 Rust 多阶段构建的 `jt-server` 镜像
 - `docs/`：项目与同步说明文档（`docs/zsxq-sync.md`、`docs/notes-netdisk.md` 等）
 - `tools/`：个人研究/辅助脚本（非主程序）

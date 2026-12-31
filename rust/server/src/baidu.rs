@@ -13,6 +13,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
 use url::Url;
 
 const UPLOAD_BLOCK_SIZE: usize = 4 * 1024 * 1024;
@@ -718,6 +719,75 @@ impl BaiduRemote {
                 &upload_id,
                 index,
                 blocks[index],
+                &md5s[index],
+            )
+            .await?;
+        }
+        self.create_uploaded_file(&remote, size, &block_list, &upload_id)
+            .await?;
+        Ok(())
+    }
+
+    /// 从本地文件分片上传到百度网盘，避免把大文件整体读入内存。
+    pub async fn write_file(&self, object_key: &str, path: &std::path::Path) -> Result<(), String> {
+        let meta = tokio::fs::metadata(path)
+            .await
+            .map_err(|e| format!("读取本地文件信息失败：{e}"))?;
+        if !meta.is_file() {
+            return Err("只能上传本地文件".into());
+        }
+        let size = meta.len();
+        if size == 0 {
+            return Err("不能上传空文件".into());
+        }
+        let max_size = UPLOAD_BLOCK_SIZE as u64 * MAX_UPLOAD_BLOCKS as u64;
+        if size > max_size {
+            return Err("文件超过百度网盘单文件 4GB 限制".into());
+        }
+        let settings = self.load_settings()?;
+        let creds = credentials(&settings);
+        let remote = remote_path(&creds, object_key)?;
+        self.ensure_parent_dirs(&creds, &remote).await?;
+        let mut file = tokio::fs::File::open(path)
+            .await
+            .map_err(|e| format!("打开本地文件失败：{e}"))?;
+        let mut md5s = Vec::new();
+        let mut buffer = vec![0u8; UPLOAD_BLOCK_SIZE];
+        loop {
+            let read = file
+                .read(&mut buffer)
+                .await
+                .map_err(|e| format!("读取本地文件失败：{e}"))?;
+            if read == 0 {
+                break;
+            }
+            md5s.push(md5_hex(&buffer[..read]));
+        }
+        let block_list = serde_json::to_string(&md5s).map_err(|e| e.to_string())?;
+        let (upload_id, upload_base, mut needed) =
+            self.precreate_upload(&remote, size, &block_list).await?;
+        if needed.is_empty() && !md5s.is_empty() {
+            needed = (0..md5s.len()).collect();
+        }
+        for index in needed {
+            if index >= md5s.len() {
+                return Err("百度网盘预上传返回的分片序号异常".into());
+            }
+            let offset = index as u64 * UPLOAD_BLOCK_SIZE as u64;
+            let want = (size - offset).min(UPLOAD_BLOCK_SIZE as u64) as usize;
+            file.seek(SeekFrom::Start(offset))
+                .await
+                .map_err(|e| format!("读取本地文件失败：{e}"))?;
+            let mut block = vec![0u8; want];
+            file.read_exact(&mut block)
+                .await
+                .map_err(|e| format!("读取本地文件失败：{e}"))?;
+            self.upload_block(
+                &upload_base,
+                &remote,
+                &upload_id,
+                index,
+                &block,
                 &md5s[index],
             )
             .await?;

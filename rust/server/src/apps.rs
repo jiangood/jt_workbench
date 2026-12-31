@@ -24,6 +24,8 @@ pub const MAX_APK_BYTES: u64 = 512 * 1024 * 1024;
 pub const KEEP_VERSIONS: usize = 1;
 
 const LATEST_JSON: &str = "latest.json";
+/// 百度网盘中的应用 APK 备份目录（相对 `/apps/<appName>`）。
+const NETDISK_ANDROID_PREFIX: &str = "应用/android";
 const LATEST_APK_PATH: &str = "/downloads/android/latest.apk";
 const LATEST_METADATA_PATH: &str = "/downloads/android/latest.json";
 const APK_CONTENT_TYPE: &str = "application/vnd.android.package-archive";
@@ -450,7 +452,7 @@ pub async fn upload_android_apk(
         );
     }
 
-    match load_release(&state.data_dir) {
+    let previous_file_name = match load_release(&state.data_dir) {
         Ok(Some(existing)) => {
             if version_tuple(&existing.version) > version_tuple(&version) {
                 return json_response(
@@ -462,15 +464,16 @@ pub async fn upload_android_apk(
                     }),
                 );
             }
+            Some(existing.file_name)
         }
-        Ok(None) => {}
+        Ok(None) => None,
         Err(err) => {
             return json_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 json!({"error": err}),
             );
         }
-    }
+    };
 
     let stamp = shanghai_now().timestamp_millis();
     let tmp_path = dir.join(format!(".upload-{}-{stamp}.tmp", std::process::id()));
@@ -548,11 +551,45 @@ pub async fn upload_android_apk(
         );
     }
     prune_old_versions(&dir, &file_name).await;
+    let netdisk = backup_apk_to_netdisk(
+        &state,
+        &file_name,
+        &final_path,
+        previous_file_name.as_deref(),
+    )
+    .await;
     log_info!("APK 已发布：v{version}（{size} 字节，sha256 {sha256}）");
     json_response(
         StatusCode::CREATED,
-        json!({"ok": true, "release": release_value(&release)}),
+        json!({"ok": true, "release": release_value(&release), "netdisk": netdisk}),
     )
+}
+
+/// 发布新 APK 时同时备份一份到百度网盘 `应用/android/`，并清理上一版本网盘副本。
+/// 网盘未授权或上传失败不影响本地发布（返回结果中标记 uploaded=false）。
+async fn backup_apk_to_netdisk(
+    state: &AppState,
+    file_name: &str,
+    local_path: &Path,
+    previous_file_name: Option<&str>,
+) -> Value {
+    if !state.baidu.authorized() {
+        log_info!("跳过 APK 网盘备份：百度网盘未授权");
+        return json!({"uploaded": false, "skipped": true});
+    }
+    let key = format!("{NETDISK_ANDROID_PREFIX}/{file_name}");
+    if let Err(err) = state.baidu.write_file(&key, local_path).await {
+        log_warn!("APK 备份到百度网盘失败（{key}）：{err}");
+        return json!({"uploaded": false, "path": key, "error": err});
+    }
+    log_info!("APK 已备份到百度网盘：{key}");
+    if let Some(previous) = previous_file_name.filter(|name| *name != file_name) {
+        let old_key = format!("{NETDISK_ANDROID_PREFIX}/{previous}");
+        if let Err(err) = state.baidu.delete_paths(&[old_key.clone()]).await {
+            log_warn!("清理旧版网盘 APK 失败（{old_key}）：{err}");
+        }
+    }
+    json!({"uploaded": true, "path": key})
 }
 
 /// GET /api/v1/apps/android（公开）：查看当前发布信息。
