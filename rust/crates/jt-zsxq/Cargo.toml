@@ -1,0 +1,25 @@
+[package]
+name = "jt-zsxq"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Shared ZSXQ (知识星球) sync core for jt-workbench client and jt-server"
+
+[dependencies]
+aes = "0.8"
+base64 = "0.21"
+chrono = "0.4"
+getrandom = "0.2"
+hex = "0.4"
+md-5 = "0.10"
+rand_core = { version = "0.6", features = ["getrandom"] }
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "multipart", "form", "query"] }
+rsa = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "sync", "time"] }
+webpki-root-certs = "1"
+url = "2"
+uuid = { version = "1", features = ["v4"] }

@@ -4,6 +4,7 @@ mod config;
 mod http;
 mod mail;
 mod reminder;
+mod zsxq;
 
 use crate::baidu::{build_http_client, BaiduRemote};
 use crate::config::{current_password, default_data_dir, shanghai_now, Settings};
@@ -102,9 +103,16 @@ async fn run() -> i32 {
 
 fn print_help() {
     println!(
-        "jt-server {}\n\n用法：jt-server [--data-dir /data] <命令>\n\n命令：\n  run                               常驻运行（HTTP 配置中心 + 提醒邮件定时任务）\n  status                            输出配置/授权/任务状态\n  run-once <reminderScan|reminder>  立即执行一次提醒扫描\n  auth                              百度网盘设备码授权\n  send-test-mail                    发送测试提醒邮件\n  password [show|reset|set <密码>]  查看/重置服务端访问密码\n  config show                       查看非敏感配置摘要\n  config set-baidu --app-key K --secret-key S --app-name N\n                                    更新 worker-config.json 中的百度配置\n  migrate                           输出迁移说明（直接复用旧 /data 文件）\n",
+        "jt-server {}\n\n用法：jt-server [--data-dir /data] <命令>\n\n命令：\n  run                               常驻运行（HTTP 配置中心 + 提醒邮件定时任务 + 知识星球定时同步）\n  status                            输出配置/授权/任务状态\n  run-once <reminderScan|reminder|zsxqSync>\n                                    立即执行一次提醒扫描或知识星球同步\n  auth                              百度网盘设备码授权\n  send-test-mail                    发送测试提醒邮件\n  password [show|reset|set <密码>]  查看/重置服务端访问密码\n  config show                       查看非敏感配置摘要\n  config set-baidu --app-key K --secret-key S --app-name N\n                                    更新 worker-config.json 中的百度配置\n  migrate                           输出迁移说明（直接复用旧 /data 文件）\n\n环境变量：\n  JT_ZSXQ_SYNC_MINUTES              知识星球定时同步间隔分钟数（默认 30，设为 0 关闭）\n",
         env!("CARGO_PKG_VERSION")
     );
+}
+
+fn zsxq_sync_interval_minutes() -> u64 {
+    std::env::var("JT_ZSXQ_SYNC_MINUTES")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(30)
 }
 
 fn cmd_status(base: &PathBuf) -> Result<(), String> {
@@ -116,6 +124,10 @@ fn cmd_status(base: &PathBuf) -> Result<(), String> {
         "tokenPath": settings.token_path,
         "baidu": crate::baidu::token_status(&settings),
         "reminder": crate::reminder::reminder_status(&settings),
+        "zsxq": {
+            "cacheDir": base.join("zsxq-cache"),
+            "syncIntervalMinutes": zsxq_sync_interval_minutes(),
+        },
         "auth": {
             "passwordConfigured": current_password().is_some(),
             "env": "pwd",
@@ -131,16 +143,23 @@ fn cmd_status(base: &PathBuf) -> Result<(), String> {
 async fn cmd_run_once(base: &PathBuf, job: Option<&str>) -> Result<(), (i32, String)> {
     let job = job.unwrap_or("reminderScan");
     let normalized = job.trim().to_lowercase();
-    if !matches!(
-        normalized.as_str(),
-        "reminderscan" | "reminder" | "reminder-scan"
-    ) {
-        return Err((2, format!("未知任务：{job}，可用任务：reminderScan")));
+    let is_zsxq = matches!(normalized.as_str(), "zsxq" | "zsxqsync" | "zsxq-sync");
+    if !is_zsxq
+        && !matches!(
+            normalized.as_str(),
+            "reminderscan" | "reminder" | "reminder-scan"
+        )
+    {
+        return Err((2, format!("未知任务：{job}，可用任务：reminderScan、zsxqSync")));
     }
-    let settings = Settings::load(Some(base)).map_err(|e| (1, e))?;
     let client = build_http_client();
-    let baidu = BaiduRemote::new(base.clone(), client);
-    let message = reminder::scan(&settings, &baidu).await;
+    let baidu = std::sync::Arc::new(BaiduRemote::new(base.clone(), client));
+    let message = if is_zsxq {
+        zsxq::run_sync(base, baidu).await
+    } else {
+        let settings = Settings::load(Some(base)).map_err(|e| (1, e))?;
+        reminder::scan(&settings, &baidu).await
+    };
     println!("{message}");
     Ok(())
 }
@@ -280,7 +299,7 @@ async fn run_server(data_dir: PathBuf) -> Result<(), String> {
         .await
         .map_err(|e| format!("监听 {host}:{port} 失败：{e}"))?;
     log_info!(
-        "jt-server {} 已启动：http://{}:{}（配置中心 + 提醒邮件扫描 + APK 托管），数据目录 {}",
+        "jt-server {} 已启动：http://{}:{}（配置中心 + 提醒邮件扫描 + 知识星球定时同步 + APK 托管），数据目录 {}",
         env!("CARGO_PKG_VERSION"),
         host,
         port,
@@ -350,6 +369,50 @@ async fn run_server(data_dir: PathBuf) -> Result<(), String> {
         }
     });
 
+    // 定时任务：知识星球增量同步（默认每 30 分钟，`JT_ZSXQ_SYNC_MINUTES=0` 关闭）。
+    let zsxq_interval = zsxq_sync_interval_minutes();
+    let zsxq_scheduler = if zsxq_interval == 0 {
+        log_info!("知识星球定时同步已禁用（JT_ZSXQ_SYNC_MINUTES=0）");
+        None
+    } else {
+        log_info!("知识星球定时同步已启用：每 {zsxq_interval} 分钟检查一次整点槽位");
+        let zsxq_state = state.clone();
+        let zsxq_data_dir = data_dir.clone();
+        let mut zsxq_shutdown = shutdown_rx.clone();
+        Some(tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(30));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut last_slot: Option<String> = None;
+            loop {
+                tokio::select! {
+                    _ = ticker.tick() => {
+                        let now = shanghai_now();
+                        if now.minute() % zsxq_interval as u32 != 0 {
+                            continue;
+                        }
+                        let slot = now.format("%Y%m%d%H%M").to_string();
+                        if last_slot.as_deref() == Some(slot.as_str()) {
+                            continue;
+                        }
+                        last_slot = Some(slot);
+                        let message = zsxq::run_sync(&zsxq_data_dir, zsxq_state.baidu.clone()).await;
+                        let mut guard = zsxq_state.last_run.lock().await;
+                        *guard = Some(json!({
+                            "job": "zsxqSync",
+                            "at": shanghai_now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
+                            "message": message,
+                        }));
+                    }
+                    changed = zsxq_shutdown.changed() => {
+                        if changed.is_err() || *zsxq_shutdown.borrow() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }))
+    };
+
     let mut server_shutdown = shutdown_rx.clone();
     let app = http::router(state);
     let result = axum::serve(listener, app)
@@ -364,6 +427,9 @@ async fn run_server(data_dir: PathBuf) -> Result<(), String> {
             }
         })
         .await;
+    if let Some(handle) = zsxq_scheduler {
+        handle.abort();
+    }
     let _ = scheduler.await;
     result.map_err(|e| format!("HTTP 服务异常退出：{e}"))?;
     log_info!("服务已停止");

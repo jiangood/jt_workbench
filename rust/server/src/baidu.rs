@@ -2,14 +2,32 @@ use crate::config::{read_json_file, write_json_private, Settings};
 use jt_baidu::{
     api_error_message, check_ok, errno_of, is_token_failure, is_unauthorized, json_u64,
     oauth_error_of, poll_device_auth, refresh_token, response_json, start_device_auth,
-    BaiduCredentials, DeviceAuthPoll, TokenSnapshot, API_BASE, NOT_FOUND_ERROR_CODES,
+    BaiduCredentials, DeviceAuthPoll, TokenSnapshot, API_BASE, NOT_FOUND_ERROR_CODES, PCS_BASE,
     TOKEN_REFRESH_MARGIN_SECONDS, USER_AGENT,
 };
+use md5::{Digest as Md5Digest, Md5};
+use reqwest::multipart::{Form, Part};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use url::Url;
+
+const UPLOAD_BLOCK_SIZE: usize = 4 * 1024 * 1024;
+const MAX_UPLOAD_BLOCKS: usize = 1024;
+
+fn md5_hex(bytes: &[u8]) -> String {
+    let mut hasher = Md5::new();
+    hasher.update(bytes);
+    hex::encode(hasher.finalize())
+}
+
+fn ensured_dirs() -> &'static Mutex<HashSet<String>> {
+    static DIRS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    DIRS.get_or_init(|| Mutex::new(HashSet::new()))
+}
 
 pub fn build_http_client() -> reqwest::Client {
     let certs: Vec<reqwest::Certificate> = webpki_root_certs::TLS_SERVER_ROOT_CERTS
@@ -407,6 +425,343 @@ impl BaiduRemote {
             return Ok(Some(bytes.to_vec()));
         }
         Err("百度网盘下载失败：授权刷新后仍无法下载".into())
+    }
+
+    pub fn authorized(&self) -> bool {
+        let Ok(settings) = self.load_settings() else {
+            return false;
+        };
+        token_status(&settings)
+            .get("authorized")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    async fn api_get(
+        &self,
+        what: &str,
+        url: &str,
+        params: Vec<(String, String)>,
+    ) -> Result<Value, String> {
+        for attempt in 0..2 {
+            let token = self.access_token(attempt > 0).await?;
+            let mut query = params.clone();
+            query.push(("access_token".into(), token));
+            let resp = self
+                .client
+                .get(url)
+                .query(&query)
+                .send()
+                .await
+                .map_err(|e| format!("百度网盘{what}失败：网络错误（{e}）"))?;
+            let (status, payload) = response_json(resp).await;
+            let payload = if payload.is_null() { json!({}) } else { payload };
+            if attempt == 0 && is_token_failure(status, &payload) {
+                continue;
+            }
+            if is_unauthorized(&payload) || is_token_failure(status, &payload) {
+                return Err("百度网盘授权已失效，请重新授权".into());
+            }
+            if status >= 400 && errno_of(&payload).is_none() && oauth_error_of(&payload).is_none() {
+                return Err(format!("百度网盘{what}失败：HTTP {status}"));
+            }
+            return Ok(payload);
+        }
+        Err(format!("百度网盘{what}失败：授权刷新后仍无法请求"))
+    }
+
+    async fn create_remote_dir(&self, remote: &str) -> Result<(), String> {
+        let form: Vec<(String, String)> = vec![
+            ("path".into(), remote.to_string()),
+            ("size".into(), "0".into()),
+            ("isdir".into(), "1".into()),
+            ("rtype".into(), "3".into()),
+        ];
+        let payload = self
+            .api_form(
+                "创建目录",
+                &format!("{API_BASE}/rest/2.0/xpan/file"),
+                vec![("method".into(), "create".into())],
+                form,
+            )
+            .await?;
+        check_ok("创建目录", &payload, &[-8])?;
+        Ok(())
+    }
+
+    async fn ensure_parent_dirs(&self, creds: &BaiduCredentials, remote: &str) -> Result<(), String> {
+        let root = creds.root_path();
+        let Some(parent) = remote.rsplit_once('/').map(|(p, _)| p) else {
+            return Ok(());
+        };
+        if parent == root || !parent.starts_with(&format!("{root}/")) {
+            return Ok(());
+        }
+        let relative = &parent[root.len() + 1..];
+        if relative.is_empty() {
+            return Ok(());
+        }
+        let mut current = root;
+        for segment in relative.split('/') {
+            current = format!("{current}/{segment}");
+            if ensured_dirs()
+                .lock()
+                .map(|set| set.contains(&current))
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            self.create_remote_dir(&current).await?;
+            if let Ok(mut set) = ensured_dirs().lock() {
+                set.insert(current.clone());
+            }
+        }
+        Ok(())
+    }
+
+    async fn locate_upload(&self, remote: &str, upload_id: &str) -> Result<String, String> {
+        let params: Vec<(String, String)> = vec![
+            ("method".into(), "locateupload".into()),
+            ("appid".into(), "250528".into()),
+            ("path".into(), remote.to_string()),
+            ("uploadid".into(), upload_id.to_string()),
+            ("upload_version".into(), "2.0".into()),
+        ];
+        let payload = self
+            .api_get(
+                "获取上传域名",
+                &format!("{PCS_BASE}/rest/2.0/pcs/file"),
+                params,
+            )
+            .await?;
+        check_ok("获取上传域名", &payload, &[])?;
+        if let Some(servers) = payload.get("servers").and_then(|v| v.as_array()) {
+            for item in servers {
+                if let Some(server) = item.get("server").and_then(|v| v.as_str()) {
+                    let trimmed = server.trim().trim_end_matches('/');
+                    if trimmed.starts_with("https://") {
+                        return Ok(trimmed.to_string());
+                    }
+                }
+            }
+        }
+        if let Some(host) = payload.get("host").and_then(|v| v.as_str()) {
+            let trimmed = host.trim().trim_end_matches('/');
+            if !trimmed.is_empty() {
+                return Ok(if trimmed.starts_with("https://") {
+                    trimmed.to_string()
+                } else {
+                    format!("https://{trimmed}")
+                });
+            }
+        }
+        Err("百度网盘未返回可用的上传域名".into())
+    }
+
+    async fn upload_block(
+        &self,
+        upload_base: &str,
+        remote: &str,
+        upload_id: &str,
+        index: usize,
+        block: &[u8],
+        expected_md5: &str,
+    ) -> Result<(), String> {
+        let url = format!("{upload_base}/rest/2.0/pcs/superfile2");
+        for attempt in 0..2 {
+            let token = self.access_token(attempt > 0).await?;
+            let params: Vec<(String, String)> = vec![
+                ("method".into(), "upload".into()),
+                ("type".into(), "tmpfile".into()),
+                ("path".into(), remote.to_string()),
+                ("uploadid".into(), upload_id.to_string()),
+                ("partseq".into(), index.to_string()),
+                ("access_token".into(), token),
+            ];
+            let part = Part::bytes(block.to_vec())
+                .file_name(format!("part_{index}"))
+                .mime_str("application/octet-stream")
+                .map_err(|e| format!("构造上传分片失败：{e}"))?;
+            let form = Form::new().part("file", part);
+            let resp = self
+                .client
+                .post(&url)
+                .query(&params)
+                .multipart(form)
+                .send()
+                .await
+                .map_err(|e| format!("百度网盘上传分片失败：网络错误（{e}）"))?;
+            let (status, payload) = response_json(resp).await;
+            let payload = if payload.is_null() { json!({}) } else { payload };
+            if attempt == 0 && is_token_failure(status, &payload) {
+                continue;
+            }
+            if is_unauthorized(&payload) || is_token_failure(status, &payload) {
+                return Err("百度网盘授权已失效，请重新授权".into());
+            }
+            check_ok("上传分片", &payload, &[])?;
+            if let Some(md5) = payload.get("md5").and_then(|v| v.as_str()) {
+                if !md5.trim().is_empty() && !md5.trim().eq_ignore_ascii_case(expected_md5) {
+                    return Err("百度网盘分片校验失败".into());
+                }
+            }
+            return Ok(());
+        }
+        Err("百度网盘上传分片失败：授权刷新后仍无法上传".into())
+    }
+
+    async fn precreate_upload(
+        &self,
+        remote: &str,
+        size: u64,
+        block_list: &str,
+    ) -> Result<(String, String, Vec<usize>), String> {
+        let pre_form: Vec<(String, String)> = vec![
+            ("path".into(), remote.to_string()),
+            ("size".into(), size.to_string()),
+            ("isdir".into(), "0".into()),
+            ("block_list".into(), block_list.to_string()),
+            ("autoinit".into(), "1".into()),
+            ("rtype".into(), "3".into()),
+        ];
+        let pre_payload = self
+            .api_form(
+                "预上传",
+                &format!("{API_BASE}/rest/2.0/xpan/file"),
+                vec![("method".into(), "precreate".into())],
+                pre_form,
+            )
+            .await?;
+        check_ok("预上传", &pre_payload, &[])?;
+        let upload_id = pre_payload
+            .get("uploadid")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if upload_id.is_empty() {
+            return Err("百度网盘预上传未返回 uploadid".into());
+        }
+        let needed: Vec<usize> = match pre_payload.get("block_list") {
+            Some(Value::Array(arr)) => arr
+                .iter()
+                .filter_map(|v| json_u64(v).map(|n| n as usize))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let upload_base = if needed.is_empty() {
+            String::new()
+        } else {
+            self.locate_upload(remote, &upload_id).await?
+        };
+        Ok((upload_id, upload_base, needed))
+    }
+
+    async fn create_uploaded_file(
+        &self,
+        remote: &str,
+        size: u64,
+        block_list: &str,
+        upload_id: &str,
+    ) -> Result<(), String> {
+        let create_form: Vec<(String, String)> = vec![
+            ("path".into(), remote.to_string()),
+            ("size".into(), size.to_string()),
+            ("isdir".into(), "0".into()),
+            ("block_list".into(), block_list.to_string()),
+            ("uploadid".into(), upload_id.to_string()),
+            ("rtype".into(), "3".into()),
+        ];
+        let create_payload = self
+            .api_form(
+                "创建文件",
+                &format!("{API_BASE}/rest/2.0/xpan/file"),
+                vec![("method".into(), "create".into())],
+                create_form,
+            )
+            .await?;
+        check_ok("创建文件", &create_payload, &[])?;
+        Ok(())
+    }
+
+    pub async fn write_bytes(&self, object_key: &str, bytes: &[u8]) -> Result<(), String> {
+        if bytes.is_empty() {
+            return Err("不能上传空文件".into());
+        }
+        if bytes.len() > UPLOAD_BLOCK_SIZE * MAX_UPLOAD_BLOCKS {
+            return Err("文件超过百度网盘单文件 4GB 限制".into());
+        }
+        let settings = self.load_settings()?;
+        let creds = credentials(&settings);
+        let remote = remote_path(&creds, object_key)?;
+        self.ensure_parent_dirs(&creds, &remote).await?;
+        let mut md5s = Vec::new();
+        let mut blocks: Vec<&[u8]> = Vec::new();
+        for chunk in bytes.chunks(UPLOAD_BLOCK_SIZE) {
+            md5s.push(md5_hex(chunk));
+            blocks.push(chunk);
+        }
+        let block_list = serde_json::to_string(&md5s).map_err(|e| e.to_string())?;
+        let size = bytes.len() as u64;
+        let (upload_id, upload_base, mut needed) =
+            self.precreate_upload(&remote, size, &block_list).await?;
+        if needed.is_empty() && !blocks.is_empty() {
+            needed = (0..blocks.len()).collect();
+        }
+        for index in needed {
+            if index >= blocks.len() {
+                return Err("百度网盘预上传返回的分片序号异常".into());
+            }
+            self.upload_block(
+                &upload_base,
+                &remote,
+                &upload_id,
+                index,
+                blocks[index],
+                &md5s[index],
+            )
+            .await?;
+        }
+        self.create_uploaded_file(&remote, size, &block_list, &upload_id)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn delete_paths(&self, object_keys: &[String]) -> Result<(), String> {
+        if object_keys.is_empty() {
+            return Ok(());
+        }
+        let settings = self.load_settings()?;
+        let creds = credentials(&settings);
+        let mut remotes = Vec::new();
+        for key in object_keys {
+            remotes.push(remote_path(&creds, key)?);
+        }
+        let form: Vec<(String, String)> = vec![
+            ("async".into(), "0".into()),
+            ("filelist".into(), json!(remotes).to_string()),
+        ];
+        let payload = self
+            .api_form(
+                "删除文件",
+                &format!("{API_BASE}/rest/2.0/xpan/file"),
+                vec![
+                    ("method".into(), "filemanager".into()),
+                    ("opera".into(), "delete".into()),
+                ],
+                form,
+            )
+            .await?;
+        check_ok("删除文件", &payload, &NOT_FOUND_ERROR_CODES)?;
+        if let Some(info) = payload.get("info").and_then(|v| v.as_array()) {
+            for item in info {
+                let code = errno_of(item).unwrap_or(0);
+                if code != 0 && !NOT_FOUND_ERROR_CODES.contains(&code) {
+                    return Err(api_error_message("删除文件", item));
+                }
+            }
+        }
+        Ok(())
     }
 }
 

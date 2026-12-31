@@ -2130,6 +2130,7 @@ dependencies = [
  "getrandom 0.2.17",
  "hex",
  "jt-baidu",
+ "jt-zsxq",
  "libloading",
  "lofty",
  "md-5",
@@ -2155,6 +2156,29 @@ dependencies = [
  "uuid",
  "webpki-root-certs",
  "windows",
+]
+
+[[package]]
+name = "jt-zsxq"
+version = "2.73.0"
+dependencies = [
+ "aes",
+ "base64 0.21.7",
+ "chrono",
+ "getrandom 0.2.17",
+ "hex",
+ "md-5",
+ "rand_core 0.6.4",
+ "regex",
+ "reqwest",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha1",
+ "tokio",
+ "url",
+ "uuid",
+ "webpki-root-certs",
 ]
 
 [[package]]
@@ -4686,7 +4710,19 @@ dependencies = [
  "mio",
  "pin-project-lite",
  "socket2",
+ "tokio-macros",
  "windows-link 0.101.0",
+]
+
+[[package]]
+name = "tokio-macros"
+version = "2.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "78773a2a397f451582ce068015985c33193cf6dea8b74d2a639fe457b2f07b0e"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]

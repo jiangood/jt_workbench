@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/jt-baidu",
     "crates/jt-reminder",
+    "crates/jt-zsxq",
     "server",
 ]
 

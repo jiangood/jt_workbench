@@ -4,9 +4,9 @@
 
 `release.yml` 在 push `vX.Y.Z` tag（或手动指定 tag）时运行 Rust 检查、构建并推送 `:latest` 镜像至 GitHub Container Registry（GHCR），并创建 GitHub Release。镜像地址为 `ghcr.io/jiangood/jt_workbench`（仅 amd64），**本地不 docker build**。
 
-- 容器运行 `jt-server run`（Rust 单进程）：提醒邮件定时扫描（每 10 分钟，Asia/Shanghai）+ 服务端配置中心 HTTP API + Android APK 托管（公开下载与鉴权上传）。
+- 容器运行 `jt-server run`（Rust 单进程）：提醒邮件定时扫描（每 10 分钟，Asia/Shanghai）+ 知识星球定时增量同步（默认每 30 分钟）+ 服务端配置中心 HTTP API + Android APK 托管（公开下载与鉴权上传）。
 - 监听容器 `8080`（compose 映射 `8906:8080`，线上由 Caddy 反代 `https://jt.soulsoup.cn`）；无业务数据 API、不代理网盘文件；客户端业务数据仍直连百度网盘。
-- 数据卷 `./data:/data` 保存配置/百度令牌、提醒发送状态与 Android APK（`/data/apps/android/`，仅保留最新版本）；用户数据（笔记/星球/提醒/鱼池等）在百度网盘。
+- 数据卷 `./data:/data` 保存配置/百度令牌、提醒发送状态、知识星球本地缓存（`/data/zsxq-cache/`）与 Android APK（`/data/apps/android/`，仅保留最新版本）；用户数据（笔记/星球/提醒/鱼池等）在百度网盘。
 - 保持单副本运行，避免定时任务重复执行。
 - Watchtower 监控 `:latest` 自动重建容器；发布后查看 `docker logs workbench` 确认启动与任务日志。
 
@@ -51,6 +51,7 @@
   ```bash
   docker exec workbench jt-server status
   docker exec workbench jt-server run-once reminderScan
+  docker exec workbench jt-server run-once zsxqSync
   docker exec workbench jt-server send-test-mail
   docker exec workbench jt-server auth            # 百度设备码授权
   docker exec workbench jt-server config show
@@ -63,6 +64,7 @@
 
 - 百度网盘：`SYS_FILE_BAIDU_APP_KEY`、`SYS_FILE_BAIDU_SECRET_KEY`、`SYS_FILE_BAIDU_APP_NAME`（默认 `个人工作台`），兼容 `BAIDU_*`；令牌保存在 `/data/baidu-token.json`（也兼容 `BAIDU_ACCESS_TOKEN` / `BAIDU_REFRESH_TOKEN` / `BAIDU_TOKEN_EXPIRES_AT`）。新部署可执行 `docker exec -it workbench jt-server auth` 设备码授权。
 - 邮件：`SMTP_HOST`、`SMTP_PORT`、`SMTP_USERNAME`、`SMTP_PASSWORD`、`SMTP_FROM_NAME`、`SMTP_TO`、`SMTP_SSL`、`SMTP_STARTTLS`；未配置 `SMTP_HOST` 时使用 `EMAIL_PROVIDER`（qq/exmail/163/126/outlook/gmail/aliyun）及 `email.username/password/default-to`。`email.proxy` 暂不支持。
+- 知识星球定时同步：`JT_ZSXQ_SYNC_MINUTES`（默认 `30`，设为 `0` 关闭）；使用网盘 `.db/知识星球/config.json` 的共享 Token，遵循 `meta.json` 风控冷却，只做增量同步，历史回填仍由客户端手动触发。
 - 客户端配置中心模式：只下发百度应用配置并缓存在客户端；每台客户端的百度授权令牌仍只存本机，服务端不可用时客户端继续使用缓存配置运行。
 
 ## 线上自动更新（Watchtower）

@@ -2,7 +2,7 @@
 
 个人工作台：**跨端客户端 `client/`（Tauri 2 + React + Vite，支持 Windows / Android）+ Rust 后台服务 `rust/`**。
 
-客户端以百度网盘为中心，无账号/角色/机构/权限体系；笔记、书籍、音乐、知识星球、提醒、鱼池等用户数据统一保存在百度网盘，本机保留缓存。客户端可完全脱离服务端运行（本机配置百度 AppKey/SecretKey），也可选用服务端配置中心同步百度应用配置（单密码 Bearer 鉴权，仅下发应用配置、不托管百度授权令牌）。后台服务同时负责提醒邮件定时扫描；无业务数据 API、不代理网盘文件；知识星球同步全部在客户端手动触发。音乐搜索/下载/发现由客户端直连 HK0 公开接口，不依赖服务端。
+客户端以百度网盘为中心，无账号/角色/机构/权限体系；笔记、书籍、音乐、知识星球、提醒、鱼池等用户数据统一保存在百度网盘，本机保留缓存。客户端可完全脱离服务端运行（本机配置百度 AppKey/SecretKey），也可选用服务端配置中心同步百度应用配置（单密码 Bearer 鉴权，仅下发应用配置、不托管百度授权令牌）。后台服务同时负责提醒邮件定时扫描与知识星球定时增量同步（与客户端共用 `jt-zsxq` 核心）；无业务数据 API、不代理网盘文件；客户端也可手动触发知识星球同步/历史回填。音乐搜索/下载/发现由客户端直连 HK0 公开接口，不依赖服务端。
 
 - 开发 / 约定：`AGENTS.md`
 
@@ -11,7 +11,7 @@
 | 目录 | 说明 |
 |------|------|
 | `client/` | 跨端客户端（Tauri 2 + React + Vite）：笔记、书籍 EPUB/PDF 阅读、听书、音乐曲库/播放/在线音乐/发现、知识星球、提醒、鱼池（自选股行情）、网盘管理与离线缓存；桌面端/Android 应用内更新 |
-| `rust/` | Rust 后台服务（`jt-server` CLI + 容器）：提醒邮件扫描 + 认证配置中心 API + Android APK 托管；共享 crate `jt-baidu`（与客户端共用百度认证/错误处理）、`jt-reminder`（提醒规则/农历/HTML） |
+| `rust/` | Rust 后台服务（`jt-server` CLI + 容器）：提醒邮件扫描 + 知识星球定时同步 + 认证配置中心 API + Android APK 托管；共享 crate `jt-baidu`（与客户端共用百度认证/错误处理）、`jt-reminder`（提醒规则/农历/HTML）、`jt-zsxq`（知识星球同步核心） |
 | `deploy/` | Docker Compose 部署基座（`jt-server` 容器 + Watchtower）；Dockerfile 位于仓库根目录 |
 | `docs/` | 业务与同步说明文档 |
 | `tools/` | 个人研究/辅助脚本（非主程序） |
@@ -45,6 +45,7 @@ SYS_DATA_DIR=./data cargo run -p jt-server -- status
 SYS_DATA_DIR=./data cargo run -p jt-server -- auth          # 百度设备码授权
 SYS_DATA_DIR=./data cargo run -p jt-server -- run           # 常驻：提醒任务 + 配置中心 HTTP(8080)
 SYS_DATA_DIR=./data cargo run -p jt-server -- run-once reminderScan
+SYS_DATA_DIR=./data cargo run -p jt-server -- run-once zsxqSync
 ```
 
 ### 定时任务与配置中心
@@ -52,11 +53,12 @@ SYS_DATA_DIR=./data cargo run -p jt-server -- run-once reminderScan
 | 能力 | 说明 |
 |------|------|
 | `reminderScan` | 每 10 分钟（Asia/Shanghai）：读取网盘 `.db/提醒/reminders.json`，按提醒时刻通过 SMTP 发送邮件；只读网盘、不回写，发送状态保存在 `/data/reminder-state.json` |
+| `zsxqSync` | 默认每 30 分钟（`JT_ZSXQ_SYNC_MINUTES` 可调，`0` 关闭）：使用网盘 `.db/知识星球/config.json` 的共享 Token 增量同步话题/评论/专栏并回写网盘 `.db/知识星球/` 与 `知识星球图片/`；遵循 `meta.json` 风控冷却，本地缓存位于 `/data/zsxq-cache/`；不执行历史回填 |
 | 配置中心 API | 容器内 `8080`（线上 Caddy 反代 `https://jt.soulsoup.cn`）：`GET /api/v1/config/baidu`、`GET /api/v1/status` 需 `Authorization: Bearer <访问密码>`；公开 `/`、`/health`、`/healthz` 探活、`/api/v1/apps/android`（上传/查看，暂不鉴权）、`/downloads/android/latest.json` 与 `/downloads/android/latest.apk`（支持 Range） |
 | Android APK 托管 | APK 与 `latest.json` 保存在 `/data/apps/android/`，上传新版本时自动清理旧 APK（仅保留最新版本）；`clients.yml` 发布 tag 时自动上传（可选 `vars.JT_SERVER_URL`），客户端设置页可切换更新来源 |
-| 共享 crate | `jt-baidu` 被客户端 `src-tauri` 复用（认证/令牌刷新/设备码/错误分类/stat/read 等）；`jt-reminder` 承载提醒解析、重复规则、农历匹配与邮件 HTML |
+| 共享 crate | `jt-baidu` 被客户端 `src-tauri` 复用（认证/令牌刷新/设备码/错误分类/stat/read 等）；`jt-reminder` 承载提醒解析、重复规则、农历匹配与邮件 HTML；`jt-zsxq` 被客户端与服务端共用（接口鉴权/限流风控/话题评论合并/网盘按月布局/增量与回填同步） |
 
-- 知识星球同步/回填已从服务端移除，全部由客户端手动触发并共享百度网盘 `.db/知识星球/` 与 `知识星球图片/` 数据。
+- 知识星球同步核心在共享 crate `jt-zsxq`：服务端默认每 30 分钟增量同步并回写百度网盘 `.db/知识星球/` 与 `知识星球图片/`；客户端仍可手动同步/历史回填/单帖同步，历史回填与评论补齐只在客户端运行。
 - 音乐功能已从服务端移除（无音乐 API、musicdl/Python 依赖）：客户端 Rust 侧直连 HK0 免费无损接口完成搜索、解析、下载；在线音乐页签支持本地下载与上传保存到网盘，搜索框支持粘贴网易云歌曲/歌单分享链接（歌单可批量下载，网易云链接强制匹配无损完整版并过滤试听），发现页签随机推荐网盘中还没有的歌曲。
 - 配置优先环境变量，其次 `/data/worker-config.json`；百度令牌 `/data/baidu-token.json`；配置中心访问密码只读取容器环境变量 **`pwd`**（小写，未设置时配置中心接口返回 503；APK 公开接口不受影响），客户端只需填写同一密码。
 - 升级自旧 Python worker 时直接复用 `/data` 下的 `worker-config.json`、`baidu-token.json`、`reminder-state.json`，无需迁移；旧 `/data/open-admin.db` 保留不动；详见 `deploy/README.md`。

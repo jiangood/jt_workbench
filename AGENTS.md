@@ -5,7 +5,7 @@
 ## 布局
 
 - `client/`：跨端客户端（Tauri 2 + React + Vite），页面 `client/src/pages/`，Rust 命令 `client/src-tauri/src/`；已含网盘、笔记、书籍 EPUB/PDF 阅读与听书、音乐曲库/播放/在线下载、知识星球、提醒、鱼池（自选股行情）与离线缓存；桌面端 Tauri Updater 自动更新，Android 应用内下载 APK 并调起系统安装
-- `rust/`：Rust workspace：`crates/jt-baidu`（客户端与服务端共用的百度认证/令牌刷新/设备码/错误处理/stat/read）、`crates/jt-reminder`（提醒解析、重复规则、农历匹配与邮件 HTML）、`server/`（`jt-server` 二进制：`/data` 配置/令牌、提醒定时任务、axum 配置中心 API、Android APK 托管 `/data/apps/android/`）。依赖精简，无 SQLite/open-admin 依赖，不再提供音乐 API/Python 运行时
+- `rust/`：Rust workspace：`crates/jt-baidu`（客户端与服务端共用的百度认证/令牌刷新/设备码/错误处理/stat/read）、`crates/jt-reminder`（提醒解析、重复规则、农历匹配与邮件 HTML）、`crates/jt-zsxq`（客户端与服务端共用的知识星球同步核心：接口请求/限流风控/话题与评论合并/网盘布局，通过 `Host` trait 抽象本地缓存与网盘读写）、`server/`（`jt-server` 二进制：`/data` 配置/令牌、提醒定时任务、知识星球定时增量同步、axum 配置中心 API、Android APK 托管 `/data/apps/android/`）。依赖精简，无 SQLite/open-admin 依赖，不再提供音乐 API/Python 运行时
 - `deploy/`：Docker Compose 基座（`workbench` 容器 + Watchtower，容器内监听 8080、compose 映射 8906:8080、线上 Caddy 反代 `https://jt.soulsoup.cn`、数据卷 `/data`）；仓库根 `Dockerfile` 为 Rust 多阶段构建的 `jt-server` 镜像
 - `docs/`：项目与同步说明文档（`docs/zsxq-sync.md`、`docs/notes-netdisk.md` 等）
 - `tools/`：个人研究/辅助脚本（非主程序）
@@ -31,7 +31,7 @@
 - 配置来源二选一：本机模式（本地 key 配置）或服务端配置模式（从配置中心同步 appKey/secretKey/appName 并缓存本机，离线/服务端不可用时继续使用缓存；配置只下发应用配置，不托管/下发百度 refreshToken，每端仍各自设备码授权保存令牌）。服务端变更 `appName` 会改变网盘根目录 `/apps/<appName>`，客户端必须提示确认后才能切换，不得静默覆盖。
 - 分工红线：**服务端只做采集/定时任务与简单计算**；展示类计算在客户端（Rust/JS）完成。客户端行情请求优先放 Rust 侧（避免 WebView CORS/Referer 限制）。
 - 服务端（Rust `jt-server`）不引入 open-admin、FastAPI、Web 静态资源、业务数据 API 或网盘文件代理；提供需认证的配置中心接口（`/api/v1/config/baidu`、`/api/v1/status`，Bearer 单密码）、公开的 Android APK 上传接口（`PUT /api/v1/apps/android`，暂不鉴权）与公开下载接口（`/downloads/android/latest.json`、`/downloads/android/latest.apk`，支持 Range；上传新版本时自动清理旧 APK，仅保留最新版本）及提醒定时任务。访问密码只读取容器环境变量 **`pwd`**（小写，避免与系统自带 `PWD` 冲突；未设置时配置中心返回 503 锁定，APK 公开接口不受影响），客户端只需填写同一密码；旧公开 `/debug`、`/logs`、`/debug/run` 接口移除。依赖保持精简，配置优先环境变量（其次 `/data/worker-config.json`），日志输出 stdout，单容器单进程运行避免任务重复；客户端配置中心请求放 Rust 侧（避免 WebView CORS 与密码暴露）。音乐功能已全部迁移到客户端直连 HK0（`api.hk0.cc` 免费无损接口），服务端音乐 API、musicdl 桥接与 Python 依赖已移除。
-- 服务端不再运行知识星球同步任务；知识星球同步/历史回填/评论补齐全部由客户端手动触发并写百度网盘；旧库 `open-admin.db` 的 `zsxq_*` 导出迁移已由历史 Python worker 完成，Rust 服务直接复用现有网盘数据，不访问旧库。
+- 知识星球同步核心抽到共享 crate `jt-zsxq`：服务端 `jt-server` 默认每 30 分钟执行一轮增量同步（`JT_ZSXQ_SYNC_MINUTES` 可调，设为 `0` 关闭；可用 `run-once zsxqSync` 手动触发），复用网盘 `.db/知识星球/` 的共享 Token、`meta.json` 风控冷却与按月话题文件，本地缓存落在 `/data/zsxq-cache/`；客户端仍可手动触发增量同步、单帖同步、历史回填与评论补齐，历史回填不跑在服务端；旧库 `open-admin.db` 的 `zsxq_*` 导出迁移已由历史 Python worker 完成，Rust 服务不访问旧库。
 - 提醒邮件任务只读网盘 `.db/提醒/reminders.json`，不回写网盘；发送状态保存在 `/data/reminder-state.json`。邮件/百度令牌等密钥只放本地 `/data` 或环境变量；`email.proxy` 暂不支持。
 - 音乐页签：歌曲 / 文件夹 / 在线音乐 / 发现 平级；在线音乐与发现均由客户端 Rust 侧直连 HK0（唯一音乐下载来源，`api.hk0.cc`），搜索默认过滤翻唱/Live/伴奏等版本；在线音乐支持试听、下载到本地（桌面保存对话框 / Android content URI）与上传保存到百度网盘；搜索框同时支持粘贴网易云歌曲/歌单分享链接，解析元数据并通过 HK0/咪咕等来源匹配无损完整版（强制无损并过滤试听片段），歌单支持逐首试听/下载与批量保存到网盘；发现随机推荐网盘曲库中没有的歌曲，可试听/下载本地/保存网盘。
 - **上传一律支持分片**：客户端大文件上传继续走百度网盘分片上传实现。
@@ -47,7 +47,7 @@
 - **线上自动更新**：目标机由 Watchtower 监控 `ghcr.io/jiangood/jt_workbench:latest`，约每 5 分钟检查一次；发现新镜像后自动拉取、按 60 秒优雅停止旧容器、启动新容器并清理旧镜像。tag 发布成功后即进入自动部署队列，**不要默认要求手工 `docker compose pull && up -d`**；发布后应监控 Watchtower 日志和线上健康状态（`docker logs workbench` 与 `https://jt.soulsoup.cn/health`）。
 - 部署 compose 使用 GHCR 地址 `ghcr.io/jiangood/jt_workbench:latest`；数据卷 `./data:/data`（容器内 `/data`）保存 `worker-config.json`、`baidu-token.json`、`reminder-state.json`、Android APK（`apps/android/`）与旧 `open-admin.db`（保留只读）。`docker compose pull && docker compose up -d` 仅作为无 Watchtower 环境或应急恢复的手动方式（包为私有时目标机需先 `docker login ghcr.io`；详见 `deploy/README.md`）。
 - Rust 服务直接复用现有 `/data/worker-config.json`、`/data/baidu-token.json`、`/data/reminder-state.json`，文件字段格式保持与历史 Python worker 兼容（便于回滚）；旧 `/data/open-admin.db` 保留只读，不再执行旧库迁移。不要把旧库提前删除。
-- 线上服务排查：`docker exec workbench jt-server status`、`docker logs --tail 200 workbench`、`docker exec workbench jt-server run-once reminderScan`、`docker exec workbench jt-server send-test-mail`。
+- 线上服务排查：`docker exec workbench jt-server status`、`docker logs --tail 200 workbench`、`docker exec workbench jt-server run-once reminderScan`、`docker exec workbench jt-server run-once zsxqSync`、`docker exec workbench jt-server send-test-mail`。
 - **禁止直操作生产**：本地不对线上资源做破坏性/变更性写操作；线上功能与配置变更走既定发布流程，由 Watchtower 执行自动更新。**例外**：经用户明确授权，可执行低风险的内容标记类操作（如知识星球帖子打标/清除标识），操作时需确认目标与影响范围。
 
 ## 存储位置（用户约定）

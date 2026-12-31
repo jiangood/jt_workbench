@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 jt-baidu = { path = "../crates/jt-baidu" }
 jt-reminder = { path = "../crates/jt-reminder" }
+jt-zsxq = { path = "../crates/jt-zsxq" }
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync", "net", "fs", "io-util"] }
 serde = { version = "1", features = ["derive"] }
@@ -19,7 +20,9 @@ serde_json = "1"
 sha2 = "0.10"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 futures-util = "0.3"
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "form", "query"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "multipart", "form", "query"] }
+md-5 = "0.10"
+hex = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 url = "2"
 webpki-root-certs = "1"
