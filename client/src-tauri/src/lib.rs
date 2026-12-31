@@ -268,6 +268,7 @@ pub fn run() {
             zsxq::zsxq_sync,
             zsxq::zsxq_sync_topic,
             zsxq::zsxq_download_file,
+            zsxq::zsxq_import_book,
         ])
         .run({
             #[cfg(all(target_os = "android", not(dev)))]

@@ -58,6 +58,18 @@ const DEFAULT_OVERVIEW = {
     syncRunning: false,
 };
 
+function bookFormatOfFile(file) {
+    const lower = String(file?.name || '').trim().toLowerCase();
+    if (lower.endsWith('.pdf')) return 'pdf';
+    if (lower.endsWith('.epub')) return 'epub';
+    const base = lower.split('/').pop() || lower;
+    if (base.includes('.')) return '';
+    const contentType = String(file?.contentType || '').trim().toLowerCase();
+    if (contentType.includes('pdf')) return 'pdf';
+    if (contentType.includes('epub')) return 'epub';
+    return '';
+}
+
 function formatLocalTime(ms) {
     const value = Number(ms || 0);
     if (!value) return '';
@@ -265,6 +277,7 @@ export default function ZsxqPage({onNavigate}) {
     const [commentsExpanded, setCommentsExpanded] = useState(false);
     const [syncTopicBusy, setSyncTopicBusy] = useState(false);
     const [downloadingFile, setDownloadingFile] = useState('');
+    const [importingFile, setImportingFile] = useState('');
     const [imagePreview, setImagePreview] = useState(null);
     const [detailNavBusy, setDetailNavBusy] = useState(false);
     const detailSeqRef = useRef(0);
@@ -801,6 +814,22 @@ export default function ZsxqPage({onNavigate}) {
         }
     };
 
+    const importBook = async (file) => {
+        const topicId = detail?.topicId;
+        if (!topicId || !file?.fileId || importingFile) return;
+        setDetailMenuOpen(false);
+        setImportingFile(file.fileId);
+        showMessage('');
+        try {
+            const result = await api.zsxqImportBook(topicId, file.fileId);
+            showMessage(`已导入书籍《${result?.name || file.name || '未命名'}》，可在「书籍」中阅读`);
+        } catch (err) {
+            showMessage(`导入书籍失败：${errorText(err)}`, 'error');
+        } finally {
+            setImportingFile('');
+        }
+    };
+
     const handleArticleClick = (event) => {
         const target = event.target;
         if (!(target instanceof HTMLElement)) return;
@@ -1231,6 +1260,8 @@ export default function ZsxqPage({onNavigate}) {
                                         <List className="zsxq-file-list" disablePadding>
                                             {detail.files.map((file) => {
                                                 const busy = downloadingFile === file.fileId;
+                                                const importing = importingFile === file.fileId;
+                                                const canImport = !!bookFormatOfFile(file);
                                                 return (
                                                     <ListItem key={file.fileId} className="zsxq-file-item" divider>
                                                         <div className="zsxq-file-text">
@@ -1241,16 +1272,30 @@ export default function ZsxqPage({onNavigate}) {
                                                                 {formatBytes(file.size)}
                                                             </Typography>
                                                         </div>
-                                                        <Button
-                                                            variant="text"
-                                                            size="small"
-                                                            onClick={() => downloadFile(file)}
-                                                            disabled={!!downloadingFile}
-                                                        >
-                                                            {busy
-                                                                ? <CircularProgress size={14} aria-hidden="true"/>
-                                                                : '下载'}
-                                                        </Button>
+                                                        <div className="zsxq-file-actions">
+                                                            {canImport ? (
+                                                                <Button
+                                                                    variant="text"
+                                                                    size="small"
+                                                                    onClick={() => importBook(file)}
+                                                                    disabled={!!importingFile || !!downloadingFile}
+                                                                >
+                                                                    {importing
+                                                                        ? <CircularProgress size={14} aria-hidden="true"/>
+                                                                        : '导入书籍'}
+                                                                </Button>
+                                                            ) : null}
+                                                            <Button
+                                                                variant="text"
+                                                                size="small"
+                                                                onClick={() => downloadFile(file)}
+                                                                disabled={!!downloadingFile || !!importingFile}
+                                                            >
+                                                                {busy
+                                                                    ? <CircularProgress size={14} aria-hidden="true"/>
+                                                                    : '下载'}
+                                                            </Button>
+                                                        </div>
                                                     </ListItem>
                                                 );
                                             })}

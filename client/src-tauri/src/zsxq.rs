@@ -5565,6 +5565,178 @@ fn trusted_zsxq_file_url(url: &str) -> bool {
     host == "zsxq.com" || host.ends_with(".zsxq.com")
 }
 
+fn book_format_for_file(file: &TopicFile) -> Option<&'static str> {
+    let lower = file.name.trim().to_ascii_lowercase();
+    if lower.ends_with(".pdf") {
+        return Some("pdf");
+    }
+    if lower.ends_with(".epub") {
+        return Some("epub");
+    }
+    let file_name = lower.rsplit('/').next().unwrap_or(lower.as_str());
+    if file_name.contains('.') {
+        return None;
+    }
+    let content_type = file.content_type.trim().to_ascii_lowercase();
+    if content_type.contains("pdf") {
+        Some("pdf")
+    } else if content_type.contains("epub") {
+        Some("epub")
+    } else {
+        None
+    }
+}
+
+fn book_import_file_name(file: &TopicFile, format: &str) -> String {
+    let original = file.name.trim();
+    let suffix = format!(".{format}");
+    let lower = original.to_ascii_lowercase();
+    let stem = if lower.ends_with(&suffix) && original.len() > suffix.len() {
+        &original[..original.len() - suffix.len()]
+    } else {
+        original
+    };
+    format!("{}{}", sanitize_file_name(stem), suffix)
+}
+
+async fn unique_book_rel(app: &AppHandle, file_name: &str, format: &str) -> Result<(String, String), String> {
+    let (stem, ext) = match file_name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => (stem, ext),
+        _ => (file_name, format),
+    };
+    for index in 1..=100usize {
+        let candidate = if index == 1 {
+            file_name.to_string()
+        } else {
+            format!("{stem} ({index}).{ext}")
+        };
+        let rel = format!("书籍/{candidate}");
+        if crate::baidu::stat_rel_entry(app, &rel).await?.is_none() {
+            return Ok((candidate, rel));
+        }
+    }
+    Err("书籍目录中同名文件过多，请先整理后再导入".into())
+}
+
+async fn ensure_zsxq_file_cached(
+    app: &AppHandle,
+    file_id: &str,
+    file_name: &str,
+    task: &BackgroundTask,
+) -> Result<(PathBuf, u64), String> {
+    let cache_path = files_cache_dir(app)?.join(format!(
+        "{}_{}",
+        sha1_hex(file_id),
+        sanitize_file_name(file_name)
+    ));
+    if cache_path.is_file() {
+        let size = fs::metadata(&cache_path)
+            .map_err(|e| format!("读取附件缓存失败：{e}"))?
+            .len();
+        return Ok((cache_path, size));
+    }
+    let token = load_token(app)?;
+    if token.is_empty() {
+        return Err("未配置知识星球 Token，无法下载附件".into());
+    }
+    let mut client = ApiClient::new(&token).map_err(|e| e.message)?;
+    let url = client
+        .file_download_url(file_id)
+        .await
+        .map_err(|e| format!("获取附件下载地址失败：{}", e.message))?;
+    if !trusted_zsxq_file_url(&url) {
+        return Err("知识星球附件地址不在受信域名内".into());
+    }
+    if let Some(parent) = cache_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let response = http::client_builder(BROWSER_UA)
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|e| format!("创建下载客户端失败：{e}"))?
+        .get(&url)
+        .header("Referer", format!("{WEB_ORIGIN}/"))
+        .header("User-Agent", BROWSER_UA)
+        .send()
+        .await
+        .map_err(|e| format!("知识星球附件下载失败：{e}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "知识星球附件下载失败（HTTP {}）",
+            response.status().as_u16()
+        ));
+    }
+    let total = response.content_length().filter(|value| *value > 0);
+    let mut part_os = cache_path.as_os_str().to_os_string();
+    part_os.push(".part");
+    let part = PathBuf::from(part_os);
+    let mut file_writer =
+        fs::File::create(&part).map_err(|e| format!("创建附件临时文件失败：{e}"))?;
+    let mut response = response;
+    let mut received: u64 = 0;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| format!("下载附件内容失败：{e}"))?
+    {
+        if chunk.is_empty() {
+            continue;
+        }
+        file_writer
+            .write_all(&chunk)
+            .map_err(|e| format!("写入附件缓存失败：{e}"))?;
+        received += chunk.len() as u64;
+        let percent = total.map(|value| {
+            ((received as f64 / value as f64) * 100.0)
+                .round()
+                .min(100.0) as u32
+        });
+        let message = transfer_progress_text("已下载", received, total);
+        if task.report(percent, message) {
+            let _ = file_writer.flush();
+            drop(file_writer);
+            let _ = fs::remove_file(&part);
+            return Err("已取消下载".into());
+        }
+    }
+    file_writer
+        .flush()
+        .map_err(|e| format!("写入附件缓存失败：{e}"))?;
+    drop(file_writer);
+    if received == 0 {
+        let _ = fs::remove_file(&part);
+        return Err("知识星球附件内容为空".into());
+    }
+    if let Some(value) = total {
+        if received != value {
+            let _ = fs::remove_file(&part);
+            return Err("附件下载不完整".into());
+        }
+    }
+    if cache_path.exists() {
+        let _ = fs::remove_file(&cache_path);
+    }
+    fs::rename(&part, &cache_path).map_err(|e| format!("保存附件缓存失败：{e}"))?;
+    Ok((cache_path, received))
+}
+
+fn find_topic_file(
+    app: &AppHandle,
+    topic_id: &str,
+    file_id: &str,
+) -> Result<TopicFile, String> {
+    let meta = load_meta(app)?;
+    let Some((_, topic)) = find_topic(app, &meta, topic_id)? else {
+        return Err("帖子不存在".into());
+    };
+    topic
+        .files
+        .iter()
+        .find(|f| f.file_id == file_id)
+        .cloned()
+        .ok_or_else(|| "附件不存在".to_string())
+}
+
 #[tauri::command]
 pub async fn zsxq_download_file(
     app: AppHandle,
@@ -5580,21 +5752,7 @@ pub async fn zsxq_download_file(
     if target_path.trim().is_empty() {
         return Err("保存路径无效".into());
     }
-    let meta = load_meta(&app)?;
-    let Some((_, topic)) = find_topic(&app, &meta, &topic_id)? else {
-        return Err("帖子不存在".into());
-    };
-    let file = topic
-        .files
-        .iter()
-        .find(|f| f.file_id == file_id)
-        .cloned()
-        .ok_or_else(|| "附件不存在".to_string())?;
-    let cache_path = files_cache_dir(&app)?.join(format!(
-        "{}_{}",
-        sha1_hex(&file_id),
-        sanitize_file_name(&file.name)
-    ));
+    let file = find_topic_file(&app, &topic_id, &file_id)?;
     let task = Arc::new(
         BackgroundTask::start(
             "zsxq-file",
@@ -5605,95 +5763,8 @@ pub async fn zsxq_download_file(
         .await,
     );
     let result: Result<Value, String> = async {
-        let size = if cache_path.is_file() {
-            fs::metadata(&cache_path)
-                .map_err(|e| format!("读取附件缓存失败：{e}"))?
-                .len()
-        } else {
-            let token = load_token(&app)?;
-            if token.is_empty() {
-                return Err("未配置知识星球 Token，无法下载附件".into());
-            }
-            let mut client = ApiClient::new(&token).map_err(|e| e.message)?;
-            let url = client
-                .file_download_url(&file_id)
-                .await
-                .map_err(|e| format!("获取附件下载地址失败：{}", e.message))?;
-            if !trusted_zsxq_file_url(&url) {
-                return Err("知识星球附件地址不在受信域名内".into());
-            }
-            if let Some(parent) = cache_path.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            let response = http::client_builder(BROWSER_UA)
-                .timeout(Duration::from_secs(120))
-                .build()
-                .map_err(|e| format!("创建下载客户端失败：{e}"))?
-                .get(&url)
-                .header("Referer", format!("{WEB_ORIGIN}/"))
-                .header("User-Agent", BROWSER_UA)
-                .send()
-                .await
-                .map_err(|e| format!("知识星球附件下载失败：{e}"))?;
-            if !response.status().is_success() {
-                return Err(format!(
-                    "知识星球附件下载失败（HTTP {}）",
-                    response.status().as_u16()
-                ));
-            }
-            let total = response.content_length().filter(|value| *value > 0);
-            let mut part_os = cache_path.as_os_str().to_os_string();
-            part_os.push(".part");
-            let part = PathBuf::from(part_os);
-            let mut file_writer =
-                fs::File::create(&part).map_err(|e| format!("创建附件临时文件失败：{e}"))?;
-            let mut response = response;
-            let mut received: u64 = 0;
-            while let Some(chunk) = response
-                .chunk()
-                .await
-                .map_err(|e| format!("下载附件内容失败：{e}"))?
-            {
-                if chunk.is_empty() {
-                    continue;
-                }
-                file_writer
-                    .write_all(&chunk)
-                    .map_err(|e| format!("写入附件缓存失败：{e}"))?;
-                received += chunk.len() as u64;
-                let percent = total.map(|value| {
-                    ((received as f64 / value as f64) * 100.0)
-                        .round()
-                        .min(100.0) as u32
-                });
-                let message = transfer_progress_text("已下载", received, total);
-                if task.report(percent, message) {
-                    let _ = file_writer.flush();
-                    drop(file_writer);
-                    let _ = fs::remove_file(&part);
-                    return Err("已取消下载".into());
-                }
-            }
-            file_writer
-                .flush()
-                .map_err(|e| format!("写入附件缓存失败：{e}"))?;
-            drop(file_writer);
-            if received == 0 {
-                let _ = fs::remove_file(&part);
-                return Err("知识星球附件内容为空".into());
-            }
-            if let Some(value) = total {
-                if received != value {
-                    let _ = fs::remove_file(&part);
-                    return Err("附件下载不完整".into());
-                }
-            }
-            if cache_path.exists() {
-                let _ = fs::remove_file(&cache_path);
-            }
-            fs::rename(&part, &cache_path).map_err(|e| format!("保存附件缓存失败：{e}"))?;
-            received
-        };
+        let (cache_path, size) =
+            ensure_zsxq_file_cached(&app, &file_id, &file.name, &task).await?;
         let _ = task.progress(Some(100), "正在保存附件…").await;
         if target_path.starts_with("content://") {
             let copied = crate::task_service::copy_file_to_android_uri(&cache_path, &target_path).await?;
@@ -5720,6 +5791,85 @@ pub async fn zsxq_download_file(
     match result {
         Ok(value) => {
             task.finish(true, "附件已保存").await;
+            Ok(value)
+        }
+        Err(err) => {
+            task.finish(false, &err).await;
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn zsxq_import_book(
+    app: AppHandle,
+    topic_id: String,
+    file_id: String,
+) -> Result<Value, String> {
+    let topic_id = topic_id.trim().to_string();
+    let file_id = file_id.trim().to_string();
+    if topic_id.is_empty() || file_id.is_empty() {
+        return Err("缺少话题或附件 ID".into());
+    }
+    let file = find_topic_file(&app, &topic_id, &file_id)?;
+    let Some(format) = book_format_for_file(&file) else {
+        return Err("仅支持将 PDF 或 EPUB 附件导入书籍".into());
+    };
+    let task = BackgroundTask::start(
+        "zsxq-book",
+        &format!("导入书籍 {}", file.name),
+        "准备下载附件…",
+        None,
+    )
+    .await;
+    let result: Result<Value, String> = async {
+        let (cache_path, size) =
+            ensure_zsxq_file_cached(&app, &file_id, &file.name, &task).await?;
+        if task.progress(Some(100), "正在校验书籍文件…").await {
+            return Err("已取消导入".into());
+        }
+        crate::book::validate_file_format(&cache_path, format)?;
+        let base_name = book_import_file_name(&file, format);
+        let (name, rel) = unique_book_rel(&app, &base_name, format).await?;
+        let cfg = crate::baidu::ensure_config(&app, false)?;
+        let _ = task.progress(Some(0), "正在上传到百度网盘书籍…").await;
+        let upload = crate::baidu::save_file_remote_with_progress(
+            &app,
+            &cfg,
+            &rel,
+            &cache_path,
+            |received, total| {
+                let percent = if total > 0 {
+                    Some(((received as f64 / total as f64) * 100.0).round().min(100.0) as u32)
+                } else {
+                    None
+                };
+                let message = transfer_progress_text("已上传", received, (total > 0).then_some(total));
+                !task.report(percent, message)
+            },
+        )
+        .await;
+        if let Err(err) = upload {
+            if task.is_cancelled() {
+                return Err("已取消导入".into());
+            }
+            return Err(err);
+        }
+        Ok(json!({
+            "name": name,
+            "path": rel,
+            "size": size,
+            "format": format,
+        }))
+    }
+    .await;
+    match result {
+        Ok(value) => {
+            let name = value
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("书籍");
+            task.finish(true, &format!("已导入书籍《{name}》")).await;
             Ok(value)
         }
         Err(err) => {
@@ -6050,6 +6200,43 @@ mod tests {
         assert_eq!(merge_topics_into(&mut local, remote), 1);
         assert_ne!(local.get("t1").unwrap(), &before);
         assert_eq!(local.get("t1").unwrap().digest, "新内容");
+    }
+
+    #[test]
+    fn book_attachment_format_and_name() {
+        let pdf = TopicFile {
+            file_id: "f1".into(),
+            name: "报告.PDF".into(),
+            content_type: "application/pdf".into(),
+            ..Default::default()
+        };
+        assert_eq!(book_format_for_file(&pdf), Some("pdf"));
+        assert_eq!(book_import_file_name(&pdf, "pdf"), "报告.pdf");
+
+        let epub = TopicFile {
+            file_id: "f2".into(),
+            name: "小说.epub".into(),
+            ..Default::default()
+        };
+        assert_eq!(book_format_for_file(&epub), Some("epub"));
+        assert_eq!(book_import_file_name(&epub, "epub"), "小说.epub");
+
+        let no_ext = TopicFile {
+            file_id: "f3".into(),
+            name: "书:名".into(),
+            content_type: "application/epub+zip".into(),
+            ..Default::default()
+        };
+        assert_eq!(book_format_for_file(&no_ext), Some("epub"));
+        assert_eq!(book_import_file_name(&no_ext, "epub"), "书_名.epub");
+
+        let other = TopicFile {
+            file_id: "f4".into(),
+            name: "资料.docx".into(),
+            content_type: "application/pdf".into(),
+            ..Default::default()
+        };
+        assert_eq!(book_format_for_file(&other), None);
     }
 
     #[test]

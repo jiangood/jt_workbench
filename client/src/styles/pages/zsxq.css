@@ -55,6 +55,7 @@
 .zsxq-file-list .zsxq-file-item { padding: 8px 0; gap: 8px; align-items: center; }
 .zsxq-file-list .zsxq-file-item:last-child { border-bottom: 0; }
 .zsxq-file-text { flex: 1; min-width: 0; }
+.zsxq-file-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
 .zsxq-file-text h3 { margin: 0; font-size: 13px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
 .zsxq-file-text p { margin: 2px 0 0; font-size: 12px; line-height: 1.5; color: var(--muted); }
 .zsxq-detail-page { max-width: 820px; }

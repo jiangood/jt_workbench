@@ -202,6 +202,8 @@ export const api = {
     zsxqCancelSync: () => invoke('zsxq_cancel_sync'),
     zsxqDownloadFile: (topicId, fileId, targetPath) =>
         invoke('zsxq_download_file', {topicId, fileId, targetPath}),
+    zsxqImportBook: (topicId, fileId) =>
+        invoke('zsxq_import_book', {topicId, fileId}),
     cacheGet: (key) => invoke('cache_get', {key}),
     cacheSet: (key, value) => invoke('cache_set', {key, value}),
     syncDiskInfo: () => invoke('sync_disk_info'),

@@ -328,7 +328,7 @@ fn write_cache_meta(
     Ok(())
 }
 
-fn validate_file_format(path: &Path, format: &str) -> Result<(), String> {
+pub(crate) fn validate_file_format(path: &Path, format: &str) -> Result<(), String> {
     let meta = fs::metadata(path).map_err(|e| format!("读取书籍文件失败：{e}"))?;
     if !meta.is_file() || meta.len() == 0 {
         return Err("下载的文件为空".into());
