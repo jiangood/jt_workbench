@@ -145,6 +145,31 @@ jobs:
             --out "dist/latest.json" \
             --windows-setup "dist/jt-workbench-${VERSION}-windows-x64-setup.exe"
 
+      - name: Publish installer to self-hosted server
+        if: needs.resolve.outputs.publish == 'true'
+        shell: bash
+        env:
+          SERVER_URL: ${{ vars.JT_SERVER_URL || 'https://jt.soulsoup.cn' }}
+        run: |
+          set -euo pipefail
+          setup="dist/jt-workbench-${VERSION}-windows-x64-setup.exe"
+          sha=$(awk '{print $1}' "dist/jt-workbench-${VERSION}-windows-x64-setup.exe.sha256")
+          url="${SERVER_URL%/}/api/v1/apps/windows?version=${VERSION}&sha256=${sha}"
+          gzip -c "$setup" > "${setup}.gz"
+          if ! curl --fail-with-body --retry 2 --retry-delay 1 \
+            -X PUT \
+            -H "Content-Type: application/octet-stream" \
+            -H "Content-Encoding: gzip" \
+            --data-binary "@${setup}.gz" \
+            "$url"; then
+            echo "gzip upload failed, retrying uncompressed" >&2
+            curl --fail-with-body --retry 3 --retry-all-errors --retry-delay 5 \
+              -X PUT \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary "@${setup}" \
+              "$url"
+          fi
+
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:

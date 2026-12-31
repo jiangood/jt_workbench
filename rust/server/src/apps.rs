@@ -18,22 +18,71 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, SeekFrom};
 
 /// Android APK 发布目录（相对 `/data`）。
 pub const ANDROID_DIR: &str = "apps/android";
-/// 单个 APK 最大体积（512 MiB）。
+/// Windows 安装包发布目录（相对 `/data`）。
+pub const WINDOWS_DIR: &str = "apps/windows";
+/// 单个安装包最大体积（512 MiB）。
 pub const MAX_APK_BYTES: u64 = 512 * 1024 * 1024;
-/// 保留的 APK 版本数量（含最新版本）：仅保留最新版本，上传后清理历史版本。
+/// 保留的版本数量（含最新版本）：仅保留最新版本，上传后清理历史版本。
 pub const KEEP_VERSIONS: usize = 1;
 
 const LATEST_JSON: &str = "latest.json";
-/// 百度网盘中的应用 APK 备份目录（相对 `/apps/<appName>`）。
-const NETDISK_ANDROID_PREFIX: &str = "应用/android";
 const LATEST_APK_PATH: &str = "/downloads/android/latest.apk";
 const LATEST_METADATA_PATH: &str = "/downloads/android/latest.json";
 const APK_CONTENT_TYPE: &str = "application/vnd.android.package-archive";
+const LATEST_WINDOWS_PATH: &str = "/downloads/windows/latest.exe";
+const LATEST_WINDOWS_METADATA_PATH: &str = "/downloads/windows/latest.json";
+const WINDOWS_CONTENT_TYPE: &str = "application/vnd.microsoft.portable-executable";
 const STREAM_CHUNK: usize = 64 * 1024;
+
+#[derive(Clone, Copy)]
+struct Platform {
+    dir: &'static str,
+    netdisk_prefix: &'static str,
+    file_prefix: &'static str,
+    file_suffix: &'static str,
+    magic: &'static [u8],
+    label: &'static str,
+    code_prefix: &'static str,
+    invalid_code: &'static str,
+    invalid_message: &'static str,
+    download_path: &'static str,
+    metadata_path: &'static str,
+    content_type: &'static str,
+}
+
+const ANDROID: Platform = Platform {
+    dir: ANDROID_DIR,
+    netdisk_prefix: "应用/android",
+    file_prefix: "jt-workbench-",
+    file_suffix: "-android-arm64.apk",
+    magic: b"PK\x03\x04",
+    label: "APK",
+    code_prefix: "apk",
+    invalid_code: "invalid_apk",
+    invalid_message: "不是有效的 APK（缺少 ZIP 文件头）",
+    download_path: LATEST_APK_PATH,
+    metadata_path: LATEST_METADATA_PATH,
+    content_type: APK_CONTENT_TYPE,
+};
+
+const WINDOWS: Platform = Platform {
+    dir: WINDOWS_DIR,
+    netdisk_prefix: "应用/windows",
+    file_prefix: "jt-workbench-",
+    file_suffix: "-windows-x64-setup.exe",
+    magic: b"MZ",
+    label: "Windows 安装包",
+    code_prefix: "windows_installer",
+    invalid_code: "invalid_installer",
+    invalid_message: "不是有效的 Windows 安装包（缺少 MZ 文件头）",
+    download_path: LATEST_WINDOWS_PATH,
+    metadata_path: LATEST_WINDOWS_METADATA_PATH,
+    content_type: WINDOWS_CONTENT_TYPE,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AndroidRelease {
+pub struct PublishedRelease {
     pub version: String,
     #[serde(default)]
     pub notes: String,
@@ -60,6 +109,10 @@ pub struct UploadQuery {
 
 pub fn android_dir(data_dir: &Path) -> PathBuf {
     data_dir.join(ANDROID_DIR)
+}
+
+fn platform_dir(data_dir: &Path, platform: Platform) -> PathBuf {
+    data_dir.join(platform.dir)
 }
 
 fn normalize_version(raw: &str) -> Option<String> {
@@ -112,8 +165,8 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex_encode(&Sha256::digest(bytes))
 }
 
-fn apk_file_name(version: &str) -> String {
-    format!("jt-workbench-{version}-android-arm64.apk")
+fn package_file_name(platform: Platform, version: &str) -> String {
+    format!("{}{version}{}", platform.file_prefix, platform.file_suffix)
 }
 
 fn safe_file_name(name: &str) -> Option<&str> {
@@ -129,18 +182,18 @@ fn safe_file_name(name: &str) -> Option<&str> {
     }
 }
 
-fn load_release(data_dir: &Path) -> Result<Option<AndroidRelease>, String> {
-    let path = android_dir(data_dir).join(LATEST_JSON);
+fn load_release_in(data_dir: &Path, platform: Platform) -> Result<Option<PublishedRelease>, String> {
+    let path = platform_dir(data_dir, platform).join(LATEST_JSON);
     let Some(value) = read_json_file(&path) else {
         return Ok(None);
     };
-    match serde_json::from_value::<AndroidRelease>(value) {
+    match serde_json::from_value::<PublishedRelease>(value) {
         Ok(release) => Ok(Some(release)),
         Err(err) => Err(format!("解析 {} 失败：{err}", path.display())),
     }
 }
 
-fn release_value(release: &AndroidRelease) -> Value {
+fn release_value(release: &PublishedRelease, platform: Platform) -> Value {
     json!({
         "version": release.version,
         "notes": release.notes,
@@ -149,24 +202,24 @@ fn release_value(release: &AndroidRelease) -> Value {
         "sha256": release.sha256,
         "publishedAt": release.published_at,
         "downloadPath": release.download_path,
-        "metadataPath": LATEST_METADATA_PATH,
+        "metadataPath": platform.metadata_path,
     })
 }
 
 /// 清理历史 APK：按版本号保留最新 `KEEP_VERSIONS` 个以及当前发布文件。
-async fn prune_old_versions(dir: &Path, current_file: &str) {
+async fn prune_old_versions(dir: &Path, current_file: &str, platform: Platform) {
     let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
         return;
     };
     let mut apks: Vec<(String, (u64, u64, u64))> = Vec::new();
     while let Ok(Some(entry)) = entries.next_entry().await {
         let name = entry.file_name().to_string_lossy().to_string();
-        if !name.ends_with(".apk") || name == current_file {
+        if !name.ends_with(platform.file_suffix) || name == current_file {
             continue;
         }
         let version = name
-            .strip_prefix("jt-workbench-")
-            .and_then(|rest| rest.strip_suffix("-android-arm64.apk"));
+            .strip_prefix(platform.file_prefix)
+            .and_then(|rest| rest.strip_suffix(platform.file_suffix));
         let key = version.map(version_tuple).unwrap_or((0, 0, 0));
         apks.push((name, key));
     }
@@ -175,9 +228,9 @@ async fn prune_old_versions(dir: &Path, current_file: &str) {
     for (name, _) in apks.into_iter().skip(keep_other) {
         let path = dir.join(&name);
         if let Err(err) = tokio::fs::remove_file(&path).await {
-            log_warn!("清理旧 APK 失败 {}：{err}", path.display());
+            log_warn!("清理旧{}失败 {}：{err}", platform.label, path.display());
         } else {
-            log_info!("已清理旧 APK：{name}");
+            log_info!("已清理旧{}：{name}", platform.label);
         }
     }
 }
@@ -191,6 +244,7 @@ enum DecodeError {
 async fn receive_raw_upload(
     body: Body,
     tmp_path: &Path,
+    platform: Platform,
 ) -> Result<(String, u64, Vec<u8>), Response> {
     let mut file = match tokio::fs::File::create(tmp_path).await {
         Ok(file) => file,
@@ -222,8 +276,8 @@ async fn receive_raw_upload(
             return Err(json_response(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 json!({
-                    "error": format!("APK 体积超过上限 {} MiB", MAX_APK_BYTES / 1024 / 1024),
-                    "code": "apk_too_large",
+                    "error": format!("{} 体积超过上限 {} MiB", platform.label, MAX_APK_BYTES / 1024 / 1024),
+                    "code": format!("{}_too_large", platform.code_prefix),
                 }),
             ));
         }
@@ -236,7 +290,7 @@ async fn receive_raw_upload(
             let _ = tokio::fs::remove_file(tmp_path).await;
             return Err(json_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                json!({"error": format!("写入 APK 失败：{err}")}),
+                json!({"error": format!("写入{}失败：{err}", platform.label)}),
             ));
         }
     }
@@ -244,7 +298,7 @@ async fn receive_raw_upload(
         let _ = tokio::fs::remove_file(tmp_path).await;
         return Err(json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
-            json!({"error": format!("写入 APK 失败：{err}")}),
+            json!({"error": format!("写入{}失败：{err}", platform.label)}),
         ));
     }
     drop(file);
@@ -255,6 +309,7 @@ async fn receive_gzip_upload(
     body: Body,
     gz_path: &Path,
     tmp_path: &Path,
+    platform: Platform,
 ) -> Result<(String, u64, Vec<u8>), Response> {
     let mut file = match tokio::fs::File::create(gz_path).await {
         Ok(file) => file,
@@ -284,8 +339,8 @@ async fn receive_gzip_upload(
             return Err(json_response(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 json!({
-                    "error": format!("APK 体积超过上限 {} MiB", MAX_APK_BYTES / 1024 / 1024),
-                    "code": "apk_too_large",
+                    "error": format!("{} 体积超过上限 {} MiB", platform.label, MAX_APK_BYTES / 1024 / 1024),
+                    "code": format!("{}_too_large", platform.code_prefix),
                 }),
             ));
         }
@@ -293,7 +348,7 @@ async fn receive_gzip_upload(
             let _ = tokio::fs::remove_file(gz_path).await;
             return Err(json_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                json!({"error": format!("写入 APK 失败：{err}")}),
+                json!({"error": format!("写入{}失败：{err}", platform.label)}),
             ));
         }
     }
@@ -301,7 +356,7 @@ async fn receive_gzip_upload(
         let _ = tokio::fs::remove_file(gz_path).await;
         return Err(json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
-            json!({"error": format!("写入 APK 失败：{err}")}),
+            json!({"error": format!("写入{}失败：{err}", platform.label)}),
         ));
     }
     drop(file);
@@ -309,7 +364,7 @@ async fn receive_gzip_upload(
         let _ = tokio::fs::remove_file(gz_path).await;
         return Err(json_response(
             StatusCode::BAD_REQUEST,
-            json!({"error": "APK 内容为空", "code": "empty_body"}),
+            json!({"error": format!("{}内容为空", platform.label), "code": "empty_body"}),
         ));
     }
 
@@ -321,7 +376,7 @@ async fn receive_gzip_upload(
             .map_err(|err| DecodeError::Io(format!("打开压缩临时文件失败：{err}")))?;
         let mut decoder = flate2::read::GzDecoder::new(std::io::BufReader::new(gz_file));
         let mut out = std::fs::File::create(&out_path_owned)
-            .map_err(|err| DecodeError::Io(format!("创建 APK 临时文件失败：{err}")))?;
+            .map_err(|err| DecodeError::Io(format!("创建{}临时文件失败：{err}", platform.label)))?;
         let mut hasher = Sha256::new();
         let mut size: u64 = 0;
         let mut head = Vec::with_capacity(4);
@@ -343,10 +398,10 @@ async fn receive_gzip_upload(
             }
             hasher.update(&buf[..read]);
             out.write_all(&buf[..read])
-                .map_err(|err| DecodeError::Io(format!("写入 APK 失败：{err}")))?;
+                .map_err(|err| DecodeError::Io(format!("写入{}失败：{err}", platform.label)))?;
         }
         out.sync_all()
-            .map_err(|err| DecodeError::Io(format!("写入 APK 失败：{err}")))?;
+            .map_err(|err| DecodeError::Io(format!("写入{}失败：{err}", platform.label)))?;
         Ok((hex_encode(&hasher.finalize()), size, head))
     })
     .await;
@@ -358,8 +413,8 @@ async fn receive_gzip_upload(
             Err(json_response(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 json!({
-                    "error": format!("APK 体积超过上限 {} MiB", MAX_APK_BYTES / 1024 / 1024),
-                    "code": "apk_too_large",
+                    "error": format!("{} 体积超过上限 {} MiB", platform.label, MAX_APK_BYTES / 1024 / 1024),
+                    "code": format!("{}_too_large", platform.code_prefix),
                 }),
             ))
         }
@@ -387,14 +442,16 @@ async fn receive_gzip_upload(
     }
 }
 
-/// PUT /api/v1/apps/android?version=X.Y.Z[&notes=...][&sha256=...]
-/// 请求体为 APK 原始字节流，或带 Content-Encoding: gzip 的压缩流（公开接口，暂不需要鉴权）。
-pub async fn upload_android_apk(
-    State(state): State<AppState>,
-    Query(query): Query<UploadQuery>,
+/// PUT /api/v1/apps/{android|windows}?version=X.Y.Z[&notes=...][&sha256=...]
+/// 请求体为安装包原始字节流，或带 Content-Encoding: gzip 的压缩流（公开接口，暂不需要鉴权）。
+async fn upload_package(
+    state: AppState,
+    query: UploadQuery,
     headers: HeaderMap,
     body: Body,
+    platform: Platform,
 ) -> Response {
+    let label = platform.label;
     let Some(version) = normalize_version(&query.version) else {
         return json_response(
             StatusCode::BAD_REQUEST,
@@ -444,15 +501,15 @@ pub async fn upload_android_apk(
     };
 
     let _guard = state.android_upload_lock.lock().await;
-    let dir = android_dir(&state.data_dir);
+    let dir = platform_dir(&state.data_dir, platform);
     if let Err(err) = tokio::fs::create_dir_all(&dir).await {
         return json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
-            json!({"error": format!("创建 APK 目录失败：{err}")}),
+            json!({"error": format!("创建{label}目录失败：{err}")}),
         );
     }
 
-    let previous_file_name = match load_release(&state.data_dir) {
+    let previous_file_name = match load_release_in(&state.data_dir, platform) {
         Ok(Some(existing)) => {
             if version_tuple(&existing.version) > version_tuple(&version) {
                 return json_response(
@@ -479,12 +536,12 @@ pub async fn upload_android_apk(
     let tmp_path = dir.join(format!(".upload-{}-{stamp}.tmp", std::process::id()));
     let gz_path = dir.join(format!(".upload-{}-{stamp}.gz.tmp", std::process::id()));
     let (sha256, size, head) = if gzip {
-        match receive_gzip_upload(body, &gz_path, &tmp_path).await {
+        match receive_gzip_upload(body, &gz_path, &tmp_path, platform).await {
             Ok(value) => value,
             Err(resp) => return resp,
         }
     } else {
-        match receive_raw_upload(body, &tmp_path).await {
+        match receive_raw_upload(body, &tmp_path, platform).await {
             Ok(value) => value,
             Err(resp) => return resp,
         }
@@ -493,14 +550,14 @@ pub async fn upload_android_apk(
         let _ = tokio::fs::remove_file(&tmp_path).await;
         return json_response(
             StatusCode::BAD_REQUEST,
-            json!({"error": "APK 内容为空", "code": "empty_body"}),
+            json!({"error": format!("{label}内容为空"), "code": "empty_body"}),
         );
     }
-    if !head.starts_with(b"PK\x03\x04") {
+    if !head.starts_with(platform.magic) {
         let _ = tokio::fs::remove_file(&tmp_path).await;
         return json_response(
             StatusCode::BAD_REQUEST,
-            json!({"error": "不是有效的 APK（缺少 ZIP 文件头）", "code": "invalid_apk"}),
+            json!({"error": platform.invalid_message, "code": platform.invalid_code}),
         );
     }
     if let Some(expected) = expected_sha {
@@ -517,23 +574,23 @@ pub async fn upload_android_apk(
         }
     }
 
-    let file_name = apk_file_name(&version);
+    let file_name = package_file_name(platform, &version);
     let final_path = dir.join(&file_name);
     if let Err(err) = tokio::fs::rename(&tmp_path, &final_path).await {
         let _ = tokio::fs::remove_file(&tmp_path).await;
         return json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
-            json!({"error": format!("保存 APK 失败：{err}")}),
+            json!({"error": format!("保存{label}失败：{err}")}),
         );
     }
-    let release = AndroidRelease {
+    let release = PublishedRelease {
         version: version.clone(),
         notes,
         file_name: file_name.clone(),
         size,
         sha256: sha256.clone(),
         published_at: shanghai_now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
-        download_path: LATEST_APK_PATH.to_string(),
+        download_path: platform.download_path.to_string(),
     };
     let metadata = match serde_json::to_value(&release) {
         Ok(value) => value,
@@ -550,54 +607,74 @@ pub async fn upload_android_apk(
             json!({"error": format!("写入 latest.json 失败：{err}")}),
         );
     }
-    prune_old_versions(&dir, &file_name).await;
-    let netdisk = backup_apk_to_netdisk(
+    prune_old_versions(&dir, &file_name, platform).await;
+    let netdisk = backup_package_to_netdisk(
         &state,
+        platform,
         &file_name,
         &final_path,
         previous_file_name.as_deref(),
     )
     .await;
-    log_info!("APK 已发布：v{version}（{size} 字节，sha256 {sha256}）");
+    log_info!("{label} 已发布：v{version}（{size} 字节，sha256 {sha256}）");
     json_response(
         StatusCode::CREATED,
-        json!({"ok": true, "release": release_value(&release), "netdisk": netdisk}),
+        json!({"ok": true, "release": release_value(&release, platform), "netdisk": netdisk}),
     )
 }
 
-/// 发布新 APK 时同时备份一份到百度网盘 `应用/android/`，并清理上一版本网盘副本。
+pub async fn upload_android_apk(
+    State(state): State<AppState>,
+    Query(query): Query<UploadQuery>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    upload_package(state, query, headers, body, ANDROID).await
+}
+
+pub async fn upload_windows_installer(
+    State(state): State<AppState>,
+    Query(query): Query<UploadQuery>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    upload_package(state, query, headers, body, WINDOWS).await
+}
+
+/// 发布新安装包时同时备份一份到百度网盘 `应用/<平台>/`，并清理上一版本网盘副本。
 /// 网盘未授权或上传失败不影响本地发布（返回结果中标记 uploaded=false）。
-async fn backup_apk_to_netdisk(
+async fn backup_package_to_netdisk(
     state: &AppState,
+    platform: Platform,
     file_name: &str,
     local_path: &Path,
     previous_file_name: Option<&str>,
 ) -> Value {
+    let label = platform.label;
     if !state.baidu.authorized() {
-        log_info!("跳过 APK 网盘备份：百度网盘未授权");
+        log_info!("跳过{label}网盘备份：百度网盘未授权");
         return json!({"uploaded": false, "skipped": true});
     }
-    let key = format!("{NETDISK_ANDROID_PREFIX}/{file_name}");
+    let key = format!("{}/{file_name}", platform.netdisk_prefix);
     if let Err(err) = state.baidu.write_file(&key, local_path).await {
-        log_warn!("APK 备份到百度网盘失败（{key}）：{err}");
+        log_warn!("{label}备份到百度网盘失败（{key}）：{err}");
         return json!({"uploaded": false, "path": key, "error": err});
     }
-    log_info!("APK 已备份到百度网盘：{key}");
+    log_info!("{label}已备份到百度网盘：{key}");
     if let Some(previous) = previous_file_name.filter(|name| *name != file_name) {
-        let old_key = format!("{NETDISK_ANDROID_PREFIX}/{previous}");
+        let old_key = format!("{}/{previous}", platform.netdisk_prefix);
         if let Err(err) = state.baidu.delete_paths(&[old_key.clone()]).await {
-            log_warn!("清理旧版网盘 APK 失败（{old_key}）：{err}");
+            log_warn!("清理旧版网盘{label}失败（{old_key}）：{err}");
         }
     }
     json!({"uploaded": true, "path": key})
 }
 
-/// GET /api/v1/apps/android（公开）：查看当前发布信息。
-pub async fn get_android_release(State(state): State<AppState>) -> Response {
-    match load_release(&state.data_dir) {
+fn get_release_for(state: &AppState, platform: Platform) -> Response {
+    match load_release_in(&state.data_dir, platform) {
         Ok(Some(release)) => json_response(
             StatusCode::OK,
-            json!({"configured": true, "release": release_value(&release)}),
+            json!({"configured": true, "release": release_value(&release, platform)}),
         ),
         Ok(None) => json_response(
             StatusCode::OK,
@@ -610,24 +687,46 @@ pub async fn get_android_release(State(state): State<AppState>) -> Response {
     }
 }
 
-/// GET /downloads/android/latest.json（公开）：客户端更新检查元数据。
-pub async fn download_android_metadata(State(state): State<AppState>) -> Response {
-    match load_release(&state.data_dir) {
+/// GET /api/v1/apps/android（公开）：查看当前发布信息。
+pub async fn get_android_release(State(state): State<AppState>) -> Response {
+    get_release_for(&state, ANDROID)
+}
+
+/// GET /api/v1/apps/windows（公开）：查看当前发布信息。
+pub async fn get_windows_release(State(state): State<AppState>) -> Response {
+    get_release_for(&state, WINDOWS)
+}
+
+fn download_metadata_for(state: &AppState, platform: Platform) -> Response {
+    match load_release_in(&state.data_dir, platform) {
         Ok(Some(release)) => {
-            let mut resp = json_response(StatusCode::OK, release_value(&release));
+            let mut resp = json_response(StatusCode::OK, release_value(&release, platform));
             resp.headers_mut()
                 .insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
             resp
         }
         Ok(None) => json_response(
             StatusCode::NOT_FOUND,
-            json!({"error": "尚未发布 Android 客户端", "code": "android_release_not_found"}),
+            json!({
+                "error": format!("尚未发布{}", platform.label),
+                "code": format!("{}_release_not_found", platform.code_prefix),
+            }),
         ),
         Err(err) => json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             json!({"error": err}),
         ),
     }
+}
+
+/// GET /downloads/android/latest.json（公开）：客户端更新检查元数据。
+pub async fn download_android_metadata(State(state): State<AppState>) -> Response {
+    download_metadata_for(&state, ANDROID)
+}
+
+/// GET /downloads/windows/latest.json（公开）：Windows 安装包发布元数据。
+pub async fn download_windows_metadata(State(state): State<AppState>) -> Response {
+    download_metadata_for(&state, WINDOWS)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -708,14 +807,16 @@ fn range_not_satisfiable(len: u64) -> Response {
     resp
 }
 
-/// GET /downloads/android/latest.apk（公开）：下载最新 APK，支持单段 Range。
-pub async fn download_android_apk(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let release = match load_release(&state.data_dir) {
+async fn download_package(state: &AppState, headers: &HeaderMap, platform: Platform) -> Response {
+    let release = match load_release_in(&state.data_dir, platform) {
         Ok(Some(release)) => release,
         Ok(None) => {
             return json_response(
                 StatusCode::NOT_FOUND,
-                json!({"error": "尚未发布 Android 客户端", "code": "android_release_not_found"}),
+                json!({
+                    "error": format!("尚未发布{}", platform.label),
+                    "code": format!("{}_release_not_found", platform.code_prefix),
+                }),
             );
         }
         Err(err) => {
@@ -731,14 +832,17 @@ pub async fn download_android_apk(State(state): State<AppState>, headers: Header
             json!({"error": "发布信息中的文件名无效"}),
         );
     };
-    let dir = android_dir(&state.data_dir);
+    let dir = platform_dir(&state.data_dir, platform);
     let path = dir.join(file_name);
     let meta = match tokio::fs::metadata(&path).await {
         Ok(meta) if meta.is_file() => meta,
         _ => {
             return json_response(
                 StatusCode::NOT_FOUND,
-                json!({"error": "APK 文件不存在", "code": "apk_not_found"}),
+                json!({
+                    "error": format!("{}文件不存在", platform.label),
+                    "code": format!("{}_not_found", platform.code_prefix),
+                }),
             );
         }
     };
@@ -760,20 +864,20 @@ pub async fn download_android_apk(State(state): State<AppState>, headers: Header
         Err(err) => {
             return json_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                json!({"error": format!("打开 APK 失败：{err}")}),
+                json!({"error": format!("打开{}失败：{err}", platform.label)}),
             );
         }
     };
     if start > 0 && file.seek(SeekFrom::Start(start)).await.is_err() {
         return json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
-            json!({"error": "读取 APK 失败"}),
+            json!({"error": format!("读取{}失败", platform.label)}),
         );
     }
     let mut resp = file_body(file, body_len).into_response();
     *resp.status_mut() = status;
     let resp_headers = resp.headers_mut();
-    resp_headers.insert(CONTENT_TYPE, HeaderValue::from_static(APK_CONTENT_TYPE));
+    resp_headers.insert(CONTENT_TYPE, HeaderValue::from_static(platform.content_type));
     resp_headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     resp_headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     resp_headers.insert(
@@ -792,6 +896,19 @@ pub async fn download_android_apk(State(state): State<AppState>, headers: Header
         }
     }
     resp
+}
+
+/// GET /downloads/android/latest.apk（公开）：下载最新 APK，支持单段 Range。
+pub async fn download_android_apk(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    download_package(&state, &headers, ANDROID).await
+}
+
+/// GET /downloads/windows/latest.exe（公开）：下载最新 Windows 安装包，支持单段 Range。
+pub async fn download_windows_installer(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    download_package(&state, &headers, WINDOWS).await
 }
 
 #[cfg(test)]
@@ -1192,6 +1309,87 @@ mod tests {
             .unwrap();
         let (status, _, _) = collect(app.clone().oneshot(request).await.unwrap()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn upload_and_download_windows_installer() {
+        let dir = temp_dir("windows-installer");
+        let app = test_router(&dir);
+        let setup = b"MZfake-windows-installer-content";
+        let expected_sha = sha256_hex(setup);
+
+        let request = Request::builder()
+            .method("PUT")
+            .uri("/api/v1/apps/windows?version=bad")
+            .body(Body::from(setup.to_vec()))
+            .unwrap();
+        let (status, _, _) = collect(app.clone().oneshot(request).await.unwrap()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let request = Request::builder()
+            .method("PUT")
+            .uri("/api/v1/apps/windows?version=2.35.0")
+            .body(Body::from(b"PK\x03\x04not-pe".to_vec()))
+            .unwrap();
+        let (status, _, _) = collect(app.clone().oneshot(request).await.unwrap()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let uri = format!("/api/v1/apps/windows?version=2.35.0&sha256={expected_sha}");
+        let (status, _, body) = collect(
+            app.clone()
+                .oneshot(put_request(&uri, None, setup))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::CREATED,
+            "{}",
+            String::from_utf8_lossy(&body)
+        );
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["release"]["version"], "2.35.0");
+        assert_eq!(
+            value["release"]["fileName"],
+            "jt-workbench-2.35.0-windows-x64-setup.exe"
+        );
+        assert_eq!(value["release"]["downloadPath"], "/downloads/windows/latest.exe");
+        assert_eq!(value["netdisk"]["skipped"], true);
+
+        let (status, _, body) = collect(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/downloads/windows/latest.exe")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, setup);
+
+        let (status, _, body) = collect(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/downloads/windows/latest.json")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let metadata: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(metadata["version"], "2.35.0");
+        assert_eq!(metadata["metadataPath"], "/downloads/windows/latest.json");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

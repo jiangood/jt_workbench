@@ -157,6 +157,18 @@ pub fn router(state: AppState) -> Router {
             "/downloads/android/latest.apk",
             get(crate::apps::download_android_apk),
         )
+        .route(
+            "/api/v1/apps/windows",
+            get(crate::apps::get_windows_release).put(crate::apps::upload_windows_installer),
+        )
+        .route(
+            "/downloads/windows/latest.json",
+            get(crate::apps::download_windows_metadata),
+        )
+        .route(
+            "/downloads/windows/latest.exe",
+            get(crate::apps::download_windows_installer),
+        )
         .fallback(not_found)
         .with_state(state)
 }
