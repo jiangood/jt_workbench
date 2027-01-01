@@ -1045,7 +1045,7 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
         if (!isAuthorized || !status?.expiresAt) return '';
         try {
             const formatted = new Date(status.expiresAt).toLocaleString();
-            return status?.expired ? `${formatted}（已过期，访问时自动刷新）` : formatted;
+            return status?.expired ? `${formatted} 已到期（访问时自动刷新）` : `${formatted} 到期（自动刷新）`;
         } catch {
             return '';
         }
@@ -1134,8 +1134,12 @@ export default function SettingsPage({status, onStatus, onNavigate}) {
                             <SettingRow icon={FolderOutlinedIcon} title="应用目录">
                                 <code className="settings-value">{status.rootPath || `/apps/${readonlyAppName}`}</code>
                             </SettingRow>
-                            <SettingRow icon={ScheduleOutlinedIcon} title="令牌有效期至">
-                                <span className="settings-value">{expiresText() || '—'}</span>
+                            <SettingRow
+                                icon={ScheduleOutlinedIcon}
+                                title="访问令牌（自动续期）"
+                                description="访问令牌到期前会用 refresh_token 自动刷新，无需重新扫码；仅在百度端撤销授权或 refresh_token 失效时才需重新授权。"
+                            >
+                                <span className="settings-value">{expiresText() || '长期有效'}</span>
                             </SettingRow>
                             <SettingRow
                                 icon={LogoutOutlinedIcon}
