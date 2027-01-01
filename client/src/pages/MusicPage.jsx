@@ -72,6 +72,12 @@ import {
 } from '../musicPlaylists.js';
 import MusicHeartPanel from '../components/MusicHeartPanel.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
+import {
+    musicShortcutId,
+    musicShortcutOf,
+    toggleHomeShortcut,
+    useHomeShortcutsFile,
+} from '../homeShortcuts.js';
 
 const MUSIC_TABS = [
     {key: 'songs', label: '歌曲', icon: 'songs'},
@@ -230,9 +236,12 @@ function PlaylistPickerModal({track, playlists, trackById, onClose, onAdd, onCre
     );
 }
 
-export default function MusicPage({status}) {
+export default function MusicPage({status, openTarget, onOpenTargetConsumed}) {
     const [tracks, setTracks] = useState([]);
+    const shortcutsFile = useHomeShortcutsFile();
+    const handledOpenNonceRef = useRef(0);
     const [loading, setLoading] = useState(false);
+    const [loadedOnce, setLoadedOnce] = useState(false);
     const [offline, setOffline] = useState(false);
     const [error, setError] = useState('');
     const [message, setMessage] = useState('');
@@ -331,6 +340,7 @@ export default function MusicPage({status}) {
         }
         if (!forceRemote && hasCachedList) {
             setOffline(false);
+            setLoadedOnce(true);
             return cachedTracks;
         }
         if (forceRemote) void loadMusicPlaylists(true);
@@ -355,6 +365,7 @@ export default function MusicPage({status}) {
             return null;
         } finally {
             setLoading(false);
+            setLoadedOnce(true);
         }
     }, [status?.authorized, refreshCacheStats]);
 
@@ -364,6 +375,7 @@ export default function MusicPage({status}) {
             load();
         } else {
             setTracks([]);
+            setLoadedOnce(false);
             setError('');
             setOffline(false);
             setFolderPath('');
@@ -387,6 +399,28 @@ export default function MusicPage({status}) {
         }),
         [tracks, cacheInfo],
     );
+
+    // 响应首页快捷方式：播放指定歌曲
+    useEffect(() => {
+        if (!openTarget || openTarget.kind !== 'music' || !status?.authorized) return;
+        if (openTarget.nonce === handledOpenNonceRef.current) return;
+        const targetId = openTarget.trackId;
+        const found = mergedTracks.find((track) => track.id === targetId);
+        if (!found && !loadedOnce) return;
+        handledOpenNonceRef.current = openTarget.nonce;
+        onOpenTargetConsumed?.(openTarget.nonce);
+        const track = found || openTarget.track;
+        if (!track?.id) {
+            showMessage('未找到快捷方式对应的歌曲', 'error');
+            return;
+        }
+        if (currentTrack?.id === track.id && !playerError) {
+            togglePlayPause();
+            return;
+        }
+        playTrack(track, found ? mergedTracks : [track]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [openTarget?.nonce, mergedTracks, loadedOnce, status?.authorized]);
 
     const searching = !!keyword.trim();
     const clearSearch = useCallback(() => {
@@ -1705,6 +1739,24 @@ export default function MusicPage({status}) {
                         >
                             添加到歌单
                         </MenuItem>
+                        {(() => {
+                            const pinned = (shortcutsFile.shortcuts || []).some((item) => item.id === musicShortcutId(menuTrack.id));
+                            return (
+                                <MenuItem
+                                    onClick={() => {
+                                        setMenuTrackId('');
+                                        const shortcut = musicShortcutOf(menuTrack);
+                                        if (!shortcut) return;
+                                        const added = toggleHomeShortcut(shortcut);
+                                        showMessage(added
+                                            ? `已将《${shortcut.title}》添加到首页`
+                                            : `已将《${shortcut.title}》从首页移除`);
+                                    }}
+                                >
+                                    {pinned ? '从首页移除' : '添加到首页'}
+                                </MenuItem>
+                            );
+                        })()}
                         {selectedPlaylist && menuPlaylistIndex >= 0 ? (
                             <>
                                 <MenuItem

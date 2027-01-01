@@ -12,6 +12,7 @@ import ListItemText from '@mui/material/ListItemText';
 import Toolbar from '@mui/material/Toolbar';
 import CloseIcon from '@mui/icons-material/Close';
 import CloudOutlinedIcon from '@mui/icons-material/CloudOutlined';
+import HomeOutlinedIcon from '@mui/icons-material/HomeOutlined';
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import MenuIcon from '@mui/icons-material/Menu';
 import FormatListBulletedOutlinedIcon from '@mui/icons-material/FormatListBulletedOutlined';
@@ -32,6 +33,7 @@ import ZsxqPage from './pages/ZsxqPage.jsx';
 import RemindersPage from './pages/RemindersPage.jsx';
 import StockPage from './pages/StockPage.jsx';
 import TasksPage from './pages/TasksPage.jsx';
+import HomePage from './pages/HomePage.jsx';
 import BrandLogo from './components/Logo.jsx';
 import {isAndroidClient} from './speech.js';
 import MusicMiniBar from './components/MusicMiniBar.jsx';
@@ -40,6 +42,7 @@ import {GlobalSpeechMiniBar, SpeechGlobalToast} from './components/SpeechPlayerU
 import {SpeechSettingsModal} from './components/SpeechSettingsModal.jsx';
 import {initMusicPlayer, releaseMusicPlayer, useMusicSelector} from './musicPlayer.js';
 import {setBookProgressAuthorized} from './bookProgress.js';
+import {setHomeShortcutsAuthorized} from './homeShortcuts.js';
 import {
     closeSpeechSettings,
     initSpeechPlayer,
@@ -48,6 +51,7 @@ import {
 } from './speechPlayer.js';
 
 const PAGES = [
+    {key: 'home', label: '首页', icon: HomeOutlinedIcon},
     {key: 'notes', label: '笔记', icon: DescriptionOutlinedIcon},
     {key: 'books', label: '书籍', icon: MenuBookOutlinedIcon},
     {key: 'music', label: '音乐', icon: MusicNoteOutlinedIcon},
@@ -58,26 +62,6 @@ const PAGES = [
 
 const TASK_PAGE = {key: 'tasks', label: '任务', icon: FormatListBulletedOutlinedIcon};
 const REMINDER_PAGE = {key: 'reminders', label: '提醒', icon: NotificationsOutlinedIcon};
-const LAST_PAGE_KEY = 'jt.last.page.v1';
-const VALID_PAGES = new Set([...PAGES.map((item) => item.key), TASK_PAGE.key, REMINDER_PAGE.key, 'settings']);
-
-function readLastPage() {
-    try {
-        const raw = String(window.localStorage.getItem(LAST_PAGE_KEY) || '').trim();
-        return VALID_PAGES.has(raw) ? raw : '';
-    } catch {
-        return '';
-    }
-}
-
-function saveLastPage(page) {
-    try {
-        window.localStorage.setItem(LAST_PAGE_KEY, page);
-    } catch {
-        /* ignore */
-    }
-}
-
 function NavItemButton({item, active, onClick}) {
     const Icon = item.icon;
     return (
@@ -113,9 +97,11 @@ function BellButton({active, onClick, className = ''}) {
 
 export default function App() {
     const [status, setStatus] = useState(null);
-    const [page, setPage] = useState('music');
+    const [page, setPage] = useState('home');
     const [pageHistory, setPageHistory] = useState([]);
-    const pageRef = useRef('music');
+    const [openTarget, setOpenTarget] = useState(null);
+    const openTargetNonceRef = useRef(0);
+    const pageRef = useRef('home');
     const historyRef = useRef([]);
     const contentRef = useRef(null);
     const [bootError, setBootError] = useState('');
@@ -129,14 +115,24 @@ export default function App() {
     const hasMini = hasMusicMini || hasSpeechMini;
     const navPages = isAndroidClient() ? PAGES : [...PAGES, TASK_PAGE];
 
-    const navigate = useCallback((next) => {
+    const navigate = useCallback((next, target = null) => {
         setMenuOpen(false);
-        if (!next || next === pageRef.current) return;
+        if (!next) return;
+        if (target && typeof target === 'object') {
+            openTargetNonceRef.current += 1;
+            const nonce = openTargetNonceRef.current;
+            setOpenTarget({...target, nonce});
+            if (next === pageRef.current) return;
+        }
+        if (next === pageRef.current) return;
         historyRef.current = [...historyRef.current.slice(-19), pageRef.current];
         setPageHistory(historyRef.current);
         pageRef.current = next;
         setPage(next);
-        saveLastPage(next);
+    }, []);
+
+    const consumeOpenTarget = useCallback((nonce) => {
+        setOpenTarget((prev) => (prev && prev.nonce === nonce ? null : prev));
     }, []);
 
     const goBack = useCallback(() => {
@@ -146,7 +142,6 @@ export default function App() {
         setPageHistory(historyRef.current);
         pageRef.current = previous;
         setPage(previous);
-        saveLastPage(previous);
         return true;
     }, []);
 
@@ -201,6 +196,7 @@ export default function App() {
 
     useEffect(() => {
         setBookProgressAuthorized(!!status?.authorized);
+        setHomeShortcutsAuthorized(!!status?.authorized);
     }, [status?.authorized]);
 
     useEffect(() => {
@@ -222,11 +218,7 @@ export default function App() {
                 const next = await api.status();
                 if (disposed) return;
                 setStatus(next);
-                let target = 'settings';
-                if (next?.authorized) {
-                    const saved = readLastPage();
-                    target = saved && !(isAndroidClient() && saved === TASK_PAGE.key) ? saved : 'music';
-                }
+                const target = next?.authorized ? 'home' : 'settings';
                 pageRef.current = target;
                 setPage(target);
             } catch (err) {
@@ -258,12 +250,37 @@ export default function App() {
     const renderPage = () => {
         if (page === 'settings') return <SettingsPage status={status} onStatus={setStatus} onNavigate={navigate}/>;
         if (page === 'netdisk') return <NetdiskPage status={status}/>;
-        if (page === 'books') return <BooksPage status={status}/>;
-        if (page === 'music') return <MusicPage status={status} onOpenPlayer={() => setPlayerOpen(true)}/>;
+        if (page === 'books') return <BooksPage status={status} openTarget={openTarget} onOpenTargetConsumed={consumeOpenTarget}/>;
+        if (page === 'music') return <MusicPage status={status} onOpenPlayer={() => setPlayerOpen(true)} openTarget={openTarget} onOpenTargetConsumed={consumeOpenTarget}/>;
         if (page === 'zsxq') return <ZsxqPage onNavigate={navigate}/>;
         if (page === 'reminders') return <RemindersPage status={status} onBack={goBack}/>;
         if (page === 'stock') return <StockPage status={status}/>;
         if (page === 'tasks') return <TasksPage status={status}/>;
+        if (page === 'home') {
+            return (
+                <HomePage
+                    status={status}
+                    onNavigate={navigate}
+                    onOpenShortcut={(shortcut) => {
+                        if (shortcut?.type === 'book') {
+                            navigate('books', {
+                                kind: 'book',
+                                bookId: shortcut.bookId,
+                                r2Key: shortcut.r2Key,
+                                version: shortcut.version,
+                                title: shortcut.title,
+                            });
+                        } else if (shortcut?.type === 'music') {
+                            navigate('music', {
+                                kind: 'music',
+                                trackId: shortcut.trackId,
+                                track: shortcut.track,
+                            });
+                        }
+                    }}
+                />
+            );
+        }
         return <NotesPage status={status}/>;
     };
 

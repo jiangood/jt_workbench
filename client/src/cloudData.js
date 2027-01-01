@@ -13,6 +13,7 @@ export const CLOUD_PATHS = {
     zsxqConfig: `${CLOUD_DATA_ROOT}/知识星球/config.json`,
     zsxqMeta: `${CLOUD_DATA_ROOT}/知识星球/meta.json`,
     zsxqTopicsPrefix: `${CLOUD_DATA_ROOT}/知识星球/topics/`,
+    homeShortcuts: `${CLOUD_DATA_ROOT}/首页/shortcuts.json`,
 };
 
 /** 旧版路径（先兼容 v2.31/v2.32 的 `工作台数据/`，再兼容更早的 `.jt` 目录），仅用于首次读取迁移。 */
@@ -25,6 +26,7 @@ export const LEGACY_CLOUD_PATHS = {
     zsxqConfig: [`${PREVIOUS_CLOUD_DATA_ROOT}/知识星球/config.json`, '知识星球/.jt/config.json'],
     zsxqMeta: [`${PREVIOUS_CLOUD_DATA_ROOT}/知识星球/meta.json`, '知识星球/.jt/meta.json'],
     zsxqTopicsPrefix: [`${PREVIOUS_CLOUD_DATA_ROOT}/知识星球/topics/`, '知识星球/.jt/topics/'],
+    homeShortcuts: [`${PREVIOUS_CLOUD_DATA_ROOT}/首页/shortcuts.json`],
 };
 
 /** 读取统一目录下的文本；新路径不存在时按顺序回退旧路径并尽力复制到新路径。 */

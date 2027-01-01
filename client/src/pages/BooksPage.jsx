@@ -54,6 +54,12 @@ import {extractBookCover} from '../bookCovers.js';
 import {useAndroidBack} from '../useAndroidBack.js';
 import {speechSupported} from '../speech.js';
 import {startBookSpeech, stopSpeech, useSpeechPlayer} from '../speechPlayer.js';
+import {
+    bookShortcutId,
+    bookShortcutOf,
+    toggleHomeShortcut,
+    useHomeShortcutsFile,
+} from '../homeShortcuts.js';
 
 // 记录已处理的「查看原文」请求，避免页面重新挂载后重复打开阅读器
 let handledSpeechRevealToken = 0;
@@ -116,11 +122,14 @@ function isSupportedBook(file) {
     return lower.endsWith('.epub') || lower.endsWith('.pdf');
 }
 
-export default function BooksPage({status}) {
+export default function BooksPage({status, openTarget, onOpenTargetConsumed}) {
     const [books, setBooks] = useState([]);
+    const shortcutsFile = useHomeShortcutsFile();
+    const handledOpenNonceRef = useRef(0);
     const progressFile = useBookProgressFile();
     const syncWarning = useBookProgressSyncError();
     const [loading, setLoading] = useState(false);
+    const [booksReady, setBooksReady] = useState(false);
     const [offline, setOffline] = useState(false);
     const [error, setError] = useState('');
     const [message, setMessage] = useState('');
@@ -418,6 +427,7 @@ export default function BooksPage({status}) {
         await ensureBookProgressLoaded();
         if (!forceRemote && hasCachedList) {
             setOffline(false);
+            setBooksReady(true);
             return;
         }
         setLoading(true);
@@ -449,6 +459,7 @@ export default function BooksPage({status}) {
             }
         } finally {
             setLoading(false);
+            setBooksReady(true);
         }
     }, [status?.authorized]);
 
@@ -457,6 +468,7 @@ export default function BooksPage({status}) {
             load();
         } else {
             booksRef.current = [];
+            setBooksReady(false);
             coverQueueRef.current = [];
             coverQueuedRef.current.clear();
             coverFailedRef.current.clear();
@@ -550,6 +562,25 @@ export default function BooksPage({status}) {
         updateProgress(book.r2Key, {bookId: book.id, status: nextStatus, lastReadAt: now});
         setReadingBook({...book, status: nextStatus, lastReadAt: now});
     };
+
+    // 响应首页快捷方式：打开指定书籍
+    useEffect(() => {
+        if (!openTarget || openTarget.kind !== 'book' || !status?.authorized) return;
+        if (openTarget.nonce === handledOpenNonceRef.current) return;
+        const target = (books || []).find((item) => (
+            (openTarget.bookId && item.id === openTarget.bookId)
+            || (openTarget.r2Key && item.r2Key === openTarget.r2Key)
+        ));
+        if (!target && !booksReady) return;
+        handledOpenNonceRef.current = openTarget.nonce;
+        onOpenTargetConsumed?.(openTarget.nonce);
+        if (target) {
+            openBook(target);
+        } else {
+            setMessage(`未找到快捷方式对应的书籍${openTarget.title ? `《${openTarget.title}》` : ''}`);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [openTarget?.nonce, books, booksReady, status?.authorized]);
 
     // 响应听书迷你条「查看原文」：打开正在朗读的书籍，章节跳转由 BookReader 处理
     useEffect(() => {
@@ -1167,6 +1198,18 @@ export default function BooksPage({status}) {
                                     : (menuBook.hasCover ? '重新抽取封面' : '抽取封面'),
                                 disabled: coverBusyId === menuBook.id,
                                 handler: () => void extractCoverNow(menuBook),
+                            });
+                            const shortcutId = bookShortcutId(menuBook.id);
+                            const pinned = (shortcutsFile.shortcuts || []).some((item) => item.id === shortcutId);
+                            items.push({
+                                key: 'pin',
+                                text: pinned ? '从首页移除' : '添加到首页',
+                                handler: () => {
+                                    const shortcut = bookShortcutOf(menuBook);
+                                    if (!shortcut) return;
+                                    const added = toggleHomeShortcut(shortcut);
+                                    setMessage(added ? `已将《${shortcut.title}》添加到首页` : `已将《${shortcut.title}》从首页移除`);
+                                },
                             });
                             if (cached && !stale) {
                                 items.push({
