@@ -1441,35 +1441,8 @@ export default function MusicPage({status}) {
 
     return (
         <div className="page-pad music-page">
-            <section className="music-hero" aria-labelledby="music-hero-title">
-                <div className="music-hero-top">
-                    <h2 id="music-hero-title">音乐</h2>
-                    <div className="music-hero-actions">
-                        <IconButton
-                            className="music-hero-icon-btn"
-                            onClick={() => load(true)}
-                            disabled={loading}
-                            aria-label="刷新曲库"
-                            title="刷新曲库"
-                        >
-                            {loading
-                                ? <CircularProgress size={18} color="inherit" aria-hidden="true"/>
-                                : <MusicIcon name="refresh" size={20}/>}
-                        </IconButton>
-                        <IconButton
-                            ref={headerMenuBtnRef}
-                            className="music-hero-icon-btn"
-                            onClick={() => setHeaderMenuOpen((value) => !value)}
-                            aria-label="更多操作"
-                            title="更多操作"
-                            aria-haspopup="menu"
-                            aria-expanded={headerMenuOpen}
-                        >
-                            <MoreHorizIcon/>
-                        </IconButton>
-                    </div>
-                </div>
-
+            <header className="page-header music-header" aria-labelledby="music-title">
+                <h2 id="music-title">音乐</h2>
                 {viewTab !== 'heart' ? (
                     <div className="music-search-row">
                         <TextField
@@ -1534,29 +1507,54 @@ export default function MusicPage({status}) {
                         />
                     </div>
                 ) : null}
-            </section>
-
-            <div className="music-tabs" role="tablist" aria-label="音乐库分类">
-                {MUSIC_TABS.map((tab) => (
-                    <button
-                        key={tab.key}
-                        type="button"
-                        role="tab"
-                        aria-selected={viewTab === tab.key}
-                        tabIndex={viewTab === tab.key ? 0 : -1}
-                        className={`music-tab-btn${viewTab === tab.key ? ' is-active' : ''}`}
-                        onClick={() => switchTab(tab.key)}
-                        onKeyDown={handleTabKeyDown}
+                <div className="music-header-actions">
+                    <IconButton
+                        className="music-header-icon-btn"
+                        onClick={() => load(true)}
+                        disabled={loading}
+                        aria-label="刷新曲库"
+                        title="刷新曲库"
                     >
-                        <MusicIcon name={tab.icon} size={17}/>
-                        <span>{tab.label}</span>
-                    </button>
-                ))}
-            </div>
+                        {loading
+                            ? <CircularProgress size={18} color="inherit" aria-hidden="true"/>
+                            : <MusicIcon name="refresh" size={20}/>}
+                    </IconButton>
+                    <IconButton
+                        ref={headerMenuBtnRef}
+                        className="music-header-icon-btn"
+                        onClick={() => setHeaderMenuOpen((value) => !value)}
+                        aria-label="更多操作"
+                        title="更多操作"
+                        aria-haspopup="menu"
+                        aria-expanded={headerMenuOpen}
+                    >
+                        <MoreHorizIcon/>
+                    </IconButton>
+                </div>
+            </header>
 
-            {viewTab === 'playlists' && !selectedPlaylist ? (
-                <div className="music-list-bar">
-                    <div className="music-list-actions">
+            <div className="music-toolbar">
+                <div className="music-tabs" role="tablist" aria-label="音乐库分类">
+                    {MUSIC_TABS.map((tab) => (
+                        <button
+                            key={tab.key}
+                            type="button"
+                            role="tab"
+                            aria-selected={viewTab === tab.key}
+                            tabIndex={viewTab === tab.key ? 0 : -1}
+                            className={`music-tab-btn${viewTab === tab.key ? ' is-active' : ''}`}
+                            onClick={() => switchTab(tab.key)}
+                            onKeyDown={handleTabKeyDown}
+                        >
+                            <MusicIcon name={tab.icon} size={17}/>
+                            <span>{tab.label}</span>
+                        </button>
+                    ))}
+                </div>
+
+                {viewTab === 'playlists' && !selectedPlaylist ? (
+                    <div className="music-toolbar-extra">
+                        {summaryText ? <div className="music-summary">{summaryText}</div> : null}
                         <Button
                             variant="contained"
                             size="small"
@@ -1567,11 +1565,9 @@ export default function MusicPage({status}) {
                             新建歌单
                         </Button>
                     </div>
-                    {summaryText ? <div className="music-summary">{summaryText}</div> : null}
-                </div>
-            ) : viewTab !== 'heart' ? (
-                <div className="music-list-bar">
-                    <div className="music-list-actions">
+                ) : viewTab !== 'heart' ? (
+                    <div className="music-toolbar-extra">
+                        {summaryText ? <div className="music-summary">{summaryText}</div> : null}
                         <IconButton
                             className="music-play-all"
                             onClick={handlePlayAll}
@@ -1598,9 +1594,8 @@ export default function MusicPage({status}) {
                             <MusicIcon name={playModeIcon(playMode)} size={20}/>
                         </IconButton>
                     </div>
-                    {summaryText ? <div className="music-summary">{summaryText}</div> : null}
-                </div>
-            ) : null}
+                ) : null}
+            </div>
 
             {offline ? (
                 <div className="banner warn" role="status">{error || '离线模式：曲库列表与本地音乐文件来自本地同步盘，联网后可刷新同步网盘。'}</div>
