@@ -1,4 +1,5 @@
-import React, {useCallback, useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import Button from '@mui/material/Button';
 import CircularProgress from '@mui/material/CircularProgress';
 import IconButton from '@mui/material/IconButton';
 import LinearProgress from '@mui/material/LinearProgress';
@@ -35,9 +36,19 @@ function buildExcludeKeys(tracks) {
     return list;
 }
 
-export default function MusicDiscoverPanel({tracks = [], defaultFolder = '', onSaved}) {
+function resolveCoverUrl(value) {
+    const raw = String(value || '').trim();
+    if (!raw) return '';
+    if (raw.startsWith('//')) return `https:${raw}`;
+    if (raw.startsWith('http://')) return `https://${raw.slice(7)}`;
+    return raw;
+}
+
+export default function MusicHeartPanel({tracks = [], defaultFolder = '', onSaved}) {
     const [items, setItems] = useState([]);
+    const [index, setIndex] = useState(0);
     const [loading, setLoading] = useState(false);
+    const [loadingMore, setLoadingMore] = useState(false);
     const [error, setError] = useState('');
     const [notice, setNotice] = useState('');
     const [preparingId, setPreparingId] = useState('');
@@ -46,17 +57,25 @@ export default function MusicDiscoverPanel({tracks = [], defaultFolder = '', onS
     const [preparedId, setPreparedId] = useState('');
     const [isPlaying, setIsPlaying] = useState(false);
     const [progress, setProgress] = useState(null);
+    const [coverFailedId, setCoverFailedId] = useState('');
     const loadSeqRef = useRef(0);
+    const moreSeqRef = useRef(0);
     const prepareReqRef = useRef(0);
     const itemsRef = useRef([]);
+    const tracksRef = useRef(tracks);
     const preparedRef = useRef(null);
     const seenIdsRef = useRef(new Set());
     const audioRef = useRef(null);
-    const playSongRef = useRef(null);
 
     useEffect(() => {
         itemsRef.current = items;
     }, [items]);
+
+    useEffect(() => {
+        tracksRef.current = tracks;
+    }, [tracks]);
+
+    const current = items[index] || null;
 
     const ensureAudio = useCallback(() => {
         if (audioRef.current) return audioRef.current;
@@ -64,18 +83,7 @@ export default function MusicDiscoverPanel({tracks = [], defaultFolder = '', onS
         audio.preload = 'auto';
         audio.addEventListener('play', () => setIsPlaying(true));
         audio.addEventListener('pause', () => setIsPlaying(false));
-        audio.addEventListener('ended', () => {
-            setIsPlaying(false);
-            const current = preparedRef.current;
-            if (!current) return;
-            const list = itemsRef.current || [];
-            const index = list.findIndex((item) => item.id === current.song.id);
-            if (index < 0 || list.length < 2) return;
-            const next = list[(index + 1) % list.length];
-            if (next && next.id !== current.song.id) {
-                void playSongRef.current?.(next);
-            }
-        });
+        audio.addEventListener('ended', () => setIsPlaying(false));
         audio.addEventListener('error', () => {
             if (!audioRef.current?.getAttribute('src')) return;
             setIsPlaying(false);
@@ -112,11 +120,11 @@ export default function MusicDiscoverPanel({tracks = [], defaultFolder = '', onS
     const playSong = useCallback(async (song) => {
         if (!song?.id) return;
         const audio = ensureAudio();
-        const current = preparedRef.current;
-        if (current && current.song.id === song.id) {
+        const prepared = preparedRef.current;
+        if (prepared && prepared.song.id === song.id) {
             if (audio.paused || audio.ended) {
                 if (!audio.getAttribute('src')) {
-                    const url = current.url || buildAudioUrl(current.meta?.fileName || '');
+                    const url = prepared.url || buildAudioUrl(prepared.meta?.fileName || '');
                     if (!url) {
                         setError('无法创建本地试听地址');
                         return;
@@ -166,6 +174,7 @@ export default function MusicDiscoverPanel({tracks = [], defaultFolder = '', onS
                         ...item,
                         quality: meta?.quality || item.quality,
                         ext: meta?.ext || item.ext,
+                        cover: item.cover || meta?.cover || null,
                     }
                     : item
             )));
@@ -191,18 +200,17 @@ export default function MusicDiscoverPanel({tracks = [], defaultFolder = '', onS
         }
     }, [ensureAudio, stopAudio]);
 
-    useEffect(() => {
-        playSongRef.current = playSong;
-    }, [playSong]);
-
-    const loadBatch = useCallback(async () => {
+    const loadBatch = useCallback(async ({keepNotice = false} = {}) => {
         const seq = ++loadSeqRef.current;
+        moreSeqRef.current += 1;
+        setLoadingMore(false);
         stopAudio(true);
+        setIndex(0);
         setLoading(true);
         setError('');
-        setNotice('');
+        if (!keepNotice) setNotice('');
         try {
-            const exclude = buildExcludeKeys(tracks);
+            const exclude = buildExcludeKeys(tracksRef.current);
             const excludeIds = Array.from(seenIdsRef.current);
             const data = await api.musicOnlineDiscover(exclude, excludeIds, 12);
             if (seq !== loadSeqRef.current) return;
@@ -218,7 +226,7 @@ export default function MusicDiscoverPanel({tracks = [], defaultFolder = '', onS
         } finally {
             if (seq === loadSeqRef.current) setLoading(false);
         }
-    }, [tracks, stopAudio]);
+    }, [stopAudio]);
 
     useEffect(() => {
         void loadBatch();
@@ -255,6 +263,7 @@ export default function MusicDiscoverPanel({tracks = [], defaultFolder = '', onS
             }
             prepareReqRef.current += 1;
             loadSeqRef.current += 1;
+            moreSeqRef.current += 1;
             const audio = audioRef.current;
             if (audio) {
                 try {
@@ -271,20 +280,53 @@ export default function MusicDiscoverPanel({tracks = [], defaultFolder = '', onS
             }
             preparedRef.current = null;
         };
-        // 只在发现面板挂载时加载一批；切到其他页签会卸载并停止试听。
+        // 只在心动面板挂载时加载一批；切到其他页签会卸载并停止试听。
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
     const handlePlay = (song) => {
-        if (loading || preparingId || savingId || exportingId) return;
+        if (loading || loadingMore || preparingId || savingId || exportingId) return;
         void playSong(song);
     };
 
+    const handleNext = async () => {
+        if (loading || loadingMore || preparingId || savingId || exportingId) return;
+        setError('');
+        setNotice('');
+        stopAudio(true);
+        if (index + 1 < items.length) {
+            setIndex(index + 1);
+            return;
+        }
+        const seq = ++moreSeqRef.current;
+        setLoadingMore(true);
+        try {
+            const exclude = buildExcludeKeys(tracksRef.current);
+            const excludeIds = Array.from(seenIdsRef.current);
+            const data = await api.musicOnlineDiscover(exclude, excludeIds, 12);
+            if (seq !== moreSeqRef.current) return;
+            const list = Array.isArray(data?.items) ? data.items : [];
+            for (const item of list) {
+                if (item?.id) seenIdsRef.current.add(String(item.id));
+            }
+            if (!list.length) {
+                setNotice('暂时没有更多心动推荐了，换一批试试');
+                return;
+            }
+            setItems((previous) => [...previous, ...list]);
+            setIndex(index + 1);
+        } catch (err) {
+            if (seq === moreSeqRef.current) setError(errorText(err));
+        } finally {
+            if (seq === moreSeqRef.current) setLoadingMore(false);
+        }
+    };
+
     const handleLocalDownload = async (song) => {
-        if (loading || preparingId || savingId || exportingId) return;
-        const current = preparedRef.current;
-        const previewReady = current?.song.id === song.id && !!current?.meta?.id;
-        const actualExt = (previewReady && current?.meta?.ext) || song.ext || 'flac';
+        if (loading || loadingMore || preparingId || savingId || exportingId) return;
+        const prepared = preparedRef.current;
+        const previewReady = prepared?.song.id === song.id && !!prepared?.meta?.id;
+        const actualExt = (previewReady && prepared?.meta?.ext) || song.ext || 'flac';
         const clean = (value) => String(value || '').replace(/[\\/:*?"<>|]/g, '_').trim();
         const base = [clean(song.title), clean(song.artist)].filter(Boolean).join(' - ') || 'music';
         let target = '';
@@ -295,7 +337,7 @@ export default function MusicDiscoverPanel({tracks = [], defaultFolder = '', onS
             return;
         }
         if (!target) return;
-        if (loading || preparingId || savingId || exportingId) return;
+        if (loading || loadingMore || preparingId || savingId || exportingId) return;
         setExportingId(song.id);
         setError('');
         setNotice('');
@@ -310,7 +352,7 @@ export default function MusicDiscoverPanel({tracks = [], defaultFolder = '', onS
                 quality: 'high',
                 duration: song.duration || null,
                 targetPath: String(target),
-                previewId: previewReady ? current.meta.id : '',
+                previewId: previewReady ? prepared.meta.id : '',
             });
             const sizeText = Number(result?.size) > 0 ? `（${formatBytes(Number(result.size))}）` : '';
             const qualityText = result?.quality ? ` · ${result.quality}` : '';
@@ -323,29 +365,37 @@ export default function MusicDiscoverPanel({tracks = [], defaultFolder = '', onS
     };
 
     const handleSave = async (song) => {
-        if (loading || preparingId || savingId || exportingId) return;
-        const current = preparedRef.current;
-        if (!current || current.song.id !== song.id || !current.meta?.id) {
-            setError('请先点击播放，下载到本地后再保存');
+        if (loading || loadingMore || preparingId || savingId || exportingId) return;
+        const prepared = preparedRef.current;
+        if (!prepared || prepared.song.id !== song.id || !prepared.meta?.id) {
+            setError('请先点击播放试听，准备好后再收藏到网盘');
             return;
         }
         setSavingId(song.id);
         setError('');
         setNotice('');
         try {
-            const result = await api.musicOnlineSavePrepared(current.meta.id, defaultFolder || '');
+            const result = await api.musicOnlineSavePrepared(prepared.meta.id, defaultFolder || '');
             const sizeText = Number(result?.size) > 0 ? ` · ${formatBytes(Number(result.size))}` : '';
             const qualityText = result?.quality ? ` · ${result.quality}` : '';
             stopAudio(true);
-            setItems((previous) => previous.filter((item) => item.id !== song.id));
+            const remaining = (itemsRef.current || []).filter((item) => item.id !== song.id);
+            itemsRef.current = remaining;
             seenIdsRef.current.add(String(song.id));
+            setItems(remaining);
             setNotice(
-                `已保存《${result?.title || song.title}》到 ${result?.path || '音乐'}（${String(result?.format || '').toUpperCase()}${sizeText}${qualityText}）`,
+                `已收藏《${result?.title || song.title}》到 ${result?.path || '音乐'}（${String(result?.format || '').toUpperCase()}${sizeText}${qualityText}）`,
             );
             try {
                 await onSaved?.(result, song);
             } catch {
-                /* 刷新曲库失败不影响保存结果 */
+                /* 刷新曲库失败不影响收藏结果 */
+            }
+            if (!remaining.length) {
+                setIndex(0);
+                await loadBatch({keepNotice: true});
+            } else {
+                setIndex((previous) => Math.min(previous, remaining.length - 1));
             }
         } catch (err) {
             setError(errorText(err));
@@ -366,19 +416,40 @@ export default function MusicDiscoverPanel({tracks = [], defaultFolder = '', onS
         } else preparingText = '正在准备本地试听…';
     }
 
+    const currentId = current?.id || '';
+    const isPreparing = !!currentId && preparingId === currentId;
+    const isSaving = !!currentId && savingId === currentId;
+    const isExporting = !!currentId && exportingId === currentId;
+    const isPrepared = !!currentId && preparedId === currentId;
+    const busy = loading || loadingMore || !!preparingId || !!savingId || !!exportingId;
+    const canSave = isPrepared && !isSaving && !isExporting;
+    const cover = resolveCoverUrl(current?.cover);
+    const showCover = !!cover && coverFailedId !== currentId;
+    const tags = useMemo(() => {
+        if (!current) return [];
+        return [
+            current.quality,
+            Number(current.duration) > 0 ? formatDurationSeconds(current.duration) : '',
+            current.paid ? '付费' : '',
+        ].filter(Boolean);
+    }, [current]);
+
     return (
-        <div className="discover-panel">
-            <div className="discover-head">
-                <div className="discover-head-copy">
-                    <div className="discover-title">发现新歌</div>
-                    <div className="muted small">随机推荐曲库中没有的歌曲</div>
+        <div className="heart-panel">
+            <div className="heart-head">
+                <div className="heart-head-copy">
+                    <div className="heart-head-title">
+                        <MusicIcon name="heartFilled" size={19}/>
+                        <span>心动</span>
+                    </div>
+                    <div className="muted small">为你随机推荐曲库中没有的歌曲，遇见喜欢的一首就收藏到网盘</div>
                 </div>
                 <IconButton
-                    className="discover-refresh"
-                    onClick={() => loadBatch()}
-                    disabled={loading || !!preparingId || !!savingId || !!exportingId}
-                    aria-label={loading ? '发现中…' : '换一批'}
-                    title={loading ? '发现中…' : '换一批'}
+                    className="heart-refresh"
+                    onClick={() => { void loadBatch(); }}
+                    disabled={loading || loadingMore || !!preparingId || !!savingId || !!exportingId}
+                    aria-label={loading ? '换一批中…' : '换一批'}
+                    title={loading ? '换一批中…' : '换一批'}
                 >
                     {loading
                         ? <CircularProgress size={18} color="inherit" aria-hidden="true"/>
@@ -407,18 +478,18 @@ export default function MusicDiscoverPanel({tracks = [], defaultFolder = '', onS
             {notice ? <div className="banner info" role="status">{notice}</div> : null}
 
             {loading ? (
-                <div className="list-state list-state-card" role="status">
-                    <CircularProgress size={22} aria-hidden="true"/>
-                    <span>正在发现网盘里没有的歌曲…</span>
+                <div className="heart-state" role="status">
+                    <CircularProgress size={24} aria-hidden="true"/>
+                    <span>正在寻找让你心动的歌…</span>
                 </div>
-            ) : items.length === 0 ? (
-                <div className="list-state list-state-card">
-                    <MusicIcon name="discover" size={30}/>
-                    <div className="list-state-title">暂时没有发现新歌</div>
-                    <div className="muted small">换一批试试</div>
+            ) : !current ? (
+                <div className="heart-state">
+                    <MusicIcon name="heart" size={36}/>
+                    <div className="list-state-title">暂时没有心动推荐</div>
+                    <div className="muted small">换一批试试，说不定下一首就是你的心动</div>
                     <IconButton
-                        className="music-icon-action is-primary"
-                        onClick={() => loadBatch()}
+                        className="heart-state-refresh"
+                        onClick={() => { void loadBatch(); }}
                         disabled={loading}
                         aria-label="换一批"
                         title="换一批"
@@ -427,79 +498,111 @@ export default function MusicDiscoverPanel({tracks = [], defaultFolder = '', onS
                     </IconButton>
                 </div>
             ) : (
-                <div className="discover-list" aria-busy={loading}>
-                    {items.map((song, index) => {
-                        const key = `hk0:${song.id}:${index}`;
-                        const isPreparing = preparingId === song.id;
-                        const isSaving = savingId === song.id;
-                        const isExporting = exportingId === song.id;
-                        const isPrepared = preparedId === song.id;
-                        const isActive = isPrepared || isPreparing || isSaving || isExporting;
-                        const subParts = [
-                            song.artist || '未知歌手',
-                            song.album,
-                            Number(song.duration) > 0 ? formatDurationSeconds(song.duration) : '',
-                            song.quality,
-                        ].filter(Boolean);
-                        const disabled = loading || !!preparingId || !!savingId || !!exportingId;
-                        const canSave = isPrepared && !isSaving && !isExporting;
-                        return (
-                            <div
-                                key={key}
-                                className={`discover-row${isActive ? ' is-active' : ''}${isPrepared && isPlaying ? ' is-playing' : ''}`}
-                            >
-                                <button
-                                    type="button"
-                                    className="discover-row-main"
-                                    onClick={() => handlePlay(song)}
-                                    disabled={disabled}
-                                    aria-label={isPrepared && isPlaying ? '暂停播放' : `播放 ${song.title || '未命名音乐'}`}
-                                >
-                                    <span className="discover-play-icon">
-                                        {isPreparing
-                                            ? <CircularProgress size={16} color="inherit" aria-hidden="true"/>
-                                            : <MusicIcon name={isPrepared && isPlaying ? 'pause' : 'play'} size={18}/>}
-                                    </span>
-                                    <span className="discover-row-copy">
-                                        <span className="online-result-title-line">
-                                            <span className="online-result-title" title={song.title}>
-                                                {song.title || '未命名音乐'}
-                                            </span>
-                                        </span>
-                                        <span className="online-result-sub muted small" title={subParts.join(' · ')}>
-                                            {subParts.join(' · ')}
-                                        </span>
-                                    </span>
-                                </button>
-                                <div className="discover-row-actions">
-                                    <IconButton
-                                        className="online-result-btn online-preview-btn"
-                                        size="small"
-                                        onClick={() => { void handleLocalDownload(song); }}
-                                        disabled={disabled}
-                                        aria-label={isExporting ? '下载本地中' : '下载到本地'}
-                                        title={isExporting ? '下载本地中' : '下载到本地文件'}
-                                    >
-                                        {isExporting
-                                            ? <CircularProgress size={16} color="inherit" aria-hidden="true"/>
-                                            : <MusicIcon name="download" size={18}/>}
-                                    </IconButton>
-                                    <IconButton
-                                        className="online-result-btn"
-                                        size="small"
-                                        onClick={() => { void handleSave(song); }}
-                                        disabled={!canSave || disabled}
-                                        aria-label={isSaving ? '保存中' : '保存到网盘'}
-                                        title={canSave ? '保存到网盘' : '先试听下载到本地后再保存'}
-                                    >
-                                        {isSaving
-                                            ? <CircularProgress size={16} color="inherit" aria-hidden="true"/>
-                                            : <MusicIcon name="online" size={18}/>}
-                                    </IconButton>
+                <div className={`heart-stage${isPrepared && isPlaying ? ' is-playing' : ''}`}>
+                    {showCover ? (
+                        <div
+                            className="heart-stage-bg"
+                            style={{backgroundImage: `url(${JSON.stringify(cover)})`}}
+                            aria-hidden="true"
+                        />
+                    ) : (
+                        <div className="heart-stage-bg is-fallback" aria-hidden="true"/>
+                    )}
+                    <div className="heart-card">
+                        <div className="heart-cover-wrap">
+                            {showCover ? (
+                                <img
+                                    className="heart-cover"
+                                    src={cover}
+                                    alt=""
+                                    draggable={false}
+                                    onError={() => setCoverFailedId(currentId)}
+                                />
+                            ) : (
+                                <div className="heart-cover-fallback" aria-hidden="true">
+                                    <MusicIcon name="note" size={64}/>
                                 </div>
+                            )}
+                            <span className="heart-cover-tag">
+                                <MusicIcon name="heartFilled" size={13}/>
+                                心动推荐
+                            </span>
+                        </div>
+                        <div className="heart-info">
+                            <div className="heart-tags">
+                                <span className="online-source-badge source-hk0">HK0 无损</span>
+                                {tags.map((tag) => (
+                                    <span key={tag} className="heart-tag">{tag}</span>
+                                ))}
                             </div>
-                        );
-                    })}
+                            <div className="heart-title" title={current.title || '未命名音乐'}>
+                                {current.title || '未命名音乐'}
+                            </div>
+                            <div className="heart-artist" title={current.artist || '未知歌手'}>
+                                {current.artist || '未知歌手'}
+                            </div>
+                            {current.album ? (
+                                <div className="heart-album" title={current.album}>
+                                    《{current.album}》
+                                </div>
+                            ) : null}
+                            <div className="heart-actions">
+                                <Button
+                                    variant="contained"
+                                    className="heart-play-btn"
+                                    onClick={() => handlePlay(current)}
+                                    disabled={busy}
+                                    startIcon={isPreparing
+                                        ? <CircularProgress size={18} color="inherit" aria-hidden="true"/>
+                                        : <MusicIcon name={isPrepared && isPlaying ? 'pause' : 'play'} size={20}/>}
+                                >
+                                    {isPreparing
+                                        ? '准备试听中…'
+                                        : isPrepared && isPlaying
+                                            ? '暂停试听'
+                                            : isPrepared
+                                                ? '继续试听'
+                                                : '播放试听'}
+                                </Button>
+                                <Button
+                                    variant="outlined"
+                                    className="heart-save-btn"
+                                    onClick={() => { void handleSave(current); }}
+                                    disabled={!canSave || loading || loadingMore}
+                                    startIcon={isSaving
+                                        ? <CircularProgress size={18} color="inherit" aria-hidden="true"/>
+                                        : <MusicIcon name="heartFilled" size={18}/>}
+                                >
+                                    {isSaving ? '收藏中…' : '收藏到网盘'}
+                                </Button>
+                                <IconButton
+                                    className="heart-icon-btn"
+                                    onClick={() => { void handleLocalDownload(current); }}
+                                    disabled={busy}
+                                    aria-label={isExporting ? '下载本地中' : '下载到本地'}
+                                    title={isExporting ? '下载本地中' : '下载到本地文件'}
+                                >
+                                    {isExporting
+                                        ? <CircularProgress size={18} color="inherit" aria-hidden="true"/>
+                                        : <MusicIcon name="download" size={20}/>}
+                                </IconButton>
+                                <Button
+                                    variant="text"
+                                    className="heart-next-btn"
+                                    onClick={() => { void handleNext(); }}
+                                    disabled={busy}
+                                    startIcon={loadingMore
+                                        ? <CircularProgress size={16} color="inherit" aria-hidden="true"/>
+                                        : <MusicIcon name="next" size={20}/>}
+                                >
+                                    {loadingMore ? '加载中…' : '换一首'}
+                                </Button>
+                            </div>
+                            <div className="heart-hint muted small">
+                                先播放试听，下载到本地后即可收藏到网盘{defaultFolder ? `（音乐/${defaultFolder}）` : '（音乐）'}。
+                            </div>
+                        </div>
+                    </div>
                 </div>
             )}
         </div>

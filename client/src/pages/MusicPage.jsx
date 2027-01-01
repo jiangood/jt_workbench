@@ -70,15 +70,14 @@ import {
     useMusicPlaylistsFile,
     useMusicPlaylistsSyncError,
 } from '../musicPlaylists.js';
-import MusicDiscoverPanel from '../components/MusicDiscoverPanel.jsx';
+import MusicHeartPanel from '../components/MusicHeartPanel.jsx';
 import {useAndroidBack} from '../useAndroidBack.js';
 
 const MUSIC_TABS = [
     {key: 'songs', label: '歌曲', icon: 'songs'},
     {key: 'folders', label: '文件夹', icon: 'folder'},
     {key: 'playlists', label: '歌单', icon: 'queue'},
-    {key: 'online', label: '在线音乐', icon: 'online'},
-    {key: 'discover', label: '发现', icon: 'discover'},
+    {key: 'heart', label: '心动', icon: 'heart'},
 ];
 
 function playModeIcon(mode) {
@@ -240,7 +239,8 @@ export default function MusicPage({status}) {
     const [messageKind, setMessageKind] = useState('info');
     const [keyword, setKeyword] = useState('');
     const [viewTab, setViewTab] = useState('songs');
-    const [onlineQuery, setOnlineQuery] = useState('');
+    const [onlineSearch, setOnlineSearch] = useState({query: '', nonce: 0});
+    const onlineTimerRef = useRef(null);
     const searchInputRef = useRef(null);
     const headerMenuBtnRef = useRef(null);
     const modeBtnRef = useRef(null);
@@ -273,6 +273,7 @@ export default function MusicPage({status}) {
 
     useEffect(() => () => {
         if (messageTimerRef.current) window.clearTimeout(messageTimerRef.current);
+        if (onlineTimerRef.current) window.clearTimeout(onlineTimerRef.current);
     }, []);
 
     const showMessage = useCallback((text, kind = 'info') => {
@@ -368,7 +369,7 @@ export default function MusicPage({status}) {
             setFolderPath('');
             setViewTab('songs');
             setKeyword('');
-            setOnlineQuery('');
+            setOnlineSearch({query: '', nonce: 0});
             setMenuTrackId('');
             setHeaderMenuOpen(false);
             setModeMenuOpen(false);
@@ -392,6 +393,46 @@ export default function MusicPage({status}) {
         setKeyword('');
         searchInputRef.current?.focus?.();
     }, []);
+
+    const triggerOnlineSearch = useCallback(() => {
+        const query = keyword.trim();
+        if (!query) return;
+        if (onlineTimerRef.current) {
+            window.clearTimeout(onlineTimerRef.current);
+            onlineTimerRef.current = null;
+        }
+        setMenuTrackId('');
+        if (viewTab !== 'songs') setViewTab('songs');
+        setOnlineSearch((previous) => ({query, nonce: previous.nonce + 1}));
+    }, [keyword, viewTab]);
+
+    useEffect(() => {
+        if (onlineTimerRef.current) {
+            window.clearTimeout(onlineTimerRef.current);
+            onlineTimerRef.current = null;
+        }
+        const query = keyword.trim();
+        if (viewTab !== 'songs' || !query) {
+            setOnlineSearch((previous) => (previous.query ? {query: '', nonce: previous.nonce} : previous));
+            return undefined;
+        }
+        const isLink = /^https?:\/\/|music\.163\.com|163cn\.tv|y\.qq\.com/i.test(query);
+        const delay = isLink ? 0 : 550;
+        onlineTimerRef.current = window.setTimeout(() => {
+            onlineTimerRef.current = null;
+            setOnlineSearch((previous) => (
+                previous.query === query
+                    ? previous
+                    : {query, nonce: previous.nonce + 1}
+            ));
+        }, delay);
+        return () => {
+            if (onlineTimerRef.current) {
+                window.clearTimeout(onlineTimerRef.current);
+                onlineTimerRef.current = null;
+            }
+        };
+    }, [keyword, viewTab]);
 
     const sortedAllTracks = useMemo(() => sortTracksByName(mergedTracks), [mergedTracks]);
 
@@ -431,7 +472,7 @@ export default function MusicPage({status}) {
 
     const searchTracks = useMemo(() => {
         const kw = keyword.trim().toLowerCase();
-        if (!kw || viewTab === 'playlists') return null;
+        if (!kw || viewTab === 'playlists' || viewTab === 'heart') return null;
         return sortTracksByName(mergedTracks.filter((track) => {
             const haystack = `${track.title || ''} ${track.artist || ''} ${track.album || ''} ${track.filename || ''} ${track.folder || ''}`.toLowerCase();
             return haystack.includes(kw);
@@ -449,7 +490,7 @@ export default function MusicPage({status}) {
             return playlistSearchTracks || playlistTracks;
         }
         if (searchTracks) return searchTracks;
-        if (viewTab === 'discover' || viewTab === 'online') return [];
+        if (viewTab === 'heart') return [];
         if (viewTab === 'folders') return folderView.songs;
         return sortedAllTracks;
     }, [searchTracks, viewTab, folderView, sortedAllTracks, selectedPlaylist, playlistSearchTracks, playlistTracks]);
@@ -512,7 +553,7 @@ export default function MusicPage({status}) {
     const switchTab = (nextTab) => {
         setMenuTrackId('');
         setKeyword('');
-        setOnlineQuery('');
+        setOnlineSearch((previous) => ({query: '', nonce: previous.nonce}));
         setViewTab(nextTab);
         if (nextTab === 'folders') setFolderPath('');
         if (nextTab !== 'playlists') setSelectedPlaylistId('');
@@ -554,15 +595,6 @@ export default function MusicPage({status}) {
         } catch (err) {
             showMessage(`添加失败：${errorText(err)}`, 'error');
         }
-    };
-
-    const searchOnline = () => {
-        const query = keyword.trim();
-        if (!query) return;
-        setMenuTrackId('');
-        setKeyword('');
-        setOnlineQuery(query);
-        setViewTab('online');
     };
 
     const openFolder = (path) => {
@@ -1063,22 +1095,76 @@ export default function MusicPage({status}) {
         </List>
     );
 
+    const trimmedKeyword = keyword.trim();
+    const onlineSection = viewTab === 'songs' && trimmedKeyword ? (
+        <section className="music-online-inline" aria-label="在线音乐">
+            {onlineSearch.query === trimmedKeyword ? (
+                <OnlineMusicModal
+                    open
+                    embedded
+                    hideSearch
+                    defaultFolder={folderPath || ''}
+                    initialKeyword={onlineSearch.query}
+                    searchNonce={onlineSearch.nonce}
+                    onDownloaded={handleOnlineDownloaded}
+                />
+            ) : (
+                <div className="online-empty music-online-pending" role="status">
+                    <CircularProgress size={15} aria-hidden="true"/>
+                    <span>正在搜索在线音乐…</span>
+                </div>
+            )}
+        </section>
+    ) : null;
+
     const renderCurrentTab = () => {
         if (searchTracks) {
+            if (viewTab === 'songs') {
+                return (
+                    <>
+                        {searchTracks.length ? (
+                            <>
+                                <div className="music-search-section-head">
+                                    <span className="music-search-section-title">本地曲库</span>
+                                    <span className="muted small">{searchTracks.length} 首</span>
+                                </div>
+                                {renderTrackList(searchTracks)}
+                            </>
+                        ) : (
+                            <div className="list-state list-state-card music-search-local-empty">
+                                <SearchIcon className="list-state-icon" style={{fontSize: 30}} aria-hidden="true"/>
+                                <div className="list-state-title">本地曲库没有匹配的音乐</div>
+                                <div className="muted small">正在为你搜索在线音乐</div>
+                                <div className="music-empty-actions">
+                                    <IconButton
+                                        className="music-icon-action is-primary"
+                                        onClick={clearSearch}
+                                        aria-label="清空搜索"
+                                        title="清空搜索"
+                                    >
+                                        <MusicIcon name="close" size={18}/>
+                                    </IconButton>
+                                </div>
+                            </div>
+                        )}
+                        {onlineSection}
+                    </>
+                );
+            }
             if (!searchTracks.length) {
                 return (
                     <div className="list-state list-state-card">
                         <SearchIcon className="list-state-icon" style={{fontSize: 30}} aria-hidden="true"/>
                         <div className="list-state-title">没有找到匹配的音乐</div>
-                        <div className="muted small">本地曲库没有匹配结果，是否进行网络搜索？</div>
+                        <div className="muted small">本地曲库没有匹配结果，是否进行在线搜索？</div>
                         <div className="music-empty-actions">
                             <Button
                                 variant="contained"
                                 size="small"
                                 className="music-online-search-btn"
-                                onClick={searchOnline}
+                                onClick={triggerOnlineSearch}
                             >
-                                网络搜索
+                                在线搜索
                             </Button>
                             <IconButton
                                 className="music-icon-action is-primary"
@@ -1241,21 +1327,9 @@ export default function MusicPage({status}) {
             );
         }
 
-        if (viewTab === 'online') {
+        if (viewTab === 'heart') {
             return (
-                <OnlineMusicModal
-                    open
-                    embedded
-                    defaultFolder={folderPath || ''}
-                    initialKeyword={onlineQuery}
-                    onDownloaded={handleOnlineDownloaded}
-                />
-            );
-        }
-
-        if (viewTab === 'discover') {
-            return (
-                <MusicDiscoverPanel
+                <MusicHeartPanel
                     tracks={mergedTracks}
                     defaultFolder={folderPath || ''}
                     onSaved={handleOnlineDownloaded}
@@ -1396,7 +1470,7 @@ export default function MusicPage({status}) {
                     </div>
                 </div>
 
-                {viewTab !== 'discover' && viewTab !== 'online' ? (
+                {viewTab !== 'heart' ? (
                     <div className="music-search-row">
                         <TextField
                             inputRef={searchInputRef}
@@ -1404,17 +1478,26 @@ export default function MusicPage({status}) {
                             value={keyword}
                             onChange={(event) => setKeyword(event.target.value || '')}
                             onKeyDown={(event) => {
+                                if (event.key === 'Enter' && viewTab === 'songs') {
+                                    event.preventDefault();
+                                    triggerOnlineSearch();
+                                    return;
+                                }
                                 if (event.key !== 'Escape') return;
                                 if (keyword) setKeyword('');
                             }}
                             placeholder={viewTab === 'playlists'
                                 ? (selectedPlaylist ? '搜索歌单中的歌曲' : '搜索歌单')
-                                : '搜索歌曲或文件夹'}
+                                : viewTab === 'songs'
+                                    ? '搜索歌曲，或在线搜索 / 粘贴网易云链接'
+                                    : '搜索歌曲或文件夹'}
                             slotProps={{
                                 htmlInput: {
                                     'aria-label': viewTab === 'playlists'
                                         ? (selectedPlaylist ? '搜索歌单中的歌曲' : '搜索歌单')
-                                        : '搜索歌曲或文件夹',
+                                        : viewTab === 'songs'
+                                            ? '搜索歌曲，或在线搜索 / 粘贴网易云链接'
+                                            : '搜索歌曲或文件夹',
                                 },
                                 input: {
                                     startAdornment: (
@@ -1433,6 +1516,17 @@ export default function MusicPage({status}) {
                                             >
                                                 <MusicIcon name="close" size={16}/>
                                             </IconButton>
+                                            {viewTab === 'songs' ? (
+                                                <IconButton
+                                                    size="small"
+                                                    className="music-search-submit"
+                                                    onClick={triggerOnlineSearch}
+                                                    aria-label="搜索在线音乐"
+                                                    title="搜索在线音乐"
+                                                >
+                                                    <MusicIcon name="search" size={16}/>
+                                                </IconButton>
+                                            ) : null}
                                         </InputAdornment>
                                     ) : null,
                                 },
@@ -1475,7 +1569,7 @@ export default function MusicPage({status}) {
                     </div>
                     {summaryText ? <div className="music-summary">{summaryText}</div> : null}
                 </div>
-            ) : !(viewTab === 'discover' || viewTab === 'online') ? (
+            ) : viewTab !== 'heart' ? (
                 <div className="music-list-bar">
                     <div className="music-list-actions">
                         <IconButton
@@ -1513,16 +1607,16 @@ export default function MusicPage({status}) {
             ) : error ? <div className="banner error" role="alert">{error}</div> : null}
             {playlistSyncError ? <div className="banner warn" role="status">{playlistSyncError}</div> : null}
             {message ? <div className={`banner ${messageKind}`} role={messageKind === 'error' ? 'alert' : 'status'}>{message}</div> : null}
-            {loading && mergedTracks.length === 0 && viewTab !== 'discover' && viewTab !== 'online' && viewTab !== 'playlists' ? (
+            {loading && mergedTracks.length === 0 && viewTab !== 'heart' && viewTab !== 'playlists' && !searching ? (
                 <div className="list-state list-state-card" role="status">
                     <CircularProgress size={22} aria-hidden="true"/>
                     <span>正在加载音乐…</span>
                 </div>
-            ) : mergedTracks.length === 0 && viewTab !== 'discover' && viewTab !== 'online' && viewTab !== 'playlists' ? (
+            ) : mergedTracks.length === 0 && viewTab !== 'heart' && viewTab !== 'playlists' && !searching ? (
                 <div className="list-state list-state-card">
                     <MusicNoteOutlinedIcon className="list-state-icon" style={{fontSize: 30}} aria-hidden="true"/>
                     <div className="list-state-title">暂无音乐</div>
-                    <div className="muted small">在「网盘」的「音乐」目录上传，或直接在线下载</div>
+                    <div className="muted small">在「网盘」的「音乐」目录上传，或直接在线搜索下载</div>
                     <div className="music-empty-actions">
                         <IconButton
                             className="music-icon-action is-primary"
@@ -1535,9 +1629,9 @@ export default function MusicPage({status}) {
                         </IconButton>
                         <IconButton
                             className="music-icon-action"
-                            onClick={() => switchTab('online')}
-                            aria-label="在线音乐"
-                            title="在线音乐"
+                            onClick={() => searchInputRef.current?.focus?.()}
+                            aria-label="在线搜索音乐"
+                            title="在线搜索音乐"
                         >
                             <MusicIcon name="online" size={18}/>
                         </IconButton>

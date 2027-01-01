@@ -66,7 +66,7 @@ SYS_DATA_DIR=./data cargo run -p jt-server -- auth
 - 网盘 JSON 统一在 `.db/`：笔记索引 `笔记/index.json`、进度 `书籍/book-progress.json`、音乐歌单 `音乐/playlists.json`、提醒 `提醒/reminders.json`、鱼池 `鱼池/stocks.json`、知识星球 `知识星球/`；内容目录 `笔记/`、`书籍/`（已读在 `书籍/已读完/`）、`音乐/`、`知识星球图片/`。读取兼容旧 `工作台数据/` 与 `*/.jt/` 路径并尽量迁到 `.db/`，新写入只落 `.db/`。封面在 `.db/书籍/covers/`。
 - **Windows 同步文件夹只读且常驻开启**：cfapi 注册同步根，默认 `文档/<appName>/`，可在设置改 NTFS 空目录（本机 `vfs-config.json`），映射 `/apps/<appName>/` 并隐藏 `.db/`；它是 Windows 唯一本机文件存储，按需水合并下载。禁止 `fs::write` 占位符；写入必须走百度网盘 API 后刷新占位符/通知变更。Android 用应用数据目录缓存（无 cfapi）。
 - **上传一律支持分片**；大文件下载走 Range/断点续传；耗时任务使用后台服务/任务框架，Android 切后台或锁屏不能中断（通用 `task-service` 前台服务 + WakeLock/通知栏进度取消）。
-- 客户端 Rust 直连 HK0（`api.hk0.cc`）做在线音乐搜索、发现与无损下载，不依赖服务端；支持网易云歌曲/歌单分享链接，强制无损并过滤试听片段；在线音乐可试听、下载到本地、上传保存到网盘。曲库/文件夹/在线音乐/发现为平级页签，搜索默认过滤翻唱/Live/伴奏。
+- 客户端 Rust 直连 HK0（`api.hk0.cc`）做在线音乐搜索、心动推荐与无损下载，不依赖服务端；支持网易云歌曲/歌单分享链接，强制无损并过滤试听片段；在线音乐可试听、下载到本地、上传保存到网盘。曲库/文件夹/歌单/心动为平级页签，在线搜索内嵌在「歌曲」搜索中（同一搜索框同时呈现本地曲库与在线结果），「心动」为单曲卡片式推荐而非列表，搜索默认过滤翻唱/Live/伴奏。
 - **播放引擎**：Windows 用 libmpv（随安装包附带 LGPL `libmpv-2.dll`，支持 EQ/ReplayGain/WASAPI 独占）；Android 用 Media3 ExoPlayer 原生插件，不打包 libmpv/FFmpeg，暂不支持 EQ/ReplayGain 且 UI 要提示，冷门格式如 APE/WMA 可能不支持；引擎不可用时回退 WebView HTMLAudio。
 - **听书统一系统 TTS**：Android 原生前台服务 `TtsService` 用系统 `TextToSpeech` 逐句朗读，Windows 用 WebView2 `speechSynthesis`。不下载/打包任何离线语音模型，不提供独立播放页、语速、音量增强、MOSS 云端预生成；历史 `moss-model-*`/`vits-model-*` Release 资产仍按约定保留。
 - **Android R8 混淆红线**：Release 启用了 R8，JNI/native/反射按固定类名、字段名、方法名访问的类必须在 `client/src-tauri/gen/android/app/proguard-rules.pro` 显式 `-keep`（当前包括 `AudioEnginePlugin`、`ExoPlayerEngine`、`Audio*Args` 与 `MainActivity$InsetsBridge` 的 JS 桥接方法），否则编译正常但运行时闪退。后续新增原生依赖要补规则并实测 Release APK。

@@ -38,6 +38,8 @@ export default function OnlineMusicModal({
     embedded = false,
     defaultFolder = '',
     initialKeyword = '',
+    searchNonce = 0,
+    hideSearch = false,
     onClose,
     onDownloaded,
 }) {
@@ -151,7 +153,7 @@ export default function OnlineMusicModal({
             batchCancelRef.current = true;
             stopPreview(true);
         };
-    }, [open, stopPreview, initialKeyword, runSearch]);
+    }, [open, stopPreview, initialKeyword, searchNonce, runSearch]);
 
     useEffect(() => {
         if (!open) return undefined;
@@ -460,30 +462,56 @@ export default function OnlineMusicModal({
                     </p>
                 )}
 
-                <div className="online-search-row">
-                    <TextField
-                        className="jt-input"
-                        value={keyword}
-                        onChange={(event) => setKeyword(event.target.value || '')}
-                        onKeyDown={(event) => {
-                            if (event.key === 'Enter' && !loading && !busy && !preparingKey && !batchRunning) {
-                                void runSearch(keyword);
-                            }
-                        }}
-                        placeholder="输入歌名、歌手，或粘贴网易云歌曲/歌单链接"
-                        slotProps={{htmlInput: {'aria-label': '在线搜索歌曲关键词或网易云链接'}}}
-                        disabled={!!busy || !!preparingKey || batchRunning}
-                    />
-                    <IconButton
-                        className="online-search-btn"
-                        onClick={() => runSearch(keyword)}
-                        disabled={loading || !!busy || !!preparingKey || batchRunning || !keyword.trim()}
-                        aria-label={loading ? '搜索中…' : '搜索'}
-                        title={loading ? '搜索中…' : '搜索'}
-                    >
-                        {loading ? <CircularProgress size={16} color="inherit" aria-hidden="true"/> : <MusicIcon name="search" size={18}/>}
-                    </IconButton>
-                </div>
+                {hideSearch ? (
+                    <div className="online-panel-head">
+                        <div className="online-panel-head-copy">
+                            <div className="online-panel-title">
+                                <MusicIcon name="online" size={16}/>
+                                <span>在线音乐</span>
+                            </div>
+                            <div className="muted small online-panel-sub" title={String(keyword || initialKeyword || '').trim()}>
+                                搜索「{String(keyword || initialKeyword || '').trim()}」 · 试听后可收藏到网盘
+                            </div>
+                        </div>
+                        <IconButton
+                            size="small"
+                            className="online-panel-refresh"
+                            onClick={() => { void runSearch(keyword || initialKeyword); }}
+                            disabled={loading || !!busy || !!preparingKey || batchRunning || !String(keyword || initialKeyword || '').trim()}
+                            aria-label={loading ? '搜索中…' : '重新搜索在线音乐'}
+                            title={loading ? '搜索中…' : '重新搜索在线音乐'}
+                        >
+                            {loading
+                                ? <CircularProgress size={16} color="inherit" aria-hidden="true"/>
+                                : <MusicIcon name="refresh" size={18}/>}
+                        </IconButton>
+                    </div>
+                ) : (
+                    <div className="online-search-row">
+                        <TextField
+                            className="jt-input"
+                            value={keyword}
+                            onChange={(event) => setKeyword(event.target.value || '')}
+                            onKeyDown={(event) => {
+                                if (event.key === 'Enter' && !loading && !busy && !preparingKey && !batchRunning) {
+                                    void runSearch(keyword);
+                                }
+                            }}
+                            placeholder="输入歌名、歌手，或粘贴网易云歌曲/歌单链接"
+                            slotProps={{htmlInput: {'aria-label': '在线搜索歌曲关键词或网易云链接'}}}
+                            disabled={!!busy || !!preparingKey || batchRunning}
+                        />
+                        <IconButton
+                            className="online-search-btn"
+                            onClick={() => runSearch(keyword)}
+                            disabled={loading || !!busy || !!preparingKey || batchRunning || !keyword.trim()}
+                            aria-label={loading ? '搜索中…' : '搜索'}
+                            title={loading ? '搜索中…' : '搜索'}
+                        >
+                            {loading ? <CircularProgress size={16} color="inherit" aria-hidden="true"/> : <MusicIcon name="search" size={18}/>}
+                        </IconButton>
+                    </div>
+                )}
 
                 {partialErrors ? (
                     <div className="banner warn" role="status">搜索告警：{partialErrors}</div>
@@ -564,7 +592,9 @@ export default function OnlineMusicModal({
                         <div className="online-empty" role="status">
                             {searched
                                 ? '没有找到匹配的歌曲，换个关键词或网易云链接试试'
-                                : '输入歌名、歌手，或粘贴网易云歌曲/歌单链接后点击搜索'}
+                                : hideSearch
+                                    ? '正在准备搜索在线音乐…'
+                                    : '输入歌名、歌手，或粘贴网易云歌曲/歌单链接后点击搜索'}
                         </div>
                     ) : results.map((song, index) => {
                         const key = `${song.source}:${song.id}:${index}`;

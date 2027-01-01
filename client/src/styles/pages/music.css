@@ -55,6 +55,18 @@
 .music-hero .music-search-input .MuiOutlinedInput-root:hover .MuiOutlinedInput-notchedOutline { border-color: rgba(255, 255, 255, 0.58); }
 .music-hero .music-search-input .MuiOutlinedInput-root.Mui-focused .MuiOutlinedInput-notchedOutline { border-color: var(--accent); }
 .music-search-clear.MuiIconButton-root { width: 28px; height: 28px; min-width: 28px; min-height: 28px; margin-right: -4px; color: var(--muted); }
+.music-search-submit.MuiIconButton-root { width: 28px; height: 28px; min-width: 28px; min-height: 28px; margin-left: 2px; color: var(--accent); }
+.music-search-submit.MuiIconButton-root:hover { background: var(--accent-soft); color: var(--accent-strong); }
+.music-search-section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 2px 4px 8px; }
+.music-search-section-title { font-size: 13px; font-weight: 700; color: var(--text); }
+.music-search-local-empty { margin-bottom: 12px; }
+.music-online-inline { margin-top: 14px; }
+.music-online-inline .online-music-embedded { display: block; }
+.music-online-pending {
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--panel);
+}
 
 /* ---------- 曲库分类页签 ---------- */
 .music-tabs {
@@ -908,8 +920,10 @@
     .music-play-all.MuiIconButton-root { width: 44px; height: 44px; }
     .music-hero-actions .MuiIconButton-root { width: 44px; height: 44px; }
     .music-hero .music-hero-icon-btn.MuiIconButton-root { width: 44px; height: 44px; }
-    .music-search-clear.MuiIconButton-root { position: relative; }
-    .music-search-clear.MuiIconButton-root::after { content: ''; position: absolute; inset: -8px; }
+    .music-search-clear.MuiIconButton-root,
+    .music-search-submit.MuiIconButton-root { position: relative; }
+    .music-search-clear.MuiIconButton-root::after,
+    .music-search-submit.MuiIconButton-root::after { content: ''; position: absolute; inset: -8px; }
     .music-page .list-state .MuiIconButton-root { min-width: 44px; min-height: 44px; }
     .music-icon-action.MuiIconButton-root { width: 44px; height: 44px; }
     .music-folder-back.MuiIconButton-root { width: 44px; height: 44px; }

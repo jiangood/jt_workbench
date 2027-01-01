@@ -10,6 +10,8 @@ import CloudDownloadIcon from '@mui/icons-material/CloudDownloadOutlined';
 import CloudIcon from '@mui/icons-material/CloudOutlined';
 import CloseIcon from '@mui/icons-material/Close';
 import ExploreOutlinedIcon from '@mui/icons-material/ExploreOutlined';
+import FavoriteBorderRoundedIcon from '@mui/icons-material/FavoriteBorderRounded';
+import FavoriteRoundedIcon from '@mui/icons-material/FavoriteRounded';
 import FolderOpenIcon from '@mui/icons-material/FolderOpen';
 import FormatListNumberedRoundedIcon from '@mui/icons-material/FormatListNumberedRounded';
 import GraphicEqIcon from '@mui/icons-material/GraphicEqOutlined';
@@ -55,6 +57,8 @@ const ICONS = {
     quality: GraphicEqIcon,
     songs: LibraryMusicIcon,
     discover: ExploreOutlinedIcon,
+    heart: FavoriteBorderRoundedIcon,
+    heartFilled: FavoriteRoundedIcon,
     album: AlbumIcon,
     artist: PersonOutlineIcon,
     lyrics: LyricsIcon,
