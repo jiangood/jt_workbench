@@ -25,6 +25,30 @@ fn md5_hex(bytes: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// 按百度网盘 4MB 分片规则计算文件各分片 MD5。
+/// 注意不能依赖 `File::read` 单次返回整块：tokio 文件读取单次最多返回 2MB。
+async fn file_block_md5s(
+    file: &mut tokio::fs::File,
+    size: u64,
+) -> Result<Vec<String>, String> {
+    let block_size = UPLOAD_BLOCK_SIZE as u64;
+    let block_count = ((size + block_size - 1) / block_size) as usize;
+    let mut md5s = Vec::with_capacity(block_count);
+    let mut buffer = vec![0u8; UPLOAD_BLOCK_SIZE];
+    for index in 0..block_count {
+        let offset = index as u64 * block_size;
+        let want = (size - offset).min(block_size) as usize;
+        file.seek(SeekFrom::Start(offset))
+            .await
+            .map_err(|e| format!("读取本地文件失败：{e}"))?;
+        file.read_exact(&mut buffer[..want])
+            .await
+            .map_err(|e| format!("读取本地文件失败：{e}"))?;
+        md5s.push(md5_hex(&buffer[..want]));
+    }
+    Ok(md5s)
+}
+
 fn ensured_dirs() -> &'static Mutex<HashSet<String>> {
     static DIRS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     DIRS.get_or_init(|| Mutex::new(HashSet::new()))
@@ -751,18 +775,7 @@ impl BaiduRemote {
         let mut file = tokio::fs::File::open(path)
             .await
             .map_err(|e| format!("打开本地文件失败：{e}"))?;
-        let mut md5s = Vec::new();
-        let mut buffer = vec![0u8; UPLOAD_BLOCK_SIZE];
-        loop {
-            let read = file
-                .read(&mut buffer)
-                .await
-                .map_err(|e| format!("读取本地文件失败：{e}"))?;
-            if read == 0 {
-                break;
-            }
-            md5s.push(md5_hex(&buffer[..read]));
-        }
+        let md5s = file_block_md5s(&mut file, size).await?;
         let block_list = serde_json::to_string(&md5s).map_err(|e| e.to_string())?;
         let (upload_id, upload_base, mut needed) =
             self.precreate_upload(&remote, size, &block_list).await?;
@@ -875,5 +888,33 @@ pub async fn device_auth_cli(data_dir: PathBuf) -> Result<(), String> {
             }
             DeviceAuthPoll::Pending => continue,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn file_block_md5s_matches_4mb_chunks() {
+        let dir = std::env::temp_dir().join(format!(
+            "jt-baidu-block-md5-{}-{}",
+            std::process::id(),
+            jt_baidu::now_secs()
+        ));
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let path = dir.join("sample.bin");
+        let payload: Vec<u8> = (0..(UPLOAD_BLOCK_SIZE + 12345))
+            .map(|i| (i % 251) as u8)
+            .collect();
+        tokio::fs::write(&path, &payload).await.unwrap();
+        let mut file = tokio::fs::File::open(&path).await.unwrap();
+        let md5s = file_block_md5s(&mut file, payload.len() as u64)
+            .await
+            .unwrap();
+        assert_eq!(md5s.len(), 2);
+        assert_eq!(md5s[0], md5_hex(&payload[..UPLOAD_BLOCK_SIZE]));
+        assert_eq!(md5s[1], md5_hex(&payload[UPLOAD_BLOCK_SIZE..]));
+        let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 }
