@@ -823,7 +823,7 @@ dependencies = [
 
 [[package]]
 name = "jt-baidu"
-version = "2.76.0"
+version = "2.77.0"
 dependencies = [
  "reqwest",
  "serde_json",
@@ -832,7 +832,7 @@ dependencies = [
 
 [[package]]
 name = "jt-reminder"
-version = "2.76.0"
+version = "2.77.0"
 dependencies = [
  "chrono",
  "serde_json",
@@ -840,7 +840,7 @@ dependencies = [
 
 [[package]]
 name = "jt-server"
-version = "2.76.0"
+version = "2.77.0"
 dependencies = [
  "axum",
  "chrono",
@@ -865,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "jt-zsxq"
-version = "2.76.0"
+version = "2.77.0"
 dependencies = [
  "aes",
  "base64 0.21.7",
